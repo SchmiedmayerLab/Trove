@@ -59,7 +59,8 @@ struct ClinicalRetractionTests {
     @Test
     func retractionSuppressesAllOutputsButDoesNotCrossSourceBindings() async throws {
         try await TestApp.withApp { app, _ in
-            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let requirements = [SourceRepositoryKind.healthKit, .sensorKit].map(SourceBindingFixture.requirement)
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, requirements: [requirements, requirements])
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let otherInstallationID = UUID()
                 let other = try await SourceBindingService(database: app.db).registerSource(

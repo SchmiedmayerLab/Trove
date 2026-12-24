@@ -23,6 +23,7 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreatePublishedStudies())
     app.migrations.add(CreateStudyPublicationCandidates())
     app.migrations.add(CreateParticipants())
+    app.migrations.add(CreateNotificationDevices())
     app.migrations.add(CreateProviderRegistrations())
     app.migrations.add(CreateSourceBindings())
     app.migrations.add(CreateSourceIdentityKeys())
@@ -30,6 +31,7 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateInvitationCodes())
     app.migrations.add(CreateEnrollments())
     app.migrations.add(CreateEnrollmentConsents())
+    app.migrations.add(CreateAccountAttributeObservations())
     app.migrations.add(CreateNativeReconciliations())
     app.migrations.add(CreateAuditEvents())
     app.migrations.add(CreateIntegrationCredentials())
@@ -48,6 +50,9 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateTaskOccurrences())
     // Task sessions, accepted completions, failures and excusals.
     app.migrations.add(CreateTaskCompletions())
+    app.migrations.add(CreateCollectionOmissions())
+    // Study lifecycle state and its transition history.
+    app.migrations.add(CreateStudyLifecycles())
     // Frozen study export jobs and their written files.
     app.migrations.add(CreateStudyExports())
 }

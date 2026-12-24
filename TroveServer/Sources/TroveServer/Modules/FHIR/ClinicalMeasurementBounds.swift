@@ -69,6 +69,26 @@ struct ClinicalMeasurementBounds: Sendable, Equatable {
         let boundary = try RecordedInstant(authorityDate: date)
         return start <= boundary && (end.map { $0 <= boundary } ?? true)
     }
+
+    /// Whether the measurement ends by `date` or at most ``TaskResultEvidence/clockTolerance`` after it.
+    /// Admission then still calls ``requireReached(at:)``.
+    func endsWithinTolerance(of date: Date) throws -> Bool {
+        try ends(onOrBefore: date.addingTimeInterval(TaskResultEvidence.clockTolerance))
+    }
+
+    /// A device clock can run ahead of this server. Admission waits for the end of the measurement, so the consent
+    /// history at that time decides, including a withdrawal or an adoption in between.
+    func requireReached(at date: Date) throws {
+        guard try !ends(onOrBefore: date) else {
+            return
+        }
+        throw ServerError.deferred(
+            until: endDate ?? startDate,
+            asOf: date,
+            title: "Measurement Time Not Reached",
+            detail: "Retry when server time reaches the end of the measurement"
+        )
+    }
 }
 
 

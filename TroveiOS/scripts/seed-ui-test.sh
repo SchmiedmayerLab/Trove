@@ -114,7 +114,8 @@ created_revision="$(jq --exit-status --raw-output '.draftRevision' <<< "$created
 updated_study="$(
 jq --null-input '{collectionRequirements: [{
     profile: "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate",
-    sourceKind: "participant-app"
+    sourceKind: "participant-app",
+    sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
 }], consent: {"en-US": {
     title: "Study Consent",
     content: "Please review this synthetic study consent.\n\n<toggle id=\"agree\" expected-value=\"true\">I agree to participate.</toggle>\n\n<signature id=\"participant\"/>"

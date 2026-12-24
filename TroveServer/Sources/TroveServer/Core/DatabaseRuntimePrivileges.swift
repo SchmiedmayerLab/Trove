@@ -93,7 +93,7 @@ enum DatabaseRuntimePrivileges {
                             WHERE column_info.attrelid = p.oid AND column_info.attnum > 0 AND NOT column_info.attisdropped
                                 AND column_info.attname <> ALL (CASE p.relname
                                     WHEN 'task_occurrences'
-                                    THEN ARRAY['invalidated_version', 'invalidated_at', 'assigned_version', 'projection']::name[]
+                                    THEN ARRAY['invalidated_version', 'invalidated_at']::name[]
                                     WHEN 'questionnaire_language_approvals'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
                                     ELSE ARRAY['revoked_at']::name[] END)

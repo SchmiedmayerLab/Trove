@@ -40,7 +40,7 @@ extension WorkoutStudyDataTests {
             let original = try await page(fixture.studyIDs[0], token: bearer, app: app)
             try verify(original, event: event, fixture: fixture, index: 0)
             #expect(try await page(fixture.studyIDs[1], token: bearer, app: app).records.isEmpty)
-            try await attribute(event, receipt: receipt, fixture: fixture, app: app)
+            try await attribute(event, fixture: fixture, app: app)
             try verify(try await page(fixture.studyIDs[1], token: bearer, app: app), event: event, fixture: fixture, index: 1)
             try await ClinicalEventStoreTests.expectRows(events: 1, nodes: event.nodes.count, facts: 14, grants: 28, on: app.db)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
@@ -55,24 +55,21 @@ extension WorkoutStudyDataTests {
     }
 
     private static func attribute(
-        _ event: ValidatedExchangeEvent, receipt: ClinicalEventReceipt, fixture: ClinicalEventStoreTests.Fixture, app: Application
+        _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, app: Application
     ) async throws {
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            let store = ClinicalAttributionStore(database: app.db)
             await #expect {
-                try await store.attribute(
-                    eventID: receipt.eventID,
+                try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [.init(consentID: fixture.consentIDs[1], outputFullURLs: [event.outputs[0].fullURL])],
                     installation: fixture.installation
                 )
             } throws: { ($0 as? ServerError)?.status.code == 403 }
             try await ClinicalEventStoreTests.expectRows(events: 1, nodes: event.nodes.count, facts: 14, grants: 14, on: app.db)
-            _ = try await store.attribute(
-                eventID: receipt.eventID,
+            _ = try await ClinicalEventStore(database: app.db).accept(
+                event,
                 sourceID: fixture.source.id,
-                commandID: UUID(),
                 targets: fixture.targets(for: event, studies: [1]),
                 installation: fixture.installation
             )

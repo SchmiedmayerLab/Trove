@@ -121,6 +121,7 @@ extension WorkoutRouteQueryTests {
     private static func plan(routes: Bool) -> Components.Schemas.ParticipantCollectionPlan {
         var value = Fixture.plan()
         value.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        value.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         value.windows[0].requirements[0].includeWorkoutRoutes = routes
         return value
     }
@@ -131,6 +132,7 @@ extension WorkoutRouteQueryTests {
         var value = Fixture.adopt(plan, at: offset, start: -600)
         let index = value.windows.count - 1
         value.windows[index].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        value.windows[index].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         value.windows[index].requirements[0].includeWorkoutRoutes = routes
         return value
     }

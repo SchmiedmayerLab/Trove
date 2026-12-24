@@ -43,6 +43,7 @@ enum RecordingDeliveryFixture {
             attachmentPath: "recordings/route.csv",
             outputFullUrl: output,
             profile: try #require(Profile.healthkitRecordingDocument.value?.url.absoluteString),
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier",
             format: RegisteredRecordingFormat.locationTrackSamples.rawValue,
             effectiveAt: start,
             effectiveEnd: end,

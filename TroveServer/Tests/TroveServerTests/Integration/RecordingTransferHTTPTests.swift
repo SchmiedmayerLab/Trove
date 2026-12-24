@@ -147,6 +147,54 @@ struct RecordingTransferHTTPTests {
         }
     }
 
+    /// A closed study ends the transfer with a proof for exactly this declaration and installation.
+    @Test(arguments: ["declaration", "content"])
+    func closedStudyEndsTheTransferWithABoundProof(operation: String) async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+            let fixture = try await Self.prepare(on: app), id = UUID()
+            let declaration = Self.declaration(fixture)
+            if operation == "content" {
+                _ = try await Self.register(Self.client(app, token: token), fixture: fixture, id: id, declaration: declaration)
+            }
+            try await StudyLifecycleFixture.closeDataCollection(fixture.studyIDs[0], on: app.db)
+            let binding = try RecordingTransferCommitment.closureBinding(
+                sourceID: fixture.source.id,
+                installationID: fixture.installationID,
+                transferID: id,
+                declarationSHA256: RecordingTransferCommitment(declaration).sha256
+            )
+            try await app.test(operation == "content" ? .PUT : .POST, Self.path(fixture, id: id, operation: operation), beforeRequest: {
+                $0.bearerAuth(token)
+                $0.sourceInstallation(fixture.installationID)
+                if operation == "content" { Self.setRecordingBody(&$0) } else { try Self.setDeclaration(declaration, in: &$0) }
+            }) { response in
+                #expect(response.status == .gone)
+                let problem = try JSONDecoder().decode(Components.Schemas.ProblemDetails.self, from: Data(response.body.readableBytesView))
+                #expect(problem.transferClosure == binding)
+                #expect(problem.eventClosure == nil)
+            }
+            try await Self.expectRows(transfers: operation == "content" ? 1 : 0, attempts: 0, receipts: 0, on: app)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'study.data.refused'").first())
+            #expect(try row.decode(column: "count", as: Int.self) == 1)
+        }
+    }
+
+    @Test
+    func declarationWithoutASourceTypeIsRefused() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+            let fixture = try await Self.prepare(on: app)
+            try await app.test(.POST, Self.path(fixture, id: UUID(), operation: "declaration"), beforeRequest: {
+                $0.bearerAuth(token)
+                $0.sourceInstallation(fixture.installationID)
+                try Self.setDeclaration(Self.declaration(fixture), in: &$0, omitting: "sourceTypeIdentifier")
+            }) { response in
+                #expect(response.status == .badRequest)
+            }
+            try await Self.expectRows(transfers: 0, attempts: 0, receipts: 0, on: app)
+        }
+    }
+
     @Test
     func oversizedDeclarationIsRejectedBeforeDecodingOrStateChanges() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
@@ -176,6 +224,7 @@ extension RecordingTransferHTTPTests {
             attachmentPath: "recordings/route.csv",
             outputFullUrl: "urn:uuid:24622144-883b-4f1a-99a6-054f532482b5",
             profile: FHIRRecordingProjection.profile,
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier",
             format: FHIRRecordingProjection.routeFormat,
             effectiveAt: date,
             effectiveEnd: date,
@@ -239,14 +288,22 @@ extension RecordingTransferHTTPTests {
         "\(apiBasePath)/participant/sources/\(fixture.source.id)/recording-transfers/\(id)/\(operation)"
     }
 
-    private static func setDeclaration(_ declaration: Components.Schemas.RecordingTransferDeclaration, in request: inout TestingHTTPRequest) throws {
+    private static func setDeclaration(
+        _ declaration: Components.Schemas.RecordingTransferDeclaration, in request: inout TestingHTTPRequest, omitting member: String? = nil
+    ) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
             try container.encode(TroveDateTranscoder().encode(date))
         }
         request.headers.contentType = .json
-        request.body = .init(data: try encoder.encode(declaration))
+        var bytes = try encoder.encode(declaration)
+        if let member {
+            var object = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            try #require(object.removeValue(forKey: member) != nil)
+            bytes = try JSONSerialization.data(withJSONObject: object)
+        }
+        request.body = .init(data: bytes)
     }
 
     static func setRecordingBody(_ request: inout TestingHTTPRequest) {

@@ -72,6 +72,7 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
             client: client,
+            fence: .init(),
             limits: Config.collectionCapacity().admission,
             validateSession: { try await service.validateSession(snapshot) }
         )

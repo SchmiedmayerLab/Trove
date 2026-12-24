@@ -36,6 +36,7 @@ struct HeartbeatSeriesAcquisitionTests {
         series.windows[0].requirements[0].sourceTypeIdentifier = SampleType.heartbeatSeries.hkSampleType.identifier
         var route = Fixture.plan(start: 100, end: 150)
         route.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        route.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         route.windows[0].requirements[0].includeWorkoutRoutes = true
         return [series, route]
     }

@@ -76,7 +76,8 @@ struct HealthDataStorageTests {
             title: .init([.enUS: "Saved Study"]),
             stateVersion: 1,
             asOf: Date(timeIntervalSince1970: 1),
-            windows: []
+            windows: [],
+            studyExecution: .active
         )
         let snapshot = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [id])
         try await journal.retainCollectionSnapshot(snapshot, replacing: journal.collectionState())

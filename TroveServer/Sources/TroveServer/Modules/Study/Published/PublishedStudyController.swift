@@ -81,6 +81,7 @@ extension Controller {
     ) async throws -> Operations.GetParticipantStudies.Output {
         let studyId = try input.query.studyId?.requireId()
         let studies = try await publishedStudyService.browseStudies(studyId: studyId)
-        return .ok(.init(body: .json(try studies.map { try .init($0) })))
+        let states = try await StudyLifecycle.states(of: Set(studies.map(\.$study.id)), on: publishedStudyService.repository.database)
+        return .ok(.init(body: .json(try studies.map { try .init($0, lifecycle: states[$0.$study.id]) })))
     }
 }

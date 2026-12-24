@@ -36,6 +36,16 @@ struct ProviderIngestionService: Sendable {
     let client: any ProviderAcquisitionClient
     var dormantRetention: TimeInterval = 86_400
 
+    private static func omissionID(source: UUID, digest: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data((source.uuidString.lowercased() + "/" + digest).utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x80
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
     /// A configured provider implementation may process only the exact source tokens it qualifies.
     func run(connectionID: UUID, sourceToken: String, now: Date = Date()) async throws -> Bool {
         try await collect(connectionID: connectionID, sourceToken: sourceToken, now: now) == .accepted
@@ -84,7 +94,7 @@ struct ProviderIngestionService: Sendable {
                 throw ProviderFailure.scopeLost
             }
         }
-        try await database.transaction { transaction in
+        try await CollectionOmissionStore.admissionTransaction(on: database) { transaction in
             let authorized = try await dispatch.authority.lock(on: transaction)
             let sql = try ProviderSQL.sql(transaction)
             for (ordinal, bytes) in page.records.enumerated() {
@@ -99,6 +109,7 @@ struct ProviderIngestionService: Sendable {
                     """)
                     .run()
             }
+            try await retain(page.omissions, requestedDemands: dispatch.request.demands, authorized: authorized, on: transaction)
             try await sql.raw("""
                 UPDATE provider_checkpoints SET status = 'staged', next_cursor = \(bind: page.nextCursor),
                     page_complete = \(bind: page.complete), excluded_rows = \(bind: page.excludedRows)
@@ -112,6 +123,47 @@ struct ProviderIngestionService: Sendable {
                 scope: .participantProvider(participantID: dispatch.authority.participantID, registrationID: dispatch.authority.registrationID),
                 target: .init(id: dispatch.authority.checkpointID, version: String(dispatch.pageSequence))
             ), on: transaction)
+        }
+    }
+
+    /// Each omission targets the current demands whose window contains its row, one entry per demanded profile.
+    /// Its identity derives from the source and content, so fetching the same page again retains no second entry.
+    private func retain(
+        _ omissions: [ProviderOmission],
+        requestedDemands: [ProviderDemand],
+        authorized: ProviderWorkerAuthority.Authorized,
+        on transaction: any Database
+    ) async throws {
+        guard omissions.count <= 256 else { throw ProviderFailure.invalidPayload }
+        let store = CollectionOmissionStore(
+            database: transaction, source: authorized.source, auditContext: authorized.audit, providerConnection: authorized.connection
+        )
+        for omission in omissions {
+            let coversOmission: (ProviderDemand) -> Bool = { ($0.start..<$0.end).contains(omission.effectiveAt) }
+            guard requestedDemands.contains(where: coversOmission) else { continue }
+            let matching = authorized.demands.filter(coversOmission)
+            guard !matching.isEmpty else { throw ProviderFailure.scopeLost }
+
+            for profile in Set(matching.map(\.profile)).sorted() {
+                let consents = Array(Set(matching.filter { $0.profile == profile }.map(\.consentID))).sorted { $0.uuidString < $1.uuidString }
+                // The identity excludes targets, so each further group of consents adds its targets to the same entry.
+                for start in stride(from: 0, to: consents.count, by: 16) {
+                    var entry = try CollectionOmissionEntry(
+                        omissionID: UUID(),
+                        kind: omission.kind,
+                        profile: profile,
+                        sourceTypeIdentifier: omission.sourceToken,
+                        recordSystem: omission.recordSystem,
+                        recordValue: omission.recordValue,
+                        effectiveStart: omission.effectiveAt,
+                        effectiveEnd: nil,
+                        reasons: omission.reasons,
+                        consentIDs: Array(consents[start..<min(start + 16, consents.count)])
+                    )
+                    entry = try entry.identified(by: Self.omissionID(source: authorized.source.id, digest: entry.contentSHA256))
+                    _ = try await store.retain(entry)
+                }
+            }
         }
     }
 

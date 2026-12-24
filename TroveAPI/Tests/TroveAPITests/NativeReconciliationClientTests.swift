@@ -104,7 +104,7 @@ struct NativeReconciliationClientTests {
             publicationId: window.publicationId,
             revision: window.revision,
             profile: requirement.profile,
-            sourceTypeIdentifier: try #require(requirement.sourceTypeIdentifier),
+            sourceTypeIdentifier: requirement.sourceTypeIdentifier,
             start: requirement.start,
             end: try #require(requirement.end),
             includeWorkoutRoutes: false

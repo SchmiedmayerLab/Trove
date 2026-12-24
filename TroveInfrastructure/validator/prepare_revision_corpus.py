@@ -13,6 +13,26 @@ import sys
 
 from rekey_fixture import rekey
 
+HEART_RATE_PROFILE = "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate"
+CONVERSION_PROFILE = "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-conversion-provenance"
+HEALTHKIT = "https://grovealliance.org/fhir/healthkit/StructureDefinition/"
+
+
+def name_native_source(bundle):
+    """State the HealthKit type that a collection requirement names; the corpus leaves the source of its readings open."""
+    for resource in (entry["resource"] for entry in bundle["entry"]):
+        if resource["resourceType"] == "Observation":
+            if resource["meta"]["profile"] != [HEART_RATE_PROFILE]:
+                raise ValueError("Unexpected corpus measurement")
+            resource["meta"]["profile"].append(HEALTHKIT + "healthkit-observation")
+            resource["extension"].append({"url": HEALTHKIT + "healthkit-source-type", "valueCode": "HKQuantityTypeIdentifierHeartRate"})
+            del resource["issued"]  # A HealthKit reading has no issue instant.
+        elif resource["resourceType"] == "Provenance":
+            if resource["meta"]["profile"] != [CONVERSION_PROFILE]:
+                raise ValueError("Unexpected corpus conversion")
+            resource["meta"]["profile"] = [HEALTHKIT + "healthkit-conversion-provenance"]
+    return bundle
+
 
 def prepare(root, *, participant_system, participant_value, effective_at, identifier_root, registration_id):
     from Scripts.canonical_json import canonical_bytes, loads_lossless
@@ -36,7 +56,7 @@ def prepare(root, *, participant_system, participant_value, effective_at, identi
     if revision_sequences(original) != declared:
         raise ValueError("Published revision expectations differ from the pinned IG generator")
     rebound = {
-        name: rekey(copy.deepcopy(bundle), participant_system=participant_system, participant_value=participant_value,
+        name: rekey(name_native_source(copy.deepcopy(bundle)), participant_system=participant_system, participant_value=participant_value,
                     effective_at=effective_at, sequence=0, identifier_root=identifier_root,
                     registration_id=registration_id, preserve_recorded=True)
         for name, bundle in original.items()

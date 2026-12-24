@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Fluent
 import Foundation
 import Testing
 import TroveAPIServer
@@ -15,6 +16,36 @@ import VaporTesting
 
 
 enum ConsentRequestFixtures {
+    /// The capabilities of a client that runs every revision the test fixtures publish.
+    static let capabilities = Components.Schemas.ClientCapabilities(
+        definitionSchemaVersions: [PublicationEvidence.currentDefinitionSchemaVersion],
+        executionCapabilities: [QuestionnaireValidationService.executionCapability]
+    )
+
+    static func malformedCapabilities(for publication: PublishedStudy) throws -> [[String]] {
+        let accepted = Components.Schemas.ClientCapabilities(
+            definitionSchemaVersions: [publication.definitionSchemaVersion], executionCapabilities: [publication.executionCapability]
+        )
+        let valid = String(decoding: try JSONEncoder().encode(accepted), as: UTF8.self)
+        let unknown = String(valid.dropLast()) + #","unknown":true}"#
+        return [
+            ["{"],
+            [#"{"definitionSchemaVersions":[]}"#],
+            [#"{"definitionSchemaVersions":true,"executionCapabilities":[]}"#],
+            [unknown],
+            [valid, valid]
+        ]
+    }
+
+    static func bundleDigest(on database: any Database, enrollmentID: UUID, revision: Int?) async throws -> String? {
+        guard let revision else {
+            return nil
+        }
+        let enrollment = try #require(try await Enrollment.find(enrollmentID, on: database))
+        let publication = try await PublishedStudyRepository(database: database).find(studyId: enrollment.$study.id, revision: revision)
+        return try #require(publication).bundleDigest
+    }
+
     static func authorizationBody() -> Data? {
         let boundary = "AuthTestBoundary"
         let consentData: [String: Any] = [
@@ -93,13 +124,32 @@ extension TestingHTTPRequest {
         self.body = .init(data: data)
     }
 
+    mutating func appendRawCapabilityParts(_ parts: [String]) throws {
+        guard !parts.isEmpty else {
+            return
+        }
+        let boundary = try #require(headers.contentType?.parameters["boundary"])
+        let terminator = "--\(boundary)--\r\n"
+        let encoded = Data(self.body.readableBytesView)
+        try #require(encoded.suffix(terminator.utf8.count).elementsEqual(terminator.utf8))
+        var body = Data(encoded.dropLast(terminator.utf8.count))
+        for part in parts {
+            body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"clientCapabilities\"\r\n")
+            body.append("Content-Type: application/json\r\n\r\n\(part)\r\n")
+        }
+        body.append(terminator)
+        self.body = .init(data: body)
+    }
+
     mutating func encodeMultipartConsentBody(
         commandID: UUID,
         enrollmentETag: String,
         consentData: [String: Any],
         presentation: Components.Schemas.ConsentPresentationReference?,
         pdfData: Data = Data("%PDF-1.4 test".utf8),
-        reviewedRevision: Int = 1
+        reviewedRevision: Int = 1,
+        reviewedBundleSha256: String? = nil,
+        capabilities: Components.Schemas.ClientCapabilities? = ConsentRequestFixtures.capabilities
     ) throws {
         let boundary = "TestBoundary\(UUID().uuidString)"
         self.headers.replaceOrAdd(name: "Idempotency-Key", value: commandID.uuidString)
@@ -113,6 +163,11 @@ extension TestingHTTPRequest {
         body.append("Content-Disposition: form-data; name=\"reviewedRevision\"\r\n")
         body.append("Content-Type: application/json\r\n\r\n")
         body.append("\(reviewedRevision)\r\n--\(boundary)\r\n")
+        if let reviewedBundleSha256 {
+            body.append("Content-Disposition: form-data; name=\"reviewedBundleSha256\"\r\n")
+            body.append("Content-Type: text/plain\r\n\r\n")
+            body.append("\(reviewedBundleSha256)\r\n--\(boundary)\r\n")
+        }
         if let presentation {
             body.append("Content-Disposition: form-data; name=\"presentation\"\r\n")
             body.append("Content-Type: application/json\r\n\r\n")
@@ -123,6 +178,12 @@ extension TestingHTTPRequest {
         body.append("Content-Type: application/json\r\n\r\n")
         body.append(jsonData)
         body.append("\r\n--\(boundary)\r\n")
+        if let capabilities {
+            body.append("Content-Disposition: form-data; name=\"clientCapabilities\"\r\n")
+            body.append("Content-Type: application/json\r\n\r\n")
+            body.append(try JSONEncoder().encode(capabilities))
+            body.append("\r\n--\(boundary)\r\n")
+        }
         body.append("Content-Disposition: form-data; name=\"consentPDF\"; filename=\"consent.pdf\"\r\n")
         body.append("Content-Type: application/pdf\r\n\r\n")
         body.append(pdfData)

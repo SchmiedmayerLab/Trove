@@ -21,7 +21,7 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
         let profile: String
         let sourceKind: SourceKind
         let providerRegistrationID: UUID?
-        let sourceTypeIdentifier: String?
+        let sourceTypeIdentifier: String
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -35,7 +35,7 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
     let profile: String
     let sourceKind: SourceKind
     let providerRegistrationID: UUID?
-    let sourceTypeIdentifier: String?
+    let sourceTypeIdentifier: String
     let timeBasis: CollectionTimeBasis?
     let measurementWindow: CollectionMeasurementWindow?
     let includeWorkoutRoutes: Bool
@@ -55,8 +55,10 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
         sourceKind: SourceKind,
         measurementWindow: CollectionMeasurementWindow? = nil,
         includeWorkoutRoutes: Bool = false,
+        // Calls name the source after the window, route and registration options.
+        // swiftlint:disable:next function_default_parameter_at_end
         providerRegistrationID: UUID? = nil,
-        sourceTypeIdentifier: String? = nil,
+        sourceTypeIdentifier: String,
         timeBasis: CollectionTimeBasis? = nil,
         requirement: Level = .required
     ) {
@@ -76,7 +78,7 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
         profile = try container.decode(String.self, forKey: .profile)
         sourceKind = try container.decode(SourceKind.self, forKey: .sourceKind)
         providerRegistrationID = try container.decodeIfPresent(UUID.self, forKey: .providerRegistrationID)
-        sourceTypeIdentifier = try container.decodeIfPresent(String.self, forKey: .sourceTypeIdentifier)
+        sourceTypeIdentifier = try container.decode(String.self, forKey: .sourceTypeIdentifier)
         timeBasis = try container.decodeIfPresent(CollectionTimeBasis.self, forKey: .timeBasis)
         measurementWindow = try container.decodeIfPresent(CollectionMeasurementWindow.self, forKey: .measurementWindow)
         includeWorkoutRoutes = try container.decode(Bool.self, forKey: .includeWorkoutRoutes)
@@ -95,10 +97,7 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
                 return false
             }
         }
-        guard let identifier = requirement.sourceTypeIdentifier else {
-            return false
-        }
-        return !identifier.isEmpty && identifier.utf8.count <= 256
+        return (1...256).contains(requirement.sourceTypeIdentifier.utf8.count)
     }
 
     /// Draft requirements may name a native source the participant app does not implement; draft validation reports
@@ -125,7 +124,7 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
         let profile: String
         let sourceKind: SourceKind
         let providerRegistrationID: UUID?
-        let sourceTypeIdentifier: String?
+        let sourceTypeIdentifier: String
         let timeBasis: CollectionTimeBasis?
         let start: Date
         let end: Date?
@@ -239,30 +238,21 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
     }
 
     /// Resolves retained bounds without consulting the current draft, device clock or time-zone rules.
+    /// A consent without its stored scope authorizes nothing.
     func resolvedRequirements(
         studyID: UUID, revision: Int, acceptedAt: Date, scope: AcceptedCollectionScope?, adoptionEnd: Date?
     ) throws -> [ResolvedRequirement] {
         let requirements = try validatedRequirements(studyID: studyID, revision: revision)
-        guard CollectionMeasurementWindow.valid(acceptedAt),
-              scope.map({ $0.requirements.count == requirements.count }) ?? true else { throw Self.missingScope }
+        guard CollectionMeasurementWindow.valid(acceptedAt), let scope,
+              scope.requirements.count == requirements.count else { throw Self.missingScope }
         return try requirements.map { requirement in
-            let retained = scope?.requirements.filter {
+            let retained = scope.requirements.filter {
                 $0.profile == requirement.profile && $0.sourceKind == requirement.sourceKind
                     && $0.providerRegistrationID == requirement.providerRegistrationID && $0.sourceTypeIdentifier == requirement.sourceTypeIdentifier
                     && $0.timeBasis == requirement.timeBasis
             }
-            let window: ResolvedCollectionWindow
-            if let retained {
-                guard retained.count == 1, let value = retained.first,
-                      value.includeWorkoutRoutes == requirement.includeWorkoutRoutes else { throw Self.missingScope }
-                window = value.window
-            } else {
-                guard requirement.measurementWindow == nil, !requirement.includeWorkoutRoutes, requirement.providerRegistrationID == nil,
-                      requirement.sourceTypeIdentifier == nil, requirement.timeBasis == nil else {
-                    throw Self.missingScope
-                }
-                window = .init(start: nil, end: nil)
-            }
+            guard retained.count == 1, let window = retained.first?.window,
+                  retained.first?.includeWorkoutRoutes == requirement.includeWorkoutRoutes else { throw Self.missingScope }
             try Self.validate(window, for: requirement, acceptedAt: acceptedAt)
             let lower = window.start ?? acceptedAt
             let upper = [window.end, adoptionEnd].compactMap { $0 }.min()

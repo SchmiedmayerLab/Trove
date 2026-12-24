@@ -11,6 +11,51 @@ import OpenAPIRuntime
 import TroveAPIServer
 
 
+/// The parts of one consent submission; unknown parts are ignored.
+private struct ConsentSubmissionForm {
+    typealias Body = MultipartBody<Operations.PostParticipantEnrollmentsEnrollmentIdConsents.Input.Body.MultipartFormPayload>
+
+    var userResponses: UserResponses?
+    var pdfData: Data?
+    var reviewedRevision: Int?
+    var reviewedBundleDigest: String?
+    var presentation: Components.Schemas.ConsentPresentationReference?
+    var capabilities: Components.Schemas.ClientCapabilities?
+
+    static func read(_ body: Body) async throws -> Self {
+        do {
+            return try await parts(of: body)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch BoundedRequestBody.ReadError.tooLarge {
+            throw ServerError.requestTooLarge
+        } catch {
+            // Only request-body consumption is inside this boundary. Storage and
+            // domain failures below must retain their server error classification.
+            throw ServerError.invalidRequestBody
+        }
+    }
+
+    private static func parts(of body: Body) async throws -> Self {
+        var form = Self()
+        for try await part in body {
+            switch part {
+            case .presentation(let payload): form.presentation = payload.payload.body
+            case .reviewedRevision(let payload): form.reviewedRevision = payload.payload.body
+            case .reviewedBundleSha256(let payload):
+                form.reviewedBundleDigest = try await String(decoding: Data(collecting: payload.payload.body, upTo: 64), as: UTF8.self)
+            case .consentData(let payload): form.userResponses = UserResponses(payload.payload.body)
+            case .consentPDF(let payload):
+                form.pdfData = try await Data(collecting: payload.payload.body, upTo: RequestBodyLimitMiddleware.consentPDFBytes)
+            case .clientCapabilities(let payload): form.capabilities = payload.payload.body
+            case .undocumented: break
+            }
+        }
+        return form
+    }
+}
+
+
 extension Controller {
     func getParticipantEnrollmentsEnrollmentIdConsentPresentation(
         _ input: Operations.GetParticipantEnrollmentsEnrollmentIdConsentPresentation.Input
@@ -47,35 +92,9 @@ extension Controller {
             throw ServerError.badRequest("Request body must be multipart/form-data")
         }
 
-        var userResponses: UserResponses?
-        var pdfData: Data?
-        var reviewedRevision: Int?
-        var presentationReference: Components.Schemas.ConsentPresentationReference?
-
-        do {
-            for try await part in multipartBody {
-                switch part {
-                case .presentation(let payload):
-                    presentationReference = payload.payload.body
-                case .reviewedRevision(let payload):
-                    reviewedRevision = payload.payload.body
-                case .consentData(let payload):
-                    userResponses = UserResponses(payload.payload.body)
-                case .consentPDF(let payload):
-                    pdfData = try await Data(collecting: payload.payload.body, upTo: 10_000_000)
-                case .undocumented:
-                    break
-                }
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // Only request-body consumption is inside this boundary. Storage and
-            // domain failures below must retain their server error classification.
-            throw ServerError.invalidRequestBody
-        }
-
-        guard let userResponses, let pdfData, let reviewedRevision, reviewedRevision > 0, let presentationReference else {
+        let form = try await ConsentSubmissionForm.read(multipartBody)
+        guard let userResponses = form.userResponses, let pdfData = form.pdfData, let reviewedRevision = form.reviewedRevision,
+              reviewedRevision > 0, let presentationReference = form.presentation else {
             throw ServerError.badRequest("Request must include consentData, consentPDF, presentation, and a positive reviewedRevision")
         }
 
@@ -90,7 +109,9 @@ extension Controller {
                 digest: presentationReference.digest
             ),
             userResponses: userResponses,
-            pdfData: pdfData
+            pdfData: pdfData,
+            reviewedBundleDigest: form.reviewedBundleDigest,
+            clientCapabilities: form.capabilities
         )
         return .created(.init(body: .json(try .init(record))))
     }

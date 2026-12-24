@@ -28,5 +28,6 @@ struct HealthDataAdapterStatusTests {
     func queueAndCapacityRemainObservable() {
         #expect(HealthDataStatus.combining([.ready], pending: true, synchronized: true) == .waiting)
         #expect(HealthDataStatus(error: EventDeliveryJournal.JournalError.capacityExceeded) == .storageFull)
+        #expect(HealthDataStatus(error: EventDeliveryJournal.JournalError.recordTooLarge) == .blocked)
     }
 }

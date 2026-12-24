@@ -10,13 +10,16 @@ import Fluent
 import Foundation
 import Grove
 import GroveStudyDefinition
+import TroveAPITypes
 
 
 final class ConsentService: Module, @unchecked Sendable {
     @Dependency(ConsentRepository.self) var repository
+    @Dependency(TaskAssignmentSettings.self) var taskAssignment
     @Dependency(AuthorizationService.self) var authorizationService
     @Dependency(PublishedStudyRepository.self) var publishedStudyRepository
     @Dependency(ObjectStorageService.self) var storageService
+    @Dependency(RefreshNotificationService.self) var refreshNotifications
 
     private var artifacts: ArtifactStore { .init(database: repository.database, storage: storageService) }
 
@@ -56,6 +59,7 @@ final class ConsentService: Module, @unchecked Sendable {
         guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ Date() < $0 }) ?? true else {
             throw ServerError.conflict("Cannot review consent for a withdrawn or ended enrollment")
         }
+        try await StudyLifecycle.current(studyID: enrollment.$study.id, on: repository.database, lock: nil).requireDataCollection()
         let target = revision ?? enrollment.currentRevision
         guard target > 0 else {
             throw ServerError.badRequest("Consent revision must be positive")
@@ -82,7 +86,9 @@ final class ConsentService: Module, @unchecked Sendable {
         reviewedRevision: Int,
         presentationProof: ConsentPresentationProof,
         userResponses: UserResponses,
-        pdfData: Data
+        pdfData: Data,
+        reviewedBundleDigest: String? = nil,
+        clientCapabilities: Components.Schemas.ClientCapabilities? = nil
     ) async throws -> EnrollmentConsent {
         let authorizedEnrollment = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
         let enrollmentUUID = try authorizedEnrollment.requireId()
@@ -93,8 +99,11 @@ final class ConsentService: Module, @unchecked Sendable {
             reviewedRevision: reviewedRevision,
             proof: presentationProof,
             responses: userResponses,
-            evidence: pdfData
+            evidence: pdfData,
+            reviewedBundleDigest: reviewedBundleDigest,
+            capabilities: clientCapabilities
         )
+        try command.validateCapabilities()
         let participantID = authorizedEnrollment.$participant.id
         let preparation = try await prepare(command, participantID: participantID)
         if let receipt = preparation.receipt {
@@ -121,12 +130,14 @@ final class ConsentService: Module, @unchecked Sendable {
             commandID: commandID,
             expectedEnrollmentVersion: expectedEnrollmentVersion,
             acceptedEnrollmentVersion: expectedEnrollmentVersion + 1,
+            reviewedBundleDigest: command.reviewedBundleDigest,
             id: consentID
         )
         let outcome = try await accept(record, command: command, participantID: participantID, event: event, artifact: artifact)
         if outcome.replayed {
             return try await discloseReceipt(outcome.record, enrollment: enrollment)
         }
+        refreshNotifications.participantChanged(participantID)
         return outcome.record
     }
 
@@ -149,11 +160,13 @@ final class ConsentService: Module, @unchecked Sendable {
                 throw ServerError.conflict("Consent already exists for this enrollment revision")
             }
             try command.validateNewSubmission(for: enrollment)
+            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
             try await self.validateTarget(command, enrollment: enrollment, participant: participant, on: transaction)
             return (enrollment, nil)
         }
     }
 
+    /// Runs under the enrollment lock, before the evidence is stored and again before the consent is recorded.
     @discardableResult
     private func validateTarget(
         _ command: ConsentCommand, enrollment: Enrollment, participant: Participant, on transaction: any Database
@@ -163,6 +176,7 @@ final class ConsentService: Module, @unchecked Sendable {
         ) else {
             throw ServerError.notFound("Reviewed study revision not found")
         }
+        try command.validateReviewedBundle(for: published, enrollment: enrollment)
         let presentation = try ConsentPresentation(published: published, locale: command.proof.locale)
         try presentation.validate(
             presentationID: command.proof.presentationID,
@@ -170,28 +184,23 @@ final class ConsentService: Module, @unchecked Sendable {
             digest: command.proof.digest,
             responses: command.responses
         )
-        let environment = StudyDefinition.ParticipationCriterion.EvaluationEnvironment(
-            age: Calendar.current.dateComponents([.year], from: participant.dateOfBirth, to: Date()).year,
-            region: Locale.Region(participant.region),
-            language: Locale.Language(identifier: participant.language),
-            enabledCustomKeys: []
-        )
-        guard published.metadata.participationCriterion.evaluate(environment) else {
+        switch try await Self.eligibility(for: published, enrollment: enrollment, participant: participant, on: transaction) {
+        case .eligible:
+            // The new consent must follow the recorded ones, so it waits until this clock has reached them.
+            _ = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: transaction, asOf: Date())
+            return published
+        case .participationCriteriaNotMet:
             throw ServerError.forbidden("Participant does not satisfy the reviewed revision's participation criteria")
+        case .invitationRequired:
+            throw ServerError.forbidden("The reviewed revision requires retained invitation evidence")
         }
-        if published.enrollmentCondition == .requiresInvitationCode {
-            guard let invitationID = enrollment.$invitationCode.id,
-                  let invitation = try await InvitationCode.find(invitationID, on: transaction),
-                  invitation.$study.id == enrollment.$study.id else {
-                throw ServerError.forbidden("The reviewed revision requires retained invitation evidence")
-            }
-        }
-        return published
     }
 
     private func accept(
         _ record: EnrollmentConsent, command: ConsentCommand, participantID: UUID, event: AuditEvent, artifact: ArtifactReference
     ) async throws -> (record: EnrollmentConsent, replayed: Bool) {
+        let (context, scope) = (event.context, event.scope)
+        let horizon = taskAssignment.horizonDays
         do {
             return try await repository.database.transaction { transaction in
                 let participant = try await self.repository.lockParticipant(id: participantID, on: transaction)
@@ -210,6 +219,7 @@ final class ConsentService: Module, @unchecked Sendable {
                     throw ServerError.conflict("Consent already exists for this enrollment revision")
                 }
                 try command.validateNewSubmission(for: enrollment)
+                try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
                 let publication = try await self.validateTarget(
                     command, enrollment: enrollment, participant: participant, on: transaction
                 )
@@ -226,7 +236,7 @@ final class ConsentService: Module, @unchecked Sendable {
                     throw ServerError.unexpectedError
                 }
                 guard let adopted = try await Enrollment.find(command.enrollmentID, on: transaction) else { throw ServerError.unexpectedError }
-                let tasks = try TaskOccurrenceStore(on: transaction, enrollment: adopted, context: event.context, scope: event.scope)
+                let tasks = try TaskOccurrenceStore(on: transaction, enrollment: adopted, context: context, scope: scope, horizonDays: horizon)
                 _ = try await tasks.reconcile(now: Date(), adoptingRevision: true)
                 return (stored, false)
             }

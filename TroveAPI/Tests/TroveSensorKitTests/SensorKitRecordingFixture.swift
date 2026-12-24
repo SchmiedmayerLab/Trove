@@ -52,7 +52,8 @@ struct SensorKitRecordingFixture {
                             .init(profile: profile.rawValue, sourceTypeIdentifier: try entry.sourceToken, sourceKind: .participantApp, start: start)
                         ]
                     )
-                ]
+                ],
+                studyExecution: .active
             )
         }
         return try ParticipantCollectionSnapshot(
@@ -97,7 +98,8 @@ struct SensorKitRecordingFixture {
                             )
                         }
                     )
-                ]
+                ],
+                studyExecution: .active
             )
         }
         return try ParticipantCollectionSnapshot(plans: plans, enrollmentIDs: studies.prefix(plans.count).map(\.1))

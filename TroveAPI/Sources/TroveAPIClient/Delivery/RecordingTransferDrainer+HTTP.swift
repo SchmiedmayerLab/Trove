@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import OpenAPIRuntime
 import TroveAPITypes
 
 
@@ -32,7 +33,7 @@ extension RecordingTransferDrainer {
     func register(
         _ transfer: DeliveryRecordingTransfer, installationID: UUID, credential: String
     ) async throws -> Components.Schemas.RecordingTransferRegistration {
-        let response = try await request {
+        let response = try await request(activeSource: transfer.sourceID) {
             try await client.declareParticipantRecordingTransfer(.init(
                 path: .init(sourceId: transfer.sourceID.uuidString.lowercased(), transferId: transfer.transferID.uuidString.lowercased()),
                 headers: .init(troveSourceInstallationID: installationID.uuidString.lowercased(), troveSourceCredential: credential),
@@ -45,10 +46,11 @@ extension RecordingTransferDrainer {
         case .unauthorized: try rejected(401)
         case .forbidden: try rejected(403)
         case .notFound: try rejected(404)
-        case .conflict: try rejected(409)
+        case .conflict(let conflict):
+            try await rejectConflict(conflict.body.applicationProblemJson, sourceID: transfer.sourceID)
+        case .gone(let closure): try rejectClosed(closure.body.applicationProblemJson, transfer: transfer, installationID: installationID)
         case .contentTooLarge: try rejected(413)
-        case .internalServerError: try rejected(500)
-        case .serviceUnavailable: try rejected(503)
+        case .internalServerError, .serviceUnavailable: try rejected(503)
         case .undocumented(let code, _): try rejected(code)
         }
     }
@@ -56,7 +58,7 @@ extension RecordingTransferDrainer {
     func upload(
         _ transfer: DeliveryRecordingTransfer, body: RecordingUploadBody, installationID: UUID, credential: String
     ) async throws -> Components.Schemas.RecordingTransferReceipt {
-        let response = try await request {
+        let response = try await request(activeSource: transfer.sourceID) {
             try await client.uploadParticipantRecordingTransfer(.init(
                 path: .init(sourceId: transfer.sourceID.uuidString.lowercased(), transferId: transfer.transferID.uuidString.lowercased()),
                 headers: .init(troveSourceInstallationID: installationID.uuidString.lowercased(), troveSourceCredential: credential),
@@ -69,19 +71,47 @@ extension RecordingTransferDrainer {
         case .unauthorized: try rejected(401)
         case .forbidden: try rejected(403)
         case .notFound: try rejected(404)
-        case .conflict: try rejected(409)
+        case .conflict(let conflict):
+            try await rejectConflict(conflict.body.applicationProblemJson, sourceID: transfer.sourceID)
+        case .gone(let closure): try rejectClosed(closure.body.applicationProblemJson, transfer: transfer, installationID: installationID)
         case .contentTooLarge: try rejected(413)
-        case .internalServerError: try rejected(500)
-        case .serviceUnavailable: try rejected(503)
+        case .internalServerError, .serviceUnavailable: try rejected(503)
         case .undocumented(let code, _): try rejected(code)
         }
     }
 
-    private func request<Result: Sendable>(_ operation: () async throws -> Result) async throws -> Result {
+    private func rejectConflict(_ problem: Components.Schemas.ProblemDetails, sourceID: UUID) async throws -> Never {
+        if problem.reportsInactiveInstallation {
+            try await fence.commit(to: journal, or: Failure.authenticationRequired) { try $0.recordInactiveInstallation(sourceID) }
+            throw DeliveryJournalError.sourceRevoked
+        }
+        try rejected(409)
+    }
+
+    /// Any other 410 leaves the transfer pending.
+    private func rejectClosed(
+        _ problem: DeliveryProblem, transfer: DeliveryRecordingTransfer, installationID: UUID
+    ) throws -> Never {
+        let binding = RecordingTransferCommitment.closureBinding(
+            sourceID: transfer.sourceID,
+            installationID: installationID,
+            transferID: transfer.transferID,
+            declarationSHA256: transfer.commitment.sha256
+        )
+        guard problem.details.confirmedTransferClosure == binding else { try rejected(410) }
+        throw Failure.collectionClosed(installationID: installationID)
+    }
+
+    private func request<Result: Sendable>(activeSource: UUID? = nil, _ operation: () async throws -> Result) async throws -> Result {
         try await checkSession()
+        if let activeSource {
+            _ = try await journal.activeSource(activeSource)
+        }
         let result: Result
         do {
             result = try await operation()
+        } catch let error as ClientError where error.response?.status.code == 401 {
+            try rejected(401)
         } catch {
             try await checkSession()
             throw Failure.transportFailed

@@ -149,7 +149,8 @@ extension ArtifactS3IntegrationTests {
             effectiveAt: date,
             effectiveEnd: date,
             content: .init(storedByteCount: byteCount, storedSHA256: digest, sourceByteCount: byteCount, sourceSHA256: digest, encoding: .identity),
-            targets: [.init(consentID: consentID, outputFullURLs: [output])]
+            targets: [.init(consentID: consentID, outputFullURLs: [output])],
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier"
         )
     }
 }

@@ -103,7 +103,8 @@ attempt cannot issue a receipt for a newer upload. No upload creates study grant
 
 Transport receipts are persisted with a mandatory audit event after stored-byte
 verification and a second source-installation/consent check. Owned receipt lookup
-remains available after withdrawal or revocation and requires a disclosure audit.
+remains available after withdrawal or revocation, while the recording can still be
+used, and requires a disclosure audit.
 Receipts identify the exact declaration and stored bytes, with an explicit expiry
 for attachment acceptance; they do not establish decoded-source validity or
 clinical custody. Declarations, attempts and receipts are append-only in SQLite
@@ -118,11 +119,18 @@ Recording HTTP operations are under
   Do not use HTTP `Content-Encoding`; a declared Zstandard payload is sent as-is,
   so its stored digest covers the transmitted bytes.
 - `GET /receipt` recovers a committed transport receipt, including after a lost
-  upload response. It does not renew the receipt or authorize another upload.
+  upload response. It does not renew the receipt or authorize another upload. Once an
+  unused recording has expired it returns 404, and the same declaration can be uploaded again.
 
 Registration and upload require the source-installation proof headers
 and current collection authority. Receipt lookup requires participant ownership.
-A changed declaration returns 409; an unknown declaration or receipt returns 404.
+A changed declaration returns 409; an unknown declaration or receipt returns 404. While another
+attempt holds the upload lease, `PUT /content` returns 503 with `Retry-After`. An upload that takes
+longer than its lease is accepted as long as no later attempt has started.
+A stored upload is kept for one hour, or for the time its declared size takes at 16 KiB per second if
+that is longer: two hours and 17 minutes for 128 MiB. Cleanup then deletes it unless a record uses it.
+When every targeted study has closed data collection, registration and upload return 410 with a
+`transferClosure` value for exactly this declaration and installation.
 Collection policy admits workout-route outputs only with route consent.
 
 `RECORDING_MAX_STORED_BYTES` defaults to 134217728 (128 MiB), and
@@ -148,7 +156,7 @@ earliest and latest row instants with the attachment evidence. A consent may be
 granted such a recording, or the summary derived from it, only when its accepted
 measurement window selects every row: point rows half-open, rows with a native
 interval when they overlap. Overlap with the enclosing period alone is refused with
-HTTP 403, at admission and at later attribution, and a batch without verified row
+HTTP 403, at first admission and when a later study is added, and a batch without verified row
 evidence cannot be granted. The retained file and its source identifier never change;
 studies with different windows receive separate client-assigned row slices. Native
 sessions such as electrocardiograms, wrist temperature, workout routes and heartbeat
@@ -501,6 +509,37 @@ storage shutdown releases its credentials without shutting down another service'
 HTTP connections. Ingress must verify the backend's certificate and hostname.
 Network isolation and certificate issuance are deployment responsibilities.
 
+## Refresh Notifications
+
+The server asks a participant's devices to refresh their collection plans after a
+withdrawal, a source or installation revocation, a new enrollment (which resolves
+its end) or a consent that adopts a revision. Each notification is an APNs
+background notification with the payload `{"aps":{"content-available":1}}`, push
+type `background`, priority 5 and immediate delivery only. It contains no study,
+participant or clinical content. Sending starts after the change has committed and
+cannot fail or delay the command; failures are logged without device tokens. A
+token that APNs reports as unregistered or invalid is removed if its registration
+is still current. Each account keeps
+its 16 most recently registered tokens, and registering a token moves it from any
+other account.
+
+Notifications are sent only when a deployment sets both `APNS_CONFIGURATION_FILE`
+and `APNS_KEY_FILE` to absolute paths. Without them, registration still succeeds and
+no notification is sent; only one of them fails startup. The configuration file is
+a regular file that is not writable by group or others:
+
+```json
+{"version": 1, "keyID": "ABC123DEFG", "teamID": "TEAM123456", "topic": "org.troveplatform.app", "environment": "production"}
+```
+
+`keyID` and `teamID` are the 10-character APNs authentication key and team
+identifiers, `topic` is the app's bundle identifier, and `environment` is `sandbox`
+for development builds or `production`. `APNS_KEY_FILE` names the APNs
+authentication key in PEM (`.p8`) form; it must not be readable by others or
+writable by group. The server signs ES256 provider tokens with it and sends over
+HTTP/2 to the environment's APNs host, which must satisfy the outbound transport
+policy above.
+
 ## Participant Data Sources
 
 Participant identity is the verified token's exact issuer and subject pair. Each
@@ -560,9 +599,7 @@ headers in addition to account authentication and source ownership. Single-event
 batch and Bundle admission check installation authority before validation and again
 under the participant transaction lock shared with revocation. Each record commits
 independently; revocation during a batch preserves accepted records and rejects later
-writes. Attribution commands require the same proof; a revoked installation can
-replay a retained command but cannot create new grants. Receipt lookup remains an
-owner-authorized read and requires no installation credential.
+writes. Receipt lookup remains an owner-authorized read and requires no installation credential.
 
 Before activating shared-source collection, verify cross-device deletion, deployment
 recovery and the complete client lifecycle on physical devices.
@@ -662,6 +699,10 @@ alongside accepted siblings' receipts. Transport grouping does not enter custody
 identity, and rejected siblings are not retained as accepted bytes. See the
 [Bundle wire limits and retry rules](../TroveAPI/README.md#record-bundle-delivery).
 
+After the refusal audits commit, a single submission or batch member carries closure evidence only when all of its exact consent/output targets belong to studies that have closed collection.
+That evidence binds the original record bytes, target intent, source and submitting installation.
+A record with open and closed targets is admitted for the open ones when they cover it alone. When they do not, no study can receive the record, and the refusal carries the same evidence.
+
 Only an actual byte-limit overflow returns HTTP 413. Interrupted reads and inconsistent
 declared lengths return a sanitized HTTP 503; cancellation stops processing. Incomplete
 bodies never reach validation or storage. A client retains staged bytes after an uncertain
@@ -723,6 +764,19 @@ The server stores the original event once, node addresses, exact quantity text o
 coded values, measurement start/end times, independent study grants, and audit records. Composite foreign keys prevent grants from
 crossing participant, study, enrollment, consent, or publication identities.
 
+A request that depends on a consent recorded up to 300 seconds ahead of the server's
+clock, for example by another replica, fails with status 503 and admits or discloses nothing.
+A batch member reports the status inside the HTTP 200 batch result. The participant app
+retries the unchanged record, omission or task outcome. A researcher
+request for a data page or status page fails and can be repeated. A consent recorded more
+than 300 seconds ahead returns HTTP 403.
+Accepting another revision waits for the previous consent in the same way; the app keeps the
+signed consent and offers a retry.
+
+A record, an omission or a recording transfer whose measurement ends ahead of the server's clock
+follows the same rule: status 503 up to 300 seconds ahead, HTTP 403 beyond. The consent and
+enrollment at the time of the retry decide, so a withdrawal in between refuses the record.
+
 A requirement may declare `measurementWindow` with the Gregorian calendar, an
 explicit IANA time zone (or UTC), an existing `ExportSessionStartDate` strategy,
 and an optional exclusive end. For example, `last` with `components: {month: 6}`
@@ -741,8 +795,8 @@ exports are rejected in the same way.
 Acceptance resolves relative bounds once and stores them atomically in the
 append-only consent record. Later uploads and plan reads use those literal bounds,
 not the current draft, device time zone or a newly computed lookback. A historical
-scope can grant an already retained eligible measurement to another study through
-late attribution without copying or uploading the event again. The published
+scope can grant an already retained eligible measurement to another study: the client
+submits the same bytes for that study, and the server adds a grant to the retained record. The published
 policy archive uses schema version 6 and RFC 3339 dates at API microsecond precision;
 unknown or older policy contracts fail explicitly.
 
@@ -757,14 +811,17 @@ live/backfill cursors per native stream.
 
 For the authenticated owner of an active source, an exact-byte retry with the same study
 targets returns the original receipt without adding grants. Revoked sources cannot retry.
+The same bytes with targets that hold no grant yet add those grants. Each new target passes the
+consent, window, closure and withdrawal checks of a first admission. Neither a retry nor another
+target renews a withdrawn or ended grant, or adds one to a retracted or superseded record.
+A record with an external recording needs no second transfer, because the server retains its content.
 A different serialization with identical lossless resource tokens, a changed enrollment
 snapshot outside the clinical version, or a re-reported whole-record retraction may
 retain additional exact bytes under the same server record ID. Each representation
 has its own payload digest, receipt time and node count. New representations require
 current collection authority and an atomic audit record, but add no clinical facts,
-versions or study grants. Changed clinical tokens, changed content under a retained
-snapshot key, or different study targets conflict; late attribution uses its separate
-endpoint. The first retraction keeps its lifecycle effect.
+versions or study grants. Changed clinical tokens or changed content under a retained
+snapshot key conflicts. The first retraction keeps its lifecycle effect.
 
 Withdrawal makes only that enrollment's grant ineffective; it does not rewrite the
 event or another study's decision. The receipt contains
@@ -780,19 +837,13 @@ recovers the original receipt using the complete producer identifier, payload SH
 and original consent/output targets. Its JSON body is limited to 1 MiB. Recovery requires
 the authenticated source owner and a committed audit disclosure intent; it works
 after withdrawal or source revocation without admitting data or restoring access.
-An unknown/foreign-owned event or unaccepted payload digest returns 404; a different
-consent/output intent returns 409. An unknown digest requires resubmission and validation,
+An unknown/foreign-owned event, an unaccepted payload digest or an unanswered
+consent/output intent returns 404. It requires resubmission and validation,
 not retirement of staged bytes.
 It returns no clinical payload, and an unavailable audit store denies disclosure.
 
-`POST /participant/sources/{sourceId}/events/{eventId}/attributions` adds purposes
-without resubmitting or modifying the original event. Supply a durable `commandId`
-and explicit `targets`. Each grant independently requires eligible measurement time,
-exact consent, source ownership and active enrollment/source. The grant and command
-receipt commit with their audit records. Retrying a command returns its original
-receipt, even after withdrawal or revocation, without recreating access. Changing
-its event or targets conflicts. Adding a grant never makes an older revision current;
-current selection occurs before intersecting exact study permissions.
+Adding a grant never makes an older revision current; current selection occurs before
+intersecting exact study permissions.
 
 ### Ended sleep and workout windows
 
@@ -902,6 +953,12 @@ operations pass an explicit transaction to their repositories and audit writes.
 
 There is no generic FHIR resource upload route, legacy-data import or compatibility schema.
 
+
+## Task assignment configuration
+
+`TASK_ASSIGNMENT_HORIZON_DAYS` sets how many civil days of task occurrences the server assigns, starting today in the enrollment time zone.
+The default is 60, and valid values range from 1 to 366.
+An invalid value prevents startup.
 
 ## Collection capacity configuration
 

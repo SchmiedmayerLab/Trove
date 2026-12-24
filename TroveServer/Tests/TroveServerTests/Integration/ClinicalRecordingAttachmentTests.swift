@@ -39,6 +39,30 @@ struct ClinicalRecordingAttachmentTests {
         }
     }
 
+    /// The device uploads a recording once. A study that joins later receives it from the retained record.
+    @Test
+    func resubmissionForAnotherStudyUsesTheRetainedRecording() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
+            let source = try await ClinicalEventStoreTests.prepare(
+                on: app, profile: CollectionObservationProfile.workout.rawValue, routeStudies: [0, 1]
+            )
+            let fixture = try RecordingAttachmentFixture.make(source: source.source, consentID: source.consentIDs[0], compressed: true)
+            let receipt = try await Self.upload(fixture, source: source, on: app, token: token)
+            var request = try fixture.submission(sourceID: source.source.id, receipt: receipt)
+            let first = try await Self.submit(request, source: source, on: app, token: token)
+            guard case .EventReceipt(let accepted) = try #require(first.first) else { throw ServerError.unexpectedError }
+            request.records[0].recordings = nil
+            request.records[0].commitment.targets = [
+                .init(consentId: source.consentIDs[1].uuidString, outputFullUrls: [fixture.declaration.outputFullUrl])
+            ]
+            let second = try await Self.submit(request, source: source, on: app, token: token)
+            guard case .EventReceipt(let added) = try #require(second.first) else { throw ServerError.unexpectedError }
+            #expect(added.eventId == accepted.eventId)
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: accepted.nodeCount, facts: 1, grants: 2, on: app.db)
+            try await Self.expectAttachment(receipt, count: 1, state: .retained, on: app)
+        }
+    }
+
     @Test(arguments: ["missing", "path", "artifact", "expired", "source-hash", "window", "missing-object", "withdrawn", "audit"])
     func rejectedBindingsCannotRetainAnArtifactOrAdmitClinicalRows(reason: String) async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in

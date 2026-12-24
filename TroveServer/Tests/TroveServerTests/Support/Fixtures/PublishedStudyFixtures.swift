@@ -97,7 +97,10 @@ enum PublishedStudyFixtures {
             evidence: evidence(instruments: instruments)
         )
         if save {
-            try await published.save(on: database)
+            try await database.transaction { transaction in
+                try await published.save(on: transaction)
+                try await StudyLifecycle.ensure(studyID: studyId, on: transaction)
+            }
         }
         return published
     }
@@ -112,6 +115,19 @@ enum PublishedStudyFixtures {
             executionCapability: QuestionnaireValidationService.executionCapability,
             instruments: instruments,
             readinessFacts: StudyFixtures.completeReadinessFacts()
+        )
+    }
+}
+
+
+extension CollectionRequirement {
+    /// The participant app's native heart-rate stream.
+    static func nativeHeartRate(measurementWindow: CollectionMeasurementWindow? = nil) -> Self {
+        .init(
+            profile: supportedProfile,
+            sourceKind: .participantApp,
+            measurementWindow: measurementWindow,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         )
     }
 }

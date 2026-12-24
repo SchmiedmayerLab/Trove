@@ -6,7 +6,6 @@
 // SPDX-License-Identifier: MIT
 //
 
-import CTroveDeliverySQLite
 import Foundation
 import Testing
 @testable import TroveAPIClient
@@ -42,7 +41,7 @@ struct NativeReconciliationJournalTests {
             publicationId: window.publicationId,
             revision: window.revision,
             profile: requirement.profile,
-            sourceTypeIdentifier: try #require(requirement.sourceTypeIdentifier),
+            sourceTypeIdentifier: requirement.sourceTypeIdentifier,
             start: requirement.start,
             end: try #require(requirement.end),
             includeWorkoutRoutes: false
@@ -101,32 +100,6 @@ struct NativeReconciliationJournalTests {
             }
             #expect(try await journal.checkpoint(for: DeliveryFixture.sourceID, queryID: id).cursor == nil)
             #expect(try await journal.pendingDeliveryIDs().isEmpty)
-        }
-    }
-
-    @Test
-    func format19JournalGainsTheReconciliationTableWithoutLosingQueuedWork() async throws {
-        try await DeliveryFixture.withJournal { journal, url in
-            let ids = try await DeliveryFixture.stage(journal, changes: ["queued-before-upgrade"])
-            let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
-            await journal.close()
-            // Only removes the new, empty additive table from this test's own disposable journal.
-            let database = try DeliverySQLite(url: url)
-            try database.transaction {
-                try database.execute("DROP TABLE native_collection_reconciliation")
-                try database.execute("PRAGMA user_version = 19")
-            }
-            database.close()
-            let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
-            #expect(try await reopened.pendingDeliveryIDs() == ids)
-            #expect(try await reopened.checkpoint(for: DeliveryFixture.sourceID) == checkpoint)
-            let now = Date()
-            let (state, value) = try await Self.setup(reopened, at: now)
-            try await reopened.retainNativeReconciliations([value], for: DeliveryFixture.sourceID, replacing: state, at: now)
-            await reopened.close()
-            let inspection = try DeliverySQLite(url: url)
-            #expect(try inspection.query("PRAGMA user_version") { sqlite3_column_int64($0, 0) } == [20])
-            inspection.close()
         }
     }
 }

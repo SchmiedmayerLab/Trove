@@ -77,7 +77,8 @@ extension SensorKitAcquisition {
             }
             if let prepared = try payload(record, snapshot: snapshot, native: native) {
                 let size = prepared.payload.bytes.count
-                guard size <= limits.maximumPayloadBytes, size <= limits.maximumBytes - preparedByteCount else {
+                guard size <= limits.maximumPayloadBytes else { throw EventDeliveryJournal.JournalError.recordTooLarge }
+                guard size <= limits.maximumBytes - preparedByteCount else {
                     throw EventDeliveryJournal.JournalError.capacityExceeded
                 }
                 preparedByteCount += size

@@ -42,6 +42,8 @@ struct AuditEvent: Sendable {
         case taskSessionDisclosure = "task.session.disclosure"
         case taskExcused = "task.excused"
         case taskFailed = "task.failed"
+        case studyLifecycleChanged = "study.lifecycle.changed"
+        case studyDataRefused = "study.data.refused"
         case consentPDFDisclosure = "consent.pdf.disclosure"
         case consentRecordsDisclosure = "consent.records.disclosure"
         case tasksAssigned = "tasks.assigned"
@@ -82,6 +84,8 @@ struct AuditEvent: Sendable {
         case sourceInstallationRegistered = "source.installation.registered"
         case sourceInstallationRevoked = "source.installation.revoked"
         case sourceIdentityDisclosure = "source.identity.disclosure"
+        case accountAttributeObserved = "account.attribute.observed"
+        case accountAttributeDisclosed = "account.attribute.disclosed"
         case clinicalEventAccepted = "clinical.event.accepted"
         case clinicalEventAttributed = "clinical.event.attributed"
         case clinicalRetractionReversed = "clinical.retraction.reversed"
@@ -93,6 +97,7 @@ struct AuditEvent: Sendable {
         case studyAuditDisclosure = "study.audit.disclosure"
         case studyDataDisclosure = "study.data.disclosure"
         case studyRecordingDisclosure = "study.recording.disclosure"
+        case collectionOmissionAccepted = "collection.omission.accepted"
         case inferenceConnectionCheckIntent = "inference.connection.check.intent"
         case inferenceConnectionCreated = "inference.connection.created"
         case inferenceConnectionDisabled = "inference.connection.disabled"
@@ -143,10 +148,12 @@ struct AuditEvent: Sendable {
             case .recordingTransferDeclared, .recordingTransferStored, .recordingTransferReceiptDisclosure, .recordingArtifactDiscardScheduled,
                  .sourceRegistered, .sourceRevoked, .sourceInstallationRegistered, .sourceInstallationRevoked,
                  .sourceIdentityDisclosure,
-                 .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed, .clinicalEventReceiptDisclosure:
+                 .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed, .clinicalEventReceiptDisclosure,
+                 .collectionOmissionAccepted, .accountAttributeObserved:
                 .participantSource
             case .tasksAssigned, .tasksInvalidated, .tasksDisclosure,
                  .taskSessionStarted, .taskCompletionAccepted, .taskReceiptDisclosure, .taskSessionDisclosure, .taskExcused, .taskFailed,
+                 .studyLifecycleChanged, .studyDataRefused,
                  .consentRecorded, .consentPDFDisclosure, .consentRecordsDisclosure, .collectionPlanDisclosure, .enrollmentWithdrawn,
                  .collectionReconciliationIssued, .collectionReconciliationCompleted,
                  .studyPublished, .studyPublicationDisclosure, .studyDraftDeleted, .studyBundleDisclosure, .artifactDiscardScheduled,
@@ -154,7 +161,7 @@ struct AuditEvent: Sendable {
                  .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
                  .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked: .study
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed: .study
             }
         }
 
@@ -176,17 +183,20 @@ struct AuditEvent: Sendable {
             case .tasksDisclosure, .taskReceiptDisclosure, .taskSessionDisclosure,
                  .recordingTransferReceiptDisclosure, .consentPDFDisclosure, .consentRecordsDisclosure,
                  .collectionPlanDisclosure, .studyBundleDisclosure,
-                 .exportDisclosure, .clinicalEventReceiptDisclosure,
-                 .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyDraftDisclosure,
+                 .exportDisclosure, .clinicalEventReceiptDisclosure, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
+                 .studyDraftDisclosure,
+                 .accountAttributeDisclosed,
                  .delegationDisclosure, .studyPublicationDisclosure, .sourceIdentityDisclosure: true
             case .tasksAssigned, .tasksInvalidated, .taskSessionStarted, .taskCompletionAccepted, .taskExcused, .taskFailed,
+                 .studyLifecycleChanged, .studyDataRefused,
                  .consentRecorded, .enrollmentWithdrawn, .studyPublished, .studyDraftDeleted, .artifactDiscardScheduled,
                  .collectionReconciliationIssued, .collectionReconciliationCompleted,
                  .recordingTransferDeclared, .recordingTransferStored, .recordingArtifactDiscardScheduled,
                  .sourceRegistered, .sourceRevoked, .sourceInstallationRegistered, .sourceInstallationRevoked,
-                 .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed, .exportCreated, .exportExecuted, .studyDataGranted,
-                 .studyDraftCreated, .studyDraftEdited, .studyDraftValidated, .delegationCreated, .delegationRevoked,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked: false
+                 .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed,
+                 .exportCreated, .exportExecuted, .studyDataGranted,
+                 .collectionOmissionAccepted, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated, .delegationCreated, .delegationRevoked,
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved: false
             }
         }
     }

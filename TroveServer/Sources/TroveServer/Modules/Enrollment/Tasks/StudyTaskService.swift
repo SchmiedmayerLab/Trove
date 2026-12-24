@@ -14,8 +14,8 @@ import TroveAPIServer
 
 extension StudyService {
     private static func taskItem(_ row: any SQLRow) throws -> Components.Schemas.ParticipantTaskOccurrence {
-        let projection = try row.decode(column: "projection", as: String.self)
-        let item = try TaskOccurrenceStore.decode(projection)
+        let version = try row.decode(column: "version", as: Int64.self)
+        let item = try TaskOutcomeProjection.item(from: row, at: version)
         guard try item.id == row.decode(column: "id", as: String.self),
               try UUID(uuidString: item.enrollmentId) == row.decode(column: "enrollment_id", as: UUID.self),
               try UUID(uuidString: item.publicationId) == row.decode(column: "publication_id", as: UUID.self) else {
@@ -37,8 +37,10 @@ extension StudyService {
                 FROM task_occurrences t
                 JOIN enrollments e ON e.id = t.enrollment_id
                 JOIN published_studies p ON p.id = t.publication_id AND p.study_id = e.study_id
+                \(TaskOutcomeProjection.joins)
                 WHERE e.study_id = \(bind: studyID)
                 """
+            try await TaskOutcomeProjection.requireUnambiguous(in: scope, on: sql)
             if let after {
                 guard after.utf8.count == 64, after.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                       !(try await sql.raw("SELECT t.id \(scope) AND t.id = \(bind: after)").all()).isEmpty else {
@@ -46,8 +48,11 @@ extension StudyService {
                 }
             }
             let rows = try await sql.raw("""
-                SELECT t.id, t.enrollment_id, t.publication_id, t.projection \(scope)
-                  AND t.id > \(bind: after ?? "") AND t.invalidated_version IS NULL AND t.invalidated_at IS NULL
+                SELECT t.id, t.enrollment_id, t.publication_id, t.projection, \(TaskOutcomeProjection.columns),
+                    COALESCE(\(TaskOutcomeProjection.version), t.assigned_version) AS version \(scope)
+                  AND t.id > \(bind: after ?? "")
+                  AND ((t.invalidated_version IS NULL AND t.invalidated_at IS NULL)
+                    OR t.invalidated_version < \(TaskOutcomeProjection.version))
                   AND e.withdrawn_at IS NULL AND (e.ends_at IS NULL OR e.ends_at > \(bind: Date()))
                 ORDER BY t.id LIMIT \(bind: limit + 1)
                 """)

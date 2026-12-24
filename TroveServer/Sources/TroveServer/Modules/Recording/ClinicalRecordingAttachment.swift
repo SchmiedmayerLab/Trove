@@ -18,13 +18,9 @@ struct ClinicalRecordingAttachment: Sendable {
     let content: RecordingContentVerification
 
     static func validate(document: DocumentReference, declaration: RecordingTransferDeclaration) throws {
-        let source = try FHIRSourceTypeEvidence.extract(document.extension ?? [])
-        if let declaredSource = declaration.output.sourceTypeIdentifier {
-            guard source?.identifier == declaredSource else { throw FHIRValidationClient.invalid }
-        } else {
-            guard declaration.output.isWorkoutRoute else { throw FHIRValidationClient.invalid }
-        }
-        guard document.meta?.profile?.contains(where: { $0.value?.url.absoluteString == declaration.output.profile }) == true,
+        guard let source = try FHIRSourceTypeEvidence.extract(document.extension ?? []),
+              source.identifier == declaration.output.sourceTypeIdentifier,
+              document.meta?.profile?.contains(where: { $0.value?.url.absoluteString == declaration.output.profile }) == true,
               document.content.count == 1, let content = document.content.first,
               content.format?.system?.value?.url.absoluteString == FHIRRecordingProjection.formatSystem,
               content.format?.code?.value?.string == declaration.output.code,

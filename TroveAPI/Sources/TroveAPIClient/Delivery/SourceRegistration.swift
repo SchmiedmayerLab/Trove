@@ -34,7 +34,7 @@ public enum SourceRegistration {
         let setup = try await journal.sourceSetup(for: localID)
         try await checkSession(validateSession)
         // Permanent local revocation needs no remote refresh and cannot be cleared by a reply.
-        if setup.binding?.isRevoked == true {
+        if setup.isRevoked {
             return setup
         }
         let credential = try await journal.installationCredential(for: localID).base64EncodedString()
@@ -68,6 +68,7 @@ public enum SourceRegistration {
         try Task.checkCancellation()
     }
 
+    // swiftlint:disable:next cyclomatic_complexity
     private static func fetch(
         _ setup: EventDeliveryJournal.SourceSetup,
         repositoryKind: Components.Schemas.NativeSourceRepository,
@@ -90,6 +91,7 @@ public enum SourceRegistration {
             case .forbidden: throw RegistrationError.rejected(statusCode: 403)
             case .notFound: throw RegistrationError.rejected(statusCode: 404)
             case .conflict: throw RegistrationError.rejected(statusCode: 409)
+            case .contentTooLarge: throw RegistrationError.rejected(statusCode: 413)
             case .serviceUnavailable: throw RegistrationError.unavailable
             case .undocumented(let status, _): throw failure(status)
             }
@@ -110,6 +112,7 @@ public enum SourceRegistration {
         }
     }
 
+    // swiftlint:disable:next cyclomatic_complexity
     private static func recover(
         _ registrationID: UUID, credential: String, client: any APIProtocol
     ) async throws -> Components.Schemas.ParticipantSourceIdentityRecovery {
@@ -125,6 +128,7 @@ public enum SourceRegistration {
             case .forbidden: throw RegistrationError.rejected(statusCode: 403)
             case .notFound: throw RegistrationError.rejected(statusCode: 404)
             case .conflict: throw RegistrationError.rejected(statusCode: 409)
+            case .contentTooLarge: throw RegistrationError.rejected(statusCode: 413)
             case .serviceUnavailable: throw RegistrationError.unavailable
             case .undocumented(let status, _): throw failure(status)
             }

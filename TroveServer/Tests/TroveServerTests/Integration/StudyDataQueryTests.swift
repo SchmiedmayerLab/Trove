@@ -81,15 +81,14 @@ struct StudyDataQueryTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let event = try ClinicalEventStoreTests.event(source: fixture.source)
-            let receipt = try await Self.accept(event, fixture: fixture, targets: [fixture.targets[0]], on: app)
+            _ = try await Self.accept(event, fixture: fixture, targets: [fixture.targets[0]], on: app)
             let query = StudyDataQuery(database: app.db)
             #expect(try await query.page(studyID: fixture.studyIDs[1]).outputs.isEmpty)
             let first = try #require(try await query.page(studyID: fixture.studyIDs[0]).outputs.first)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [fixture.targets[1]],
                     installation: fixture.installation
                 )
@@ -134,16 +133,15 @@ struct StudyDataQueryTests {
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let context = try ClinicalGraphStoreTests.event(source: fixture.source, sequence: 1, includesContext: true)
             let dependent = try ClinicalGraphStoreTests.event(source: fixture.source, sequence: 2, includesContext: false)
-            let receipt = try await Self.accept(context, fixture: fixture, targets: fixture.targets(for: context, studies: [1]), on: app)
+            _ = try await Self.accept(context, fixture: fixture, targets: fixture.targets(for: context, studies: [1]), on: app)
             _ = try await Self.accept(dependent, fixture: fixture, targets: fixture.targets(for: dependent, studies: [0]), on: app)
             let query = StudyDataQuery(database: app.db)
             #expect(try await query.page(studyID: fixture.studyIDs[0]).outputs.isEmpty)
             #expect(try await query.page(studyID: fixture.studyIDs[1]).outputs.count == 1)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    context,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: fixture.targets(for: context, studies: [0]),
                     installation: fixture.installation
                 )
@@ -158,8 +156,8 @@ struct StudyDataQueryTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let event = try ClinicalEventStoreTests.event(source: fixture.source)
-            let receipt = try await Self.accept(event, fixture: fixture, targets: [fixture.targets[0]], on: app)
-            try await Self.addHistoricalGrant(fixture: fixture, receipt: receipt, on: app)
+            _ = try await Self.accept(event, fixture: fixture, targets: [fixture.targets[0]], on: app)
+            try await Self.addHistoricalGrant(fixture: fixture, event: event, on: app)
             let query = StudyDataQuery(database: app.db)
             let page = try await query.page(studyID: fixture.studyIDs[0], limit: 1)
             #expect(page.outputs.count == 1 && page.nextBefore == nil)
@@ -213,24 +211,24 @@ struct StudyDataQueryTests {
 
 extension StudyDataQueryTests {
     static func addHistoricalGrant(
-        fixture: ClinicalEventStoreTests.Fixture, receipt: ClinicalEventReceipt, on app: Application, outputs: [String] = ["urn:uuid:point"]
+        fixture: ClinicalEventStoreTests.Fixture, event: ValidatedExchangeEvent, on app: Application, outputs: [String] = ["urn:uuid:point"]
     ) async throws {
         let study = try #require(try await Study.find(fixture.studyIDs[0], on: app.db))
         study.collectionRequirements = [
             .init(
                 profile: CollectionRequirement.supportedProfile,
                 sourceKind: .participantApp,
-                measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6))))
+                measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))),
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
             )
         ]
         try await study.save(on: app.db)
         try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[0], on: app, revision: 2)
-            _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                eventID: receipt.eventID,
+            _ = try await ClinicalEventStore(database: app.db).accept(
+                event,
                 sourceID: fixture.source.id,
-                commandID: UUID(),
                 targets: [.init(consentID: try consent.requireID(), outputFullURLs: outputs)],
                 installation: fixture.installation
             )

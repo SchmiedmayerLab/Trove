@@ -31,7 +31,13 @@ enum HistoricalMixedCollectionFixture {
                 studyId: fixture.studyIDs[index],
                 revision: 2,
                 collectionRequirements: profiles[index].map {
-                    .init(profile: $0.rawValue, sourceKind: .participantApp, measurementWindow: history, includeWorkoutRoutes: $0 == .workout)
+                    .init(
+                        profile: $0.rawValue,
+                        sourceKind: .participantApp,
+                        measurementWindow: history,
+                        includeWorkoutRoutes: $0 == .workout,
+                        sourceTypeIdentifier: try #require($0.nativeSourceTypeIdentifier)
+                    )
                 }
             )
         }

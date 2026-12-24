@@ -35,8 +35,9 @@ struct AuditScopeTests {
         }
     }
 
-    @Test(arguments: AuditEvent.Action.allCases)
-    func everyDeclaredActionHasOnePersistableScope(action: AuditEvent.Action) async throws {
+    // Account attribute intents commit with their consent-linked receipt in AccountAttributeTests.
+    @Test(arguments: AuditEvent.Action.allCases.filter { $0 != .accountAttributeDisclosed })
+    func standaloneActionsHaveOnePersistableScope(action: AuditEvent.Action) async throws {
         try await TestApp.withApp { app, _ in
             let event = Self.event(action: action, scope: Self.scope(of: action.scopeKind))
             if action.isDisclosure {
@@ -47,6 +48,19 @@ struct AuditScopeTests {
                 }
             }
             try await Self.expectCount(1, on: app.db)
+        }
+    }
+
+    @Test
+    func accountAttributeIntentRequiresItsReceiptBeforeCommit() async throws {
+        try await TestApp.withApp { app, _ in
+            let event = Self.event(action: .accountAttributeDisclosed, scope: .study(studyID: UUID()))
+            await #expect(throws: (any Error).self) {
+                try await AuditRepository.disclose(event, on: app.db) { _ in
+                    Issue.record("A standalone intent cannot release an account attribute")
+                }
+            }
+            try await Self.expectCount(0, on: app.db)
         }
     }
 

@@ -137,6 +137,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /studies/{studyId}:
     parameters:
@@ -216,6 +218,76 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/lifecycle-transitions:
+    get:
+      operationId: getStudyLifecycle
+      tags: [Studies]
+      summary: Read a study's lifecycle state and transition history
+      description: >
+        Requires inspect access to the study. Returns the current recruitment, execution and visibility state
+        with its strong state tag, and the transitions newest first. Pass nextBefore as before to continue.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - name: before
+          in: query
+          schema: {type: integer, format: int64, minimum: 2}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        '200':
+          description: The lifecycle state and a page of its history
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyLifecycleHistory'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+    post:
+      operationId: transitionStudyLifecycle
+      tags: [Studies]
+      summary: Pause, resume, close or archive a published study
+      description: >
+        Requires publish permission for the study; delegated editors cannot change its lifecycle. The command
+        applies to the state the If-Match tag names and records the transition, its reason and the actor's audit
+        event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell
+        due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment.
+        Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of
+        collected records, which are refused with 410 afterwards. Only a study whose data collection is closed
+        can be archived; an archived study accepts no draft change, publication or further transition. A retry
+        with the same Idempotency-Key and command returns the original transition with 200.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - name: If-Match
+          in: header
+          required: true
+          description: The lifecycle state tag returned by the lifecycle read.
+          schema: {type: string}
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StudyLifecycleTransitionInput'}
+      responses:
+        '200':
+          description: The transition recorded for this Idempotency-Key, with the current state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyLifecycleTransitionReceipt'}
+        '201':
+          description: The recorded transition and the resulting state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyLifecycleTransitionReceipt'}
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -326,6 +398,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -352,6 +426,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -378,6 +454,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -410,6 +488,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExportPage'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -436,6 +516,8 @@ paths:
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -498,6 +580,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StudyDataPage'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -563,6 +647,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -782,6 +868,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /studies/{studyId}/invitation-codes/{codeId}:
     delete:
@@ -1504,6 +1592,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
     put:
       tags:
@@ -1530,6 +1620,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /participant/sources:
     post:
@@ -1579,6 +1671,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '503':
           $ref: '#/components/responses/OperationFailure'
 
@@ -1694,6 +1788,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '503':
           $ref: '#/components/responses/OperationFailure'
 
@@ -1808,6 +1904,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '410':
+          $ref: '#/components/responses/RecordingTransferClosed'
         '413':
           description: Declaration or recording exceeds its configured budget
           content:
@@ -1815,7 +1913,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: Interrupted request; retry unchanged declaration and bytes
+          description: >
+            The request was interrupted, or a recorded consent or measurement time lies slightly ahead of the server's
+            clock. Retry the unchanged declaration and bytes. A recorded time sends Retry-After.
+          headers:
+            Retry-After:
+              description: Earliest retry time, as delay seconds or an HTTP date
+              schema:
+                type: string
           content:
             application/problem+json:
               schema:
@@ -1842,8 +1947,9 @@ paths:
       description: Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the
         declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection
         authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified
-        by readback. An active attempt returns 409; failed attempts can be retried and crashed attempts expire. Late
-        attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests
+        by readback. While another attempt is active, or when a later attempt replaced this one, the answer is 503;
+        send the unchanged request again. An upload may take longer than its lease while no later attempt has started.
+        Recover a lost response before resending bytes. This receipt attests
         stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source
         recording until its clinical record has a custody receipt.
       parameters:
@@ -1875,6 +1981,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '410':
+          $ref: '#/components/responses/RecordingTransferClosed'
         '413':
           description: Declaration or recording exceeds its configured budget
           content:
@@ -1882,7 +1990,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: Interrupted request; retry unchanged declaration and bytes
+          description: >
+            The request was interrupted, another attempt of the transfer is active or replaced this one, or a recorded
+            consent or measurement time lies slightly ahead of the server's clock. Send the unchanged request again.
+            Another attempt and a recorded time send Retry-After.
+          headers:
+            Retry-After:
+              description: Earliest retry time, as delay seconds or an HTTP date
+              schema:
+                type: string
           content:
             application/problem+json:
               schema:
@@ -1908,9 +2024,9 @@ paths:
       summary: Recover the latest completed recording transfer receipt
       description: Requires participant source ownership and a committed disclosure audit. Works after withdrawal
         or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has
-        no committed receipt or the source is not owned. Match the source/transfer identity, retained declaration
-        commitment and stored byte count/digest. expiresAt bounds attachment acceptance; an expired receipt proves
-        the past transfer, not current retention.
+        no committed receipt, its recording expired before a clinical record used it, or the source is not owned.
+        Send the content again in that case; the server's clock decides. Match the source/transfer identity, retained declaration
+        commitment and stored byte count/digest. expiresAt bounds attachment acceptance until a clinical record uses the recording.
       responses:
         '200':
           description: Recover the latest completed recording transfer receipt
@@ -1948,8 +2064,8 @@ paths:
         Matches an accepted representation by event identifier, payload digest and exact consent/output intent.
         Works after source revocation or enrollment withdrawal without admitting data,
         restoring access or returning samples. Requires source ownership and a committed
-        audit disclosure intent. An unknown or foreign-owned event or an unaccepted payload digest returns 404;
-        a different consent/output intent returns 409. Unknown bytes must be submitted for validation.
+        audit disclosure intent. An unknown or foreign-owned event, a payload digest or a consent/output intent
+        that was not accepted returns 404. Submit the record in that case.
         A receipt proves past custody only; clients must match its identity and digest
         to their staged bytes before retirement. The JSON request is limited to 1 MiB.
       requestBody:
@@ -1984,67 +2100,6 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
-  /participant/sources/{sourceId}/events/{eventId}/attributions:
-    parameters:
-      - $ref: '#/components/parameters/SourceInstallationID'
-      - $ref: '#/components/parameters/SourceInstallationProof'
-      - name: sourceId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: eventId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: attributeParticipantEvent
-      tags: [Participant]
-      summary: Authorize additional exact-version study outputs without copying the event
-      description: >
-        Requires participant source ownership and independently eligible exact consent
-        targets. Never changes event bytes, original submission intent or current
-        revision selection. New grants require active enrollment, source and installation, including
-        for historical measurements. Pre-consent collection is not implicitly eligible.
-        Each command is atomic and idempotent within its source. Exact command retries
-        return the original outcome even after withdrawal or revocation; changed event
-        or targets conflict. An unknown or foreign-owned event returns 404. No samples
-        are returned. JSON requests are limited to 1 MiB.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EventAttribution'
-      responses:
-        '200':
-          description: Original command receipt; not current study access
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EventAttributionReceipt'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '413':
-          description: Attribution request exceeds 1 MiB
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-
   /participant/sources/{sourceId}/events:
     parameters:
       - $ref: '#/components/parameters/SourceInstallationID'
@@ -2072,12 +2127,14 @@ paths:
         retains its lifecycle effect when another report repeats its record-retraction identity.
         Event, point indexes or retraction assertions, study grants and audit commit together.
         The same event bytes and consent/output intent return
-        the original receipt without creating new grants. Equivalent JSON serialization and changed
+        the original receipt without creating new grants. The same event with other targets adds the studies that are
+        missing, under the checks of a first admission, and returns a receipt for the submitted intent. It never adds a
+        study to a retracted or replaced version and never renews a withdrawn enrollment. Equivalent JSON serialization and changed
         enrollment snapshots outside the clinical version may be retained as additional byte representations
         under the same event ID, with their own payload digest, receipt time and node count. New representations
         require current collection authority; they create no additional clinical facts or study grants.
-        Changed clinical resource tokens, a changed body under a retained snapshot key, or different
-        consent/output intent under an existing version identity is a conflict. The receipt records
+        Changed clinical resource tokens or a changed body under a retained snapshot key under an existing version
+        identity is a conflict. The receipt records
         acceptance, not current permission to access study data. Initially supports
         immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR
         shapes are rejected explicitly. No clinical payload is returned. The JSON
@@ -2107,6 +2164,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '410':
+          description: No open study can receive the original event; eventClosure holds the proof
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/DeliveryProblem'
         '413':
           description: Event exceeds the admission size limit
           content:
@@ -2120,7 +2183,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: Pinned validation service is unavailable
+          description: >
+            The pinned validation service is unavailable, or a consent or measurement time lies slightly ahead of the
+            server's clock. Nothing was admitted. Send the unchanged request again after the time in Retry-After.
           headers:
             Retry-After:
               description: Earliest retry time, as delay seconds or an HTTP date
@@ -2223,6 +2288,10 @@ paths:
         bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each
         uncertain receipt before retrying; remaining records may be packed differently.
         Transport-only framing and rejected records are not retained as accepted custody.
+        When the open targeted studies would admit the record alone, only those studies receive grants.
+        Otherwise the record is refused with 410 and eventClosure. The same answer ends a submission that adds a study
+        to a record version that was deleted or replaced. With matching evidence the client removes the record; a 410
+        without it leaves the record pending.
       requestBody:
         required: true
         content:
@@ -2262,6 +2331,106 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /participant/sources/{sourceId}/omissions:
+    parameters:
+      - $ref: '#/components/parameters/SourceInstallationID'
+      - $ref: '#/components/parameters/SourceInstallationProof'
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: submitParticipantOmissions
+      tags: [Participant]
+      summary: Report source records that collection omitted
+      description: >
+        Submit 1–128 omission entries for one owned active source. Each entry names the
+        source record, its stream and measured interval, the registered reasons and the
+        exact consents whose collection it falls under; it never carries clinical content.
+        Each target is authorized like a record output: the consent must belong to the
+        participant, its enrollment must not be withdrawn, and the accepted collection
+        window must select the stream and interval. Members commit independently, in input
+        order. The client assigns omissionId; an exact retry returns the original receipt,
+        and different content under the same omissionId is refused with 409. A retry may
+        add a target that is authorized at that time. The receipt describes this
+        attempt's exact consent scope and keeps the first retention time. A closure
+        refusal, when issued, is a per-member outcome within HTTP 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CollectionOmissionSubmission'
+      responses:
+        '200':
+          description: One independent outcome per submitted omission, in input order
+          content:
+            application/json:
+              schema:
+                type: array
+                minItems: 1
+                maxItems: 128
+                items:
+                  $ref: '#/components/schemas/CollectionOmissionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          description: The submission exceeds 8 MiB
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /participant/notification-registrations:
+    post:
+      operationId: registerParticipantNotificationDevice
+      tags: [Participant]
+      summary: Register a device for content-free collection refresh notifications
+      description: >
+        Registers the app's Apple Push Notification service device token for the
+        authenticated participant account. After the participant withdraws, a source or
+        installation is revoked, an enrollment is created with its resolved end, or a
+        consent adopts a revision, the server sends each registered device a background
+        notification that carries no study, participant or clinical content and only
+        requests a collection plan refresh. Registering a token already held by another
+        account moves it to this account. The server keeps the 16 most recently
+        registered tokens per account and removes a token that the push service reports
+        as no longer valid. Delivery is best effort. Notifications are sent only when the
+        deployment configures push credentials. Registration succeeds with or without them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationDeviceRegistration'
+      responses:
+        '204':
+          description: The token is registered for this account
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2345,6 +2514,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /participant/enrollments/{enrollmentId}/withdraw:
     post:
@@ -2439,7 +2610,8 @@ paths:
         Start without a cursor for a snapshot. Apply each page in change-version order.
         Continue with nextCursor until checkpoint is returned. Use checkpoint as cursor
         for the next delta. Invalidated identifiers remove obsolete assignments. Each
-        series ends at a fixed committed watermark. A 410 requires a new snapshot.
+        series ends at a fixed committed watermark. A 410 requires a new snapshot. If separate changes share
+        a version at or below the watermark, the server returns 500 without issuing a cursor.
       parameters:
         - $ref: '#/components/parameters/EnrollmentId'
         - name: cursor
@@ -2457,6 +2629,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ParticipantTaskPage'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2468,10 +2642,15 @@ paths:
       description: >
         The device starts a session, also while offline, with its own session ID, the chosen administration
         language and its start time, and sends it at the next sync. The server confirms the first session of
-        an assigned occurrence and returns it again for the same ID, language and start time. The session
+        an assigned occurrence and returns it again for the same assignment tag, ID, language and start time
+        while the enrollment remains active. The session
         fixes the language, the start time, the accepted consent, the performance window and the subject
         identifier. The start time must lie within the performance window and at most five minutes after
-        server time; the confirmation may arrive after the window ended while the enrollment is active. Once
+        server time. A start ahead of server time within that tolerance receives 409 and can be retried
+        unchanged once server time has reached it. The assignment must match the consent
+        covering the reported start in the history available at confirmation. Confirmation may arrive after a
+        later revision adoption or after the performance window ends. The enrollment must still be active when
+        the server admits the first confirmation. Once
         a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session
         Superseded": another device started the occurrence first, and this device keeps its response as not
         accepted. A session ID already used for another occurrence receives 409. The language must have a
@@ -2507,6 +2686,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskSession'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2520,10 +2701,13 @@ paths:
         exact identifier returned at session start. Authored must be an instant from the start of the performance
         window, and not before the whole second of the session start, until its exclusive cutoff, and at most five
         minutes after server time. The upload may arrive after the cutoff: a response authored within the window is
-        accepted while the enrollment and its consent remain active. A window without an end has no deadline. A
-        completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded".
-        Responses are checked against the exact published Questionnaire bytes the occurrence pins. The first accepted
-        completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original
+        accepted while the enrollment remains active if the confirmed consent was in force at the recorded
+        session start, including after a later revision adoption. A new completion whose recorded start or authored
+        time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have
+        arrived. A window without an end has no deadline. A completion for a session other than the occurrence's
+        confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the
+        exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure.
+        The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original
         receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence
         then appears as completed in the task stream.
       parameters:
@@ -2555,6 +2739,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskCompletionReceipt'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2566,12 +2752,15 @@ paths:
       description: >
         Records the failed outcome of an occurrence whose session started: the participant attempted it, but no
         response can be completed. The device reports when the attempt failed. A failure is accepted under the same
-        conditions as a completion: its time lies within the performance window, not before the whole second of the
-        session start, and at most five minutes after server time, the session's consent and language approval are
-        still current, and the enrollment is active; the report may arrive after the cutoff. It is final. The
-        occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the
-        same session tag and command key returns the original receipt while the enrollment is active; any other
-        outcome of the occurrence receives 409.
+        conditions as a completion. Its time lies within the performance window, at or after the whole second of
+        the session start, and at most five minutes after server time. The confirmed consent must have been in
+        force at the recorded start, and the session uses the pinned publication's language approval. A new failure
+        receives 409 while its recorded start or failure time is ahead of server time and can be retried once the
+        recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the
+        enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts
+        no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to
+        microsecond precision returns the original receipt while the enrollment is active. A different failedAt
+        with the same command key, or any other outcome of the occurrence, receives 409.
       parameters:
         - name: taskId
           in: path
@@ -2606,6 +2795,46 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskFailureReceipt'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /participant/tasks/{taskId}/receipt:
+    get:
+      operationId: getParticipantTaskReceipt
+      tags: [Participant]
+      summary: Read the accepted outcome receipt for an owned task session
+      description: >
+        Returns the original completion or failure receipt for the given session and command key while the
+        owning enrollment is active. The request has no body. Clients can compare the returned response digest
+        or normalized failure time with the retained command before acknowledging it. Successful reads are audited.
+        An unknown or unowned task, or a confirmed session with no participant receipt, returns 404.
+        An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+        - name: If-Match
+          in: header
+          required: true
+          description: Exact quoted session ID returned at session start.
+          schema: {type: string}
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Original UUID used to submit the outcome for this occurrence.
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: The immutable accepted receipt
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskOutcomeReceipt'}
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2653,6 +2882,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
 
   /participant/enrollments/{enrollmentId}/collection-reconciliations:
     post:
@@ -2753,6 +2984,34 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /participant/enrollments/{enrollmentId}/revision-offers:
+    get:
+      operationId: getParticipantRevisionOffer
+      tags: [Participant]
+      summary: Read the adopted revision and any newer offer for an owned enrollment
+      description: >
+        Returns the enrollment's current revision and, for an active enrollment, the latest eligible published
+        revision after it, with the SHA-256 of each exact published bundle ZIP. The digest identifies the
+        bytes for cache verification. Bundle downloads are authenticated and authorized separately.
+        Publication alone never changes the enrollment, its assignments or its collection
+        plan. Adopting the offered revision requires consent to that exact revision through the consent
+        command, sent with the returned enrollmentETag. The capabilities name what a client must support to
+        run the offered revision; the consent command refuses the adoption when the client does not declare
+        them. A withdrawn or ended enrollment still receives the adopted revision and its digest.
+      parameters:
+        - $ref: '#/components/parameters/EnrollmentId'
+      responses:
+        '200':
+          description: The current revision and the offer, if any
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RevisionOffer'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
   /participant/enrollments/{enrollmentId}/consent-presentation:
     get:
       tags:
@@ -2829,7 +3088,10 @@ paths:
         withdrawal; it never restores access. Reusing a key with changed content
         or expected version conflicts. A new command requires the current active
         enrollment version and exact reviewed presentation. An explicit forward
-        reviewedRevision requires fresh consent and target eligibility; consent,
+        reviewedRevision requires fresh consent, target eligibility, the reviewedBundleSha256 of the exact
+        published bundle ZIP reviewed by the participant, and clientCapabilities that include the revision's
+        definition schema version and questionnaire execution capability. Exact retries repeat the reviewed
+        bundle digest. The digest is optional for consent to the already adopted revision. Consent,
         revision adoption, enrollment version and audit are committed together.
         Later publication cannot select an unseen revision. Downgrades are rejected.
       parameters:
@@ -2869,11 +3131,21 @@ paths:
                 consentPDF:
                   type: string
                   format: binary
+                reviewedBundleSha256:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: Lowercase SHA-256 of the exact reviewed bundle ZIP. Required for forward adoption.
+                clientCapabilities:
+                  $ref: '#/components/schemas/ClientCapabilities'
             encoding:
               presentation:
                 contentType: application/json
+              clientCapabilities:
+                contentType: application/json
               reviewedRevision:
                 contentType: application/json
+              reviewedBundleSha256:
+                contentType: text/plain
               consentData:
                 contentType: application/json
               consentPDF:
@@ -2893,12 +3165,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-
         '409':
           $ref: '#/components/responses/Conflict'
-
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
 
   /participant/studies/{studyId}/{revision}/bundle:
     get:
@@ -3146,6 +3420,80 @@ paths:
             maxLength: 36
             format: uuid
 
+  /participant/sources/{sourceId}/account-attributes:
+    post:
+      operationId: observeAccountAttribute
+      tags: [Participant]
+      summary: Store an explicitly permitted HealthKit account observation
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - $ref: '#/components/parameters/SourceInstallationID'
+        - $ref: '#/components/parameters/SourceInstallationProof'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountAttributeObservation'
+      responses:
+        '204':
+          description: Observation accepted or exactly replayed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}:
+    get:
+      operationId: getStudyAccountAttribute
+      tags: [Study]
+      summary: Read the current account attribute under this enrollment's accepted scope
+      description: Date of birth also requires deployment authorization for the study.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/EnrollmentId'
+        - name: attribute
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/AccountAttribute'
+      responses:
+        '200':
+          description: Current authorized value
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountAttributeValue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
   /studies/{studyId}/authoring-jobs:
     post:
       operationId: createAuthoringJob
@@ -4124,8 +4472,34 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    RequestTooLarge:
+      description: The request body exceeds the size this operation accepts
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     InternalServerError:
       description: Internal server error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    RecordingTransferClosed:
+      description: Every targeted study closed collection; transferClosure holds the proof
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/DeliveryProblem'
+    RecordedTimeNotReached:
+      description: >
+        A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or
+        validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again,
+        after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
+      headers:
+        Retry-After:
+          description: Earliest retry time, as delay seconds or an HTTP date
+          schema:
+            type: string
       content:
         application/problem+json:
           schema:
@@ -4388,8 +4762,13 @@ components:
 
     # ── Shared ────────────────────────────────────────────────────────────
 
+    DeliveryProblem:
+      description: A delivery refusal. A closure proof requires exactly one closure binding and no receipt fields.
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
     ProblemDetails:
       type: object
+      additionalProperties: true
       description: RFC 7807 Problem Details for HTTP APIs
       required:
         - title
@@ -4413,6 +4792,33 @@ components:
             publication.
           items:
             $ref: '#/components/schemas/ValidationDiagnostic'
+        retryAfter:
+          type: integer
+          minimum: 1
+          description: >
+            Present on a batch member with status 503 whose recorded time lies ahead of the server's clock: seconds
+            until the unchanged member can be sent again. Responses to single records use the Retry-After header.
+        eventClosure:
+          type: string
+          description: >
+            Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized
+            and no open study could receive the event: every study closed, the studies that remain open do not cover it, or
+            its version was deleted or replaced. The refusal audits committed.
+            The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>.
+            UUIDs and hexadecimal SHA-256 digests are lowercase.
+        omissionClosure:
+          type: string
+          description: >
+            Present on a 410 omission batch member only after every exact requested
+            consent was authorized and refused because study collection closed. The
+            binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>,
+            with lowercase UUIDs and comma-separated consent IDs in ascending order.
+        transferClosure:
+          type: string
+          description: >
+            Present on a recording transfer 410 only after every targeted consent was authorized and every targeted study
+            refused collection because it closed, and the refusal audits committed. The binding is
+            urn:trove:transfer-closure:<sourceId>:<installationId>:<transferId>:<declarationSHA256>, in lowercase.
 
     StudyDataVersions:
       type: string
@@ -4546,6 +4952,8 @@ components:
         - task.session.disclosure
         - task.excused
         - task.failed
+        - study.lifecycle.changed
+        - study.data.refused
         - consent.pdf.disclosure
         - consent.records.disclosure
         - tasks.assigned
@@ -4571,6 +4979,7 @@ components:
         - artifact.discard.scheduled
         - study.data.granted
         - study.audit.disclosure
+        - account.attribute.disclosed
         - study.export.created
         - study.export.executed
         - study.export.disclosure
@@ -4584,7 +4993,28 @@ components:
         - authoring.job.cancelled
         - authoring.job.revoked
         - authoring.job.disclosure
-
+    AccountAttribute:
+      type: string
+      enum: [biologicalSex, bloodType, dateOfBirth, fitzpatrickSkinType, wheelchairUse]
+    AccountAttributeValue:
+      type: object
+      additionalProperties: false
+      required: [value, observedAt]
+      properties:
+        value:
+          type: string
+          description: HealthKit enumeration code or Gregorian YYYY-MM-DD birth date
+        observedAt: {type: string, format: date-time}
+    AccountAttributeObservation:
+      type: object
+      additionalProperties: false
+      required: [observationId, attribute, observedAt, value]
+      properties:
+        observationId: {type: string, format: uuid}
+        attribute:
+          $ref: '#/components/schemas/AccountAttribute'
+        observedAt: {type: string, format: date-time}
+        value: {type: string, maxLength: 10}
     StudyPublicationInput:
       type: object
       additionalProperties: false
@@ -5382,7 +5812,7 @@ components:
       maxItems: 16
       description: >
         Distinct consent IDs; each target lists distinct output addresses. Normalized intent is limited to 512 KiB.
-        Active events and attribution commands require at least one target. Retraction events require an empty
+        Active events require at least one target. Retraction events require an empty
         array and never grant study access. Receipt lookup repeats the original event's targets exactly.
       items:
         $ref: '#/components/schemas/EventTarget'
@@ -5419,6 +5849,7 @@ components:
       - attachmentPath
       - outputFullUrl
       - profile
+      - sourceTypeIdentifier
       - format
       - effectiveAt
       - effectiveEnd
@@ -5443,7 +5874,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: Exact native or provider catalog source token, independently verified against the final recording's source evidence. Required for new declarations; absent only in retained HealthKit workout-route evidence.
+          description: Exact native or provider catalog source token, independently verified against the final recording's source evidence.
         format:
           type: string
           description: Registered Grove recording-format code, checked with the exact source token and output profile.
@@ -5600,7 +6031,8 @@ components:
           description: >
             Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact
             IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current
-            consent before retaining artifacts with clinical custody. Omit for records without external recordings.
+            consent before retaining artifacts with clinical custody. Omit for records without external recordings,
+            and to use the recordings the server retains for a record version it already accepted.
           items:
             $ref: '#/components/schemas/RecordingAttachmentBinding'
         entryFullUrls:
@@ -5635,48 +6067,176 @@ components:
 
     EventBatchResult:
       description: >
-        An immutable custody receipt or a per-event problem. Retry transient
-        problems (408, 429, 5xx) with unchanged bytes and targets and bounded
-        backoff. Preserve other rejected events for inspection. Never interpret
-        an outer HTTP 200 as acceptance of every member.
+        An immutable custody receipt or a per-event problem.
+        Retry transient problems (408, 429, 5xx) and any 410 without matching eventClosure with unchanged bytes and targets and bounded backoff.
+        Preserve other rejected events for inspection.
+        An outer HTTP 200 only confirms receipt of the batch response.
       oneOf:
         - $ref: '#/components/schemas/EventReceipt'
         - $ref: '#/components/schemas/ProblemDetails'
 
-    EventAttribution:
-      type: object
-      additionalProperties: false
-      required: [commandId, targets]
-      properties:
-        commandId:
-          type: string
-          format: uuid
-          description: Durable client command ID, unique within the registered source.
-        targets:
-          $ref: '#/components/schemas/EventTargets'
+    CollectionOmissionKind:
+      type: string
+      description: >
+        `record-refused`: the converter produced no record, and collection continued past it.
+        `fields-omitted`: the record was collected, but the converter could not carry some
+        of the source record's fields or outputs.
+      enum: [record-refused, fields-omitted]
 
-    EventAttributionReceipt:
+    CollectionOmissionReason:
       type: object
       additionalProperties: false
-      required: [commandId, eventId, targetIntentSHA256, acceptedAt, authorizedOutputCount]
+      required: [code, location]
       properties:
-        commandId:
+        code:
           type: string
-          format: uuid
-        eventId:
+          minLength: 1
+          maxLength: 128
+          pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
+          description: Registered converter diagnostic code, such as `mobile-input.value-outside-domain` or `provider-omission.not-admitted`.
+        location:
           type: string
-          format: uuid
-        targetIntentSHA256:
+          minLength: 1
+          maxLength: 256
+          description: Source element the reason applies to, such as `HKSample.value`. Never a source value.
+
+    CollectionOmissionRecord:
+      type: object
+      additionalProperties: false
+      required: [kind, profile, sourceTypeIdentifier, sourceRecord, effectiveStart, reasons]
+      properties:
+        kind:
+          $ref: '#/components/schemas/CollectionOmissionKind'
+        profile:
           type: string
-          pattern: '^[0-9a-f]{64}$'
-        acceptedAt:
+          minLength: 1
+          maxLength: 512
+          description: Collection profile of the stream the record belongs to.
+        sourceTypeIdentifier:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Native source type of the stream, such as a HealthKit type identifier or a provider source token.
+        sourceRecord:
+          type: object
+          additionalProperties: false
+          description: The source record's native identity in its repository.
+          required: [system, value]
+          properties:
+            system:
+              type: string
+              minLength: 1
+              maxLength: 1024
+            value:
+              type: string
+              minLength: 1
+              maxLength: 256
+        effectiveStart:
           type: string
           format: date-time
-        authorizedOutputCount:
-          type: integer
-          minimum: 1
-          maximum: 8192
-          description: Requested exact consent/output pairs authorized at command acceptance, including already-existing grants; not current access.
+          description: Start of the source record's measured interval, or its instant.
+        effectiveEnd:
+          type: string
+          format: date-time
+          description: Exclusive end of the measured interval. Omitted for an instant.
+        reasons:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/CollectionOmissionReason'
+
+    CollectionOmission:
+      type: object
+      additionalProperties: false
+      required: [omissionId, record, consentIds]
+      properties:
+        omissionId:
+          type: string
+          format: uuid
+          description: Client-assigned identity, unique within the source; the retry identity of this entry.
+        record:
+          $ref: '#/components/schemas/CollectionOmissionRecord'
+        consentIds:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: Exact consents whose accepted collection would have selected the record.
+          items:
+            type: string
+            format: uuid
+
+    CollectionOmissionSubmission:
+      type: object
+      additionalProperties: false
+      required: [omissions]
+      properties:
+        omissions:
+          type: array
+          minItems: 1
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/CollectionOmission'
+
+    CollectionOmissionReceipt:
+      type: object
+      additionalProperties: false
+      description: >
+        Retention acknowledgement for one omission entry and its exact submitted targets.
+        The client matches the source and omission IDs and requires both target lists to
+        contain unique, disjoint UUIDs whose union is the submitted set.
+      required: [omissionId, sourceId, receivedAt, retainedConsentIds, closedConsentIds]
+      properties:
+        omissionId:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        receivedAt:
+          type: string
+          format: date-time
+          description: When the omission was first retained, even if targets were added later.
+        retainedConsentIds:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          description: Exact submitted consents already retained or newly admitted.
+          items:
+            type: string
+            format: uuid
+        closedConsentIds:
+          type: array
+          maxItems: 15
+          uniqueItems: true
+          description: Exact submitted consents refused because authorized study collection closed.
+          items:
+            type: string
+            format: uuid
+
+    CollectionOmissionResult:
+      description: >
+        A retention receipt or a per-entry problem. Retry transient problems (408, 429, 5xx)
+        unchanged with bounded backoff. A member-level 410 confirms closure only with
+        an exact omissionClosure binding. An unconfirmed reply leaves that entry queued
+        and other members are processed independently. Keep other refused entries for inspection.
+      oneOf:
+        - $ref: '#/components/schemas/CollectionOmissionReceipt'
+        - $ref: '#/components/schemas/ProblemDetails'
+
+    NotificationDeviceRegistration:
+      type: object
+      additionalProperties: false
+      required: [deviceToken]
+      properties:
+        deviceToken:
+          type: string
+          minLength: 16
+          maxLength: 200
+          pattern: '^(?:[0-9a-f]{2}){8,100}$'
+          description: Lowercase hexadecimal Apple Push Notification service device token.
 
     EventReceiptLookup:
       type: object
@@ -5755,7 +6315,7 @@ components:
             SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID,
             lowercase UUIDs, lexically sorted distinct ASCII output addresses,
             object keys consentId then outputFullUrls, compact JSON without escaped
-            slashes. Bind this to the original staged intent, not later attribution.
+            slashes. Bind this to the original staged intent, not the targets of a later submission.
         receivedAt:
           type: string
           format: date-time
@@ -5934,10 +6494,15 @@ components:
           description: The occurrence's change version that records the failure.
         failedAt: {type: string, format: date-time, description: The device time of the failed attempt, as reported.}
 
+    TaskOutcomeReceipt:
+      oneOf:
+        - $ref: '#/components/schemas/TaskCompletionReceipt'
+        - $ref: '#/components/schemas/TaskFailureReceipt'
+
     ParticipantCollectionPlan:
       type: object
       additionalProperties: false
-      required: [enrollmentId, studyId, title, stateVersion, asOf, windows]
+      required: [enrollmentId, studyId, title, stateVersion, asOf, windows, studyExecution]
       properties:
         enrollmentId:
           type: string
@@ -5967,6 +6532,8 @@ components:
           description: Ordered by consent adoption, never by latest publication. Empty means no collection.
           items:
             $ref: '#/components/schemas/ConsentCollectionWindow'
+        studyExecution:
+          $ref: '#/components/schemas/StudyExecution'
 
     NativeCollectionReconciliationRequest:
       type: object
@@ -6155,7 +6722,7 @@ components:
       type: object
       additionalProperties: false
       description: Exact measurement scope retained for an accepted publication.
-      required: [profile, sourceKind, start]
+      required: [profile, sourceKind, sourceTypeIdentifier, start]
       properties:
         includeWorkoutRoutes:
           type: boolean
@@ -6168,7 +6735,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+          description: Exact catalog source token of the native stream or provider capability.
         providerRegistrationId:
           type: string
           format: uuid
@@ -6254,6 +6821,7 @@ components:
       required:
         - profile
         - sourceKind
+        - sourceTypeIdentifier
       properties:
         includeWorkoutRoutes:
           type: boolean
@@ -6271,7 +6839,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+          description: Exact catalog source token of the native stream or provider capability.
         providerRegistrationId:
           type: string
           format: uuid
@@ -7788,6 +8356,7 @@ components:
         - currentRevision
         - stateVersion
         - enrolledAt
+        - studyExecution
       properties:
         id:
           type: string
@@ -7815,8 +8384,125 @@ components:
         withdrawnAt:
           type: string
           format: date-time
+        studyExecution:
+          $ref: '#/components/schemas/StudyExecution'
 
     # ── Participant ────────────────────────────────────────────────────
+
+    StudyLifecycleCommand:
+      type: string
+      enum: [pause, resume, closeRecruitment, closeDataCollection, archive]
+
+    StudyExecution:
+      type: string
+      enum: [active, paused, closed]
+      description: >
+        Whether the study runs task work. A closed study has closed data collection; it admits no task work,
+        revision adoption or collected record.
+
+    StudyLifecycleState:
+      type: object
+      additionalProperties: false
+      required: [studyId, version, stateTag, recruitment, execution, archived]
+      properties:
+        studyId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        stateTag:
+          type: string
+          description: Strong lifecycle state tag to send unchanged as If-Match.
+        recruitment:
+          type: string
+          enum: [open, closed]
+          description: Whether new participants can enroll. A paused study does not enroll either.
+        execution:
+          $ref: '#/components/schemas/StudyExecution'
+        archived:
+          type: boolean
+        recruitmentClosedAt:
+          type: string
+          format: date-time
+        pausedAt:
+          type: string
+          format: date-time
+          description: When the current pause began. Absent when the study is not paused.
+        dataCollectionClosedAt:
+          type: string
+          format: date-time
+        archivedAt:
+          type: string
+          format: date-time
+
+    StudyLifecycleTransitionInput:
+      type: object
+      additionalProperties: false
+      required: [command, reason]
+      properties:
+        command:
+          $ref: '#/components/schemas/StudyLifecycleCommand'
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        policyReference:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: The approval, protocol section or decision that the transition follows.
+
+    StudyLifecycleTransition:
+      type: object
+      additionalProperties: false
+      required: [id, version, command, reason, occurredAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 2
+          description: The lifecycle version the transition produced.
+        command:
+          $ref: '#/components/schemas/StudyLifecycleCommand'
+        reason:
+          type: string
+        policyReference:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+
+    StudyLifecycleTransitionReceipt:
+      type: object
+      additionalProperties: false
+      required: [transition, state]
+      properties:
+        transition:
+          $ref: '#/components/schemas/StudyLifecycleTransition'
+        state:
+          $ref: '#/components/schemas/StudyLifecycleState'
+
+    StudyLifecycleHistory:
+      type: object
+      additionalProperties: false
+      required: [state, transitions]
+      properties:
+        state:
+          $ref: '#/components/schemas/StudyLifecycleState'
+        transitions:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/StudyLifecycleTransition'
+        nextBefore:
+          type: integer
+          format: int64
+          description: Pass as before for older transitions. Omitted on the last page.
 
     PublishedStudyListItem:
       type: object
@@ -7827,6 +8513,7 @@ components:
         - bundleSha256
         - metadata
         - enrollmentConditions
+        - recruiting
       properties:
         studyId:
           type: string
@@ -7844,6 +8531,9 @@ components:
           $ref: '#/components/schemas/StudyMetadataCodable'
         enrollmentConditions:
           $ref: '#/components/schemas/EnrollmentConditions'
+        recruiting:
+          type: boolean
+          description: Whether the study enrolls new participants now. Paused and closed studies do not.
 
     StudyMetadataCodable:
       description: >
@@ -7873,7 +8563,7 @@ components:
           type: string
         content:
           type: string
-          description: Consent document markdown
+          description: Consent document markdown. Publication accepts at most 8 signature controls.
 
     StudyConsent:
       type: object
@@ -7907,6 +8597,7 @@ components:
           $ref: '#/components/schemas/NameComponents'
         signature:
           type: string
+          maxLength: 524288
           description: Base64-encoded PKDrawing data
         size:
           type: array
@@ -7929,6 +8620,7 @@ components:
             type: string
         signatures:
           type: object
+          maxProperties: 8
           additionalProperties:
             $ref: '#/components/schemas/SignatureData'
 
@@ -7949,6 +8641,89 @@ components:
           type: string
           pattern: '^[a-f0-9]{64}$'
           description: SHA-256 of the exact UTF-8 Markdown returned by the server.
+
+    RevisionOffer:
+      type: object
+      additionalProperties: false
+      required: [enrollmentId, currentRevision, currentBundleSha256, enrollmentStateVersion, enrollmentETag, reconsentRequired]
+      properties:
+        enrollmentId:
+          type: string
+          format: uuid
+        currentRevision:
+          type: integer
+          minimum: 1
+          description: The adopted revision; it changes only through accepted consent.
+        currentBundleSha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase SHA-256 of the exact published bundle ZIP for currentRevision.
+        enrollmentStateVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        enrollmentETag:
+          type: string
+          description: Strong enrollment state tag to submit unchanged as If-Match with the consent.
+        offeredRevision:
+          type: integer
+          minimum: 2
+          description: >
+            The latest eligible published revision after the current one. When present, offeredBundleSha256,
+            publishedAt and capabilities describe that revision.
+        offeredBundleSha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase SHA-256 of the exact published bundle ZIP for offeredRevision.
+        publishedAt:
+          type: string
+          format: date-time
+          description: When the offered revision was published.
+        reconsentRequired:
+          type: boolean
+          description: True exactly when a revision is offered. Every forward adoption requires fresh consent.
+        eligibility:
+          type: string
+          enum: [eligible, participationCriteriaNotMet, invitationRequired]
+          description: >
+            Eligible when a revision is offered. If newer revisions exist and none qualifies for an active
+            enrollment, this gives the reason the newest revision was ineligible. Otherwise absent. The
+            consent command checks the reviewed revision's participation criteria and invitation requirement again.
+        capabilities:
+          $ref: '#/components/schemas/RevisionCapabilities'
+
+    ClientCapabilities:
+      type: object
+      additionalProperties: false
+      description: >
+        The study definition schema versions and questionnaire execution capabilities the submitting client
+        runs. Required for adopting a forward revision, which must name one of each.
+      required: [definitionSchemaVersions, executionCapabilities]
+      properties:
+        definitionSchemaVersions:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string, minLength: 1, maxLength: 64}
+        executionCapabilities:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string, minLength: 1, maxLength: 128}
+
+    RevisionCapabilities:
+      type: object
+      additionalProperties: false
+      required: [definitionSchemaVersion, executionCapability]
+      properties:
+        definitionSchemaVersion:
+          type: string
+          description: Version of the Grove study definition schema of the offered revision's bundle.
+          examples: ["0.14.0"]
+        executionCapability:
+          type: string
+          description: The questionnaire execution capability the offered revision was validated for.
+          examples: [grove-questionnaire-core-v2]
 
     ConsentPresentationResponse:
       type: object

@@ -24,11 +24,15 @@ public enum DeliveryJournalError: Error, Equatable {
     case invalidSourceBinding
     case staleCheckpoint
     case staleCollectionState
+    /// The journal is full. Delivery frees space.
     case capacityExceeded
+    /// One record, or the records of one query page, exceed a fixed limit. Free space does not change that.
+    case recordTooLarge
     case sequenceExhausted
     case eventIdentityMismatch
     case unknownDelivery
     case receiptConflict
+    case taskOutcomeConflict
 }
 
 

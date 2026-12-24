@@ -13,7 +13,7 @@ struct ProviderCollectionPolicyTests {
         let first = UUID(), second = UUID(), study = UUID(), accepted = Date(timeIntervalSince1970: 1_750_000_000)
         let profile = CollectionObservationProfile.bodyWeight.rawValue
         let requirements: [CollectionRequirement] = [
-            .init(profile: profile, sourceKind: .participantApp),
+            .init(profile: profile, sourceKind: .participantApp, sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass"),
             .init(profile: profile, sourceKind: .serverWorker, providerRegistrationID: first, sourceTypeIdentifier: "getmeas:1"),
             .init(profile: profile, sourceKind: .serverWorker, providerRegistrationID: second, sourceTypeIdentifier: "getmeas:1")
         ]
@@ -54,8 +54,13 @@ struct ProviderCollectionPolicyTests {
     func nativeAndWorkerAuthorityCannotBeInterchanged() throws {
         let profile = CollectionObservationProfile.bodyWeight.rawValue
         for requirement in [
-            CollectionRequirement(profile: profile, sourceKind: .serverWorker),
-            .init(profile: profile, sourceKind: .participantApp, providerRegistrationID: UUID()),
+            CollectionRequirement(profile: profile, sourceKind: .serverWorker, sourceTypeIdentifier: "getmeas:1"),
+            .init(
+                profile: profile,
+                sourceKind: .participantApp,
+                providerRegistrationID: UUID(),
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass"
+            ),
             .init(
                 profile: CollectionObservationProfile.workout.rawValue,
                 sourceKind: .serverWorker,

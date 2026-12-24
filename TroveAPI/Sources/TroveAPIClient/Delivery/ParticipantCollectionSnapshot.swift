@@ -95,12 +95,12 @@ public struct ParticipantCollectionSnapshot: Sendable {
 
     /// Uses exact half-open measurement windows. A point may be attributable to several studies.
     public func consentIDs(forHeartRateAt instant: Date) throws -> [UUID] {
-        try consentIDs(profile: .heartRate, start: instant, end: nil)
+        try consentIDs(profile: .heartRate, start: instant, end: nil, sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate")
     }
 
     /// Select the complete sleep interval when it overlaps a window; do not clip or split its identity.
     public func consentIDs(forSleepStarting start: Date, ending end: Date) throws -> [UUID] {
-        try consentIDs(profile: .sleepStage, start: start, end: end)
+        try consentIDs(profile: .sleepStage, start: start, end: end, sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis")
     }
 
     /// Select one accepted consent per study for a complete measurement of the requested profile.
@@ -108,8 +108,8 @@ public struct ParticipantCollectionSnapshot: Sendable {
         profile: CollectionObservationProfile,
         start: Date,
         end: Date?,
+        sourceTypeIdentifier: String,
         requiresWorkoutRoute: Bool = false,
-        sourceTypeIdentifier: String? = nil,
         timeBasis: CollectionTimeBasis = .measurementTime
     ) throws -> [UUID] {
         guard !requiresWorkoutRoute || profile == .workout, profile.permitsEffectiveTime(hasEnd: end != nil),
@@ -227,7 +227,7 @@ extension ParticipantCollectionSnapshot {
                 && CollectionObservationProfile(rawValue: requirement.profile)?.permitsNativeSource(requirement.sourceTypeIdentifier) == true
         case .serverWorker:
             requirement.providerRegistrationId.flatMap(UUID.init(uuidString:)) != nil
-                && requirement.sourceTypeIdentifier.map { !$0.isEmpty && $0.utf8.count <= 256 } == true
+                && (1...256).contains(requirement.sourceTypeIdentifier.utf8.count)
         }
     }
 

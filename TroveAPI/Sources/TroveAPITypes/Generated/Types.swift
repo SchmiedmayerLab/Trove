@@ -65,6 +65,22 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /studies/{studyId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/delete`.
     func deleteStudiesStudyId(_ input: Operations.DeleteStudiesStudyId.Input) async throws -> Operations.DeleteStudiesStudyId.Output
+    /// Read a study's lifecycle state and transition history
+    ///
+    /// Requires inspect access to the study. Returns the current recruitment, execution and visibility state with its strong state tag, and the transitions newest first. Pass nextBefore as before to continue.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/lifecycle-transitions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/get(getStudyLifecycle)`.
+    func getStudyLifecycle(_ input: Operations.GetStudyLifecycle.Input) async throws -> Operations.GetStudyLifecycle.Output
+    /// Pause, resume, close or archive a published study
+    ///
+    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/post(transitionStudyLifecycle)`.
+    func transitionStudyLifecycle(_ input: Operations.TransitionStudyLifecycle.Input) async throws -> Operations.TransitionStudyLifecycle.Output
     /// List a bounded page of visible study grants
     ///
     /// Administrators can inspect all study grants; other researchers can inspect only their own.
@@ -371,37 +387,29 @@ public protocol APIProtocol: Sendable {
     func declareParticipantRecordingTransfer(_ input: Operations.DeclareParticipantRecordingTransfer.Input) async throws -> Operations.DeclareParticipantRecordingTransfer.Output
     /// Stream the exact bytes of a registered recording transfer
     ///
-    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. An active attempt returns 409; failed attempts can be retried and crashed attempts expire. Late attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
+    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. While another attempt is active, or when a later attempt replaced this one, the answer is 503; send the unchanged request again. An upload may take longer than its lease while no later attempt has started. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
     ///
     /// - Remark: HTTP `PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/content/put(uploadParticipantRecordingTransfer)`.
     func uploadParticipantRecordingTransfer(_ input: Operations.UploadParticipantRecordingTransfer.Input) async throws -> Operations.UploadParticipantRecordingTransfer.Output
     /// Recover the latest completed recording transfer receipt
     ///
-    /// Requires participant source ownership and a committed disclosure audit. Works after withdrawal or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has no committed receipt or the source is not owned. Match the source/transfer identity, retained declaration commitment and stored byte count/digest. expiresAt bounds attachment acceptance; an expired receipt proves the past transfer, not current retention.
+    /// Requires participant source ownership and a committed disclosure audit. Works after withdrawal or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has no committed receipt, its recording expired before a clinical record used it, or the source is not owned. Send the content again in that case; the server's clock decides. Match the source/transfer identity, retained declaration commitment and stored byte count/digest. expiresAt bounds attachment acceptance until a clinical record uses the recording.
     ///
     /// - Remark: HTTP `GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/receipt/get(lookupParticipantRecordingTransferReceipt)`.
     func lookupParticipantRecordingTransferReceipt(_ input: Operations.LookupParticipantRecordingTransferReceipt.Input) async throws -> Operations.LookupParticipantRecordingTransferReceipt.Output
     /// Recover an immutable receipt for an event owned by the participant
     ///
-    /// Matches an accepted representation by event identifier, payload digest and exact consent/output intent. Works after source revocation or enrollment withdrawal without admitting data, restoring access or returning samples. Requires source ownership and a committed audit disclosure intent. An unknown or foreign-owned event or an unaccepted payload digest returns 404; a different consent/output intent returns 409. Unknown bytes must be submitted for validation. A receipt proves past custody only; clients must match its identity and digest to their staged bytes before retirement. The JSON request is limited to 1 MiB.
+    /// Matches an accepted representation by event identifier, payload digest and exact consent/output intent. Works after source revocation or enrollment withdrawal without admitting data, restoring access or returning samples. Requires source ownership and a committed audit disclosure intent. An unknown or foreign-owned event, a payload digest or a consent/output intent that was not accepted returns 404. Submit the record in that case. A receipt proves past custody only; clients must match its identity and digest to their staged bytes before retirement. The JSON request is limited to 1 MiB.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/event-receipts/lookup`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/event-receipts/lookup/post(lookupParticipantEventReceipt)`.
     func lookupParticipantEventReceipt(_ input: Operations.LookupParticipantEventReceipt.Input) async throws -> Operations.LookupParticipantEventReceipt.Output
-    /// Authorize additional exact-version study outputs without copying the event
-    ///
-    /// Requires participant source ownership and independently eligible exact consent targets. Never changes event bytes, original submission intent or current revision selection. New grants require active enrollment, source and installation, including for historical measurements. Pre-consent collection is not implicitly eligible. Each command is atomic and idempotent within its source. Exact command retries return the original outcome even after withdrawal or revocation; changed event or targets conflict. An unknown or foreign-owned event returns 404. No samples are returned. JSON requests are limited to 1 MiB.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/sources/{sourceId}/events/{eventId}/attributions`.
-    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/events/{eventId}/attributions/post(attributeParticipantEvent)`.
-    func attributeParticipantEvent(_ input: Operations.AttributeParticipantEvent.Input) async throws -> Operations.AttributeParticipantEvent.Output
     /// Admit one validated collection or source-retraction event
     ///
-    /// The server validates the original bytes against its pinned Grove FHIR contract, then independently checks each named immutable consent and its collection interval and policy. Adoption of a later study revision does not relabel delayed measurements. Every retained clinical output requires coverage by a named consent; only explicitly selected outputs receive that study's grant. A source retraction requires an empty target list and creates no study grants. It requires an authenticated, active source and installation but no active enrollment. It suppresses every output of every version of the source record, including later arrivals, without deleting retained evidence or affecting other sources. The first accepted retraction retains its lifecycle effect when another report repeats its record-retraction identity. Event, point indexes or retraction assertions, study grants and audit commit together. The same event bytes and consent/output intent return the original receipt without creating new grants. Equivalent JSON serialization and changed enrollment snapshots outside the clinical version may be retained as additional byte representations under the same event ID, with their own payload digest, receipt time and node count. New representations require current collection authority; they create no additional clinical facts or study grants. Changed clinical resource tokens, a changed body under a retained snapshot key, or different consent/output intent under an existing version identity is a conflict. The receipt records acceptance, not current permission to access study data. Initially supports immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR shapes are rejected explicitly. No clinical payload is returned. The JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), original event bytes to 4 MiB (hard ceiling 16 MiB), and normalized target intent to 512 KiB. Base64 preserves exact producer bytes; the server never reconstructs the event from decoded FHIR JSON. Sets are order-independent.
+    /// The server validates the original bytes against its pinned Grove FHIR contract, then independently checks each named immutable consent and its collection interval and policy. Adoption of a later study revision does not relabel delayed measurements. Every retained clinical output requires coverage by a named consent; only explicitly selected outputs receive that study's grant. A source retraction requires an empty target list and creates no study grants. It requires an authenticated, active source and installation but no active enrollment. It suppresses every output of every version of the source record, including later arrivals, without deleting retained evidence or affecting other sources. The first accepted retraction retains its lifecycle effect when another report repeats its record-retraction identity. Event, point indexes or retraction assertions, study grants and audit commit together. The same event bytes and consent/output intent return the original receipt without creating new grants. The same event with other targets adds the studies that are missing, under the checks of a first admission, and returns a receipt for the submitted intent. It never adds a study to a retracted or replaced version and never renews a withdrawn enrollment. Equivalent JSON serialization and changed enrollment snapshots outside the clinical version may be retained as additional byte representations under the same event ID, with their own payload digest, receipt time and node count. New representations require current collection authority; they create no additional clinical facts or study grants. Changed clinical resource tokens or a changed body under a retained snapshot key under an existing version identity is a conflict. The receipt records acceptance, not current permission to access study data. Initially supports immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR shapes are rejected explicitly. No clinical payload is returned. The JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), original event bytes to 4 MiB (hard ceiling 16 MiB), and normalized target intent to 512 KiB. Base64 preserves exact producer bytes; the server never reconstructs the event from decoded FHIR JSON. Sets are order-independent.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/events`.
@@ -417,12 +425,28 @@ public protocol APIProtocol: Sendable {
     func submitParticipantEventBatch(_ input: Operations.SubmitParticipantEventBatch.Input) async throws -> Operations.SubmitParticipantEventBatch.Output
     /// Admit a Grove Bundle with independent record outcomes
     ///
-    /// Submit one Grove active or retraction Bundle for one owned active source, with 1–16 record commitments in response order. Active records and retractions cannot mix. Shared entries travel once. Each commitment names the original staged record's ordered entry addresses, exact payload digest and study targets. The receiver reconstructs and validates that record before independently committing it. The configured JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), the decoded Bundle budget to 4 MiB plus 1 KiB (hard ceiling 16 MiB plus 1 KiB), and each restored record budget to 4 MiB (hard ceiling 16 MiB). A malformed Bundle or a mismatch between its lifecycle records and the commitment list rejects the envelope before admission. Record-level validation or authorization failures do not roll back accepted siblings. Receipts commit the original record bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each uncertain receipt before retrying; remaining records may be packed differently. Transport-only framing and rejected records are not retained as accepted custody.
+    /// Submit one Grove active or retraction Bundle for one owned active source, with 1–16 record commitments in response order. Active records and retractions cannot mix. Shared entries travel once. Each commitment names the original staged record's ordered entry addresses, exact payload digest and study targets. The receiver reconstructs and validates that record before independently committing it. The configured JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), the decoded Bundle budget to 4 MiB plus 1 KiB (hard ceiling 16 MiB plus 1 KiB), and each restored record budget to 4 MiB (hard ceiling 16 MiB). A malformed Bundle or a mismatch between its lifecycle records and the commitment list rejects the envelope before admission. Record-level validation or authorization failures do not roll back accepted siblings. Receipts commit the original record bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each uncertain receipt before retrying; remaining records may be packed differently. Transport-only framing and rejected records are not retained as accepted custody. When the open targeted studies would admit the record alone, only those studies receive grants. Otherwise the record is refused with 410 and eventClosure. The same answer ends a submission that adds a study to a record version that was deleted or replaced. With matching evidence the client removes the record; a 410 without it leaves the record pending.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/record-bundles`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/record-bundles/post(submitParticipantRecordBundle)`.
     func submitParticipantRecordBundle(_ input: Operations.SubmitParticipantRecordBundle.Input) async throws -> Operations.SubmitParticipantRecordBundle.Output
+    /// Report source records that collection omitted
+    ///
+    /// Submit 1–128 omission entries for one owned active source. Each entry names the source record, its stream and measured interval, the registered reasons and the exact consents whose collection it falls under; it never carries clinical content. Each target is authorized like a record output: the consent must belong to the participant, its enrollment must not be withdrawn, and the accepted collection window must select the stream and interval. Members commit independently, in input order. The client assigns omissionId; an exact retry returns the original receipt, and different content under the same omissionId is refused with 409. A retry may add a target that is authorized at that time. The receipt describes this attempt's exact consent scope and keeps the first retention time. A closure refusal, when issued, is a per-member outcome within HTTP 200.
+    ///
+    ///
+    /// - Remark: HTTP `POST /participant/sources/{sourceId}/omissions`.
+    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/omissions/post(submitParticipantOmissions)`.
+    func submitParticipantOmissions(_ input: Operations.SubmitParticipantOmissions.Input) async throws -> Operations.SubmitParticipantOmissions.Output
+    /// Register a device for content-free collection refresh notifications
+    ///
+    /// Registers the app's Apple Push Notification service device token for the authenticated participant account. After the participant withdraws, a source or installation is revoked, an enrollment is created with its resolved end, or a consent adopts a revision, the server sends each registered device a background notification that carries no study, participant or clinical content and only requests a collection plan refresh. Registering a token already held by another account moves it to this account. The server keeps the 16 most recently registered tokens per account and removes a token that the push service reports as no longer valid. Delivery is best effort. Notifications are sent only when the deployment configures push credentials. Registration succeeds with or without them.
+    ///
+    ///
+    /// - Remark: HTTP `POST /participant/notification-registrations`.
+    /// - Remark: Generated from `#/paths//participant/notification-registrations/post(registerParticipantNotificationDevice)`.
+    func registerParticipantNotificationDevice(_ input: Operations.RegisterParticipantNotificationDevice.Input) async throws -> Operations.RegisterParticipantNotificationDevice.Output
     /// Browse published studies
     ///
     /// Without `studyId`, returns publicly listed studies (visibility = public). With `studyId`, returns the matching study even if it is unlisted, allowing participants to access private studies they know the ID for.
@@ -464,7 +488,7 @@ public protocol APIProtocol: Sendable {
     func excuseStudyTask(_ input: Operations.ExcuseStudyTask.Input) async throws -> Operations.ExcuseStudyTask.Output
     /// Synchronize questionnaire assignments for an owned enrollment
     ///
-    /// Start without a cursor for a snapshot. Apply each page in change-version order. Continue with nextCursor until checkpoint is returned. Use checkpoint as cursor for the next delta. Invalidated identifiers remove obsolete assignments. Each series ends at a fixed committed watermark. A 410 requires a new snapshot.
+    /// Start without a cursor for a snapshot. Apply each page in change-version order. Continue with nextCursor until checkpoint is returned. Use checkpoint as cursor for the next delta. Invalidated identifiers remove obsolete assignments. Each series ends at a fixed committed watermark. A 410 requires a new snapshot. If separate changes share a version at or below the watermark, the server returns 500 without issuing a cursor.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/tasks`.
@@ -472,7 +496,7 @@ public protocol APIProtocol: Sendable {
     func getParticipantTasks(_ input: Operations.GetParticipantTasks.Input) async throws -> Operations.GetParticipantTasks.Output
     /// Confirm a session that the device started for an owned assignment
     ///
-    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same ID, language and start time. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time; the confirmation may arrive after the window ended while the enrollment is active. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
+    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time while the enrollment remains active. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption or after the performance window ends. The enrollment must still be active when the server admits the first confirmation. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/session`.
@@ -480,7 +504,7 @@ public protocol APIProtocol: Sendable {
     func startTaskSession(_ input: Operations.StartTaskSession.Input) async throws -> Operations.StartTaskSession.Output
     /// Accept a completed QuestionnaireResponse for an owned session
     ///
-    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment and its consent remain active. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Responses are checked against the exact published Questionnaire bytes the occurrence pins. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
+    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment remains active if the confirmed consent was in force at the recorded session start, including after a later revision adoption. A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/completion`.
@@ -488,12 +512,20 @@ public protocol APIProtocol: Sendable {
     func completeParticipantTask(_ input: Operations.CompleteParticipantTask.Input) async throws -> Operations.CompleteParticipantTask.Output
     /// Record that an owned session could not be completed
     ///
-    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion: its time lies within the performance window, not before the whole second of the session start, and at most five minutes after server time, the session's consent and language approval are still current, and the enrollment is active; the report may arrive after the cutoff. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag and command key returns the original receipt while the enrollment is active; any other outcome of the occurrence receives 409.
+    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt while the enrollment is active. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/failure`.
     /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/failure/post(failParticipantTask)`.
     func failParticipantTask(_ input: Operations.FailParticipantTask.Input) async throws -> Operations.FailParticipantTask.Output
+    /// Read the accepted outcome receipt for an owned task session
+    ///
+    /// Returns the original completion or failure receipt for the given session and command key while the owning enrollment is active. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task, or a confirmed session with no participant receipt, returns 404. An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+    ///
+    ///
+    /// - Remark: HTTP `GET /participant/tasks/{taskId}/receipt`.
+    /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/receipt/get(getParticipantTaskReceipt)`.
+    func getParticipantTaskReceipt(_ input: Operations.GetParticipantTaskReceipt.Input) async throws -> Operations.GetParticipantTaskReceipt.Output
     /// Read exact consented collection windows for an owned enrollment
     ///
     /// Returns an audited, consistent snapshot of accepted consent windows and their published collection requirements. No consent responses, signatures, artifacts or samples are returned. Withdrawal or no accepted consent yields no windows. Publication alone does not change the timeline. Inconsistent history or unknown policy fails the whole read, never a partial plan. Retain a complete, account-bound set of accepted plans for offline collection until each enrollment ends. Observation time is not an expiration and no elapsed-time lease or per-page network authorization is required. Enforce local withdrawal, account changes, known source revocation and known enrollment end. Refresh on reconnect and enrollment or consent changes; initial consent and broader revision adoption require server authorization. A retained plan is not an upload capability: the receiver independently checks every submitted target against its original consent and revision.
@@ -518,6 +550,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete`.
     /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete/post(completeParticipantCollectionReconciliation)`.
     func completeParticipantCollectionReconciliation(_ input: Operations.CompleteParticipantCollectionReconciliation.Input) async throws -> Operations.CompleteParticipantCollectionReconciliation.Output
+    /// Read the adopted revision and any newer offer for an owned enrollment
+    ///
+    /// Returns the enrollment's current revision and, for an active enrollment, the latest eligible published revision after it, with the SHA-256 of each exact published bundle ZIP. The digest identifies the bytes for cache verification. Bundle downloads are authenticated and authorized separately. Publication alone never changes the enrollment, its assignments or its collection plan. Adopting the offered revision requires consent to that exact revision through the consent command, sent with the returned enrollmentETag. The capabilities name what a client must support to run the offered revision; the consent command refuses the adoption when the client does not declare them. A withdrawn or ended enrollment still receives the adopted revision and its digest.
+    ///
+    ///
+    /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/revision-offers`.
+    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/revision-offers/get(getParticipantRevisionOffer)`.
+    func getParticipantRevisionOffer(_ input: Operations.GetParticipantRevisionOffer.Input) async throws -> Operations.GetParticipantRevisionOffer.Output
     /// Read the exact consent presentation for an active enrollment
     ///
     /// Returns retained Markdown for the exact locale and explicitly selected current or forward revision. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
@@ -533,7 +573,7 @@ public protocol APIProtocol: Sendable {
     func getParticipantEnrollmentsEnrollmentIdConsents(_ input: Operations.GetParticipantEnrollmentsEnrollmentIdConsents.Input) async throws -> Operations.GetParticipantEnrollmentsEnrollmentIdConsents.Output
     /// Submit a consent record
     ///
-    /// Requires Idempotency-Key and If-Match. Exact authorized replay returns the original receipt before checking current enrollment state, including after withdrawal; it never restores access. Reusing a key with changed content or expected version conflicts. A new command requires the current active enrollment version and exact reviewed presentation. An explicit forward reviewedRevision requires fresh consent and target eligibility; consent, revision adoption, enrollment version and audit are committed together. Later publication cannot select an unseen revision. Downgrades are rejected.
+    /// Requires Idempotency-Key and If-Match. Exact authorized replay returns the original receipt before checking current enrollment state, including after withdrawal; it never restores access. Reusing a key with changed content or expected version conflicts. A new command requires the current active enrollment version and exact reviewed presentation. An explicit forward reviewedRevision requires fresh consent, target eligibility, the reviewedBundleSha256 of the exact published bundle ZIP reviewed by the participant, and clientCapabilities that include the revision's definition schema version and questionnaire execution capability. Exact retries repeat the reviewed bundle digest. The digest is optional for consent to the already adopted revision. Consent, revision adoption, enrollment version and audit are committed together. Later publication cannot select an unseen revision. Downgrades are rejected.
     ///
     ///
     /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/consents`.
@@ -573,6 +613,18 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /participant/provider-connections/{connectionId}/disconnect`.
     /// - Remark: Generated from `#/paths//participant/provider-connections/{connectionId}/disconnect/post(disconnectParticipantProviderConnection)`.
     func disconnectParticipantProviderConnection(_ input: Operations.DisconnectParticipantProviderConnection.Input) async throws -> Operations.DisconnectParticipantProviderConnection.Output
+    /// Store an explicitly permitted HealthKit account observation
+    ///
+    /// - Remark: HTTP `POST /participant/sources/{sourceId}/account-attributes`.
+    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/account-attributes/post(observeAccountAttribute)`.
+    func observeAccountAttribute(_ input: Operations.ObserveAccountAttribute.Input) async throws -> Operations.ObserveAccountAttribute.Output
+    /// Read the current account attribute under this enrollment's accepted scope
+    ///
+    /// Date of birth also requires deployment authorization for the study.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)`.
+    func getStudyAccountAttribute(_ input: Operations.GetStudyAccountAttribute.Input) async throws -> Operations.GetStudyAccountAttribute.Output
     /// Admit a bounded source document at a reviewed study revision
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
@@ -881,6 +933,42 @@ extension APIProtocol {
         try await deleteStudiesStudyId(Operations.DeleteStudiesStudyId.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Read a study's lifecycle state and transition history
+    ///
+    /// Requires inspect access to the study. Returns the current recruitment, execution and visibility state with its strong state tag, and the transitions newest first. Pass nextBefore as before to continue.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/lifecycle-transitions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/get(getStudyLifecycle)`.
+    public func getStudyLifecycle(
+        path: Operations.GetStudyLifecycle.Input.Path,
+        query: Operations.GetStudyLifecycle.Input.Query = .init(),
+        headers: Operations.GetStudyLifecycle.Input.Headers = .init()
+    ) async throws -> Operations.GetStudyLifecycle.Output {
+        try await getStudyLifecycle(Operations.GetStudyLifecycle.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Pause, resume, close or archive a published study
+    ///
+    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/post(transitionStudyLifecycle)`.
+    public func transitionStudyLifecycle(
+        path: Operations.TransitionStudyLifecycle.Input.Path,
+        headers: Operations.TransitionStudyLifecycle.Input.Headers,
+        body: Operations.TransitionStudyLifecycle.Input.Body
+    ) async throws -> Operations.TransitionStudyLifecycle.Output {
+        try await transitionStudyLifecycle(Operations.TransitionStudyLifecycle.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// List a bounded page of visible study grants
@@ -1609,7 +1697,7 @@ extension APIProtocol {
     }
     /// Stream the exact bytes of a registered recording transfer
     ///
-    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. An active attempt returns 409; failed attempts can be retried and crashed attempts expire. Late attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
+    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. While another attempt is active, or when a later attempt replaced this one, the answer is 503; send the unchanged request again. An upload may take longer than its lease while no later attempt has started. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
     ///
     /// - Remark: HTTP `PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/content/put(uploadParticipantRecordingTransfer)`.
@@ -1626,7 +1714,7 @@ extension APIProtocol {
     }
     /// Recover the latest completed recording transfer receipt
     ///
-    /// Requires participant source ownership and a committed disclosure audit. Works after withdrawal or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has no committed receipt or the source is not owned. Match the source/transfer identity, retained declaration commitment and stored byte count/digest. expiresAt bounds attachment acceptance; an expired receipt proves the past transfer, not current retention.
+    /// Requires participant source ownership and a committed disclosure audit. Works after withdrawal or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has no committed receipt, its recording expired before a clinical record used it, or the source is not owned. Send the content again in that case; the server's clock decides. Match the source/transfer identity, retained declaration commitment and stored byte count/digest. expiresAt bounds attachment acceptance until a clinical record uses the recording.
     ///
     /// - Remark: HTTP `GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/receipt/get(lookupParticipantRecordingTransferReceipt)`.
@@ -1641,7 +1729,7 @@ extension APIProtocol {
     }
     /// Recover an immutable receipt for an event owned by the participant
     ///
-    /// Matches an accepted representation by event identifier, payload digest and exact consent/output intent. Works after source revocation or enrollment withdrawal without admitting data, restoring access or returning samples. Requires source ownership and a committed audit disclosure intent. An unknown or foreign-owned event or an unaccepted payload digest returns 404; a different consent/output intent returns 409. Unknown bytes must be submitted for validation. A receipt proves past custody only; clients must match its identity and digest to their staged bytes before retirement. The JSON request is limited to 1 MiB.
+    /// Matches an accepted representation by event identifier, payload digest and exact consent/output intent. Works after source revocation or enrollment withdrawal without admitting data, restoring access or returning samples. Requires source ownership and a committed audit disclosure intent. An unknown or foreign-owned event, a payload digest or a consent/output intent that was not accepted returns 404. Submit the record in that case. A receipt proves past custody only; clients must match its identity and digest to their staged bytes before retirement. The JSON request is limited to 1 MiB.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/event-receipts/lookup`.
@@ -1657,27 +1745,9 @@ extension APIProtocol {
             body: body
         ))
     }
-    /// Authorize additional exact-version study outputs without copying the event
-    ///
-    /// Requires participant source ownership and independently eligible exact consent targets. Never changes event bytes, original submission intent or current revision selection. New grants require active enrollment, source and installation, including for historical measurements. Pre-consent collection is not implicitly eligible. Each command is atomic and idempotent within its source. Exact command retries return the original outcome even after withdrawal or revocation; changed event or targets conflict. An unknown or foreign-owned event returns 404. No samples are returned. JSON requests are limited to 1 MiB.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/sources/{sourceId}/events/{eventId}/attributions`.
-    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/events/{eventId}/attributions/post(attributeParticipantEvent)`.
-    public func attributeParticipantEvent(
-        path: Operations.AttributeParticipantEvent.Input.Path,
-        headers: Operations.AttributeParticipantEvent.Input.Headers,
-        body: Operations.AttributeParticipantEvent.Input.Body
-    ) async throws -> Operations.AttributeParticipantEvent.Output {
-        try await attributeParticipantEvent(Operations.AttributeParticipantEvent.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
     /// Admit one validated collection or source-retraction event
     ///
-    /// The server validates the original bytes against its pinned Grove FHIR contract, then independently checks each named immutable consent and its collection interval and policy. Adoption of a later study revision does not relabel delayed measurements. Every retained clinical output requires coverage by a named consent; only explicitly selected outputs receive that study's grant. A source retraction requires an empty target list and creates no study grants. It requires an authenticated, active source and installation but no active enrollment. It suppresses every output of every version of the source record, including later arrivals, without deleting retained evidence or affecting other sources. The first accepted retraction retains its lifecycle effect when another report repeats its record-retraction identity. Event, point indexes or retraction assertions, study grants and audit commit together. The same event bytes and consent/output intent return the original receipt without creating new grants. Equivalent JSON serialization and changed enrollment snapshots outside the clinical version may be retained as additional byte representations under the same event ID, with their own payload digest, receipt time and node count. New representations require current collection authority; they create no additional clinical facts or study grants. Changed clinical resource tokens, a changed body under a retained snapshot key, or different consent/output intent under an existing version identity is a conflict. The receipt records acceptance, not current permission to access study data. Initially supports immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR shapes are rejected explicitly. No clinical payload is returned. The JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), original event bytes to 4 MiB (hard ceiling 16 MiB), and normalized target intent to 512 KiB. Base64 preserves exact producer bytes; the server never reconstructs the event from decoded FHIR JSON. Sets are order-independent.
+    /// The server validates the original bytes against its pinned Grove FHIR contract, then independently checks each named immutable consent and its collection interval and policy. Adoption of a later study revision does not relabel delayed measurements. Every retained clinical output requires coverage by a named consent; only explicitly selected outputs receive that study's grant. A source retraction requires an empty target list and creates no study grants. It requires an authenticated, active source and installation but no active enrollment. It suppresses every output of every version of the source record, including later arrivals, without deleting retained evidence or affecting other sources. The first accepted retraction retains its lifecycle effect when another report repeats its record-retraction identity. Event, point indexes or retraction assertions, study grants and audit commit together. The same event bytes and consent/output intent return the original receipt without creating new grants. The same event with other targets adds the studies that are missing, under the checks of a first admission, and returns a receipt for the submitted intent. It never adds a study to a retracted or replaced version and never renews a withdrawn enrollment. Equivalent JSON serialization and changed enrollment snapshots outside the clinical version may be retained as additional byte representations under the same event ID, with their own payload digest, receipt time and node count. New representations require current collection authority; they create no additional clinical facts or study grants. Changed clinical resource tokens or a changed body under a retained snapshot key under an existing version identity is a conflict. The receipt records acceptance, not current permission to access study data. Initially supports immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR shapes are rejected explicitly. No clinical payload is returned. The JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), original event bytes to 4 MiB (hard ceiling 16 MiB), and normalized target intent to 512 KiB. Base64 preserves exact producer bytes; the server never reconstructs the event from decoded FHIR JSON. Sets are order-independent.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/events`.
@@ -1713,7 +1783,7 @@ extension APIProtocol {
     }
     /// Admit a Grove Bundle with independent record outcomes
     ///
-    /// Submit one Grove active or retraction Bundle for one owned active source, with 1–16 record commitments in response order. Active records and retractions cannot mix. Shared entries travel once. Each commitment names the original staged record's ordered entry addresses, exact payload digest and study targets. The receiver reconstructs and validates that record before independently committing it. The configured JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), the decoded Bundle budget to 4 MiB plus 1 KiB (hard ceiling 16 MiB plus 1 KiB), and each restored record budget to 4 MiB (hard ceiling 16 MiB). A malformed Bundle or a mismatch between its lifecycle records and the commitment list rejects the envelope before admission. Record-level validation or authorization failures do not roll back accepted siblings. Receipts commit the original record bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each uncertain receipt before retrying; remaining records may be packed differently. Transport-only framing and rejected records are not retained as accepted custody.
+    /// Submit one Grove active or retraction Bundle for one owned active source, with 1–16 record commitments in response order. Active records and retractions cannot mix. Shared entries travel once. Each commitment names the original staged record's ordered entry addresses, exact payload digest and study targets. The receiver reconstructs and validates that record before independently committing it. The configured JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB), the decoded Bundle budget to 4 MiB plus 1 KiB (hard ceiling 16 MiB plus 1 KiB), and each restored record budget to 4 MiB (hard ceiling 16 MiB). A malformed Bundle or a mismatch between its lifecycle records and the commitment list rejects the envelope before admission. Record-level validation or authorization failures do not roll back accepted siblings. Receipts commit the original record bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each uncertain receipt before retrying; remaining records may be packed differently. Transport-only framing and rejected records are not retained as accepted custody. When the open targeted studies would admit the record alone, only those studies receive grants. Otherwise the record is refused with 410 and eventClosure. The same answer ends a submission that adds a study to a record version that was deleted or replaced. With matching evidence the client removes the record; a 410 without it leaves the record pending.
     ///
     ///
     /// - Remark: HTTP `POST /participant/sources/{sourceId}/record-bundles`.
@@ -1725,6 +1795,40 @@ extension APIProtocol {
     ) async throws -> Operations.SubmitParticipantRecordBundle.Output {
         try await submitParticipantRecordBundle(Operations.SubmitParticipantRecordBundle.Input(
             path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Report source records that collection omitted
+    ///
+    /// Submit 1–128 omission entries for one owned active source. Each entry names the source record, its stream and measured interval, the registered reasons and the exact consents whose collection it falls under; it never carries clinical content. Each target is authorized like a record output: the consent must belong to the participant, its enrollment must not be withdrawn, and the accepted collection window must select the stream and interval. Members commit independently, in input order. The client assigns omissionId; an exact retry returns the original receipt, and different content under the same omissionId is refused with 409. A retry may add a target that is authorized at that time. The receipt describes this attempt's exact consent scope and keeps the first retention time. A closure refusal, when issued, is a per-member outcome within HTTP 200.
+    ///
+    ///
+    /// - Remark: HTTP `POST /participant/sources/{sourceId}/omissions`.
+    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/omissions/post(submitParticipantOmissions)`.
+    public func submitParticipantOmissions(
+        path: Operations.SubmitParticipantOmissions.Input.Path,
+        headers: Operations.SubmitParticipantOmissions.Input.Headers,
+        body: Operations.SubmitParticipantOmissions.Input.Body
+    ) async throws -> Operations.SubmitParticipantOmissions.Output {
+        try await submitParticipantOmissions(Operations.SubmitParticipantOmissions.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Register a device for content-free collection refresh notifications
+    ///
+    /// Registers the app's Apple Push Notification service device token for the authenticated participant account. After the participant withdraws, a source or installation is revoked, an enrollment is created with its resolved end, or a consent adopts a revision, the server sends each registered device a background notification that carries no study, participant or clinical content and only requests a collection plan refresh. Registering a token already held by another account moves it to this account. The server keeps the 16 most recently registered tokens per account and removes a token that the push service reports as no longer valid. Delivery is best effort. Notifications are sent only when the deployment configures push credentials. Registration succeeds with or without them.
+    ///
+    ///
+    /// - Remark: HTTP `POST /participant/notification-registrations`.
+    /// - Remark: Generated from `#/paths//participant/notification-registrations/post(registerParticipantNotificationDevice)`.
+    public func registerParticipantNotificationDevice(
+        headers: Operations.RegisterParticipantNotificationDevice.Input.Headers = .init(),
+        body: Operations.RegisterParticipantNotificationDevice.Input.Body
+    ) async throws -> Operations.RegisterParticipantNotificationDevice.Output {
+        try await registerParticipantNotificationDevice(Operations.RegisterParticipantNotificationDevice.Input(
             headers: headers,
             body: body
         ))
@@ -1816,7 +1920,7 @@ extension APIProtocol {
     }
     /// Synchronize questionnaire assignments for an owned enrollment
     ///
-    /// Start without a cursor for a snapshot. Apply each page in change-version order. Continue with nextCursor until checkpoint is returned. Use checkpoint as cursor for the next delta. Invalidated identifiers remove obsolete assignments. Each series ends at a fixed committed watermark. A 410 requires a new snapshot.
+    /// Start without a cursor for a snapshot. Apply each page in change-version order. Continue with nextCursor until checkpoint is returned. Use checkpoint as cursor for the next delta. Invalidated identifiers remove obsolete assignments. Each series ends at a fixed committed watermark. A 410 requires a new snapshot. If separate changes share a version at or below the watermark, the server returns 500 without issuing a cursor.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/tasks`.
@@ -1834,7 +1938,7 @@ extension APIProtocol {
     }
     /// Confirm a session that the device started for an owned assignment
     ///
-    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same ID, language and start time. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time; the confirmation may arrive after the window ended while the enrollment is active. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
+    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time while the enrollment remains active. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption or after the performance window ends. The enrollment must still be active when the server admits the first confirmation. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/session`.
@@ -1852,7 +1956,7 @@ extension APIProtocol {
     }
     /// Accept a completed QuestionnaireResponse for an owned session
     ///
-    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment and its consent remain active. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Responses are checked against the exact published Questionnaire bytes the occurrence pins. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
+    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment remains active if the confirmed consent was in force at the recorded session start, including after a later revision adoption. A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/completion`.
@@ -1870,7 +1974,7 @@ extension APIProtocol {
     }
     /// Record that an owned session could not be completed
     ///
-    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion: its time lies within the performance window, not before the whole second of the session start, and at most five minutes after server time, the session's consent and language approval are still current, and the enrollment is active; the report may arrive after the cutoff. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag and command key returns the original receipt while the enrollment is active; any other outcome of the occurrence receives 409.
+    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt while the enrollment is active. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/failure`.
@@ -1884,6 +1988,22 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// Read the accepted outcome receipt for an owned task session
+    ///
+    /// Returns the original completion or failure receipt for the given session and command key while the owning enrollment is active. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task, or a confirmed session with no participant receipt, returns 404. An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+    ///
+    ///
+    /// - Remark: HTTP `GET /participant/tasks/{taskId}/receipt`.
+    /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/receipt/get(getParticipantTaskReceipt)`.
+    public func getParticipantTaskReceipt(
+        path: Operations.GetParticipantTaskReceipt.Input.Path,
+        headers: Operations.GetParticipantTaskReceipt.Input.Headers
+    ) async throws -> Operations.GetParticipantTaskReceipt.Output {
+        try await getParticipantTaskReceipt(Operations.GetParticipantTaskReceipt.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// Read exact consented collection windows for an owned enrollment
@@ -1938,6 +2058,22 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// Read the adopted revision and any newer offer for an owned enrollment
+    ///
+    /// Returns the enrollment's current revision and, for an active enrollment, the latest eligible published revision after it, with the SHA-256 of each exact published bundle ZIP. The digest identifies the bytes for cache verification. Bundle downloads are authenticated and authorized separately. Publication alone never changes the enrollment, its assignments or its collection plan. Adopting the offered revision requires consent to that exact revision through the consent command, sent with the returned enrollmentETag. The capabilities name what a client must support to run the offered revision; the consent command refuses the adoption when the client does not declare them. A withdrawn or ended enrollment still receives the adopted revision and its digest.
+    ///
+    ///
+    /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/revision-offers`.
+    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/revision-offers/get(getParticipantRevisionOffer)`.
+    public func getParticipantRevisionOffer(
+        path: Operations.GetParticipantRevisionOffer.Input.Path,
+        headers: Operations.GetParticipantRevisionOffer.Input.Headers = .init()
+    ) async throws -> Operations.GetParticipantRevisionOffer.Output {
+        try await getParticipantRevisionOffer(Operations.GetParticipantRevisionOffer.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// Read the exact consent presentation for an active enrollment
     ///
     /// Returns retained Markdown for the exact locale and explicitly selected current or forward revision. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
@@ -1971,7 +2107,7 @@ extension APIProtocol {
     }
     /// Submit a consent record
     ///
-    /// Requires Idempotency-Key and If-Match. Exact authorized replay returns the original receipt before checking current enrollment state, including after withdrawal; it never restores access. Reusing a key with changed content or expected version conflicts. A new command requires the current active enrollment version and exact reviewed presentation. An explicit forward reviewedRevision requires fresh consent and target eligibility; consent, revision adoption, enrollment version and audit are committed together. Later publication cannot select an unseen revision. Downgrades are rejected.
+    /// Requires Idempotency-Key and If-Match. Exact authorized replay returns the original receipt before checking current enrollment state, including after withdrawal; it never restores access. Reusing a key with changed content or expected version conflicts. A new command requires the current active enrollment version and exact reviewed presentation. An explicit forward reviewedRevision requires fresh consent, target eligibility, the reviewedBundleSha256 of the exact published bundle ZIP reviewed by the participant, and clientCapabilities that include the revision's definition schema version and questionnaire execution capability. Exact retries repeat the reviewed bundle digest. The digest is optional for consent to the already adopted revision. Consent, revision adoption, enrollment version and audit are committed together. Later publication cannot select an unseen revision. Downgrades are rejected.
     ///
     ///
     /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/consents`.
@@ -2073,6 +2209,36 @@ extension APIProtocol {
         headers: Operations.DisconnectParticipantProviderConnection.Input.Headers = .init()
     ) async throws -> Operations.DisconnectParticipantProviderConnection.Output {
         try await disconnectParticipantProviderConnection(Operations.DisconnectParticipantProviderConnection.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Store an explicitly permitted HealthKit account observation
+    ///
+    /// - Remark: HTTP `POST /participant/sources/{sourceId}/account-attributes`.
+    /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/account-attributes/post(observeAccountAttribute)`.
+    public func observeAccountAttribute(
+        path: Operations.ObserveAccountAttribute.Input.Path,
+        headers: Operations.ObserveAccountAttribute.Input.Headers,
+        body: Operations.ObserveAccountAttribute.Input.Body
+    ) async throws -> Operations.ObserveAccountAttribute.Output {
+        try await observeAccountAttribute(Operations.ObserveAccountAttribute.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Read the current account attribute under this enrollment's accepted scope
+    ///
+    /// Date of birth also requires deployment authorization for the study.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)`.
+    public func getStudyAccountAttribute(
+        path: Operations.GetStudyAccountAttribute.Input.Path,
+        headers: Operations.GetStudyAccountAttribute.Input.Headers = .init()
+    ) async throws -> Operations.GetStudyAccountAttribute.Output {
+        try await getStudyAccountAttribute(Operations.GetStudyAccountAttribute.Input(
             path: path,
             headers: headers
         ))

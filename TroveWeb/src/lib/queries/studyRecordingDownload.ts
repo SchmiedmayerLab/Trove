@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import { downloadBlob } from "@/utils/downloadBlob";
 import { ApiError, apiSessionSignal } from "../api/client";
 import { getStudyRecording } from "../api/generated/sdk.gen";
 import {
   recordingFileExtension,
   recordingOriginalMediaHeaderMatches,
-  type RecordingContentType,
 } from "./studyRecordingFormats";
 import { studyRecordingSchema, type StudyRecording } from "./studyRecordings";
 
@@ -28,22 +28,6 @@ export const supportsStreamingRecordingSave = (): boolean =>
   typeof savePicker() === "function";
 
 class RecordingCapacityError extends Error {}
-
-const startBlobDownload = (
-  chunks: Array<Uint8Array<ArrayBuffer>>,
-  name: string,
-  contentType: RecordingContentType,
-) => {
-  const url = URL.createObjectURL(new Blob(chunks, { type: contentType }));
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-};
 
 /** One explicit disclosure, with backpressure and no partial destination commit on failure. */
 export const downloadStudyRecording = async (
@@ -132,7 +116,8 @@ export const downloadStudyRecording = async (
       .pipeThrough(bounded)
       .pipeTo(destination, { signal: active });
     active.throwIfAborted();
-    if (!handle) startBlobDownload(chunks, name, recording.contentType);
+    if (!handle)
+      downloadBlob(new Blob(chunks, { type: recording.contentType }), name);
     complete = true;
     return handle ? "saved" : "started";
   } finally {

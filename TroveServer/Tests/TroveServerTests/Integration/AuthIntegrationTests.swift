@@ -259,7 +259,8 @@ struct AuthIntegrationTests {
         try await app.test(endpoint.method, endpoint.path, beforeRequest: { req in
             let sourceWrite = endpoint.path.contains("/participant/sources/")
                 && (endpoint.path.contains("/events") || endpoint.path.hasSuffix("/record-bundles")
-                    || endpoint.path.contains("/recording-transfers/"))
+                    || endpoint.path.hasSuffix("/omissions") || endpoint.path.contains("/recording-transfers/")
+                    || endpoint.path.hasSuffix("/account-attributes"))
             if sourceWrite || endpoint.path.contains("/collection-reconciliations") {
                 req.sourceInstallation(dummyUUID)
             }
@@ -267,7 +268,11 @@ struct AuthIntegrationTests {
             if let ifMatch = endpoint.ifMatch {
                 req.headers.replaceOrAdd(name: "If-Match", value: ifMatch)
             }
-            if endpoint.method == .POST, endpoint.path.hasSuffix("/completion") || endpoint.path.hasSuffix("/failure") {
+            if endpoint.method == .POST,
+               endpoint.path.hasSuffix("/completion") || endpoint.path.hasSuffix("/failure") || endpoint.path.hasSuffix("/lifecycle-transitions") {
+                req.headers.replaceOrAdd(name: "Idempotency-Key", value: UUID().uuidString)
+            }
+            if endpoint.path.contains("/participant/tasks/"), endpoint.path.hasSuffix("/receipt") {
                 req.headers.replaceOrAdd(name: "Idempotency-Key", value: UUID().uuidString)
             }
             if endpoint.method == .POST, endpoint.path.hasSuffix("/consents") {

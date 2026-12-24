@@ -32,13 +32,16 @@ export const sleepStageProfile =
 
 export const foodSourceTypeIdentifier = "HKCorrelationTypeIdentifierFood";
 
+export const heartRateSourceTypeIdentifier =
+  "HKQuantityTypeIdentifierHeartRate";
+
 export const workoutProfile =
   "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-workout";
 
 export interface CollectionMeasurement {
   profile: string;
   label: string;
-  sourceTypeIdentifier?: string;
+  sourceTypeIdentifier: string;
   sourceKind?: CollectionRequirement["sourceKind"];
   providerRegistrationId?: string;
   effectiveTime?: CollectionCapability["effectiveTime"];
@@ -99,21 +102,30 @@ export const matchesCollectionMeasurement = (
   requirement.profile === measurement.profile &&
   requirement.sourceKind === (measurement.sourceKind ?? "participant-app") &&
   requirement.providerRegistrationId === measurement.providerRegistrationId &&
-  (requirement.sourceTypeIdentifier === measurement.sourceTypeIdentifier ||
-    (requirement.sourceKind === "participant-app" &&
-      requirement.sourceTypeIdentifier === undefined &&
-      [
-        heartRateProfile,
-        bodyWeightProfile,
-        sleepStageProfile,
-        workoutProfile,
-      ].includes(requirement.profile)));
+  requirement.sourceTypeIdentifier === measurement.sourceTypeIdentifier;
 
 export const collectionMeasurements: readonly CollectionMeasurement[] = [
-  { profile: heartRateProfile, label: "Heart rate" },
-  { profile: bodyWeightProfile, label: "Body weight" },
-  { profile: sleepStageProfile, label: "Sleep stages" },
-  { profile: workoutProfile, label: "Workouts", supportsWorkoutRoutes: true },
+  {
+    profile: heartRateProfile,
+    label: "Heart rate",
+    sourceTypeIdentifier: heartRateSourceTypeIdentifier,
+  },
+  {
+    profile: bodyWeightProfile,
+    label: "Body weight",
+    sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass",
+  },
+  {
+    profile: sleepStageProfile,
+    label: "Sleep stages",
+    sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis",
+  },
+  {
+    profile: workoutProfile,
+    label: "Workouts",
+    sourceTypeIdentifier: "HKWorkoutTypeIdentifier",
+    supportsWorkoutRoutes: true,
+  },
 ];
 
 export const setCollectionRequirement = (
@@ -136,7 +148,6 @@ export const setCollectionRequirement = (
       item.providerRegistrationId !== registration ||
       item.profile !== profile ||
       (sourceTypeIdentifier !== undefined &&
-        item.sourceTypeIdentifier !== undefined &&
         item.sourceTypeIdentifier !== sourceTypeIdentifier),
   );
   return requirement ? [...remaining, requirement] : remaining;
@@ -207,7 +218,7 @@ const requirementsSchema = (
           if (!routeAvailable(item, measurements)) {
             const validSource =
               item.sourceKind === "server-worker" ?
-                !!item.providerRegistrationId && !!item.sourceTypeIdentifier
+                !!item.providerRegistrationId
               : !item.providerRegistrationId;
             return (
               validSource &&
@@ -266,6 +277,7 @@ export const collectionFormSchema = makeCollectionFormSchema(
 
 export const newHeartRateRequirement = (): CollectionRequirement => ({
   profile: heartRateProfile,
+  sourceTypeIdentifier: heartRateSourceTypeIdentifier,
   sourceKind: "participant-app",
 });
 

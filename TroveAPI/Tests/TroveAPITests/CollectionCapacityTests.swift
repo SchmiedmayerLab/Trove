@@ -58,7 +58,7 @@ struct CollectionCapacityTests {
         ])
         try await DeliveryFixture.withJournal { journal, url in
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
-            await #expect(throws: DeliveryJournalError.capacityExceeded) {
+            await #expect(throws: DeliveryJournalError.recordTooLarge) {
                 try await journal.stage(from: checkpoint, nextCursor: Data([7]), payloads: [payload])
             }
             #expect(try await journal.checkpoint(for: DeliveryFixture.sourceID).cursor == checkpoint.cursor)
@@ -70,12 +70,14 @@ struct CollectionCapacityTests {
                 let ids = try await reopened.stage(from: next, nextCursor: Data([7]), payloads: [payload])
                 let transport = DeliveryTransport()
                 let client = Client(serverURL: try #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport)
-                let bounded = try EventDeliveryDrainer(journal: reopened, scope: DeliveryFixture.scope, client: client, validateSession: {})
+                let bounded = try EventDeliveryDrainer(
+                    journal: reopened, scope: DeliveryFixture.scope, client: client, fence: .init(), validateSession: {}
+                )
                 await #expect(throws: DeliveryJournalError.capacityExceeded) { try await bounded.drain() }
                 #expect(try await reopened.pendingDeliveryIDs() == ids)
                 #expect(try await reopened.status(for: #require(ids.first)) == .pending)
                 let expanded = try EventDeliveryDrainer(
-                    journal: reopened, scope: DeliveryFixture.scope, client: client, limits: raised.admission, validateSession: {}
+                    journal: reopened, scope: DeliveryFixture.scope, client: client, fence: .init(), limits: raised.admission, validateSession: {}
                 )
                 #expect(try await expanded.drain().map(\.status) == [.delivered])
                 #expect(await transport.submittedBytes == [record.json])

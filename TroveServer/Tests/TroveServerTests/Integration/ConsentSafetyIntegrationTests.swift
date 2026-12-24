@@ -38,6 +38,29 @@ struct ConsentSafetyIntegrationTests {
     }
 
     @Test
+    func publicationBoundsTheSignatures() async throws {
+        try await PublicationWorkflowFixtures.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyID = try study.requireId()
+            let limit = ConsentResponseRequirements.maximumSignatures
+            let signatures = (0...limit).map { "<signature id=signature-\($0) />" }
+
+            study.consent[.enUS] = ConsentContent(title: "Consent", content: signatures.joined(separator: "\n\n"))
+            try await study.save(on: app.db)
+            let refused = try await PublicationWorkflowFixtures.validate(studyID, app: app, token: token)
+            #expect(refused.status == .badRequest)
+            let namesTheLimit = refused.body.string.contains("at most \(limit) signatures")
+            #expect(namesTheLimit)
+
+            study.consent[.enUS] = ConsentContent(title: "Consent", content: signatures.prefix(limit).joined(separator: "\n\n"))
+            try await study.save(on: app.db)
+            let published = try await PublicationWorkflowFixtures.publish(studyID, app: app, token: token)
+            #expect(published.status == .created)
+        }
+    }
+
+    @Test
     func newerPublicationDoesNotChangeReviewedRevision() async throws {
         try await TestApp.withApp(token: .participant(subject: Self.subject)) { app, token in
             let enrollment = try await Self.fixture(on: app)
@@ -68,7 +91,7 @@ struct ConsentSafetyIntegrationTests {
             let enrollment = try await Self.fixture(on: app)
             let id = try enrollment.requireId()
             let presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: id.uuidString, token: token)
-            try await PublishedStudyFixtures.createPublishedStudy(
+            let target = try await PublishedStudyFixtures.createPublishedStudy(
                 on: app.db,
                 studyId: enrollment.$study.id,
                 revision: 2,
@@ -81,7 +104,8 @@ struct ConsentSafetyIntegrationTests {
                     enrollmentETag: presentation.enrollmentETag,
                     consentData: Self.consentData(),
                     presentation: presentation.presentation,
-                    reviewedRevision: reviewedRevision
+                    reviewedRevision: reviewedRevision,
+                    reviewedBundleSha256: target.bundleDigest
                 )
             }) { response in
                 #expect(response.status.code == (reviewedRevision == 0 ? 400 : 409))

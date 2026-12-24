@@ -60,29 +60,6 @@ extension Controller {
             .lookup(lookup, sourceID: input.path.sourceId.requireId())
         return .ok(.init(body: .json(receipt.apiRepresentation)))
     }
-
-    func attributeParticipantEvent(
-        _ input: Operations.AttributeParticipantEvent.Input
-    ) async throws -> Operations.AttributeParticipantEvent.Output {
-        _ = try AuthContext.checkIsParticipant()
-        guard case .json(let body) = input.body else { throw ServerError.invalidRequestBody }
-        let receipt = try await ClinicalAttributionStore(database: clinicalEventService.database).attribute(
-            eventID: input.path.eventId.requireId(),
-            sourceID: input.path.sourceId.requireId(),
-            commandID: body.commandId.requireId(),
-            targets: body.targets.map { try $0.domainTarget },
-            installation: .init(
-                registrationID: input.headers.troveSourceInstallationID, credentialBase64: input.headers.troveSourceCredential
-            )
-        )
-        return .ok(.init(body: .json(.init(
-            commandId: receipt.commandID.uuidString.lowercased(),
-            eventId: receipt.eventID.uuidString.lowercased(),
-            targetIntentSHA256: receipt.targetIntentSHA256,
-            acceptedAt: receipt.acceptedAt,
-            authorizedOutputCount: receipt.authorizedOutputCount
-        ))))
-    }
 }
 
 

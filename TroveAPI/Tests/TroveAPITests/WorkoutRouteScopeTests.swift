@@ -29,12 +29,14 @@ struct WorkoutRouteScopeTests {
                         .init(
                             includeWorkoutRoutes: routes,
                             profile: CollectionObservationProfile.workout.rawValue,
+                            sourceTypeIdentifier: "HKWorkoutTypeIdentifier",
                             sourceKind: .participantApp,
                             start: Date(timeIntervalSinceReferenceDate: 50)
                         )
                     ]
                 )
-            ]
+            ],
+            studyExecution: .active
         )
     }
 
@@ -43,14 +45,17 @@ struct WorkoutRouteScopeTests {
         let plans = [Self.plan(routes: false), Self.plan(routes: true)]
         let snapshot = try ParticipantCollectionSnapshot(plans: plans, enrollmentIDs: plans.compactMap { UUID(uuidString: $0.enrollmentId) })
         let start = Date(timeIntervalSinceReferenceDate: 40), end = Date(timeIntervalSinceReferenceDate: 60)
-        let workoutConsents = try snapshot.consentIDs(profile: .workout, start: start, end: end)
+        let workoutConsents = try snapshot.consentIDs(profile: .workout, start: start, end: end, sourceTypeIdentifier: "HKWorkoutTypeIdentifier")
         #expect(Set(workoutConsents) == Set(plans.compactMap { UUID(uuidString: $0.windows[0].consentId) }))
-        let routeConsents = try snapshot.consentIDs(profile: .workout, start: start, end: end, requiresWorkoutRoute: true)
+        let routeConsents = try snapshot.consentIDs(
+            profile: .workout, start: start, end: end, sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier", requiresWorkoutRoute: true
+        )
         #expect(routeConsents == [try #require(UUID(uuidString: plans[1].windows[0].consentId))])
         let boundary = try snapshot.consentIDs(
             profile: .workout,
             start: start,
             end: Date(timeIntervalSinceReferenceDate: 50),
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier",
             requiresWorkoutRoute: true
         )
         #expect(boundary.isEmpty)
@@ -66,6 +71,7 @@ struct WorkoutRouteScopeTests {
         let after = try ParticipantCollectionSnapshot(plans: [changed], enrollmentIDs: [enrollmentID])
         #expect(!before.hasSameAuthority(as: after))
         changed.windows[0].requirements[0].profile = CollectionObservationProfile.heartRate.rawValue
+        changed.windows[0].requirements[0].sourceTypeIdentifier = "HKQuantityTypeIdentifierHeartRate"
         #expect(throws: ParticipantCollectionSnapshot.CollectionError.unsupportedRequirement) {
             try ParticipantCollectionSnapshot(plans: [changed], enrollmentIDs: [enrollmentID])
         }

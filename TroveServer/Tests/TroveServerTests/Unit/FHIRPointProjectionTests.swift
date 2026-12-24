@@ -9,6 +9,7 @@
 import Foundation
 import GroveFHIRContract
 import Testing
+import TroveAPITypes
 @testable import TroveServer
 
 
@@ -190,7 +191,14 @@ extension FHIRPointProjectionTests {
 
     private func sleepFixture(_ mutate: (inout [String: Any]) throws -> Void = { _ in }) throws -> Data {
         try changedObservation { observation in
-            observation["meta"] = ["profile": ["https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-sleep-stage"]]
+            var profiles = try #require((observation["meta"] as? [String: Any])?["profile"] as? [String])
+            let heartRate = try #require(profiles.firstIndex(of: CollectionObservationProfile.heartRate.rawValue))
+            profiles[heartRate] = CollectionObservationProfile.sleepStage.rawValue
+            observation["meta"] = ["profile": profiles]
+            var extensions = try #require(observation["extension"] as? [[String: Any]])
+            let sourceType = try #require(extensions.firstIndex { $0["valueCode"] as? String == "HKQuantityTypeIdentifierHeartRate" })
+            extensions[sourceType]["valueCode"] = "HKCategoryTypeIdentifierSleepAnalysis"
+            observation["extension"] = extensions
             let measurement = ["system": "https://grovealliance.org/fhir/mobile/CodeSystem/grove-mobile-measurement", "code": "sleep-stage"]
             observation["code"] = ["coding": [measurement]]
             observation.removeValue(forKey: "effectiveDateTime")

@@ -16,20 +16,33 @@ import TroveAPIClient
 
 /// Synthetic HTTP peer for the real generated client; not a replacement for receiver/FHIR acceptance.
 actor DeliveryTransport: ClientTransport {
+    enum ClosureMutation: Sendable {
+        case none, missing, payload, consent, output, source, installation
+    }
+
     enum Behavior: Sendable {
         case accept
         case loseFirstResponse
         case reject(Int)
+        /// Refuses every request with several records and the single record with these bytes.
+        case rejectBatches(Int, containing: Data)
         case rejectFirst
         case mismatch
         case mismatchFirst
         case rateLimit
         case unavailable(retryAfter: String)
         case malformedReceipt
+        case malformedBatchMembers
+        case oversizedBatchResponse
         case partialLoss(Int)
         case responseCountDelta(Int)
         case reverseResults
+        case invalidAndUnauthorized
         case problemStatus(Int)
+        case deferredMember(seconds: Int)
+        case closure(ClosureMutation)
+        case mixedClosures
+        case lookupGone
     }
 
     private var behavior: Behavior = .accept
@@ -63,18 +76,27 @@ actor DeliveryTransport: ClientTransport {
         let response: (HTTPResponse, HTTPBody?)
         if path.hasSuffix("/event-receipts/lookup") {
             let lookup = try JSONDecoder().decode(Components.Schemas.EventReceiptLookup.self, from: bytes)
-            if let receipt = receipts[lookup.producerEventIdentifier.value] {
+            if case .lookupGone = behavior {
+                response = rejected(410)
+            } else if let receipt = receipts[lookup.producerEventIdentifier.value] {
                 #expect(lookup.payloadSHA256 == receipt.payloadSHA256)
                 response = try encoded(receipt)
             } else {
                 response = rejected(404)
             }
         } else {
-            #expect(path.hasSuffix("/record-bundles"))
             let components = path.split(separator: "/")
             let sourceIndex = try #require(components.firstIndex(of: "sources"))
             let sourceID = try #require(UUID(uuidString: String(components[sourceIndex + 1])))
-            response = try submit(bytes, sourceID: sourceID)
+            if path.hasSuffix("/events"), case .closure(let mutation) = behavior {
+                let event = try JSONDecoder().decode(Components.Schemas.EventSubmission.self, from: bytes)
+                let problem = try closure(event, sourceID: sourceID, mutation: mutation)
+                let body = HTTPBody(try JSONEncoder().encode(problem))
+                response = (.init(status: .gone, headerFields: [.contentType: "application/problem+json"]), body)
+            } else {
+                #expect(path.hasSuffix("/record-bundles"))
+                response = try submit(bytes, sourceID: sourceID)
+            }
         }
         let action = replyAction
         replyAction = nil
@@ -102,7 +124,49 @@ actor DeliveryTransport: ClientTransport {
         batchBodyBytes.append(bytes.count)
         batchSourceIDs.append(sourceID)
         for request in batch.events { submittedBytes.append(try #require(Data(base64Encoded: request.eventBase64))) }
-        if case .reject(let code) = behavior {
+        if case .problemStatus(let code) = behavior, code != 401 {
+            try #require(batch.events.count == 3)
+            return try encoded([
+                Components.Schemas.EventBatchResult.EventReceipt(admit(batch.events[0], sourceID: sourceID)),
+                .ProblemDetails(closure(batch.events[1], sourceID: sourceID, mutation: .none)),
+                .ProblemDetails(.init(title: "Synthetic status", status: code))
+            ])
+        }
+        if case .oversizedBatchResponse = behavior {
+            let receipts = try batch.events.map { try admit($0, sourceID: sourceID) }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let bytes = try Data(repeating: 32, count: 257 * 1024) + encoder.encode(receipts)
+            return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(bytes))
+        }
+        if case .malformedBatchMembers = behavior {
+            return try mixedResponse(batch, sourceID: sourceID)
+        }
+        return try reply(to: batch, sourceID: sourceID, priorCount: priorCount)
+    }
+
+    private func mixedResponse(
+        _ batch: Components.Schemas.EventBatchSubmission, sourceID: UUID
+    ) throws -> (HTTPResponse, HTTPBody?) {
+        try #require(batch.events.count == 5)
+        let receipt = try admit(batch.events[0], sourceID: sourceID)
+        let refusal = try closure(batch.events[4], sourceID: sourceID, mutation: .none)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let members = try [
+            String(decoding: encoder.encode(receipt), as: UTF8.self),
+            #"{"title":"Malformed closure","status":410,"eventClosure":[]}"#,
+            #"{"title":"Malformed status","status":"410"}"#,
+            #"{"title":"Invalid status","status":200}"#,
+            String(decoding: encoder.encode(refusal), as: UTF8.self)
+        ]
+        return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody("[" + members.joined(separator: ",") + "]"))
+    }
+
+    private func reply(
+        to batch: Components.Schemas.EventBatchSubmission, sourceID: UUID, priorCount: Int
+    ) throws -> (HTTPResponse, HTTPBody?) {
+        if let code = refusal(of: batch) {
             return rejected(code)
         }
         if case .malformedReceipt = behavior {
@@ -118,7 +182,13 @@ actor DeliveryTransport: ClientTransport {
         }
         var results: [Components.Schemas.EventBatchResult] = []
         for (index, request) in batch.events.enumerated() {
-            if case .rejectFirst = behavior, priorCount + index == 0 {
+            if case .closure(let mutation) = behavior {
+                results.append(.ProblemDetails(try closure(request, sourceID: sourceID, mutation: mutation)))
+            } else if case .mixedClosures = behavior, index > 0 {
+                // Replay the first member's proof against the second. The third gets its own exact proof.
+                let event = index == 1 ? batch.events[0] : request
+                results.append(.ProblemDetails(try closure(event, sourceID: sourceID, mutation: .none)))
+            } else if case .rejectFirst = behavior, priorCount + index == 0 {
                 results.append(.ProblemDetails(.init(title: "Synthetic rejection", status: 422)))
             } else {
                 results.append(.EventReceipt(try admit(request, sourceID: sourceID)))
@@ -131,6 +201,15 @@ actor DeliveryTransport: ClientTransport {
         return try encoded(altered(results))
     }
 
+    private func refusal(of batch: Components.Schemas.EventBatchSubmission) -> Int? {
+        switch behavior {
+        case .reject(let code): code
+        case let .rejectBatches(code, refused):
+            batch.events.count > 1 || batch.events.first?.eventBase64 == refused.base64EncodedString() ? code : nil
+        default: nil
+        }
+    }
+
     private func altered(_ original: [Components.Schemas.EventBatchResult]) throws -> [Components.Schemas.EventBatchResult] {
         var results = original
         if case .mismatchFirst = behavior, case .EventReceipt(var receipt) = results[0] {
@@ -141,17 +220,44 @@ actor DeliveryTransport: ClientTransport {
             if delta < 0 { results.removeLast() } else { results.append(try #require(results.first)) }
         }
         if case .reverseResults = behavior { results.reverse() }
+        if case .invalidAndUnauthorized = behavior {
+            return [200, 401].map { .ProblemDetails(.init(title: "Synthetic status", status: $0)) }
+        }
+        if case .deferredMember(let seconds) = behavior { results[results.count - 1] = .deferral(seconds: seconds) }
         if case .problemStatus(let code) = behavior { results[results.count - 1] = .ProblemDetails(.init(title: "Synthetic status", status: code)) }
         return results
     }
 
-    private func admit(_ request: Components.Schemas.EventSubmission, sourceID: UUID) throws -> Components.Schemas.EventReceipt {
+    private func closure(
+        _ request: Components.Schemas.EventSubmission, sourceID: UUID, mutation: ClosureMutation
+    ) throws -> Components.Schemas.ProblemDetails {
+        let commitment = try commitment(request, sourceID: sourceID)
+        var targets = commitment.targetIntent.targets
+        let first = try #require(targets.first)
+        if mutation == .consent { targets[0] = .init(consentID: UUID(), outputFullURLs: first.outputFullURLs) }
+        if mutation == .output { targets[0] = .init(consentID: first.consentID, outputFullURLs: ["urn:uuid:other"]) }
+        let binding = try EventSubmissionCommitment.closureBinding(
+            sourceID: mutation == .source ? UUID() : sourceID,
+            installationID: mutation == .installation ? UUID() : DeliveryFixture.epoch,
+            payloadSHA256: mutation == .payload ? String(repeating: "0", count: 64) : commitment.payloadSHA256,
+            targetIntentSHA256: EventTargetIntent(targets: targets).sha256
+        )
+        return .init(title: "Closed", status: 410, eventClosure: mutation == .missing ? nil : binding)
+    }
+
+    private func commitment(
+        _ request: Components.Schemas.EventSubmission, sourceID: UUID
+    ) throws -> EventSubmissionCommitment {
         let original = try #require(Data(base64Encoded: request.eventBase64))
-        let commitment = try EventSubmissionCommitment(
+        return try EventSubmissionCommitment(
             sourceID: sourceID,
             originalBytes: original,
             targets: request.targets.map { .init(consentID: try #require(UUID(uuidString: $0.consentId)), outputFullURLs: $0.outputFullUrls) }
         )
+    }
+
+    private func admit(_ request: Components.Schemas.EventSubmission, sourceID: UUID) throws -> Components.Schemas.EventReceipt {
+        let commitment = try commitment(request, sourceID: sourceID)
         var receipt = receipts[commitment.producerEventIdentifier.value] ?? .init(
             eventId: UUID().uuidString,
             sourceId: sourceID.uuidString.lowercased(),
@@ -175,5 +281,12 @@ actor DeliveryTransport: ClientTransport {
     private func rejected(_ code: Int) -> (HTTPResponse, HTTPBody?) {
         let bytes = Data("{\"type\":\"about:blank\",\"title\":\"Synthetic Rejection\",\"status\":\(code)}".utf8)
         return (HTTPResponse(status: .init(code: code), headerFields: [.contentType: "application/problem+json"]), HTTPBody(bytes))
+    }
+}
+
+
+extension Components.Schemas.EventBatchResult {
+    fileprivate static func deferral(seconds: Int) -> Self {
+        .ProblemDetails(.init(title: "Synthetic deferral", status: 503, retryAfter: seconds))
     }
 }

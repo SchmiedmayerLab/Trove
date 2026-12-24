@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import TroveAPIClient
+@testable import TroveAPIClient
 
 
 enum DeliveryFixture {

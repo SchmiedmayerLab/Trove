@@ -188,7 +188,8 @@ struct ParticipantTaskTests {
                         on: transaction,
                         enrollment: enrollment,
                         context: context.audit,
-                        scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID)
+                        scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID),
+                        horizonDays: TaskAssignmentSettings.defaultHorizonDays
                     )
                     let later = try await store.reconcile(now: tomorrow)
                     #expect(later > first.snapshotVersion)
@@ -203,13 +204,13 @@ struct ParticipantTaskTests {
     }
 
     @Test
-    func forwardAdoptionRetainsPastAssignmentsAndReplacesFutureOnes() async throws {
+    func forwardAdoptionRemovesStillOpenPastAssignmentsAndReplacesFutureOnes() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 0)
             let id = fixture.enrollmentIDs[0]
             let studyID = fixture.studyIDs[0]
             let daily = Self.schedule
-            let immediate = Self.plan(.once(.event(.enrollment)))
+            let immediate = Self.plan(.once(.event(.enrollment)), policy: .anytime)
             let triggerID = immediate.schedule.id
             try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 2, taskSchedules: [daily, immediate])
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
@@ -217,18 +218,19 @@ struct ParticipantTaskTests {
                 _ = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: id, on: app, revision: 2)
                 let original = try await service.taskPage(enrollmentID: id, cursor: nil, limit: 100)
                 let past = try #require(original.items.first { $0.scheduleId == triggerID.uuidString.lowercased() })
-                let future = Set(original.items.filter { $0.id != past.id }.map(\.id))
-                try #require(!future.isEmpty)
+                try #require(past.cutoffAt == nil && original.items.count > 1)
+                let obsolete = Set(original.items.map(\.id))
                 let checkpoint = try #require(original.checkpoint.flatMap(UUID.init(uuidString:)))
 
                 try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 3, taskSchedules: [daily])
                 _ = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: id, on: app, revision: 3)
                 let delta = try await TaskCompletionFixture.drain(service, enrollment: id, from: checkpoint)
-                #expect(Set(delta.invalidated) == future)
+                #expect(Set(delta.invalidated) == obsolete)
                 #expect(!delta.items.isEmpty && delta.items.allSatisfy { $0.revision == 3 })
                 let snapshot = try await TaskCompletionFixture.drain(service, enrollment: id, from: nil)
-                #expect(snapshot.items.filter { $0.revision == 2 } == [past])
-                #expect(Set(snapshot.items.map(\.id)) == Set(delta.items.map(\.id)).union([past.id]))
+                #expect(!snapshot.items.contains { $0.id == past.id })
+                #expect(Set(snapshot.items.map(\.id)) == Set(delta.items.map(\.id)))
+                #expect(try await TaskCompletionFixture.stored(past.id, on: app).version == past.version)
             }
         }
     }

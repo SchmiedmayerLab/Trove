@@ -13,7 +13,7 @@ import TroveAPIClient
 
 
 struct EventDeliveryBatchTests {
-    private static let start = Date(timeIntervalSince1970: 1_800_000_000)
+    static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test
     func configuredRecordCountSplitsBundlesWithoutDroppingRecords() async throws {
@@ -30,6 +30,7 @@ struct EventDeliveryBatchTests {
                 journal: journal,
                 scope: DeliveryFixture.scope,
                 client: Client(serverURL: #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport),
+                fence: .init(),
                 limits: limits,
                 validateSession: {}
             )
@@ -135,23 +136,28 @@ struct EventDeliveryBatchTests {
     }
 
     @Test(arguments: [200, 399, 600])
-    func invalidProblemStatusCannotRetireOrPermanentlyRejectMembers(code: Int) async throws {
+    func invalidProblemStatusDefersOnlyThatMember(code: Int) async throws {
         try await DeliveryFixture.withJournal { journal, _ in
-            let ids = try await Self.stage(journal, count: 2)
+            let ids = try await Self.stage(journal, count: 3)
             let transport = DeliveryTransport()
             await transport.configure(.problemStatus(code))
-            #expect(try await Self.drainer(journal, transport: transport).drain().allSatisfy(Self.waiting))
-            #expect(try await journal.pendingDeliveryIDs() == ids)
-            for id in ids { #expect(try await journal.receipt(for: id) == nil) }
+            let result = try await Self.drainer(journal, transport: transport).drain()
+            try #require(result.map(\.deliveryID) == ids)
+            #expect(result[0].status == .delivered)
+            #expect(result[1].status == .removed)
+            #expect(Self.waiting(result[2]))
+            #expect(try await journal.pendingDeliveryIDs() == [ids[2]])
+            #expect(try await journal.receipt(for: ids[0]) != nil)
+            #expect(try await journal.receipt(for: ids[2]) == nil)
         }
     }
 
-    @Test
-    func unauthorizedMemberStopsBeforeCommittingSiblingReceipts() async throws {
+    @Test(arguments: [false, true])
+    func unauthorizedMemberStopsBeforeCommittingSiblingReceipts(invalidSibling: Bool) async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             let ids = try await Self.stage(journal, count: 2)
             let transport = DeliveryTransport()
-            await transport.configure(.problemStatus(401))
+            await transport.configure(invalidSibling ? .invalidAndUnauthorized : .problemStatus(401))
             let drainer = try Self.drainer(journal, transport: transport)
             await #expect(throws: EventDeliveryDrainer.DeliveryError.authenticationRequired) { try await drainer.drain() }
             for id in ids { #expect(try await journal.receipt(for: id) == nil) }
@@ -233,7 +239,7 @@ struct EventDeliveryBatchTests {
 
 
 extension EventDeliveryBatchTests {
-    private static func stage(
+    static func stage(
         _ journal: EventDeliveryJournal,
         count: Int,
         sourceID: UUID = DeliveryFixture.sourceID,
@@ -264,17 +270,18 @@ extension EventDeliveryBatchTests {
         return try await journal.stage(from: checkpoint, nextCursor: Data(UUID().uuidString.utf8), payloads: payloads)
     }
 
-    private static func waiting(_ result: EventDeliveryDrainer.Outcome) -> Bool {
+    static func waiting(_ result: EventDeliveryDrainer.Outcome) -> Bool {
         if case .waiting = result.status { true } else { false }
     }
 
-    private static func drainer(
+    static func drainer(
         _ journal: EventDeliveryJournal, transport: DeliveryTransport, at date: Date = Self.start
     ) throws -> EventDeliveryDrainer {
         try .init(
             journal: journal,
             scope: DeliveryFixture.scope,
             client: Client(serverURL: #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport),
+            fence: .init(),
             validateSession: {},
             now: { date }
         )

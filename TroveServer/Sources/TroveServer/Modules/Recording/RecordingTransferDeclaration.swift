@@ -41,7 +41,7 @@ struct RecordingTransferDeclaration: Sendable {
         effectiveEnd: Date,
         content: Content,
         targets: [ClinicalEventTarget],
-        sourceTypeIdentifier: String? = nil
+        sourceTypeIdentifier: String
     ) throws {
         let commitment: RecordingTransferCommitment
         do {
@@ -88,5 +88,14 @@ struct RecordingTransferDeclaration: Sendable {
         } catch {
             throw ServerError.internalServerError("Retained recording declaration is unavailable")
         }
+    }
+
+    func closureBinding(_ authorization: RecordingTransferService.Authorization, transferID: UUID) -> String {
+        RecordingTransferCommitment.closureBinding(
+            sourceID: authorization.sourceID,
+            installationID: authorization.installation.registrationID,
+            transferID: transferID,
+            declarationSHA256: sha256
+        )
     }
 }

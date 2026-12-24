@@ -43,10 +43,7 @@ struct SourceInstallationAdmissionHTTPTests {
             let bodies = [
                 "events": try JSONEncoder().encode(event),
                 "events/batch": try JSONEncoder().encode(Components.Schemas.EventBatchSubmission(events: [event])),
-                "record-bundles": try JSONEncoder().encode(bundle),
-                "events/\(UUID())/attributions": try JSONEncoder().encode(Components.Schemas.EventAttribution(
-                    commandId: UUID().uuidString, targets: event.targets
-                ))
+                "record-bundles": try JSONEncoder().encode(bundle)
             ]
             for (route, body) in bodies {
                 try await app.test(.POST, "\(apiBasePath)/participant/sources/\(fixture.source.id)/\(route)", beforeRequest: {

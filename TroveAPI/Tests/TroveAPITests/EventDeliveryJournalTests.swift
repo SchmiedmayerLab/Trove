@@ -255,14 +255,16 @@ extension EventDeliveryJournalTests {
             try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .createNew, limits: .init(maximumDatabaseBytes: minimum - 1))
         }
         #expect(!FileManager.default.fileExists(atPath: url.path))
-        let journal = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .createNew, limits: .init(maximumDatabaseBytes: minimum))
+        let escaped = String(repeating: "\u{0001}", count: 2048)
+        let scope = DeliveryScope(backend: escaped, issuer: escaped, subject: escaped)
+        let journal = try EventDeliveryJournal(url: url, scope: scope, mode: .createNew, limits: .init(maximumDatabaseBytes: minimum))
         #expect(try await journal.pendingDeliveryIDs().isEmpty)
         await journal.close()
     }
 
     @Test
     func sqliteFullPreservesPreviouslyStagedEventsAndRollsBackTheNewSequence() async throws {
-        try await DeliveryFixture.withJournal(limits: .init(maximumDatabaseBytes: 160 * 1024)) { journal, url in
+        try await DeliveryFixture.withJournal(limits: .init(maximumDatabaseBytes: DeliveryJournalSchema.minimumDatabaseBytes)) { journal, url in
             let existing = try await DeliveryFixture.stage(journal, changes: ["add:a"])
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
             do {

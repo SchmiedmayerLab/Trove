@@ -165,10 +165,16 @@ extension StudyBundleService {
             let markdown = ConsentPresentation.markdown(content: content)
                 + (try CollectionScopePresentation.markdown(requirements: collectionPolicy.requirements, locale: locale.description))
                 + (try EnrollmentPeriodPresentation.markdown(collectionPolicy.enrollmentPeriod, locale: locale.description))
+            let requirements: ConsentResponseRequirements
             do {
-                _ = try ConsentResponseRequirements(markdown: markdown)
+                requirements = try ConsentResponseRequirements(markdown: markdown)
             } catch {
                 throw ServerError.badRequest("Consent contains invalid or unsupported response controls")
+            }
+            guard requirements.signatureCount <= ConsentResponseRequirements.maximumSignatures else {
+                throw ServerError.badRequest(
+                    "A consent document can contain at most \(ConsentResponseRequirements.maximumSignatures) signatures"
+                )
             }
             consentMarkdown[locale] = markdown
         }

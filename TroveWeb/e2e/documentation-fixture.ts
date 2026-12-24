@@ -179,6 +179,7 @@ export const seedDocumentationStudy = async () => {
       {
         profile:
           "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate",
+        sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate",
         sourceKind: "participant-app",
       },
     ],

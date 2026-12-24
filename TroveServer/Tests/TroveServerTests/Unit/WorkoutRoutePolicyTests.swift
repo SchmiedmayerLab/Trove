@@ -19,7 +19,12 @@ struct WorkoutRoutePolicyTests {
     @Test(arguments: [false, true])
     func acceptedRouteOptionSurvivesArchiveAndScopeEncoding(includesRoutes: Bool) throws {
         let studyID = UUID()
-        let requirement = CollectionRequirement(profile: workout, sourceKind: .participantApp, includeWorkoutRoutes: includesRoutes)
+        let requirement = CollectionRequirement(
+            profile: workout,
+            sourceKind: .participantApp,
+            includeWorkoutRoutes: includesRoutes,
+            sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
+        )
         let policy = try PublishedCollectionPolicy.compile(studyID: studyID, revision: 1, requirements: [requirement])
         let scope = try AcceptedCollectionScope(requirements: [requirement], acceptedAt: acceptedAt)
         let retained = try JSONDecoder().decode(AcceptedCollectionScope.self, from: JSONEncoder().encode(scope))
@@ -35,7 +40,8 @@ struct WorkoutRoutePolicyTests {
             effectiveAt: acceptedAt,
             consentAcceptedAt: acceptedAt,
             effectiveEnd: acceptedAt.addingTimeInterval(60),
-            scope: retained
+            scope: retained,
+            sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
         ))
         #expect(policy.permits(
             studyID: studyID,
@@ -46,7 +52,8 @@ struct WorkoutRoutePolicyTests {
             consentAcceptedAt: acceptedAt,
             effectiveEnd: acceptedAt.addingTimeInterval(60),
             scope: retained,
-            requiresWorkoutRoute: true
+            requiresWorkoutRoute: true,
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier"
         ) == includesRoutes)
         let wire = Components.Schemas.CollectionRequirement(requirement)
         #expect(try CollectionRequirement(wire) == requirement)
@@ -55,8 +62,13 @@ struct WorkoutRoutePolicyTests {
     @Test
     func routePermissionCannotBeReconstructedFromWorkoutConsent() throws {
         let studyID = UUID()
-        let summaries = CollectionRequirement(profile: workout, sourceKind: .participantApp)
-        let routes = CollectionRequirement(profile: workout, sourceKind: .participantApp, includeWorkoutRoutes: true)
+        let summaries = CollectionRequirement(profile: workout, sourceKind: .participantApp, sourceTypeIdentifier: "HKWorkoutTypeIdentifier")
+        let routes = CollectionRequirement(
+            profile: workout,
+            sourceKind: .participantApp,
+            includeWorkoutRoutes: true,
+            sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
+        )
         let policy = try PublishedCollectionPolicy.compile(studyID: studyID, revision: 2, requirements: [routes])
         let olderScope = try AcceptedCollectionScope(requirements: [summaries], acceptedAt: acceptedAt)
         for scope in [olderScope, nil] {
@@ -70,7 +82,12 @@ struct WorkoutRoutePolicyTests {
     func routesRequireTheWorkoutProfile(profile: CollectionObservationProfile) throws {
         #expect(throws: ServerError.self) {
             try PublishedCollectionPolicy.compile(studyID: UUID(), revision: 1, requirements: [
-                .init(profile: profile.rawValue, sourceKind: .participantApp, includeWorkoutRoutes: true)
+                .init(
+                    profile: profile.rawValue,
+                    sourceKind: .participantApp,
+                    includeWorkoutRoutes: true,
+                    sourceTypeIdentifier: try #require(profile.nativeSourceTypeIdentifier)
+                )
             ])
         }
     }
@@ -78,10 +95,10 @@ struct WorkoutRoutePolicyTests {
     @Test(arguments: ["en-US", "de-DE"])
     func consentDescribesTheAcceptedRouteChoice(locale: String) throws {
         let included = try CollectionScopePresentation.markdown(requirements: [
-            .init(profile: workout, sourceKind: .participantApp, includeWorkoutRoutes: true)
+            .init(profile: workout, sourceKind: .participantApp, includeWorkoutRoutes: true, sourceTypeIdentifier: "HKWorkoutTypeIdentifier")
         ], locale: locale)
         let excluded = try CollectionScopePresentation.markdown(requirements: [
-            .init(profile: workout, sourceKind: .participantApp)
+            .init(profile: workout, sourceKind: .participantApp, sourceTypeIdentifier: "HKWorkoutTypeIdentifier")
         ], locale: locale)
         #expect(included != excluded)
         #expect(included.contains(locale == "de-DE" ? "Genaue Standortverläufe" : "Precise location routes"))

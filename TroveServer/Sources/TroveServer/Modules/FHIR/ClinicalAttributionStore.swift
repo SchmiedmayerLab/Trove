@@ -24,29 +24,6 @@ struct ClinicalAttributionReceipt: Sendable, Equatable {
 struct ClinicalAttributionStore: Sendable {
     let database: any Database
 
-    func attribute(
-        eventID: UUID, sourceID: UUID, commandID: UUID, targets: [ClinicalEventTarget], installation: SourceInstallationProof
-    ) async throws -> ClinicalAttributionReceipt {
-        let context = try AuthContext.checkIsParticipant()
-        guard !targets.isEmpty else { throw ServerError.badRequest("Attribution requires explicit consent targets") }
-        let intent = try ClinicalEventIntent(targets: targets)
-        return try await database.transaction { transaction in
-            let source = try await ClinicalEventStore(database: transaction).lockSourceOwner(
-                sourceID: sourceID, context: context, on: transaction, requireActive: false
-            )
-            let retainedInstallation = try await installation.validate(source: source, on: transaction, requireActive: false)
-            guard let sql = transaction as? any SQLDatabase else { throw ServerError.unexpectedError }
-            if let receipt = try await self.replay(commandID: commandID, sourceID: sourceID, eventID: eventID, intent: intent, on: sql) {
-                return receipt
-            }
-            guard source.revokedAt == nil, retainedInstallation.revokedAt == nil, source.kind == .participantApp else {
-                throw ServerError.conflict("Source installation is not active")
-            }
-            let grants = ClinicalGrantStore(database: transaction, source: source, context: context, acceptedAt: Date())
-            return try await self.insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
-        }
-    }
-
     /// Reuses retained provider custody after an exact current-demand check in the worker transaction.
     func attribute(
         eventID: UUID,
@@ -78,7 +55,9 @@ struct ClinicalAttributionStore: Sendable {
             acceptedAt: Date(),
             providerRegistrationID: authorization.registrationID
         )
-        return try await insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
+        return try await CollectionClosedRefusal.endingProviderScope {
+            try await insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
+        }
     }
 
     private func insert(
@@ -92,7 +71,7 @@ struct ClinicalAttributionStore: Sendable {
             throw ServerError.notFound("Clinical event not found")
         }
         let rows = try await sql.raw("""
-            SELECT f.node_id, n.full_url, f.profile, f.effective_seconds, f.effective_fraction,
+            SELECT n.full_url, f.profile, f.effective_seconds, f.effective_fraction,
                 f.effective_end_seconds, f.effective_end_fraction, f.code_system, f.code, f.source_type_identifier
             FROM clinical_point_facts f JOIN clinical_event_nodes n ON n.id = f.node_id
             WHERE f.event_id = \(bind: eventID) AND f.source_id = \(bind: sourceID)
@@ -118,10 +97,20 @@ struct ClinicalAttributionStore: Sendable {
             }
         }
         let authorities = try await grants.authorities(outputs: outputs, intent: intent, requireCustodyCoverage: false)
-        for row in rows {
-            let fullURL = try row.decode(column: "full_url", as: String.self)
+        return try await grant(authorities, commandID: commandID, eventID: eventID, intent: intent, grants: grants)
+    }
+
+    /// Adds the missing grants of authorities checked in the same transaction and records the submitted targets.
+    @discardableResult
+    func grant(
+        _ authorities: [ClinicalGrantStore.Authority], commandID: UUID, eventID: UUID, intent: ClinicalEventIntent, grants: ClinicalGrantStore
+    ) async throws -> ClinicalAttributionReceipt {
+        guard let sql = grants.database as? any SQLDatabase else { throw ServerError.unexpectedError }
+        let nodes = try await sql.raw("SELECT id, full_url FROM clinical_event_nodes WHERE event_id = \(bind: eventID)").all()
+        for node in nodes {
+            let fullURL = try node.decode(column: "full_url", as: String.self)
             for authority in authorities where authority.outputs.contains(fullURL) {
-                _ = try await grants.insert(authority, nodeID: row.decode(column: "node_id", as: UUID.self))
+                _ = try await grants.insert(authority, nodeID: node.decode(column: "id", as: UUID.self))
             }
         }
         return try await record(commandID: commandID, eventID: eventID, intent: intent, grants: grants)

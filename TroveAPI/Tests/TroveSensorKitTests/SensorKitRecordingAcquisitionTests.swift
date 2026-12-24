@@ -64,7 +64,7 @@ struct SensorKitRecordingAcquisitionTests {
         ) { journal, _ in
             let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.journal.scope, validateSession: {})
             let batch = try fixture.batch { Issue.record("Failed recording staging acknowledged native data") }
-            await #expect(throws: EventDeliveryJournal.JournalError.capacityExceeded) {
+            await #expect(throws: EventDeliveryJournal.JournalError.recordTooLarge) {
                 try await acquisition.stage(batch, localID: fixture.journal.localID, queryID: fixture.journal.localID)
             }
             #expect(try await journal.pendingDeliveryIDs().isEmpty)

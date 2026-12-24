@@ -20,6 +20,10 @@ extension TaskOccurrenceStore {
 
     static let projectionVersion = 1
 
+    var outcomeScope: SQLQueryString {
+        "FROM task_occurrences t \(TaskOutcomeProjection.joins) WHERE t.enrollment_id = \(bind: enrollmentID)"
+    }
+
     func position(cursor: UUID?, active: Bool, now: Date) async throws -> Position {
         try await sql.raw(
             """
@@ -61,7 +65,12 @@ extension TaskOccurrenceStore {
         active: Bool,
         now: Date
     ) async throws -> Components.Schemas.ParticipantTaskPage {
+        // These paths reuse a previously calculated watermark, so check the evidence before applying cursor filters.
+        if position.upper != nil || enrollment.taskClosureBase != nil {
+            try await TaskOutcomeProjection.requireUnambiguous(in: outcomeScope, on: sql)
+        }
         let upper = position.upper ?? watermark
+        try await requireUniqueVersions(through: enrollment.taskClosureBase ?? upper)
         let rows: [any SQLRow]
         if let base = enrollment.taskClosureBase {
             rows = position.snapshot ? [] : try await closedRemovals(after: position.after, base: base, limit: limit + 1)
@@ -73,10 +82,10 @@ extension TaskOccurrenceStore {
         var after = position.after
         for row in rows.prefix(limit) {
             after = try row.decode(column: "version", as: Int64.self)
-            if let payload = try row.decode(column: "projection", as: String?.self) {
-                items.append(try TaskOccurrenceStore.decode(payload))
-            } else {
+            if try enrollment.taskClosureBase != nil || row.decode(column: "invalidated_version", as: Int64?.self) == after {
                 invalidated.append(try row.decode(column: "id", as: String.self))
+            } else {
+                items.append(try TaskOutcomeProjection.item(from: row, at: after))
             }
         }
         let more = rows.count > limit
@@ -91,53 +100,80 @@ extension TaskOccurrenceStore {
         )
     }
 
+    /// A version-only cursor cannot resume between two changes with the same version.
+    /// An assignment, its removal and its terminal outcome are always separate changes.
+    private func requireUniqueVersions(through upper: Int64) async throws {
+        let collision = try await sql.raw("""
+            SELECT version FROM (
+                SELECT assigned_version AS version FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
+                UNION ALL
+                SELECT invalidated_version FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
+                UNION ALL
+                SELECT \(TaskOutcomeProjection.version) \(outcomeScope)
+            ) changes
+            WHERE version <= \(bind: upper)
+            GROUP BY version HAVING COUNT(*) > 1
+            LIMIT 1
+            """)
+            .first()
+        guard collision == nil else {
+            throw ServerError.internalServerError("Task history repeats a change version")
+        }
+    }
+
+    /// An occurrence has at most three changes: its assignment, a revision removal and a terminal outcome.
+    /// Choose its latest change at the fixed upper bound before applying the page position.
+    private func visibleChanges(after: Int64, through upper: Int64) -> SQLQueryString {
+        """
+        WITH candidates AS (
+            SELECT t.id, t.projection, t.assigned_version, t.invalidated_version, \(TaskOutcomeProjection.columns)
+            FROM task_occurrences t \(TaskOutcomeProjection.joins)
+            WHERE t.enrollment_id = \(bind: enrollmentID) AND t.assigned_version <= \(bind: upper)
+              AND (t.assigned_version > \(bind: after) OR t.invalidated_version > \(bind: after)
+                OR \(TaskOutcomeProjection.version) > \(bind: after))
+        ), visible AS (
+            SELECT *, CASE
+                WHEN invalidated_version <= \(bind: upper)
+                  AND (outcome_version IS NULL OR outcome_version > \(bind: upper) OR outcome_version < invalidated_version)
+                THEN invalidated_version
+                WHEN outcome_version <= \(bind: upper) THEN outcome_version
+                ELSE assigned_version
+            END AS version
+            FROM candidates
+        )
+        """
+    }
+
     private func changes(_ position: Position, upper: Int64, limit: Int) async throws -> [any SQLRow] {
-        let query: SQLQueryString = """
-            SELECT id, assigned_version AS version, projection FROM task_occurrences
-            WHERE enrollment_id = \(bind: enrollmentID) AND assigned_version > \(bind: position.after)
-                AND assigned_version <= \(bind: upper) AND (invalidated_version IS NULL OR invalidated_version > \(bind: upper))
-            """
-        let removals: SQLQueryString =
-            position.snapshot
-            ? ""
-            : """
-             UNION ALL SELECT id, invalidated_version AS version, NULL AS projection FROM task_occurrences
-             WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_version > \(bind: position.after) AND invalidated_version <= \(bind: upper)
-            """
+        let query = visibleChanges(after: position.after, through: upper)
         return try await sql.raw(
             """
-            SELECT * FROM (\(query) \(removals)) changes ORDER BY version LIMIT \(bind: limit + 1)
+            \(query)
+            SELECT * FROM visible WHERE version > \(bind: position.after)
+              AND (NOT \(bind: position.snapshot) OR invalidated_version IS NULL OR version <> invalidated_version)
+            ORDER BY version LIMIT \(bind: limit + 1)
             """
         )
             .all()
     }
 
     private func closedRemovals(after: Int64, base: Int64, limit: Int) async throws -> [any SQLRow] {
-        var rows: [any SQLRow] = []
-        if after < base {
-            rows = try await sql.raw(
-                """
-                SELECT id, invalidated_version AS version, NULL AS projection FROM task_occurrences
-                WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_version > \(bind: after)
-                ORDER BY invalidated_version LIMIT \(bind: limit)
-                """
-            )
-                .all()
+        guard after < base * 2 else {
+            return []
         }
-        guard rows.count < limit, after < base * 2 else {
-            return rows
-        }
-        // A partial index on active assignments supports seeking directly to each page.
-        let next = try await sql.raw(
+        let query = visibleChanges(after: max(0, after - base), through: base)
+        // Prior removals retain their versions. Anything still visible receives a removal in the closure range.
+        return try await sql.raw(
             """
-            SELECT id, assigned_version + \(bind: base) AS version, NULL AS projection FROM task_occurrences
-            WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_version IS NULL
-              AND assigned_version > \(bind: max(0, after - base))
-            ORDER BY assigned_version LIMIT \(bind: limit - rows.count)
+            \(query), removals AS (
+                SELECT id, CASE WHEN version = invalidated_version THEN version ELSE version + \(bind: base) END AS version
+                FROM visible
+            )
+            SELECT id, version FROM removals WHERE version > \(bind: after)
+            ORDER BY version LIMIT \(bind: limit)
             """
         )
             .all()
-        return rows + next
     }
 
     private func save(_ position: Position, active: Bool, now: Date) async throws -> String {

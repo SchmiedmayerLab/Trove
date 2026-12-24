@@ -77,7 +77,7 @@ struct ClinicalGraphStoreTests {
                 let store = ClinicalEventStore(database: app.db)
                 let target = try Self.event(source: fixture.source, sequence: 1, includesContext: true)
                 let dependent = try Self.event(source: fixture.source, sequence: 2, includesContext: false)
-                let receipt = try await store.accept(
+                _ = try await store.accept(
                     target, sourceID: fixture.source.id, targets: fixture.targets(for: target, studies: [1]), installation: fixture.installation
                 )
                 _ = try await store.accept(
@@ -85,10 +85,9 @@ struct ClinicalGraphStoreTests {
                 )
                 #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[0]) == 0)
                 #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[1]) == 1)
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    target,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: fixture.targets(for: target, studies: [0]),
                     installation: fixture.installation
                 )
@@ -123,7 +122,8 @@ struct ClinicalGraphStoreTests {
     @Test
     func matchingIdentifierInAnotherOwnedSourceCannotResolveDependency() async throws {
         try await TestApp.withApp { app, _ in
-            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let requirements = [SourceRepositoryKind.healthKit, .sensorKit].map(SourceBindingFixture.requirement)
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, requirements: [requirements, requirements])
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let otherInstallationID = UUID()
                 let other = try await SourceBindingService(database: app.db).registerSource(

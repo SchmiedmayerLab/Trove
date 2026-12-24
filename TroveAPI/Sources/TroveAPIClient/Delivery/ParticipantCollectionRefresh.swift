@@ -13,6 +13,9 @@ import TroveAPITypes
 /// Complete enrollment discovery at a lifecycle boundary, separate from bounded offline acquisition.
 /// A failed refresh preserves accepted plans; known withdrawals are retained even if another request fails.
 public enum ParticipantCollectionRefresh {
+    /// Session shared by collection-plan updates and delivery commits.
+    public typealias SessionFence = JournalSessionFence
+
     public enum RefreshError: Error, Equatable {
         case authenticationRequired
         case unavailable
@@ -23,6 +26,7 @@ public enum ParticipantCollectionRefresh {
         journal: EventDeliveryJournal,
         scope: DeliveryScope,
         client: any APIProtocol,
+        fence: SessionFence,
         validateSession: @Sendable () async throws -> Void
     ) async throws -> ParticipantCollectionState {
         guard journal.scope == scope else { throw DeliveryJournalError.wrongScope }
@@ -31,16 +35,24 @@ public enum ParticipantCollectionRefresh {
         let enrollments = try await enrollments(client)
         try await checkSession(validateSession)
         let identifiers = try enrollmentIDs(enrollments)
-        let withdrawn = Set(zip(enrollments, identifiers).filter { $0.0.withdrawnAt != nil }.map(\.1))
-        expected = try await journal.stopCollection(for: withdrawn, replacing: expected)
+        // A study that closed data collection stops collection like a withdrawal; its queued records are still sent.
+        let stopped = Set(zip(enrollments, identifiers).filter { !collects($0.0) }.map(\.1))
+        expected = try await fence.stop(stopped, in: journal, replacing: expected, confirmedTerminal: true)
         var plans: [Components.Schemas.ParticipantCollectionPlan] = []
-        for (enrollment, id) in zip(enrollments, identifiers) where enrollment.withdrawnAt == nil {
+        for (enrollment, id) in zip(enrollments, identifiers) where collects(enrollment) {
             try await checkSession(validateSession)
             let plan = try await plan(id, client: client)
             try await checkSession(validateSession)
             _ = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [id])
-            guard plan.stateVersion >= enrollment.stateVersion,
-                  UUID(uuidString: plan.studyId) == UUID(uuidString: enrollment.studyId), plan.endsAt == enrollment.endsAt else {
+            guard UUID(uuidString: plan.studyId) == UUID(uuidString: enrollment.studyId) else {
+                throw DeliveryJournalError.staleCollectionState
+            }
+            if plan.studyExecution == .closed {
+                guard plan.windows.isEmpty else { throw DeliveryJournalError.staleCollectionState }
+                expected = try await fence.stop([id], in: journal, replacing: expected, confirmedTerminal: true)
+                continue
+            }
+            guard plan.stateVersion >= enrollment.stateVersion, plan.endsAt == enrollment.endsAt else {
                 throw DeliveryJournalError.staleCollectionState
             }
             if let previous = expected.snapshot?.plans.first(where: { UUID(uuidString: $0.enrollmentId) == id }),
@@ -48,16 +60,23 @@ public enum ParticipantCollectionRefresh {
                 guard plan.stateVersion > previous.stateVersion, plan.asOf >= previous.asOf else {
                     throw DeliveryJournalError.staleCollectionState
                 }
-                expected = try await journal.stopCollection(for: [id], replacing: expected)
+                expected = try await fence.stop([id], in: journal, replacing: expected)
             }
             plans.append(plan)
         }
-        let activeIDs = zip(enrollments, identifiers).filter { $0.0.withdrawnAt == nil }.map(\.1)
+        let activeIDs = try plans.map { plan in
+            guard let id = UUID(uuidString: plan.enrollmentId) else { throw DeliveryJournalError.staleCollectionState }
+            return id
+        }
         let snapshot = try ParticipantCollectionSnapshot(plans: plans, enrollmentIDs: activeIDs)
         try await checkSession(validateSession)
-        let retained = try await journal.retainCollectionSnapshot(snapshot, replacing: expected)
+        let retained = try await fence.retain(snapshot, in: journal, replacing: expected)
         try await checkSession(validateSession)
         return retained
+    }
+
+    private static func collects(_ enrollment: Components.Schemas.EnrollmentResponse) -> Bool {
+        enrollment.withdrawnAt == nil && enrollment.studyExecution != .closed
     }
 
     private static func enrollmentIDs(_ enrollments: [Components.Schemas.EnrollmentResponse]) throws -> [UUID] {
@@ -107,5 +126,34 @@ public enum ParticipantCollectionRefresh {
             throw RefreshError.authenticationRequired
         }
         try Task.checkCancellation()
+    }
+}
+
+
+extension JournalSessionFence {
+    /// Record a local stop for the captured session, independently of plan revisions.
+    public func stopCollection(for enrollmentID: UUID, in journal: isolated EventDeliveryJournal) throws {
+        _ = try whileActive(or: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
+            try journal.stopCollection(for: enrollmentID)
+        }
+    }
+
+    fileprivate func stop(
+        _ ids: Set<UUID>,
+        in journal: isolated EventDeliveryJournal,
+        replacing expected: ParticipantCollectionState,
+        confirmedTerminal: Bool = false
+    ) throws -> ParticipantCollectionState {
+        try whileActive(or: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
+            try journal.stopCollection(for: ids, replacing: expected, confirmedTerminal: confirmedTerminal)
+        }
+    }
+
+    fileprivate func retain(
+        _ snapshot: ParticipantCollectionSnapshot, in journal: isolated EventDeliveryJournal, replacing expected: ParticipantCollectionState
+    ) throws -> ParticipantCollectionState {
+        try whileActive(or: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
+            try journal.retainCollectionSnapshot(snapshot, replacing: expected)
+        }
     }
 }

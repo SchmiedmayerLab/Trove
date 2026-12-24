@@ -74,7 +74,8 @@ enum ProviderDemandStore {
         for id in ids {
             let enrollment = try await repository.lockEnrollment(id: id, on: database)
             // Enrollment end stops new acquisition; its bounded consent timeline still governs retained records.
-            guard purpose.permits(enrollment, asOf: asOf) else { continue }
+            guard purpose.permits(enrollment, asOf: asOf),
+                  try await StudyLifecycle.current(studyID: enrollment.$study.id, on: database).collectsData else { continue }
             let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: asOf)
             for window in timeline {
                 let acceptance = window.acceptance

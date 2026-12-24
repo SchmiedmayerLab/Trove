@@ -107,8 +107,8 @@ struct ClinicalEventStoreTests {
         }
     }
 
-    @Test(arguments: ["bytes", "targets", "revoked-source"])
-    func retriesCannotChangeCustodyOrBroadenTargets(change: String) async throws {
+    @Test(arguments: ["bytes", "revoked-source"])
+    func retriesCannotChangeCustody(change: String) async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await Self.prepare(on: app)
             try await AuthContext.$current.withValue(Self.participant) {
@@ -120,9 +120,8 @@ struct ClinicalEventStoreTests {
                     _ = try await app.grove[SourceBindingService.self].revoke(id: fixture.source.id)
                 }
                 let candidate = change == "bytes" ? try Self.event(source: fixture.source, outputID: outputID, rawSuffix: "altered") : event
-                let targets = change == "targets" ? [fixture.targets[0]] : fixture.targets
                 await #expect {
-                    try await store.accept(candidate, sourceID: fixture.source.id, targets: targets, installation: fixture.installation)
+                    try await store.accept(candidate, sourceID: fixture.source.id, targets: fixture.targets, installation: fixture.installation)
                 } throws: { ($0 as? ServerError)?.status.code == 409 }
                 try await Self.expectRows(events: 1, nodes: 2, facts: 1, grants: 2, on: app.db)
             }
@@ -160,28 +159,6 @@ struct ClinicalEventStoreTests {
                         Self.event(source: fixture.source), sourceID: fixture.source.id, targets: fixture.targets, installation: fixture.installation
                     )
                 }
-                try await Self.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
-            }
-        }
-    }
-
-    @Test
-    func eventCannotImpersonateAnotherRegisteredSource() async throws {
-        try await TestApp.withApp { app, _ in
-            let fixture = try await Self.prepare(on: app)
-            try await AuthContext.$current.withValue(Self.participant) {
-                let otherInstallationID = UUID()
-                let otherSource = try await app.grove[SourceBindingService.self].registerSource(
-                    registrationID: otherInstallationID, repositoryKind: .sensorKit
-                )
-                await #expect {
-                    try await ClinicalEventStore(database: app.db).accept(
-                        Self.event(source: fixture.source),
-                        sourceID: otherSource.id,
-                        targets: fixture.targets,
-                        installation: SourceBindingFixture.proof(otherInstallationID)
-                    )
-                } throws: { ($0 as? ServerError)?.status.code == 403 }
                 try await Self.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
             }
         }
@@ -395,7 +372,8 @@ extension ClinicalEventStoreTests {
                             profile: profile,
                             sourceKind: .participantApp,
                             measurementWindow: measurementWindow,
-                            includeWorkoutRoutes: routeStudies.contains(index)
+                            includeWorkoutRoutes: routeStudies.contains(index),
+                            sourceTypeIdentifier: try #require(CollectionObservationProfile(rawValue: profile)?.nativeSourceTypeIdentifier)
                         )
                     ] : requirements[index]
                 }
@@ -442,7 +420,9 @@ extension ClinicalEventStoreTests {
             reviewedRevision: presentation.revision,
             presentationProof: .init(presentationID: presentation.presentationID, locale: presentation.locale, digest: presentation.digest),
             userResponses: .init(toggles: ["agree": true]),
-            pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8)
+            pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8),
+            reviewedBundleDigest: ConsentRequestFixtures.bundleDigest(on: app.db, enrollmentID: enrollmentID, revision: revision),
+            clientCapabilities: ConsentRequestFixtures.capabilities
         )
     }
 
@@ -453,9 +433,12 @@ extension ClinicalEventStoreTests {
         rawSuffix: String = "",
         effectiveAt: Date = Date(),
         measurementBounds: ClinicalMeasurementBounds? = nil,
-        value: ClinicalOutputValue? = nil
+        value: ClinicalOutputValue? = nil,
+        repositoryKind: SourceRepositoryKind? = nil
     ) throws -> ValidatedExchangeEvent {
-        try .init(
+        let repositoryKind = repositoryKind ?? source.repositoryKind
+        let requirement = SourceBindingFixture.requirement(for: repositoryKind)
+        return try .init(
             rawBytes: Data("Synthetic prevalidated storage projection \(sequence) \(rawSuffix)".utf8),
             recorded: .init(seconds: Int64(sequence), fraction: ""),
             validatorIdentity: "storage-unit-fixture-not-official-validation",
@@ -470,15 +453,17 @@ extension ClinicalEventStoreTests {
             outputs: [
                 .init(
                     fullURL: "urn:uuid:point",
-                    profile: CollectionRequirement.supportedProfile,
-                    measurementBounds: measurementBounds ?? .init(start: effectiveAt),
+                    profile: requirement.profile,
+                    measurementBounds: measurementBounds ?? .init(start: effectiveAt, end: repositoryKind == .sensorKit ? effectiveAt : nil),
                     sourceRecordIdentifier: .init(system: "https://example.test/source-record", value: "source-" + outputID),
                     sourceOutputIdentifier: .init(system: "https://example.test/output", value: outputID),
                     writerIdentifier: nil,
                     writerVersion: nil,
                     value: value ?? .quantity(value: "72.12345678901234567890123456789", system: "http://unitsofmeasure.org", code: "/min"),
                     codeSystem: "http://loinc.org",
-                    code: "8867-4"
+                    code: "8867-4",
+                    sourceTypeIdentifier: requirement.sourceTypeIdentifier,
+                    sourceRepositoryKind: repositoryKind
                 )
             ]
         )

@@ -274,7 +274,7 @@ const UnavailableRoute = ({
       {item.providerRegistrationId && (
         <p>Registration: {item.providerRegistrationId}</p>
       )}
-      {item.sourceTypeIdentifier && <p>Source: {item.sourceTypeIdentifier}</p>}
+      <p>Source: {item.sourceTypeIdentifier}</p>
       <RequirementLevel item={item} onChange={replace} />
       {replacements.length > 0 && (
         <label>

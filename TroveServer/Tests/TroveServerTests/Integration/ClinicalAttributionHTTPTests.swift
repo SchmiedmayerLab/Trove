@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Crypto
 import Foundation
 import SQLKit
 import Testing
@@ -14,20 +15,18 @@ import TroveAPIServer
 import VaporTesting
 
 
-/// Synthetic admitted projection, real HTTP authorization and transactional grant commands.
+/// A device submits an accepted record again for a study that joined later, through the ordinary event route.
 struct ClinicalAttributionHTTPTests {
     @Test
-    func commandSurvivesDatabaseReopeningAndWithdrawalWithoutRestoringAccess() async throws {
-        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+    func resubmissionSurvivesDatabaseReopeningAndWithdrawalWithoutRestoringAccess() async throws {
+        let validator = ClinicalEventBatchTests.validator()
+        try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: validator) { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let event = try await Self.seed(fixture, on: app)
-            let body = Components.Schemas.EventAttribution(
-                commandId: UUID().uuidString,
-                targets: [.init(consentId: fixture.consentIDs[1].uuidString, outputFullUrls: ["urn:uuid:point"])]
-            )
-            let first = try await Self.send(
-                body, path: Self.path(fixture, event: event), token: token, on: app, installationID: fixture.installationID
-            )
+            let bytes = try LocalPointEventFixture.bytes(source: fixture.source)
+            let original = try await Self.accept(bytes, study: 0, fixture: fixture, token: token, on: app)
+            let added = try await Self.accept(bytes, study: 1, fixture: fixture, token: token, on: app)
+            #expect(added.eventId == original.eventId)
+            #expect(added.targetIntentSHA256 != original.targetIntentSHA256)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[1])
             }
@@ -35,62 +34,36 @@ struct ClinicalAttributionHTTPTests {
                 try await configureServices(
                     for: reopened,
                     storageProvider: InMemoryObjectStorageProvider(),
-                    validator: FHIRValidationClient(application: reopened),
+                    validator: ClinicalEventBatchTests.validator(),
                     sourceKeyring: TestApp.sourceKeyring()
                 )
                 _ = try await TestApp.configureTransport(for: reopened)
-                let retry = try await Self.send(
-                    body, path: Self.path(fixture, event: event), token: token, on: reopened, installationID: fixture.installationID
-                )
-                #expect(retry == first)
-                #expect(retry.authorizedOutputCount == 1)
+                #expect(try await Self.accept(bytes, study: 1, fixture: fixture, token: token, on: reopened) == added)
+                #expect(try await Self.lookup(bytes, study: 0, fixture: fixture, token: token, on: reopened) == original)
+                #expect(try await Self.lookup(bytes, study: 1, fixture: fixture, token: token, on: reopened) == added)
                 let store = ClinicalEventStore(database: reopened.db)
                 #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[0]) == 1)
                 #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[1]) == 0)
-                try await ClinicalEventStoreTests.expectRows(events: 1, nodes: 2, facts: 1, grants: 2, on: reopened.db)
             }
-        }
-    }
-
-    @Test(arguments: [
-        (TestApp.Token.none, HTTPStatus.unauthorized),
-        (.researcher(), .forbidden),
-        (.participant(subject: "other-participant"), .notFound)
-    ])
-    func onlyTheSourceOwnerCanAttribute(identity: TestApp.Token, status: HTTPStatus) async throws {
-        try await TestApp.withApp(token: identity) { app, token in
-            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let event = try await Self.seed(fixture, on: app)
-            try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: "other-participant")
-            try await app.test(.POST, Self.path(fixture, event: event), beforeRequest: {
-                $0.bearerAuth(token)
-                $0.sourceInstallation(fixture.installationID)
-                try $0.encodeJSONBody(Components.Schemas.EventAttribution(
-                    commandId: UUID().uuidString,
-                    targets: [.init(consentId: fixture.consentIDs[1].uuidString, outputFullUrls: ["urn:uuid:point"])]
-                ))
-            }) { response in
-                #expect(response.status == status)
-                #expect(!response.body.string.contains(event.payloadSHA256))
-            }
-            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: 2, facts: 1, grants: 1, on: app.db)
         }
     }
 
     @Test(arguments: ["urn:uuid:patient", "urn:uuid:absent"])
     func invalidOutputCannotPartiallyGrantOtherTargets(output: String) async throws {
-        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+        let validator = ClinicalEventBatchTests.validator()
+        try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: validator) { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let event = try await Self.seed(fixture, on: app)
-            try await app.test(.POST, Self.path(fixture, event: event), beforeRequest: {
+            let bytes = try LocalPointEventFixture.bytes(source: fixture.source)
+            _ = try await Self.accept(bytes, study: 0, fixture: fixture, token: token, on: app)
+            var submission = try Self.submission(bytes, study: 1, fixture: fixture)
+            submission.targets[0].outputFullUrls.append(output)
+            let candidate = submission
+            try await app.test(.POST, Self.path(fixture, "events"), beforeRequest: {
                 $0.bearerAuth(token)
                 $0.sourceInstallation(fixture.installationID)
-                try $0.encodeJSONBody(Components.Schemas.EventAttribution(
-                    commandId: UUID().uuidString,
-                    targets: [.init(consentId: fixture.consentIDs[1].uuidString, outputFullUrls: ["urn:uuid:point", output])]
-                ))
+                try $0.encodeJSONBody(candidate)
             }) { #expect($0.status == .forbidden) }
-            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: 2, facts: 1, grants: 1, on: app.db)
+            #expect(try await ClinicalEventStore(database: app.db).effectiveGrantCount(studyID: fixture.studyIDs[1]) == 0)
             let sql = try #require(app.db as? any SQLDatabase)
             let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM clinical_attribution_commands").first())
             #expect(try row.decode(column: "count", as: Int.self) == 0)
@@ -100,33 +73,48 @@ struct ClinicalAttributionHTTPTests {
 
 
 extension ClinicalAttributionHTTPTests {
-    private static func seed(_ fixture: ClinicalEventStoreTests.Fixture, on app: Application) async throws -> ClinicalEventReceipt {
-        try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            try await ClinicalEventStore(database: app.db).accept(
-                ClinicalEventStoreTests.event(source: fixture.source),
-                sourceID: fixture.source.id,
-                targets: [fixture.targets[0]],
-                installation: fixture.installation
-            )
-        }
+    private static func path(_ fixture: ClinicalEventStoreTests.Fixture, _ route: String) -> String {
+        "\(apiBasePath)/participant/sources/\(fixture.source.id)/\(route)"
     }
 
-    private static func path(_ fixture: ClinicalEventStoreTests.Fixture, event: ClinicalEventReceipt) -> String {
-        "\(apiBasePath)/participant/sources/\(fixture.source.id)/events/\(event.eventID)/attributions"
+    private static func submission(
+        _ bytes: Data, study: Int, fixture: ClinicalEventStoreTests.Fixture
+    ) throws -> Components.Schemas.EventSubmission {
+        var submission = try ClinicalEventBatchTests.submission(bytes, fixture: fixture)
+        submission.targets = [submission.targets[study]]
+        return submission
+    }
+
+    private static func accept(
+        _ bytes: Data, study: Int, fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application
+    ) async throws -> Components.Schemas.EventReceipt {
+        try await send(submission(bytes, study: study, fixture: fixture), route: "events", fixture: fixture, token: token, on: app)
+    }
+
+    private static func lookup(
+        _ bytes: Data, study: Int, fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application
+    ) async throws -> Components.Schemas.EventReceipt {
+        let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-framing-only")
+        let request = Components.Schemas.EventReceiptLookup(
+            producerEventIdentifier: .init(system: event.eventIdentifierSystem, value: event.eventIdentifierValue),
+            payloadSHA256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+            targets: try submission(bytes, study: study, fixture: fixture).targets
+        )
+        return try await send(request, route: "event-receipts/lookup", fixture: fixture, token: token, on: app)
     }
 
     private static func send(
-        _ body: Components.Schemas.EventAttribution, path: String, token: String?, on app: Application, installationID: UUID
-    ) async throws -> Components.Schemas.EventAttributionReceipt {
-        var result: Components.Schemas.EventAttributionReceipt?
-        try await app.test(.POST, path, beforeRequest: {
+        _ body: some Encodable & Sendable, route: String, fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application
+    ) async throws -> Components.Schemas.EventReceipt {
+        var receipt: Components.Schemas.EventReceipt?
+        try await app.test(.POST, path(fixture, route), beforeRequest: {
             $0.bearerAuth(token)
-            $0.sourceInstallation(installationID)
+            $0.sourceInstallation(fixture.installationID)
             try $0.encodeJSONBody(body)
         }) { response in
             try #require(response.status == .ok)
-            result = try response.content.decode(Components.Schemas.EventAttributionReceipt.self)
+            receipt = try response.content.decode(Components.Schemas.EventReceipt.self)
         }
-        return try #require(result)
+        return try #require(receipt)
     }
 }

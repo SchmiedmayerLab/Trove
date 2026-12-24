@@ -29,23 +29,27 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
 
     /// Stages every recording declaration with its clinical payload and next cursor, or commits none of them.
     /// The declaration list follows payload order; each list must cover exactly that payload's recording paths.
+    /// Omissions of the same page join the transaction, so a cursor never advances past a record without its omission entry.
     public func stage(
         from expected: Checkpoint,
         nextCursor: Data,
         payloads: [Payload],
         recordingDeclarations: [[Components.Schemas.RecordingTransferDeclaration]],
+        omissions: [CollectionOmission] = [],
         observedDeletions: [UUID] = [],
         queryExhausted: Bool = false
     ) throws -> [UUID] {
-        try stageRecordingPayloads(
+        guard omissions.count <= 128 else { throw JournalError.invalidConfiguration }
+        return try stageRecordingPayloads(
             from: expected,
             nextCursor: nextCursor,
             payloads: payloads,
             recordingDeclarations: recordingDeclarations,
             observedDeletions: observedDeletions,
-            queryExhausted: queryExhausted,
-            finalizingDeliveries: { _ in }
-        )
+            queryExhausted: queryExhausted
+        ) { _ in
+            try insertOmissions(omissions, sourceID: expected.sourceID)
+        }
     }
 
     /// Adapter-specific evidence joins the same transaction after every recording commitment is bound.

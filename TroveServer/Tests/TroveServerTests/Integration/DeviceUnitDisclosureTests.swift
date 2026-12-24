@@ -283,10 +283,9 @@ extension DeviceUnitDisclosureTests {
         let outputs = try rows.map { try $0.decode(column: "full_url", as: String.self) }
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: source.enrollmentIDs[0], on: app, revision: 2)
-            _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                eventID: event,
+            try await ClinicalEventStore(database: app.db).resubmit(
+                event,
                 sourceID: source.source.id,
-                commandID: UUID(),
                 targets: [.init(consentID: consent.requireID(), outputFullURLs: outputs)],
                 installation: source.installation
             )

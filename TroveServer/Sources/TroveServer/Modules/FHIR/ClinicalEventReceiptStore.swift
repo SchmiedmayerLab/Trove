@@ -46,28 +46,19 @@ struct ClinicalEventReceiptStore: Sendable {
             throw ServerError.notFound("Event receipt not found")
         }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        // Deliberately omit raw_bytes, projections and grants from the read.
         guard let row = try await sql.raw("""
-            SELECT id, source_id, identifier_system, identifier_value, raw_sha256, target_intent, received_at, node_count
-            FROM clinical_events WHERE source_id = \(bind: sourceID)
+            SELECT id FROM clinical_events WHERE source_id = \(bind: sourceID)
                 AND identifier_system = \(bind: lookup.identifier.system.rawValue)
                 AND identifier_value = \(bind: lookup.identifier.value)
             """)
             .first() else { throw ServerError.notFound("Event receipt not found") }
-        guard try row.decode(column: "target_intent", as: String.self) == lookup.intent else {
-            throw ServerError.conflict("Receipt does not match the original study targets")
-        }
-        let receipt: ClinicalEventReceipt
-        if try row.decode(column: "raw_sha256", as: String.self) == lookup.digest {
-            receipt = try ClinicalEventReceipt(row: row)
-        } else {
-            // A known version does not prove custody of this representation. The client
-            // must resubmit unknown bytes for validation and independent authorization.
-            guard let retained = try await ClinicalEventRepresentationStore.receipt(
-                eventID: row.decode(column: "id", as: UUID.self), digest: lookup.digest, on: sql
-            ) else { throw ServerError.notFound("Event receipt not found") }
-            receipt = retained
-        }
+        // A known version proves neither custody of this representation nor its targets. The client resubmits unknown
+        // bytes or targets for validation and authorization. Raw bytes, projections and grants stay out of the read.
+        let eventID = try row.decode(column: "id", as: UUID.self)
+        guard try await ClinicalEventRepresentationStore.accepted(lookup.intent, eventID: eventID, on: sql),
+              let receipt = try await ClinicalEventRepresentationStore.receipt(
+                  eventID: eventID, digest: lookup.digest, intent: lookup.intent, on: sql
+              ) else { throw ServerError.notFound("Event receipt not found") }
         return try await AuditRepository.disclose(.init(
             context: context.auditContext,
             action: .clinicalEventReceiptDisclosure,

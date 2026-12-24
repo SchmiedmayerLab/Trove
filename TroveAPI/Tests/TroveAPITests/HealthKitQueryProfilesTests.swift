@@ -26,6 +26,7 @@ struct HealthKitQueryProfilesTests {
             }
             var workout = Fixture.plan(start: -1200)
             workout.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+            workout.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
             let next = try await Fixture.retain([heart, sleep, workout], in: journal)
             let extended = try await journal.healthKitQueryPlan(for: Self.sourceID, state: next, at: Fixture.date(200))
             #expect(extended.queries.count == 6)
@@ -33,9 +34,11 @@ struct HealthKitQueryProfilesTests {
             #expect(extended.queries.filter { $0.definition.profile != .workout }.allSatisfy { $0.checkpoint.cursor == Data([7]) })
             #expect(extended.queries.filter { $0.definition.profile == .workout }.allSatisfy { $0.checkpoint.cursor == nil })
             let snapshot = try #require(next.snapshot)
-            #expect(try snapshot.consentIDs(profile: .workout, start: Fixture.date(-1300), end: Fixture.date(-1100)).count == 1)
+            #expect(try snapshot.consentIDs(
+                profile: .workout, start: Fixture.date(-1300), end: Fixture.date(-1100), sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
+            ).count == 1)
             #expect(throws: ParticipantCollectionSnapshot.CollectionError.invalidPlan) {
-                try snapshot.consentIDs(profile: .workout, start: Fixture.date(-1300), end: nil)
+                try snapshot.consentIDs(profile: .workout, start: Fixture.date(-1300), end: nil, sourceTypeIdentifier: "HKWorkoutTypeIdentifier")
             }
         }
     }
@@ -142,6 +145,7 @@ extension HealthKitQueryProfilesTests {
     private static func sleepPlan(start: Double) -> Components.Schemas.ParticipantCollectionPlan {
         var value = Fixture.plan(start: start)
         value.windows[0].requirements[0].profile = ParticipantCollectionSnapshot.sleepStageProfile
+        value.windows[0].requirements[0].sourceTypeIdentifier = "HKCategoryTypeIdentifierSleepAnalysis"
         return value
     }
 }

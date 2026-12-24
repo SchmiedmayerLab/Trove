@@ -220,6 +220,34 @@ extension Components {
                 self.body = body
             }
         }
+        public struct RequestTooLarge: Sendable, Hashable {
+            /// - Remark: Generated from `#/components/responses/RequestTooLarge/content`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/responses/RequestTooLarge/content/application\/problem+json`.
+                case applicationProblemJson(Components.Schemas.ProblemDetails)
+                /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                ///
+                /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                /// - SeeAlso: `.applicationProblemJson`.
+                public var applicationProblemJson: Components.Schemas.ProblemDetails {
+                    get throws {
+                        switch self {
+                        case let .applicationProblemJson(body):
+                            return body
+                        }
+                    }
+                }
+            }
+            /// Received HTTP response body
+            public var body: Components.Responses.RequestTooLarge.Body
+            /// Creates a new `RequestTooLarge`.
+            ///
+            /// - Parameters:
+            ///   - body: Received HTTP response body
+            public init(body: Components.Responses.RequestTooLarge.Body) {
+                self.body = body
+            }
+        }
         public struct InternalServerError: Sendable, Hashable {
             /// - Remark: Generated from `#/components/responses/InternalServerError/content`.
             @frozen public enum Body: Sendable, Hashable {
@@ -245,6 +273,83 @@ extension Components {
             /// - Parameters:
             ///   - body: Received HTTP response body
             public init(body: Components.Responses.InternalServerError.Body) {
+                self.body = body
+            }
+        }
+        public struct RecordingTransferClosed: Sendable, Hashable {
+            /// - Remark: Generated from `#/components/responses/RecordingTransferClosed/content`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/responses/RecordingTransferClosed/content/application\/problem+json`.
+                case applicationProblemJson(Components.Schemas.DeliveryProblem)
+                /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                ///
+                /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                /// - SeeAlso: `.applicationProblemJson`.
+                public var applicationProblemJson: Components.Schemas.DeliveryProblem {
+                    get throws {
+                        switch self {
+                        case let .applicationProblemJson(body):
+                            return body
+                        }
+                    }
+                }
+            }
+            /// Received HTTP response body
+            public var body: Components.Responses.RecordingTransferClosed.Body
+            /// Creates a new `RecordingTransferClosed`.
+            ///
+            /// - Parameters:
+            ///   - body: Received HTTP response body
+            public init(body: Components.Responses.RecordingTransferClosed.Body) {
+                self.body = body
+            }
+        }
+        public struct RecordedTimeNotReached: Sendable, Hashable {
+            /// - Remark: Generated from `#/components/responses/RecordedTimeNotReached/headers`.
+            public struct Headers: Sendable, Hashable {
+                /// Earliest retry time, as delay seconds or an HTTP date
+                ///
+                /// - Remark: Generated from `#/components/responses/RecordedTimeNotReached/headers/Retry-After`.
+                public var retryAfter: Swift.String?
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - retryAfter: Earliest retry time, as delay seconds or an HTTP date
+                public init(retryAfter: Swift.String? = nil) {
+                    self.retryAfter = retryAfter
+                }
+            }
+            /// Received HTTP response headers
+            public var headers: Components.Responses.RecordedTimeNotReached.Headers
+            /// - Remark: Generated from `#/components/responses/RecordedTimeNotReached/content`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/responses/RecordedTimeNotReached/content/application\/problem+json`.
+                case applicationProblemJson(Components.Schemas.ProblemDetails)
+                /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                ///
+                /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                /// - SeeAlso: `.applicationProblemJson`.
+                public var applicationProblemJson: Components.Schemas.ProblemDetails {
+                    get throws {
+                        switch self {
+                        case let .applicationProblemJson(body):
+                            return body
+                        }
+                    }
+                }
+            }
+            /// Received HTTP response body
+            public var body: Components.Responses.RecordedTimeNotReached.Body
+            /// Creates a new `RecordedTimeNotReached`.
+            ///
+            /// - Parameters:
+            ///   - headers: Received HTTP response headers
+            ///   - body: Received HTTP response body
+            public init(
+                headers: Components.Responses.RecordedTimeNotReached.Headers = .init(),
+                body: Components.Responses.RecordedTimeNotReached.Body
+            ) {
+                self.headers = headers
                 self.body = body
             }
         }

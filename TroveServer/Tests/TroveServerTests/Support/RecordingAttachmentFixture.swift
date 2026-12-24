@@ -51,6 +51,7 @@ struct RecordingAttachmentFixture: Sendable {
                 attachmentPath: path,
                 outputFullUrl: fullURL,
                 profile: FHIRRecordingProjection.profile,
+                sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier",
                 format: FHIRRecordingProjection.routeFormat,
                 effectiveAt: date,
                 effectiveEnd: date,

@@ -15,6 +15,14 @@ import TroveAPIServer
 /// Bound ingestion envelopes and scenario requests before generated JSON decoding; authentication runs first.
 struct ClinicalRequestBodyMiddleware: ServerMiddleware {
     static let scenarioBytes = 4 * 1024 * 1024
+    /// Holds the 128 entries a submission may carry. The app keeps the reasons of one entry within 22,000 bytes.
+    static let omissionBytes = 8 * 1024 * 1024
+    private static let participantLimits = [
+        Operations.StartTaskSession.id: 4096,
+        Operations.DeclareParticipantRecordingTransfer.id: RecordingTransferDeclaration.maximumBytes,
+        Operations.SubmitParticipantOmissions.id: omissionBytes,
+        Operations.LookupParticipantEventReceipt.id: 1024 * 1024
+    ]
 
     var limits: EventSubmissionLimits.Configuration = .standard
 
@@ -32,19 +40,18 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
             return try await next(request, authoringBody(body, operationID: operationID), metadata)
         case Operations.UploadParticipantRecordingTransfer.id:
             return try await next(request, recordingBody(request, body: body), metadata)
-        case Operations.StartTaskSession.id: limit = 4096
-        case Operations.DeclareParticipantRecordingTransfer.id:
-            limit = RecordingTransferDeclaration.maximumBytes
         case Operations.PostParticipantSourcesSourceIdEvents.id, Operations.SubmitParticipantEventBatch.id,
              Operations.SubmitParticipantRecordBundle.id:
             limit = limits.envelopeBytes
-        case Operations.LookupParticipantEventReceipt.id, Operations.AttributeParticipantEvent.id: limit = 1024 * 1024
         case Operations.EvaluateQuestionnaireScenarios.id:
             // Researcher draft access is authorized by the operation itself.
             limit = Self.scenarioBytes
             participantOnly = false
         default:
-            return try await next(request, body, metadata)
+            guard let participantLimit = Self.participantLimits[operationID] else {
+                return try await next(request, body, metadata)
+            }
+            limit = participantLimit
         }
         if participantOnly {
             _ = try AuthContext.checkIsParticipant()
@@ -66,10 +73,9 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         do {
             return try await BoundedRequestBody.collect(body, upTo: limit)
         } catch BoundedRequestBody.ReadError.tooLarge {
+            guard participantOnly else { throw ServerError.requestTooLarge }
             throw ServerError(
-                status: .contentTooLarge,
-                title: "Request Too Large",
-                detail: participantOnly ? "Clinical request exceeds its supported size" : "The request exceeds its supported size"
+                status: .contentTooLarge, title: "Request Too Large", detail: "Clinical request exceeds its supported size"
             )
         } catch is CancellationError {
             throw CancellationError()

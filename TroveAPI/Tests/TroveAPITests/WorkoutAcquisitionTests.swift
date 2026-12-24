@@ -81,7 +81,9 @@ extension WorkoutAcquisitionTests {
     private static func retainPlans(in journal: EventDeliveryJournal) async throws -> ParticipantCollectionState {
         var first = Fixture.plan(start: 50, end: 125), second = Fixture.plan(start: 75, end: 175)
         first.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        first.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         second.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        second.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         return try await Fixture.retain([first, second], in: journal)
     }
 

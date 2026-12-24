@@ -17,11 +17,4 @@ public struct DeliveryRecordingTransfer: Sendable {
     public let commitment: RecordingTransferCommitment
     public let registration: Components.Schemas.RecordingTransferRegistration?
     public let receipt: Components.Schemas.RecordingTransferReceipt?
-
-    public func usableReceipt(at date: Date) -> Components.Schemas.RecordingTransferReceipt? {
-        guard let receipt, date >= receipt.verifiedAt, date < receipt.expiresAt else {
-            return nil
-        }
-        return receipt
-    }
 }

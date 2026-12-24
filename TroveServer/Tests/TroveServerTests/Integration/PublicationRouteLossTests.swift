@@ -97,7 +97,9 @@ struct PublicationRouteLossTests {
         var unsupported = PublicationReadinessTests.unsupportedNativeRequirement
         unsupported.requirement = .optional
         let native = Components.Schemas.CollectionRequirement(
-            profile: CollectionObservationProfile.heartRate.rawValue, sourceKind: .participantApp
+            profile: CollectionObservationProfile.heartRate.rawValue,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate",
+            sourceKind: .participantApp
         )
         let provider = providerRequirement(registration, requirement)
         let requirements = indexed ? [unsupported, native, provider] : [provider]

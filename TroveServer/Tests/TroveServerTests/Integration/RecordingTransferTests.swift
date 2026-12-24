@@ -92,9 +92,60 @@ struct RecordingTransferTests {
     }
 
     @Test
-    func interruptedAttemptHasNoReceiptAndExpiryFencesItsLateCompletion() async throws {
+    func aLaterAttemptEndsAnInterruptedOne() async throws {
         try await Self.withFixture { app, fixture, service, declaration in
             try await Self.exerciseInterruptedAttempt(app, fixture: fixture, service: service, declaration: declaration)
+        }
+    }
+
+    @Test
+    func anUploadThatOutlivesItsLeaseIsAccepted() async throws {
+        try await Self.withFixture { app, fixture, service, declaration in
+            let id = UUID(), now = Date()
+            let attempt = try Self.attempt(await service.reserve(
+                sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation, now: now
+            ))
+            let artifacts = ArtifactStore(database: app.db, storage: service.storage)
+            try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: attempt.reference)
+            try await service.complete(
+                attempt,
+                sourceID: fixture.source.id,
+                transferID: id,
+                declaration: declaration,
+                installation: fixture.installation,
+                now: now.addingTimeInterval(service.limits.leaseDuration + 1)
+            )
+            let receipt = try await service.lookup(sourceID: fixture.source.id, transferID: id)
+            #expect(receipt.artifactID == attempt.reference.id)
+            try await Self.expectCounts(transfers: 1, attempts: 1, receipts: 1, on: app)
+        }
+    }
+
+    /// A slow connection needs more than an hour for a large recording, and cleanup must not end each attempt.
+    @Test
+    func aReservationLastsAsLongAsTheSlowestUploadOfItsSize() async throws {
+        try await Self.withFixture { app, fixture, _, declaration in
+            let service = RecordingTransferService(database: app.db, storage: app.grove[ObjectStorageService.self], limits: .standard)
+            // A whole second after the consent that the fixture has just recorded.
+            let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up))
+            let size = service.limits.storedBytes
+            let duration = TimeInterval(size / RecordingTransferService.lowestUploadRate)
+            #expect(duration > 7200)
+            let large = try Self.declaration(fixture, at: now, byteCount: size)
+            let attempt = try Self.attempt(await service.reserve(
+                sourceID: fixture.source.id, transferID: UUID(), declaration: large, installation: fixture.installation, now: now
+            ))
+            let small = try Self.attempt(await service.reserve(
+                sourceID: fixture.source.id, transferID: UUID(), declaration: declaration, installation: fixture.installation, now: now
+            ))
+            #expect(try await StoredArtifact.find(small.reference.id, on: app.db)?.expiresAt == now.addingTimeInterval(3600))
+            #expect(try await StoredArtifact.find(attempt.reference.id, on: app.db)?.expiresAt == now.addingTimeInterval(duration))
+            let artifacts = ArtifactStore(database: app.db, storage: service.storage)
+            _ = try await artifacts.cleanup(now: now.addingTimeInterval(duration - 1))
+            #expect(try await StoredArtifact.find(attempt.reference.id, on: app.db)?.state == .staging)
+            _ = try await artifacts.cleanup(now: now.addingTimeInterval(duration + 1))
+            let abandoned = try await StoredArtifact.find(attempt.reference.id, on: app.db)
+            #expect(abandoned == nil || abandoned?.state == .discarding)
         }
     }
 
@@ -135,6 +186,12 @@ struct RecordingTransferTests {
             let first = try await service.upload(
                 HTTPBody(Self.bytes), sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation
             )
+            let artifact = try #require(try await StoredArtifact.find(first.artifactID, on: app.db))
+            artifact.expiresAt = Date().addingTimeInterval(-1)
+            try await artifact.save(on: app.db)
+            await #expect {
+                try await service.lookup(sourceID: fixture.source.id, transferID: id)
+            } throws: { ($0 as? TroveServer.ServerError)?.status.code == 404 }
             let now = first.expiresAt.addingTimeInterval(1)
             let next = try Self.attempt(await service.reserve(
                 sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation, now: now
@@ -173,7 +230,7 @@ extension RecordingTransferTests {
                             )
                             return true
                         } catch {
-                            #expect((error as? TroveServer.ServerError)?.status.code == 409)
+                            #expect((error as? TroveServer.ServerError)?.status.code == 503)
                             return false
                         }
                     }
@@ -341,7 +398,7 @@ extension RecordingTransferTests {
                 installation: fixture.installation,
                 now: now
             )
-        } throws: { ($0 as? TroveServer.ServerError)?.status.code == 409 }
+        } throws: { ($0 as? TroveServer.ServerError)?.status.code == 503 && ($0 as? TroveServer.ServerError)?.clockWait != nil }
         let later = now.addingTimeInterval(service.limits.leaseDuration + 1)
         let second = try Self.attempt(await service.reserve(
             sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation, now: later
@@ -357,7 +414,7 @@ extension RecordingTransferTests {
                 installation: fixture.installation,
                 now: later
             )
-        } throws: { ($0 as? TroveServer.ServerError)?.status.code == 409 }
+        } throws: { ($0 as? TroveServer.ServerError)?.status.code == 503 }
         try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: second.reference)
         try await service.complete(
                 second,
@@ -384,6 +441,7 @@ extension RecordingTransferTests {
         at date: Date,
         path: String = "recordings/route.csv",
         bytes: Data = Self.bytes,
+        byteCount: Int? = nil,
         studyIndex: Int = 0
     ) throws -> RecordingTransferDeclaration {
         try .init(
@@ -394,13 +452,14 @@ extension RecordingTransferTests {
             effectiveAt: date,
             effectiveEnd: date,
             content: .init(
-                storedByteCount: bytes.count,
+                storedByteCount: byteCount ?? bytes.count,
                 storedSHA256: ArtifactStore.digest(bytes),
-                sourceByteCount: bytes.count,
+                sourceByteCount: byteCount ?? bytes.count,
                 sourceSHA256: ArtifactStore.digest(bytes),
                 encoding: .identity
             ),
-            targets: [.init(consentID: fixture.consentIDs[studyIndex], outputFullURLs: [output])]
+            targets: [.init(consentID: fixture.consentIDs[studyIndex], outputFullURLs: [output])],
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier"
         )
     }
 

@@ -7,12 +7,13 @@
 //
 
 import Foundation
+import OpenAPIRuntime
 import Testing
 import TroveAPIClient
 
 
 struct EventDeliveryDrainerTests {
-    private static let start = Date(timeIntervalSince1970: 1_800_000_000)
+    static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test(arguments: [false, true])
     func revokedInstallationRecoversRetainedReceiptsButCannotResubmit(hasReceipt: Bool) async throws {
@@ -129,13 +130,14 @@ struct EventDeliveryDrainerTests {
         }
     }
 
-    @Test
-    func accountChangeDuringReplyPreventsCustodyAndFurtherRequests() async throws {
+    @Test(arguments: [DeliveryTransport.Behavior.accept, .closure(.none)])
+    func accountChangeDuringReplyPreventsCustodyAndFurtherRequests(behavior: DeliveryTransport.Behavior) async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             let id = try #require(await DeliveryFixture.stage(journal, changes: ["add:a"]).first)
             let second = try #require(await DeliveryFixture.stage(journal, changes: ["add:b"]).first)
             let transport = DeliveryTransport()
             let session = DeliveryTestSession()
+            await transport.configure(behavior)
             await transport.onReply { await session.invalidate() }
             let drainer = try Self.drainer(journal, transport: transport, session: session)
             await #expect(throws: EventDeliveryDrainer.DeliveryError.authenticationRequired) { try await drainer.drain() }
@@ -228,7 +230,7 @@ struct EventDeliveryDrainerTests {
                 backend: DeliveryFixture.scope.backend, issuer: DeliveryFixture.scope.issuer, subject: "someone-else"
             )
             #expect(throws: EventDeliveryJournal.JournalError.wrongScope) {
-                try EventDeliveryDrainer(journal: journal, scope: wrong, client: client, validateSession: {})
+                try EventDeliveryDrainer(journal: journal, scope: wrong, client: client, fence: .init(), validateSession: {})
             }
         }
     }
@@ -244,15 +246,11 @@ struct EventDeliveryDrainerTests {
         }
     }
 
-    @Test
-    func unsupportedRetryDateFallsBackToBoundedBackoff() async throws {
+    /// Both dates can be read, but an HTTP date has a year of four digits and an hour of two.
+    @Test(arguments: ["Sat, 01 Jan 10000 00:00:00 GMT", "Fri, 15 Jan 2027 8:02:00 GMT"])
+    func unsupportedRetryDateFallsBackToBoundedBackoff(header: String) async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             _ = try await DeliveryFixture.stage(journal, changes: ["add:a"])
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-            let header = formatter.string(from: Date(timeIntervalSince1970: 253_402_300_800))
             let transport = DeliveryTransport()
             await transport.configure(.unavailable(retryAfter: header))
             let results = try await Self.drainer(journal, transport: transport).drain()
@@ -267,18 +265,98 @@ struct EventDeliveryDrainerTests {
 
 
 extension EventDeliveryDrainerTests {
-    private static func drainer(
+    static func drainer(
         _ journal: EventDeliveryJournal,
-        transport: DeliveryTransport,
+        transport: any ClientTransport,
         session: DeliveryTestSession = .init(),
         at date: Date = Self.start
     ) throws -> EventDeliveryDrainer {
         try .init(
             journal: journal,
             scope: DeliveryFixture.scope,
-            client: Client(serverURL: #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport),
+            client: Client(
+                serverURL: #require(URL(string: DeliveryFixture.scope.backend)),
+                configuration: .trove,
+                transport: transport,
+                middlewares: [EventBatchResponseLimit()]
+            ),
+            fence: .init(),
             validateSession: { try await session.validate() },
             now: { date }
         )
+    }
+}
+
+
+extension EventDeliveryDrainerTests {
+    @Test(arguments: [1, 2])
+    func matchingAllClosedEvidenceRemovesOnlyTheSubmittedRecords(count: Int) async throws {
+        try await DeliveryFixture.withJournal { journal, url in
+            var ids: [UUID] = []
+            for index in 0..<count {
+                ids += try await DeliveryFixture.stage(journal, changes: ["closed:\(index)"])
+            }
+            let transport = DeliveryTransport()
+            await transport.configure(.closure(.none))
+            let drainer = try Self.drainer(journal, transport: transport)
+            #expect(try await drainer.drain().map(\.status) == Array(repeating: .removed, count: count))
+            #expect(await transport.submittedBatches.map { $0.events.count } == [count])
+            for id in ids {
+                await #expect(throws: EventDeliveryJournal.JournalError.self) { try await journal.status(for: id) }
+            }
+            #expect(try await drainer.drain().isEmpty)
+            await journal.close()
+            let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
+            #expect(try await reopened.pendingDeliveryIDs().isEmpty)
+            await reopened.close()
+        }
+    }
+
+    @Test(arguments: [
+        DeliveryTransport.Behavior.reject(410), .closure(.missing), .closure(.payload), .closure(.consent),
+        .closure(.output), .closure(.source), .closure(.installation)
+    ])
+    func missingOrForeignEvidenceLeavesExactBytesForRetry(behavior: DeliveryTransport.Behavior) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let id = try #require(await DeliveryFixture.stage(journal, changes: ["unconfirmed-closure"]).first)
+            let transport = DeliveryTransport()
+            await transport.configure(behavior)
+            let result = try #require(await Self.drainer(journal, transport: transport).drain().first)
+            guard case .waiting(let deadline) = result.status else {
+                Issue.record("Unconfirmed closure did not defer the original record")
+                return
+            }
+            #expect(try await journal.pendingDeliveryIDs() == [id])
+            #expect(try await journal.receipt(for: id) == nil)
+
+            await transport.configure(.accept)
+            let retry = try Self.drainer(journal, transport: transport, at: deadline.addingTimeInterval(1))
+            #expect(try await retry.drain().map(\.status) == [.delivered])
+            let batches = await transport.submittedBatches
+            #expect(batches.count == 2)
+            #expect(batches.first == batches.last)
+        }
+    }
+
+    @Test
+    func mixedResultsRetireOnlyTheMemberWithItsOwnProof() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            var ids: [UUID] = []
+            for index in 0..<3 {
+                ids += try await DeliveryFixture.stage(journal, changes: ["mixed:\(index)"])
+            }
+            let transport = DeliveryTransport()
+            await transport.configure(.mixedClosures)
+            let outcomes = try await Self.drainer(journal, transport: transport).drain()
+            try #require(outcomes.map(\.deliveryID) == ids && ids.count == 3)
+            #expect(outcomes[0].status == .delivered)
+            guard case .waiting = outcomes[1].status else {
+                Issue.record("A sibling's closure proof did not leave the event pending")
+                return
+            }
+            #expect(outcomes[2].status == .removed)
+            #expect(try await journal.receipt(for: ids[0]) != nil)
+            #expect(try await journal.pendingDeliveryIDs() == [ids[1]])
+        }
     }
 }

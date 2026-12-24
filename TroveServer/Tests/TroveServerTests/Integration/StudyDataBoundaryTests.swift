@@ -45,12 +45,12 @@ struct StudyDataBoundaryTests {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let event = try await StudyDataFixture.accept(fixture, on: app)
-            let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await ClinicalEventStore(database: app.db).accept(
                     event, sourceID: fixture.source.id, targets: fixture.targets(for: event), installation: fixture.installation
                 )
             }
-            try await StudyDataQueryTests.addHistoricalGrant(fixture: fixture, receipt: receipt, on: app, outputs: event.outputs.map(\.fullURL))
+            try await StudyDataQueryTests.addHistoricalGrant(fixture: fixture, event: event, on: app, outputs: event.outputs.map(\.fullURL))
             try await app.test(.GET, "\(apiBasePath)/studies/\(fixture.studyIDs[0])/data", beforeRequest: { $0.bearerAuth(bearer) }) {
                 #expect($0.status == .ok)
                 let page = try $0.content.decode(Components.Schemas.StudyDataPage.self)

@@ -24,18 +24,15 @@ import {
   studyRecordings,
   type StudyRecording,
 } from "@/lib/queries/studyRecordings";
+import { downloadBlob } from "@/utils/downloadBlob";
 
 const downloadRecord = (record: StudyDataRecord) => {
-  const blob = new Blob([studyBundleBytes(record.bundleBase64)], {
-    type: "application/fhir+json",
-  });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `study-record-${record.id}.json`;
-  anchor.click();
-  // Release after the browser has consumed the click's download URL.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  downloadBlob(
+    new Blob([studyBundleBytes(record.bundleBase64)], {
+      type: "application/fhir+json",
+    }),
+    `study-record-${record.id}.json`,
+  );
 };
 
 /** The route keys this component by study; AuthProvider unmounts it on session changes. */

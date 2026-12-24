@@ -53,10 +53,9 @@ struct SensorRecordingRowWindowTests {
             // The enclosing period overlaps the second study's window, but two rows lie outside it.
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 await #expect {
-                    try await ClinicalAttributionStore(database: app.db).attribute(
-                        eventID: wholeEvent,
+                    try await ClinicalEventStore(database: app.db).resubmit(
+                        wholeEvent,
                         sourceID: source.source.id,
-                        commandID: UUID(),
                         targets: [.init(consentID: source.consentIDs[1], outputFullURLs: whole.payload.outputURLs)],
                         installation: source.installation
                     )

@@ -29,7 +29,7 @@ struct ElectrocardiogramAcquisitionTests {
         do { return try .init(.electrocardiogram) } catch { preconditionFailure("The ECG stream is a native capability") }
     }()
 
-    private static func plan() -> Components.Schemas.ParticipantCollectionPlan {
+    private static func plan() throws -> Components.Schemas.ParticipantCollectionPlan {
         var plan = Fixture.plan(start: 100, end: 150)
         plan.windows[0].requirements[0].profile = stream.profile.rawValue
         plan.windows[0].requirements[0].sourceTypeIdentifier = stream.sourceTypeIdentifier
@@ -69,7 +69,7 @@ struct ElectrocardiogramAcquisitionTests {
     func waveformAndAverageHeartRateAreOneConsentedEvent() async throws {
         let definition = try HealthKitQueryDefinition(stream: Self.stream, kind: .live, start: Fixture.liveStart)
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, _ in
-            let plan = Self.plan()
+            let plan = try Self.plan()
             _ = try await Fixture.retain([plan], in: journal)
             let recording = try ElectrocardiogramFixture.make(start: Fixture.date(110), end: Fixture.date(140))
             let reads = Reads()

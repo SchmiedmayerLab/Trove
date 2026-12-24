@@ -255,7 +255,7 @@ extension ClinicalRecordStoreTests {
         let points = outputs.map { output in
             ValidatedExchangeEvent.Output(
                 fullURL: output == "primary" ? "urn:uuid:point" : "urn:point:" + output,
-                profile: CollectionRequirement.supportedProfile,
+                profile: base.outputs[0].profile,
                 measurementBounds: base.outputs[0].measurementBounds,
                 sourceRecordIdentifier: .init(system: "urn:source-record", value: record),
                 sourceOutputIdentifier: .init(system: "urn:source-output", value: output),
@@ -263,7 +263,9 @@ extension ClinicalRecordStoreTests {
                 writerVersion: version,
                 value: .quantity(value: "72", system: "http://unitsofmeasure.org", code: "/min"),
                 codeSystem: "http://loinc.org",
-                code: "8867-4"
+                code: "8867-4",
+                sourceTypeIdentifier: base.outputs[0].sourceTypeIdentifier,
+                sourceRepositoryKind: base.outputs[0].sourceRepositoryKind
             )
         }
         return .init(

@@ -8,6 +8,7 @@
 
 import Fluent
 import Foundation
+import NIOCore
 import Testing
 import TroveAPIServer
 import TroveAPITypes
@@ -251,15 +252,25 @@ extension PublicationReadinessTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let id = try study.requireId()
-            for identifier in [nil, "", String(repeating: "x", count: 257)] as [String?] {
-                var requirement = Self.unregisteredProviderRequirement
-                requirement.requirement = .optional
+            var requirement = Self.unregisteredProviderRequirement
+            requirement.requirement = .optional
+            var bodies: [Data] = []
+            for identifier in ["", String(repeating: "x", count: 257)] {
                 requirement.sourceTypeIdentifier = identifier
-                let patch = Components.Schemas.StudyPatchInput(collectionRequirements: [requirement])
+                bodies.append(try JSONEncoder().encode(Components.Schemas.StudyPatchInput(collectionRequirements: [requirement])))
+            }
+            // A requirement without a source does not decode.
+            var missing = try #require(try JSONSerialization.jsonObject(with: bodies[0]) as? [String: Any])
+            var requirements = try #require(missing["collectionRequirements"] as? [[String: Any]])
+            requirements[0].removeValue(forKey: "sourceTypeIdentifier")
+            missing["collectionRequirements"] = requirements
+            bodies.append(try JSONSerialization.data(withJSONObject: missing))
+            for body in bodies {
                 let response = try await app.sendRequest(.PATCH, "\(apiBasePath)/studies/\(id)", beforeRequest: { request in
                     request.bearerAuth(token)
                     request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
-                    try request.encodeJSONBody(patch)
+                    request.headers.contentType = .json
+                    request.body = ByteBuffer(data: body)
                 })
                 #expect(response.status == .badRequest)
                 let stored = try #require(try await Study.find(id, on: app.db))
@@ -273,8 +284,8 @@ extension PublicationReadinessTests {
         try await Self.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
-            let heartRate = CollectionObservationProfile.heartRate.rawValue
-            let available = Components.Schemas.CollectionRequirement(profile: heartRate, sourceKind: .participantApp)
+            let (heartRate, source) = (CollectionObservationProfile.heartRate.rawValue, "HKQuantityTypeIdentifierHeartRate")
+            let available = Components.Schemas.CollectionRequirement(profile: heartRate, sourceTypeIdentifier: source, sourceKind: .participantApp)
             let unsupported = Self.unsupportedNativeRequirement
             let provider = Self.unregisteredProviderRequirement
             let studyID = try study.requireId()

@@ -18,15 +18,16 @@ public actor RecordingTransferDrainer {
         case unpreparedTransfer
         case transportFailed
         case invalidReceipt
-        case receiptExpired
+        /// Every targeted study closed collection, proven for the exact transfer and the installation that sent it.
+        case collectionClosed(installationID: UUID)
         case fileChanged
         case rejected(statusCode: Int)
     }
 
+    let fence: JournalSessionFence
     let journal: EventDeliveryJournal
     let client: any APIProtocol
     private let validateSession: @Sendable () async throws -> Void
-    private let now: @Sendable () -> Date
     private var isTransferring = false
     private var authenticationFailed = false
 
@@ -35,14 +36,14 @@ public actor RecordingTransferDrainer {
         journal: EventDeliveryJournal,
         scope: EventDeliveryJournal.Scope,
         client: any APIProtocol,
-        validateSession: @escaping @Sendable () async throws -> Void,
-        now: @escaping @Sendable () -> Date = { Date() }
+        fence: JournalSessionFence = .init(),
+        validateSession: @escaping @Sendable () async throws -> Void
     ) throws {
         guard journal.scope == scope else { throw DeliveryJournalError.wrongScope }
+        self.fence = fence
         self.journal = journal
         self.client = client
         self.validateSession = validateSession
-        self.now = now
     }
 
     /// Recovers before resending, preserves exact transfer identity, and never retires the queue's recording file.
@@ -53,14 +54,8 @@ public actor RecordingTransferDrainer {
         try await checkSession()
         guard let retained = try await journal.recordingTransfer(for: recordingID) else { throw Failure.unpreparedTransfer }
         try await checkSession()
-        if let receipt = retained.usableReceipt(at: now()) {
+        if let receipt = try await recover(retained) {
             return receipt
-        }
-        if let receipt = try await lookup(retained) {
-            try await retain(receipt, for: retained)
-            if receipt.expiresAt > now(), receipt.verifiedAt <= now() {
-                return receipt
-            }
         }
         // A receipt lookup is allowed after revocation, but a new upload requires the active installation.
         let setup = try await journal.activeSource(retained.sourceID)
@@ -75,22 +70,38 @@ public actor RecordingTransferDrainer {
             try Task.checkCancellation()
             throw Failure.fileChanged
         }
-        try await checkSession()
         let registration = try await register(retained, installationID: setup.localID, credential: credential)
         do {
             try retained.commitment.verify(registration, sourceID: retained.sourceID, transferID: recordingID)
         } catch { throw Failure.invalidReceipt }
-        try await journal.recordRecordingRegistration(registration, for: recordingID)
-        try await checkSession()
+        try await fence.commit(to: journal, or: Failure.authenticationRequired) {
+            try $0.recordRecordingRegistration(registration, for: recordingID)
+        }
         let receipt = try await upload(retained, body: body, installationID: setup.localID, credential: credential)
         try await retain(receipt, for: retained)
-        guard receipt.expiresAt > now(), receipt.verifiedAt <= now() else { throw Failure.receiptExpired }
+        return receipt
+    }
+
+    func recoverReceipt(for recordingID: UUID) async throws {
+        try await checkSession()
+        if let retained = try await journal.recordingTransfer(for: recordingID) {
+            _ = try await recover(retained)
+        }
+    }
+
+    /// The server returns a receipt only while its recording can still be used, so the device clock decides nothing.
+    private func recover(_ retained: DeliveryRecordingTransfer) async throws -> Components.Schemas.RecordingTransferReceipt? {
+        guard let receipt = try await lookup(retained) else {
+            return nil
+        }
+        try await retain(receipt, for: retained)
         return receipt
     }
 
     func checkSession() async throws {
         try Task.checkCancellation()
         guard !authenticationFailed else { throw Failure.authenticationRequired }
+        try fence.whileActive(or: Failure.authenticationRequired) {}
         do { try await validateSession() } catch {
             try Task.checkCancellation()
             authenticationFailed = true
@@ -112,7 +123,9 @@ public actor RecordingTransferDrainer {
         do {
             try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: transfer.transferID)
         } catch { throw Failure.invalidReceipt }
-        try await journal.recordRecordingReceipt(receipt, for: transfer.transferID)
+        try await fence.commit(to: journal, or: Failure.authenticationRequired) {
+            try $0.recordRecordingReceipt(receipt, for: transfer.transferID)
+        }
         try await checkSession()
     }
 }

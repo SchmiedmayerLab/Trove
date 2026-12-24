@@ -21,7 +21,7 @@ struct SensorKitCollectionPolicyTests {
                 #expect((output.isRecording ? entry.rawProfiles : entry.structuredProfiles).contains(output.profile))
                 let profile = try #require(CollectionObservationProfile(rawValue: output.profile))
                 #expect(profile.nativeSources.isEmpty && profile.permitsNativeSource(source.sourceToken))
-                #expect(!profile.permitsNativeSource(nil) && !profile.permitsNativeSource("unknown-sensor"))
+                #expect(!profile.permitsNativeSource("unknown-sensor"))
                 #expect(profile.permitsEffectiveTime(hasEnd: true))
                 #expect(profile.permitsEffectiveTime(hasEnd: false) == (output.effective == .dateTimeOrPeriod))
                 #expect(throws: HealthKitQueryDefinition.DefinitionError.invalidDefinition) { try HealthKitQueryDefinition.Stream(profile) }

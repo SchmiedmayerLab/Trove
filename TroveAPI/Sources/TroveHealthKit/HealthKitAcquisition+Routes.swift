@@ -25,7 +25,7 @@ extension HealthKitAcquisition {
         snapshot: ParticipantCollectionSnapshot,
         nativeConsents: Set<UUID>
     ) throws -> (payload: EventDeliveryJournal.Payload, declaration: Components.Schemas.RecordingTransferDeclaration)? {
-        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         let graph = try ExchangeGraph(validating: record.json, kind: .active)
         let documents = recordingDocuments(graph)
         guard documents.count == 1, let (url, document) = documents.first, record.outputFullURLs == [url],
@@ -37,8 +37,8 @@ extension HealthKitAcquisition {
             profile: stream.profile,
             start: start,
             end: end,
-            requiresWorkoutRoute: stream == .workoutRoute,
             sourceTypeIdentifier: stream.sourceTypeIdentifier,
+            requiresWorkoutRoute: stream == .workoutRoute,
             timeBasis: stream.timeBasis
         )
         .filter { nativeConsents.contains($0) }

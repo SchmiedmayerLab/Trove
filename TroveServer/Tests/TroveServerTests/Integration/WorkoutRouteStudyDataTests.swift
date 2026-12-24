@@ -63,8 +63,8 @@ extension WorkoutRouteStudyDataTests {
             }
             try verify(try await page(fixture.studyIDs[0], token: bearer, app: app), event: event)
             #expect(try await page(fixture.studyIDs[1], token: bearer, app: app).records.isEmpty)
-            try await expectAttributionDenied(event, receipt: receipt, fixture: fixture, app: app)
-            try await adoptRoutes(event, receipt: receipt, fixture: fixture, app: app)
+            try await expectAttributionDenied(event, fixture: fixture, app: app)
+            try await adoptRoutes(event, fixture: fixture, app: app)
             try verify(try await page(fixture.studyIDs[1], token: bearer, app: app), event: event)
             try await ClinicalEventStoreTests.expectRows(events: 1, nodes: event.nodes.count, facts: 1, grants: 2, on: app.db)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
@@ -79,7 +79,7 @@ extension WorkoutRouteStudyDataTests {
     }
 
     private static func adoptRoutes(
-        _ event: ValidatedExchangeEvent, receipt: ClinicalEventReceipt, fixture: ClinicalEventStoreTests.Fixture, app: Application
+        _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, app: Application
     ) async throws {
         _ = try await PublishedStudyFixtures.createPublishedStudy(
             on: app.db,
@@ -90,18 +90,18 @@ extension WorkoutRouteStudyDataTests {
                     profile: CollectionObservationProfile.workout.rawValue,
                     sourceKind: .participantApp,
                     measurementWindow: window,
-                    includeWorkoutRoutes: true
+                    includeWorkoutRoutes: true,
+                    sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
                 )
             ]
         )
         // Publishing expanded scope alone grants nothing under the participant's prior acceptance.
-        try await expectAttributionDenied(event, receipt: receipt, fixture: fixture, app: app)
+        try await expectAttributionDenied(event, fixture: fixture, app: app)
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[1], on: app, revision: 2)
-            _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                eventID: receipt.eventID,
+            _ = try await ClinicalEventStore(database: app.db).accept(
+                event,
                 sourceID: fixture.source.id,
-                commandID: UUID(),
                 targets: [.init(consentID: consent.requireID(), outputFullURLs: event.outputs.map(\.fullURL))],
                 installation: fixture.installation
             )
@@ -109,14 +109,13 @@ extension WorkoutRouteStudyDataTests {
     }
 
     private static func expectAttributionDenied(
-        _ event: ValidatedExchangeEvent, receipt: ClinicalEventReceipt, fixture: ClinicalEventStoreTests.Fixture, app: Application
+        _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, app: Application
     ) async throws {
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             await #expect {
-                try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: fixture.targets(for: event, studies: [1]),
                     installation: fixture.installation
                 )

@@ -12,6 +12,7 @@ struct BodyWeightQueryTests {
     private static func plan() -> Components.Schemas.ParticipantCollectionPlan {
         var value = Fixture.plan(start: -600)
         value.windows[0].requirements[0].profile = CollectionObservationProfile.bodyWeight.rawValue
+        value.windows[0].requirements[0].sourceTypeIdentifier = "HKQuantityTypeIdentifierBodyMass"
         return value
     }
 
@@ -24,7 +25,7 @@ struct BodyWeightQueryTests {
         #expect(!bodyWeight.contains(start.addingTimeInterval(-1)))
         #expect(!bodyWeight.contains(start, ending: end))
         #expect(try HealthKitQueryDefinition(bytes: bodyWeight.encoded()) == bodyWeight)
-        let original = Data("{\"adapter\":\"healthkit\",\"kind\":\"live\",\"start\":-978307200,\"stream\":\"heartRate\",\"version\":6}".utf8)
+        let original = Data("{\"adapter\":\"healthkit\",\"kind\":\"live\",\"start\":-978307200,\"stream\":\"heartRate\",\"version\":7}".utf8)
         #expect(try HealthKitQueryDefinition(bytes: original).encoded() == original)
     }
 
@@ -65,10 +66,18 @@ struct BodyWeightQueryTests {
     func heartRateOnlyScopeDoesNotSelectBodyWeightOrItsRoutes() throws {
         let heart = Fixture.plan()
         let snapshot = try ParticipantCollectionSnapshot(plans: [heart], enrollmentIDs: [#require(UUID(uuidString: heart.enrollmentId))])
-        #expect(try snapshot.consentIDs(profile: .bodyWeight, start: Fixture.liveStart, end: nil).isEmpty)
+        #expect(try snapshot.consentIDs(
+            profile: .bodyWeight, start: Fixture.liveStart, end: nil, sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass"
+        ).isEmpty)
         #expect(!snapshot.permitsAcquisition(of: .bodyWeight))
         #expect(throws: ParticipantCollectionSnapshot.CollectionError.invalidPlan) {
-            try snapshot.consentIDs(profile: .bodyWeight, start: Fixture.liveStart, end: nil, requiresWorkoutRoute: true)
+            try snapshot.consentIDs(
+                profile: .bodyWeight,
+                start: Fixture.liveStart,
+                end: nil,
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass",
+                requiresWorkoutRoute: true
+            )
         }
     }
 }

@@ -55,10 +55,9 @@ extension BodyWeightCollectionTests {
             try verify(try await page(fixture.studyIDs[0], token: token, app: app), fixture: fixture, index: 0)
             #expect(try await page(fixture.studyIDs[1], token: token, app: app).records.isEmpty)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: fixture.targets(for: event, studies: [1]),
                     installation: fixture.installation
                 )

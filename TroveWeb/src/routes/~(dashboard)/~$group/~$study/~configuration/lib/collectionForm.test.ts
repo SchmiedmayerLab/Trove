@@ -27,17 +27,24 @@ const parseWindow = (measurementWindow: CollectionMeasurementWindow) =>
 
 describe("collection authoring", () => {
   it("authors body weight independently with point-window language and all four measurements", () => {
-    const weight = { ...requirement, profile: bodyWeightProfile };
+    const weight = {
+      ...requirement,
+      profile: bodyWeightProfile,
+      sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass",
+    };
     expect(
       collectionFormSchema.parse({ collectionRequirements: [weight] })
         .collectionRequirements,
     ).toEqual([weight]);
     expect(collectionSummary([weight])).toContain("Body weight.");
     expect(collectionSummary([weight])).not.toContain("overlap");
-    const all = collectionMeasurements.map(({ profile }) => ({
-      ...requirement,
-      profile,
-    }));
+    const all = collectionMeasurements.map(
+      ({ profile, sourceTypeIdentifier }) => ({
+        ...requirement,
+        profile,
+        sourceTypeIdentifier,
+      }),
+    );
     expect(canEditCollection(all)).toBe(true);
     expect(canEditCollection([...all, weight])).toBe(false);
     expect(canEditCollection([{ ...weight, includeWorkoutRoutes: true }])).toBe(
@@ -231,6 +238,7 @@ describe("independent measurement scopes", () => {
     };
     const sleep = {
       profile: sleepStageProfile,
+      sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis",
       sourceKind: "participant-app" as const,
     };
     const both = setCollectionRequirement(
@@ -267,8 +275,16 @@ describe("workout scope", () => {
   it("requests whole workouts independently alongside heart rate and sleep", () => {
     const requirements = [
       requirement,
-      { ...requirement, profile: sleepStageProfile },
-      { ...requirement, profile: workoutProfile },
+      {
+        ...requirement,
+        profile: sleepStageProfile,
+        sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis",
+      },
+      {
+        ...requirement,
+        profile: workoutProfile,
+        sourceTypeIdentifier: "HKWorkoutTypeIdentifier",
+      },
     ];
     expect(canEditCollection(requirements)).toBe(true);
     expect(collectionSummary(requirements)).toContain(
@@ -286,6 +302,7 @@ describe("workout route scope", () => {
       const routeRequirement = {
         ...requirement,
         profile: workoutProfile,
+        sourceTypeIdentifier: "HKWorkoutTypeIdentifier",
         includeWorkoutRoutes,
       };
       const parsed = collectionFormSchema.parse({
@@ -435,6 +452,7 @@ describe("qualified wearable provider measurements", () => {
     ).toEqual([requirements[1]]);
     const native = {
       profile: bodyWeightProfile,
+      sourceTypeIdentifier: "HKQuantityTypeIdentifierBodyMass",
       sourceKind: "participant-app" as const,
     };
     expect(
@@ -602,6 +620,6 @@ describe("saved unavailable collection routes", () => {
       ).toBe(false);
     }
     const malformed = { ...withdrawn, sourceTypeIdentifier: undefined };
-    expect(canEditCollection([malformed], [], [malformed])).toBe(false);
+    expect(canEditCollection([malformed], [], saved)).toBe(false);
   });
 });

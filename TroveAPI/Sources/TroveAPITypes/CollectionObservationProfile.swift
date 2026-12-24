@@ -125,11 +125,6 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
         return identifiers.count == 1 ? identifiers.first : nil
     }
 
-    /// Older retained semantic scopes remain readable; new source families must name their exact stream.
-    public var permitsLegacyUnqualifiedSource: Bool {
-        [.heartRate, .bodyWeight, .sleepStage, .workout].contains(self)
-    }
-
     /// Whether the profile carries original recording or clinical document bytes rather than structured values.
     public var isDocument: Bool {
         self == .healthKitRecording || self == .clinicalDocument || self == .cdaDocument
@@ -228,18 +223,13 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
         return nil
     }
 
-    public func permitsNativeSource(_ identifier: String?) -> Bool {
-        if let identifier {
-            return nativeSources.contains { $0.sourceTypeIdentifier == identifier }
-                || sensorKitSources.contains { $0.sourceToken == identifier }
-        }
-        return permitsLegacyUnqualifiedSource
+    /// Whether the participant app implements this exact native source of the profile.
+    public func permitsNativeSource(_ identifier: String) -> Bool {
+        nativeSources.contains { $0.sourceTypeIdentifier == identifier } || sensorKitSources.contains { $0.sourceToken == identifier }
     }
 
-    public func matchesSource(expected: String?, actual: String?, requiresWorkoutRoute: Bool = false) -> Bool {
-        guard let expected else {
-            return permitsLegacyUnqualifiedSource
-        }
+    /// Whether an output from `actual` belongs to the requirement for `expected`. A workout route belongs to its workout.
+    public func matchesSource(expected: String, actual: String?, requiresWorkoutRoute: Bool = false) -> Bool {
         if requiresWorkoutRoute, self == .workout,
            actual == SampleType.workoutRoute.hkSampleType.identifier, expected == nativeSourceTypeIdentifier {
             return true

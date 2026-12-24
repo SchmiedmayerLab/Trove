@@ -62,6 +62,33 @@ struct TaskAssignmentBoundsTests {
     }
 
     @Test
+    func configuredHorizonBoundsAssignmentsOnConsentAndPageRead() async throws {
+        let settings = try TaskAssignmentSettings(horizonDays: 2)
+        try await TestApp.withApp(taskAssignmentSettings: settings) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 0)
+            let enrollment = fixture.enrollmentIDs[0]
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .gmt
+            let today = calendar.startOfDay(for: Date())
+            let inside = ParticipantTaskTests.plan(.once(.event(.enrollment, offsetInDays: 1)), policy: .anytime)
+            // Consent reconciles at the server's time, which can fall on the next day. The page read sets the exact boundaries.
+            let entering = ParticipantTaskTests.plan(.once(.event(.enrollment, offsetInDays: 3)), policy: .anytime)
+            let nextBoundary = ParticipantTaskTests.plan(.once(.event(.enrollment, offsetInDays: 4)), policy: .anytime)
+            try await Self.adopt(fixture, schedules: [[inside, entering, nextBoundary]], enrolledAt: [today], on: app)
+
+            let database = try #require(app.db as? any SQLDatabase)
+            let saved = try await database.raw("SELECT id FROM task_occurrences WHERE enrollment_id = \(bind: enrollment)").all()
+            try #require(saved.count == 1)
+            let later = try #require(calendar.date(byAdding: .day, value: 2, to: today))
+            let page = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await app.grove[ConsentService.self].taskPage(enrollmentID: enrollment, cursor: nil, limit: 100, now: later)
+            }
+            let expected = Set([inside, entering].map { $0.schedule.id.uuidString.lowercased() })
+            #expect(Set(page.items.map(\.scheduleId)) == expected)
+        }
+    }
+
+    @Test
     func enrollmentEndBoundsAssignmentsAndClosesThemOnceItPasses() async throws {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
@@ -132,7 +159,8 @@ extension TaskAssignmentBoundsTests {
                 on: transaction,
                 enrollment: enrollment,
                 context: context.audit,
-                scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID)
+                scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID),
+                horizonDays: TaskAssignmentSettings.defaultHorizonDays
             )
             #expect(try await store.reconcile(now: Date().addingTimeInterval(86_400)) == snapshot.snapshotVersion)
         }

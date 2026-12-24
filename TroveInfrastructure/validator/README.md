@@ -78,7 +78,8 @@ This corpus supplies 43 expected revision transition sequences; it does not repl
 the separately pinned validator source or published guide packages. CI runs each
 sequence through the actual validator and receiver. The test adapter verifies
 fixture checksums and reproduces the original expectations with the pinned IG
-generator before binding fixtures to a synthetic enrollment. It preserves recorded
+generator before binding fixtures to a synthetic enrollment. The binding also states
+the HealthKit heart rate source type that the enrollment's study names. It preserves recorded
 lexemes and uses that same generator for the identifier tie-break after rebinding. See the [server test setup](../../TroveServer/README.md#required-full-validator-ci-lane).
 
 ## Deployment Boundary
@@ -223,7 +224,7 @@ On a memory-constrained verification host, `--validator-container <name>` may re
 
 Through authenticated REST, it publishes two studies, accepts exact-presentation consent, and registers two independent installations for one participant's HealthKit source. Both recover the same server-managed identity key and complete source context. The fixture tool receives recovery material through stdin; it never receives secrets as command-line arguments. The test uses synthetic records, not acquired HealthKit samples.
 
-The harness provisions a private keyring once outside the retained evidence directory and reuses it across both backend processes. It admits one fully validated record, adds the second study's grant through a separate attribution command, and retains an additional byte representation with its own receipt. It checks exact retries, rejects changed target intent, withdraws from only one study, and revokes one installation without revoking the other. A separate SensorKit source is already revoked before process replacement.
+The harness provisions a private keyring once outside the retained evidence directory and reuses it across both backend processes. It admits one fully validated record, adds the second study's grant by submitting the record again for that study, and retains an additional byte representation with its own receipt. It checks exact retries, finds no receipt for other targets, withdraws from only one study, and revokes one installation without revoking the other. A separate SensorKit source is already revoked before process replacement.
 
 After starting a different backend process, it recovers the same identity material and reproduces the same synthetic record bytes. The remaining checks cover retained source and installation revocations, unchanged original and representation receipts, the complete node index, one point, two grants, five admission/grant/attribution audit records, independent effective study access, and both retained consent PDFs. Cleanup removes the private keyring as well as the owned stack. This establishes neither physical-device acquisition nor independent conversions made by two real devices.
 
