@@ -194,7 +194,7 @@ extension CollectionRefreshRuntimeTests {
         _ = try await journal.createSource(localID: UUID(), queryDefinition: Data([0]))
     }
 
-    private func bindInstall(_ kind: Components.Schemas.NativeSourceRepository, in journal: EventDeliveryJournal) async throws {
+    func bindInstall(_ kind: Components.Schemas.NativeSourceRepository, in journal: EventDeliveryJournal) async throws {
         let id = UUID()
         let localID = id.uuidString.lowercased()
         let sourceID = UUID().uuidString.lowercased()
