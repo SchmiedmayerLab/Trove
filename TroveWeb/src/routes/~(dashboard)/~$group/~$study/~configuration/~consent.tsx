@@ -25,6 +25,7 @@ const ConsentRouteComponent = () => {
   const updateStudy = useUpdateStudyMutation();
 
   const handleSubmit = form.handleSubmit((data) => {
+    if (updateStudy.isPending) return;
     const localeContent: ConsentContent = {
       title: data.title,
       content: data.content,
@@ -54,7 +55,7 @@ const ConsentRouteComponent = () => {
     "meta+enter",
     () => void handleSubmit(),
     { enableOnFormTags: ["input", "textarea"] },
-    [form],
+    [handleSubmit],
   );
 
   return (
@@ -70,7 +71,7 @@ const ConsentRouteComponent = () => {
         />
       }
     >
-      <div className="flex max-w-7xl gap-8 p-6">
+      <div className="flex max-w-7xl gap-8 p-6" inert={updateStudy.isPending}>
         <Card className="flex-1">
           <ConsentForm form={form} locale={locale} onSubmit={handleSubmit} />
         </Card>

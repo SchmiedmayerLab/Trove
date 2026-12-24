@@ -50,7 +50,7 @@ const NewInformationPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(form.getValues());
+          form.reset(data);
           navigateToList();
         },
       },
@@ -86,7 +86,7 @@ const NewQuestionnairePage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(form.getValues());
+          form.reset(data);
           navigateToList();
         },
       },
@@ -125,7 +125,7 @@ const NewHealthDataPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(form.getValues());
+          form.reset(data);
           navigateToList();
         },
       },

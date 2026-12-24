@@ -895,6 +895,33 @@ test.describe("study authoring", () => {
     await page
       .getByRole("link", { name: informationName, exact: true })
       .click();
+
+    // Typing during a save changes nothing, so no text can look saved without being sent.
+    const lede = page.getByLabel(/Lede/);
+    let releaseSave!: () => void;
+    const saveHold = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const component = "**/components/informational/*";
+    await page.route(component, async (route) => {
+      if (route.request().method() === "PUT") await saveHold;
+      await route.continue();
+    });
+    const saveStarted = page.waitForRequest(
+      (request) => request.method() === "PUT",
+    );
+    const componentSaved = page.waitForResponse(
+      (response) => response.request().method() === "PUT",
+    );
+    await lede.fill("What happens next");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await saveStarted;
+    await expect(page.locator("[inert]").filter({ has: lede })).toHaveCount(1);
+    releaseSave();
+    expect((await componentSaved).status()).toBe(200);
+    await expect(page.locator("[inert]").filter({ has: lede })).toHaveCount(0);
+    await expect(lede).toHaveValue("What happens next");
+    await page.unroute(component);
     await page.getByRole("button", { name: "Add schedule" }).click();
     const scheduleDialog = page.getByRole("dialog", { name: "Schedule" });
     const addSchedule = scheduleDialog.getByRole("button", {

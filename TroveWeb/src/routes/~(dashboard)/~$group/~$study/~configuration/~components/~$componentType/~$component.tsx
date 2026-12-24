@@ -40,7 +40,7 @@ const EditInformationPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(form.getValues());
+          form.reset(data);
         },
       },
     );
@@ -81,6 +81,7 @@ const EditQuestionnairePage = () => {
       mutation={mutation}
       onSubmit={onSubmit}
       layout={EditComponentLayout}
+      editableWhileSaving
       saveButton={
         <SaveButton
           key={`${isDirty}:${mutation.status}`}
@@ -129,7 +130,7 @@ const EditHealthDataPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(form.getValues());
+          form.reset(data);
         },
       },
     );
