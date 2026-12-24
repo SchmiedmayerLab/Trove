@@ -6,6 +6,8 @@ import { resolve } from "node:path";
 import {
   computeEnabled,
   createEditorStore,
+  itemFhirPath,
+  itemPathOf,
   validateQuestionnaire,
   walkItems,
   type EditorItem,
@@ -25,13 +27,7 @@ import {
   zValidationDiagnostic,
 } from "@/lib/api/generated/zod.gen";
 import { questionnaireDiagnosticLocations } from "@/lib/validationDiagnostics";
-import {
-  flattenItems,
-  itemAt,
-  itemPath,
-  linkIdOf,
-  positionOfPath,
-} from "./items";
+import { flattenItems, itemAt, linkIdOf } from "./items";
 import { isJsonObject } from "./json";
 
 // The fixtures the Swift scenario evaluator tests read, shared with the web consumers.
@@ -116,7 +112,7 @@ const previewAnswers = (items: ScenarioItem[]) => {
 const uidsByPath = (items: readonly EditorItem[]) => {
   const paths = new Map<string, string>();
   walkItems(items, (item, _parent, position) => {
-    paths.set(itemPath(position), item.uid);
+    paths.set(itemFhirPath(position), item.uid);
     return undefined;
   });
   return paths;
@@ -212,10 +208,10 @@ describe("questionnaire scenario fixtures", () => {
       for (const diagnostic of diagnosticsOf(fixture)) {
         // A finding can name an element the item lacks, such as a missing enableBehavior;
         // the web then reveals the item that holds it.
-        const position = positionOfPath(diagnostic.path);
+        const position = itemPathOf(diagnostic.path);
         if (!position) continue;
-        expect(items, diagnostic.path).toContain(itemPath(position));
-        expect(locate?.(itemPath(position)), diagnostic.path).toBeDefined();
+        expect(items, diagnostic.path).toContain(itemFhirPath(position));
+        expect(locate?.(itemFhirPath(position)), diagnostic.path).toBeDefined();
       }
     });
   });
@@ -279,10 +275,10 @@ describe("questionnaire scenario fixtures", () => {
     );
     expect(expressions.length).toBeGreaterThan(0);
     for (const diagnostic of expressions) {
-      const position = positionOfPath(diagnostic.path);
+      const position = itemPathOf(diagnostic.path);
       const located =
         locate?.(diagnostic.path) ??
-        (position ? locate?.(itemPath(position)) : undefined);
+        (position ? locate?.(itemFhirPath(position)) : undefined);
       expect(located, diagnostic.path).toBeDefined();
     }
   });
@@ -302,7 +298,7 @@ describe("questionnaire scenario fixtures", () => {
       .filter((diagnostic) => diagnostic.rule === "enable-when-question")
       .map((diagnostic) => diagnostic.path)
       .filter((path) => {
-        const item = itemAt(root, positionOfPath(path) ?? []);
+        const item = itemAt(root, itemPathOf(path) ?? []);
         const index = Number(/enableWhen\[(\d+)\]/.exec(path)?.[1]);
         const conditions =
           Array.isArray(item?.enableWhen) ? item.enableWhen : [];
