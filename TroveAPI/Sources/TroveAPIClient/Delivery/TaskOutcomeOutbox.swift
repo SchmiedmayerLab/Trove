@@ -11,7 +11,7 @@ public enum TaskOutcomeStatus: Equatable, Sendable {
     case pending(TaskOutcomeCommand)
     case accepted
     case rejected
-    /// The study closed data collection, and the server stated that it holds no receipt.
+    /// The study closed data collection or the task, and the server stated that it holds no receipt.
     case notSent
     /// Collection for the enrollment stopped, and the server has not stated whether it holds a receipt.
     case unconfirmed
@@ -165,12 +165,13 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         }
     }
 
-    /// Removes the answers of one outcome that a closed study never accepted. Its assignment stays listed as not sent.
-    /// Call this only after the server confirmed the closure and reported that it holds no receipt.
-    public func discardUnsentTaskOutcome(_ command: TaskOutcomeCommand, expectedScope: DeliveryScope) throws {
+    /// Removes the answers of one outcome that a closed study or a closed task never accepted. Its assignment stays listed
+    /// as not sent. Call this only after the server confirmed the closure and reported that it holds no receipt.
+    /// - Parameter taskClosed: Whether the server lists the task as closed. Otherwise the enrollment must be stopped.
+    public func discardUnsentTaskOutcome(_ command: TaskOutcomeCommand, expectedScope: DeliveryScope, taskClosed: Bool = false) throws {
         guard scope == expectedScope else { throw JournalError.wrongScope }
         try withOutcomeTransaction {
-            guard try collectionState().isStopped(Self.outcomeEnrollment(for: command.session)),
+            guard try taskClosed || collectionState().isStopped(Self.outcomeEnrollment(for: command.session)),
                   try requireOutcome(command).isPending else { throw JournalError.taskOutcomeConflict }
             try discardOutcome(taskID: command.taskID, receiptMissing: true)
         }

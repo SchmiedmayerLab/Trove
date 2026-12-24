@@ -121,7 +121,7 @@ public struct ParticipantTaskForm: View {
         case .closed:
             Text("This task is closed.", bundle: .module)
         case .notSent:
-            Text("The study closed data collection before it received this response.", bundle: .module)
+            Text("The study closed this task or its data collection before it received this response.", bundle: .module)
         case .unconfirmed:
             Text("Collection for this study stopped before the app could confirm whether the study received this response.", bundle: .module)
         }

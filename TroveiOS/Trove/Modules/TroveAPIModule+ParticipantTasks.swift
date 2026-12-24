@@ -312,7 +312,12 @@ extension TroveAPIModule {
             }
             do {
                 if terminal {
-                    return try await transport.recoverReceipt(for: command, from: journal) != nil
+                    // A closed task accepts no response anymore. Without a receipt its answers leave the device.
+                    if try await transport.recoverReceipt(for: command, from: journal) == nil {
+                        try self.validateSession(session)
+                        try await journal.discardUnsentTaskOutcome(command, expectedScope: scope, taskClosed: true)
+                    }
+                    return true
                 }
                 // A removed assignment can still have a valid historically authored command.
                 _ = try await transport.deliver(command, study: study, from: journal)

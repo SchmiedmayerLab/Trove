@@ -171,12 +171,12 @@
         }
       }
     },
-    "The study closed data collection before it received this response." : {
+    "The study closed this task or its data collection before it received this response." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Studie hat die Datenerfassung geschlossen, bevor sie diese Antwort erhalten hat."
+            "value" : "Die Studie hat diese Aufgabe oder die Datenerfassung abgeschlossen, bevor sie diese Antwort erhalten hat."
           }
         }
       }

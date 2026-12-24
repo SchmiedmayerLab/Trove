@@ -146,6 +146,20 @@ struct TaskOutcomeOutboxTests {
         }
     }
 
+    /// The server can close one task, for example by an excusal, while its enrollment goes on.
+    @Test
+    func aClosedTaskOfAnOngoingEnrollmentDiscardsItsAnswers() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let enrollment = UUID()
+            let session = try await Self.start(journal, enrollment: enrollment)
+            let payload = TaskOutcomeCommand.Payload.completion(response: Self.bytes)
+            let command = try await journal.stageTaskOutcome(payload, for: session, idempotencyKey: UUID(), expectedScope: Self.scope)
+            try await journal.discardUnsentTaskOutcome(command, expectedScope: Self.scope, taskClosed: true)
+            #expect(try await journal.taskOutcomeStatus(id: command.taskID, enrollment: enrollment, expectedScope: Self.scope) == .notSent)
+            #expect(try await journal.pendingTaskOutcomes(expectedScope: Self.scope).isEmpty)
+        }
+    }
+
     /// After a closure only replaced sessions lose their answers at once. A confirmed withdrawal removes every unaccepted answer.
     @Test(arguments: [false, true])
     func refusedOutcomesOfAStoppedEnrollmentLoseTheirAnswers(afterWithdrawal: Bool) async throws {
