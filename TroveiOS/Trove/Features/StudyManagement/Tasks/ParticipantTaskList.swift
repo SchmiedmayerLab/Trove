@@ -60,7 +60,7 @@ struct ParticipantTaskList: View {
             } label: {
                 VStack(alignment: .leading) {
                     Text("Questionnaire")
-                    Text(assignment.dueAt, format: .dateTime)
+                    Text("Due \(assignment.dueAt, format: .dateTime)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
