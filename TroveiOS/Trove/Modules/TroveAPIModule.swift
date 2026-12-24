@@ -128,7 +128,7 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject),
             client: client,
-            fence: keycloak.collectionFence,
+            fence: requireCollectionFence(for: session),
             validateSession: { try await self.validateSession(session) }
         )
     }
@@ -136,14 +136,13 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     /// Reuses the existing session-bound transport; constructing a drainer does not enable collection.
     func makeDeliveryDrainer(journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot) throws -> EventDeliveryDrainer {
         let client = try requireClient(for: snapshot)
-        let service = keycloak
         return try EventDeliveryDrainer(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
             client: client,
-            fence: service.collectionFence,
+            fence: requireCollectionFence(for: snapshot),
             limits: Config.collectionCapacity().admission,
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 
@@ -152,24 +151,22 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
         localID: UUID, journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot
     ) async throws -> EventDeliveryJournal.SourceSetup {
         let client = try requireClient(for: snapshot)
-        let service = keycloak
         return try await SourceRegistration.synchronize(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
             localID: localID,
             client: client,
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 
     /// Supplies local session validation; acquisition does not need an access token or network client.
     func makeHealthKitAcquisition(journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot) throws -> HealthKitAcquisition {
         try validateSession(snapshot)
-        let service = keycloak
         return try HealthKitAcquisition(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 }
