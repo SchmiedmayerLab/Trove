@@ -396,6 +396,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -422,6 +424,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -448,6 +452,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExport'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -480,6 +486,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FrozenExportPage'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -506,6 +514,8 @@ paths:
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -568,6 +578,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StudyDataPage'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -633,6 +645,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2416,6 +2430,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          description: The submission exceeds 8 MiB
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2648,6 +2668,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ParticipantTaskPage'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2703,6 +2725,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskSession'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2754,6 +2778,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskCompletionReceipt'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2808,6 +2834,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskFailureReceipt'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -6173,9 +6201,8 @@ components:
       description: >
         Retention acknowledgement for one omission entry and its exact submitted targets.
         The client matches the source and omission IDs and requires both target lists to
-        contain unique, disjoint UUIDs whose union is the submitted set. The lists are
-        optional on the wire to decode older replies, which do not confirm retention.
-      required: [omissionId, sourceId, receivedAt]
+        contain unique, disjoint UUIDs whose union is the submitted set.
+      required: [omissionId, sourceId, receivedAt, retainedConsentIds, closedConsentIds]
       properties:
         omissionId:
           type: string

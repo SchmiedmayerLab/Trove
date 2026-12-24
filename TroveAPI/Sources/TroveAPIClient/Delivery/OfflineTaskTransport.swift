@@ -60,6 +60,7 @@ public struct OfflineTaskTransport: Sendable {
             let session = try value.body.json
             try Self.check(session, for: pending, study: study)
             return session
+        case .serviceUnavailable: throw Failure.rejected(status: 503)
         case let .default(status, problem):
             throw try Self.rejection(status, problem: problem)
         }
@@ -122,12 +123,14 @@ public struct OfflineTaskTransport: Sendable {
             let outcome = try await request { try await client.completeParticipantTask(input) }
             switch outcome {
             case .ok(let value): return try .completion(value.body.json)
+            case .serviceUnavailable: throw Failure.rejected(status: 503)
             case let .default(status, problem): throw try Self.rejection(status, problem: problem)
             }
         case .failure(let input):
             let outcome = try await request { try await client.failParticipantTask(input) }
             switch outcome {
             case .ok(let value): return try .failure(value.body.json)
+            case .serviceUnavailable: throw Failure.rejected(status: 503)
             case let .default(status, problem): throw try Self.rejection(status, problem: problem)
             }
         }

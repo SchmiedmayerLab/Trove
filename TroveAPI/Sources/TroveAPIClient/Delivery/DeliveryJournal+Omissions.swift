@@ -107,11 +107,11 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     /// Removes the local copy only when the server accounts for every consent in this attempt.
     public func recordOmissionReceipt(_ receipt: Components.Schemas.CollectionOmissionReceipt, for attempt: OmissionAttempt) throws {
         guard UUID(uuidString: receipt.omissionId) == attempt.submissionID, UUID(uuidString: receipt.sourceId) == attempt.sourceID,
-              receipt.receivedAt.timeIntervalSinceReferenceDate.isFinite,
-              let retained = receipt.retainedConsentIds, !retained.isEmpty, let closed = receipt.closedConsentIds,
-              retained.count + closed.count == attempt.omission.consentIDs.count else {
+              receipt.receivedAt.timeIntervalSinceReferenceDate.isFinite, !receipt.retainedConsentIds.isEmpty,
+              receipt.retainedConsentIds.count + receipt.closedConsentIds.count == attempt.omission.consentIDs.count else {
             throw JournalError.receiptConflict
         }
+        let (retained, closed) = (receipt.retainedConsentIds, receipt.closedConsentIds)
         let retainedIDs = Set(retained.compactMap { UUID(uuidString: $0) })
         let closedIDs = Set(closed.compactMap { UUID(uuidString: $0) })
         guard retainedIDs.count == retained.count, closedIDs.count == closed.count,

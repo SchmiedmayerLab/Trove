@@ -4900,7 +4900,7 @@ extension Components {
                 ])
             }
         }
-        /// Retention acknowledgement for one omission entry and its exact submitted targets. The client matches the source and omission IDs and requires both target lists to contain unique, disjoint UUIDs whose union is the submitted set. The lists are optional on the wire to decode older replies, which do not confirm retention.
+        /// Retention acknowledgement for one omission entry and its exact submitted targets. The client matches the source and omission IDs and requires both target lists to contain unique, disjoint UUIDs whose union is the submitted set.
         ///
         ///
         /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt`.
@@ -4916,11 +4916,11 @@ extension Components {
             /// Exact submitted consents already retained or newly admitted.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/retainedConsentIds`.
-            public var retainedConsentIds: [Swift.String]?
+            public var retainedConsentIds: [Swift.String]
             /// Exact submitted consents refused because authorized study collection closed.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/closedConsentIds`.
-            public var closedConsentIds: [Swift.String]?
+            public var closedConsentIds: [Swift.String]
             /// Creates a new `CollectionOmissionReceipt`.
             ///
             /// - Parameters:
@@ -4933,8 +4933,8 @@ extension Components {
                 omissionId: Swift.String,
                 sourceId: Swift.String,
                 receivedAt: Foundation.Date,
-                retainedConsentIds: [Swift.String]? = nil,
-                closedConsentIds: [Swift.String]? = nil
+                retainedConsentIds: [Swift.String],
+                closedConsentIds: [Swift.String]
             ) {
                 self.omissionId = omissionId
                 self.sourceId = sourceId
@@ -4963,11 +4963,11 @@ extension Components {
                     Foundation.Date.self,
                     forKey: .receivedAt
                 )
-                self.retainedConsentIds = try container.decodeIfPresent(
+                self.retainedConsentIds = try container.decode(
                     [Swift.String].self,
                     forKey: .retainedConsentIds
                 )
-                self.closedConsentIds = try container.decodeIfPresent(
+                self.closedConsentIds = try container.decode(
                     [Swift.String].self,
                     forKey: .closedConsentIds
                 )
