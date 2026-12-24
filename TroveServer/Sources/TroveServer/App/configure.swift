@@ -323,7 +323,8 @@ func configureRoutes(
         configuration: .trove,
         middlewares: [InferenceCredentialCacheMiddleware()] + middlewares + [
             ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits),
-            InferenceRequestBodyMiddleware()
+            InferenceRequestBodyMiddleware(),
+            RequestBodyLimitMiddleware()
         ]
     )
 

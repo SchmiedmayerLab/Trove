@@ -15,6 +15,8 @@ import TroveAPIServer
 /// Bound ingestion envelopes and scenario requests before generated JSON decoding; authentication runs first.
 struct ClinicalRequestBodyMiddleware: ServerMiddleware {
     static let scenarioBytes = 4 * 1024 * 1024
+    /// Holds the 128 entries a submission may carry with every reason at its longest.
+    static let omissionBytes = 8 * 1024 * 1024
 
     var limits: EventSubmissionLimits.Configuration = .standard
 
@@ -38,6 +40,7 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         case Operations.PostParticipantSourcesSourceIdEvents.id, Operations.SubmitParticipantEventBatch.id,
              Operations.SubmitParticipantRecordBundle.id:
             limit = limits.envelopeBytes
+        case Operations.SubmitParticipantOmissions.id: limit = Self.omissionBytes
         case Operations.LookupParticipantEventReceipt.id, Operations.AttributeParticipantEvent.id: limit = 1024 * 1024
         case Operations.EvaluateQuestionnaireScenarios.id:
             // Researcher draft access is authorized by the operation itself.
