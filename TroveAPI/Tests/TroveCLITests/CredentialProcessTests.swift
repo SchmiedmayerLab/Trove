@@ -15,10 +15,18 @@ import Testing
 
 
 extension CredentialKeychainTests {
-    private struct FixtureTimeout: Error, CustomStringConvertible {
-        let marker: String
+    private enum FixtureFailure: Error, CustomStringConvertible {
+        case timeout(marker: String)
+        case exited(status: Int32, marker: String)
 
-        var description: String { "Credential provider did not write the \(marker) marker within 15 seconds." }
+        var description: String {
+            switch self {
+            case .timeout(let marker):
+                "Credential provider did not write the \(marker) marker within 15 seconds."
+            case let .exited(status, marker):
+                "Credential provider exited with status \(status) before writing the \(marker) marker."
+            }
+        }
     }
 
     private static func runProcessWaiter(_ run: UUID, keychainPath: String, logout: Bool) async throws {
@@ -60,10 +68,13 @@ extension CredentialKeychainTests {
         FileManager.default.temporaryDirectory.appendingPathComponent("trove-provider-" + run.uuidString)
     }
 
-    private static func waitForFile(_ file: URL) async throws {
+    private static func waitForFile(_ file: URL, provider: Process) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !FileManager.default.fileExists(atPath: file.path) {
-            guard ContinuousClock.now < deadline else { throw FixtureTimeout(marker: file.lastPathComponent) }
+            guard provider.isRunning else {
+                throw FixtureFailure.exited(status: provider.terminationStatus, marker: file.lastPathComponent)
+            }
+            guard ContinuousClock.now < deadline else { throw FixtureFailure.timeout(marker: file.lastPathComponent) }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -105,7 +116,7 @@ extension CredentialKeychainTests {
         let child = try ChildProcess(launching: process)
         defer { child.stop() }
         let portFile = directory.appending(path: "port")
-        try await Self.waitForFile(portFile)
+        try await Self.waitForFile(portFile, provider: process)
         let port = try #require(UInt16(String(contentsOf: portFile, encoding: .utf8)))
         let issuer = try #require(URL(string: "http://127.0.0.1:\(port)"))
         try store.save(Self.storedSession(issuer: issuer, key: key), for: key)
@@ -115,7 +126,7 @@ extension CredentialKeychainTests {
                 try await SessionCredentials(store: store, http: http).accessToken(for: key)
             }
             group.addTask {
-                try await Self.waitForFile(directory.appending(path: "refreshing"))
+                try await Self.waitForFile(directory.appending(path: "refreshing"), provider: process)
                 await Self.expectProcessWaiter(run, path: keychainPath, logout: logout)
                 return nil
             }

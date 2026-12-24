@@ -13,7 +13,7 @@ struct StudyCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "study",
         subcommands: [
-            CreateStudy.self, GetStudy.self, GetStudyTasks.self, GetStudyData.self, GetStudyAudit.self,
+            CreateStudy.self, GetStudy.self, GetStudyParticipants.self, GetStudyTasks.self, GetStudyData.self, GetStudyAudit.self,
             GetStudyOmissions.self, GetStudyRecording.self,
             EditStudy.self, ScheduleCommand.self, ValidateStudy.self, PublishStudy.self, ApproveLanguage.self, RevokeLanguageApproval.self,
             GetStudyLifecycle.self, TransitionStudyLifecycle.self

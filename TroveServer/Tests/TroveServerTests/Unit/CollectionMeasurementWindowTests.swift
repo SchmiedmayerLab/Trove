@@ -31,6 +31,33 @@ struct CollectionMeasurementWindowTests {
     }
 
     @Test
+    func relativeStartRetainsProviderScanPrecision() throws {
+        let codec = TroveDateTranscoder()
+        let acceptedAt = try codec.decode("2006-01-03T04:05:06.039596Z")
+        let expected = try codec.decode("2005-01-03T04:05:06.039596Z")
+        let window = CollectionMeasurementWindow(
+            calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(year: 1)))
+        )
+        let resolved = try window.resolve(at: acceptedAt)
+        #expect(resolved.start == expected)
+    }
+
+    @Test
+    func roundingDoesNotOpenAnEmptyRelativeWindow() throws {
+        let acceptedAt = try TroveDateTranscoder().decode("2006-01-03T04:05:06.000001Z")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let rawStart = try #require(calendar.date(byAdding: .year, value: -1, to: acceptedAt))
+        let window = CollectionMeasurementWindow(
+            calendar: .gregorian,
+            timeZone: "UTC",
+            start: .last(.init(_type: .last, components: .init(year: 1))),
+            end: rawStart
+        )
+        #expect(throws: ServerError.self) { try window.resolve(at: acceptedAt) }
+    }
+
+    @Test
     func resolvedHistoryIsRetainedAndNeverRecomputedAtUpload() throws {
         let window = CollectionMeasurementWindow(
             calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))

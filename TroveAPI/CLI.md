@@ -13,10 +13,10 @@ in, reading a draft, creating and editing a study, importing, exporting and
 validating a multilingual questionnaire component, validating a draft into a
 publication candidate, explicitly publishing that candidate, and granting and
 revoking scoped draft access for a registered client.
-Researchers with clinical data access can also retrieve study measurement pages
-and omitted-record summaries and download authorized recordings. Principal
-investigators with clinical data access can create and download frozen study
-exports.
+Researchers with clinical data access can also retrieve study measurement pages,
+participant status pages and omitted-record summaries and download authorized
+recordings. Principal investigators with clinical data access can create and
+download frozen study exports.
 It does not provide participant access.
 
 Build with `swift build --package-path TroveAPI --product trove`. Use `trove --help`
@@ -125,7 +125,9 @@ its `operations`, `expiresAt` and, once revoked, `revokedAt`. The grant ID is no
 a credential. Lists are newest first; `--before <nextBefore>` continues a page.
 Study administrators see every grant of the study, other researchers only their
 own. A repeated revocation returns the original revocation time; data already
-delivered is not retracted.
+delivered is not retracted. Revocation ends every authoring job the delegated
+client started whose candidate was not applied: the job records the status
+`revoked`, drops its retained source content and runs no further step.
 
 The delegated client signs in as the same researcher with
 `trove login --draft-editor --server <url> --issuer <issuer>`, which stores a
@@ -178,6 +180,26 @@ stream, its measured interval and the registered reasons. It never contains the
 record's clinical content. `record-refused` means collection skipped the record;
 `fields-omitted` means the record is in the study data without some of its
 fields. Entries of a withdrawn enrollment are excluded, like its data.
+
+## Participant Status
+
+`trove study participants <study-id>` uses the same connection, credentials and
+`data-reader` requirement as `trove study data`. It returns one
+`StudyParticipantStatusPage` JSON document with up to `--limit` enrollments
+(1–25, default 10) in enrollment ID order; `--after <nextAfter>` continues the
+same study. Each page is calculated live at `computedAt` and audited.
+
+Task counts cover the enrollment's materialized assignments. `completedDue` over
+`due` is the adherence ratio: `due` keeps missed, failed and open work and leaves
+out excused and cancelled work. `completedOnTime` and `completedLate` separate
+completions accepted before and after their cutoff, and `watermark` and
+`computedThrough` identify the task stream version and time of the counts.
+
+Each collection entry is one expected data window of the adopted consent. Its
+`state` describes delivery to the study: `notExpected`, `noDataYet`, `delayed`,
+`knownFailure` with a `failure` reason, `delivered` or `unknown`. Missing data and
+unknown sources are never reported as non-adherence. Withdrawn enrollments carry
+no details.
 
 ## Recording Downloads
 
@@ -391,6 +413,7 @@ stops local waiting. Use the cancel command to request server-side cancellation.
 | Draft schedules | `study schedule list/add/replace` | A component's schedules. Writes require the reviewed revision. |
 | Language approval | `study approve-language/revoke-language-approval` | Approval of one administration language for the exact stored resource. |
 | Study measurements | `study data` | One page, default 20 records. |
+| Participant status | `study participants` | One page of enrollment status, default 10, at most 25, continued with `--after`. |
 | Omitted records | `study omissions` | One page, default 50 entries, with counts by stream, kind and reason. |
 | Study task assignments | `study tasks` | One page of current questionnaire assignments, default 50. |
 | Study audit history | `study audit` | One page, default 50 events. Requires study group administration and audit-reader access. |

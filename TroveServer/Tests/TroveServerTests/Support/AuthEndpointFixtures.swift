@@ -219,6 +219,7 @@ extension AuthIntegrationTests {
                 ifMatch: "\"1\""
             ),
             dataRead("\(base)/studies/\(studyId)/tasks"),
+            dataRead("\(base)/studies/\(studyId)/participants"),
             investigator(
                 .POST, "\(base)/studies/\(studyId)/exports", successStatus: .ok, body: jsonData(["requestId": UUID().uuidString, "versions": "current"])
             ),
