@@ -1,0 +1,883 @@
+{
+ "resource_drift": [
+  {
+   "address": "aws_eip.load_balancer[0]",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "load_balancer",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "address": null,
+     "allocation_id": "eipalloc-000000000000000a0",
+     "arn": "arn:aws:ec2:us-west-2:111122223333:elastic-ip/eipalloc-000000000000000a1",
+     "associate_with_private_ip": null,
+     "association_id": "eipassoc-000000000000000a2",
+     "carrier_ip": "",
+     "customer_owned_ip": "",
+     "customer_owned_ipv4_pool": "",
+     "domain": "vpc",
+     "id": "eipalloc-000000000000000a0",
+     "instance": "",
+     "ipam_pool_id": "",
+     "network_border_group": "us-west-2",
+     "network_interface": "eni-000000000000000a3",
+     "private_dns": "ip-10-20-0-99.us-west-2.compute.internal",
+     "private_ip": "10.20.0.99",
+     "ptr_record": "",
+     "public_dns": "ec2-192-0-2-1.us-west-2.compute.amazonaws.com",
+     "public_ip": "192.0.2.1",
+     "public_ipv4_pool": "amazon",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-load-balancer-us-west-2a"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-load-balancer-us-west-2a",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_eip.load_balancer[1]",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "load_balancer",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "address": null,
+     "allocation_id": "eipalloc-000000000000000a4",
+     "arn": "arn:aws:ec2:us-west-2:111122223333:elastic-ip/eipalloc-000000000000000a5",
+     "associate_with_private_ip": null,
+     "association_id": "eipassoc-000000000000000a6",
+     "carrier_ip": "",
+     "customer_owned_ip": "",
+     "customer_owned_ipv4_pool": "",
+     "domain": "vpc",
+     "id": "eipalloc-000000000000000a4",
+     "instance": "",
+     "ipam_pool_id": "",
+     "network_border_group": "us-west-2",
+     "network_interface": "eni-000000000000000a7",
+     "private_dns": "ip-10-20-1-58.us-west-2.compute.internal",
+     "private_ip": "10.20.1.58",
+     "ptr_record": "",
+     "public_dns": "ec2-192-0-2-1.us-west-2.compute.amazonaws.com",
+     "public_ip": "192.0.2.2",
+     "public_ipv4_pool": "amazon",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-load-balancer-us-west-2b"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-load-balancer-us-west-2b",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_eip.nat",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "nat",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "address": null,
+     "allocation_id": "eipalloc-000000000000000a0",
+     "arn": "arn:aws:ec2:us-west-2:111122223333:elastic-ip/eipalloc-000000000000000a8",
+     "associate_with_private_ip": null,
+     "association_id": "eipassoc-000000000000000a9",
+     "carrier_ip": "",
+     "customer_owned_ip": "",
+     "customer_owned_ipv4_pool": "",
+     "domain": "vpc",
+     "id": "eipalloc-000000000000000a0",
+     "instance": "",
+     "ipam_pool_id": "",
+     "network_border_group": "us-west-2",
+     "network_interface": "eni-000000000000000aa",
+     "private_dns": "ip-10-20-0-236.us-west-2.compute.internal",
+     "private_ip": "10.20.0.236",
+     "ptr_record": "",
+     "public_dns": "ec2-192-0-2-1.us-west-2.compute.amazonaws.com",
+     "public_ip": "192.0.2.3",
+     "public_ipv4_pool": "amazon",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-nat"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-nat",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_nat_gateway.this",
+   "mode": "managed",
+   "type": "aws_nat_gateway",
+   "name": "this",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "allocation_id": "eipalloc-000000000000000a8",
+     "association_id": "eipassoc-000000000000000a9",
+     "auto_provision_zones": null,
+     "auto_scaling_ips": null,
+     "availability_mode": "zonal",
+     "availability_zone_address": [],
+     "connectivity_type": "public",
+     "id": "nat-000000000000000ab",
+     "network_interface_id": "eni-000000000000000aa",
+     "private_ip": "10.20.0.236",
+     "public_ip": "192.0.2.3",
+     "region": "us-west-2",
+     "regional_nat_gateway_address": [],
+     "regional_nat_gateway_auto_mode": null,
+     "route_table_id": null,
+     "secondary_allocation_ids": [],
+     "secondary_private_ip_address_count": 0,
+     "secondary_private_ip_addresses": [],
+     "subnet_id": "subnet-000000000000000ac",
+     "tags": {
+      "Name": "trove-dev"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"s3\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "arn": "arn:aws:ec2:us-west-2:111122223333:vpc-endpoint/vpce-000000000000000ae",
+     "auto_accept": null,
+     "cidr_blocks": [
+      "3.5.76.0/22",
+      "16.12.96.0/20",
+      "16.12.112.0/21",
+      "3.5.80.0/21",
+      "16.15.32.0/20",
+      "18.34.48.0/20",
+      "18.34.244.0/22",
+      "16.12.88.0/21",
+      "52.92.128.0/17",
+      "52.218.128.0/17"
+     ],
+     "dns_entry": [
+      {
+       "dns_name": "*.vpce-000000000000000ae-example1.s3.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "*.vpce-000000000000000ae-example1-us-west-2b.s3.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "*.vpce-000000000000000ae-example1-us-west-2a.s3.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "s3.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "*.s3.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "*.s3-control.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "*.s3-accesspoint.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      }
+     ],
+     "dns_options": [
+      {
+       "dns_record_ip_type": "ipv4",
+       "private_dns_only_for_inbound_resolver_endpoint": false,
+       "private_dns_preference": "",
+       "private_dns_specified_domains": []
+      }
+     ],
+     "id": "vpce-000000000000000af",
+     "ip_address_type": "ipv4",
+     "network_interface_ids": [
+      "eni-000000000000000b0",
+      "eni-000000000000000b1"
+     ],
+     "owner_id": "111122223333",
+     "policy": "{\"Statement\":[{\"Action\":\"s3:*\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":[\"arn:aws:s3:::trove-dev-backups-example/*\",\"arn:aws:s3:::trove-dev-backups-example\",\"arn:aws:s3:::trove-dev-artifacts-example/*\",\"arn:aws:s3:::trove-dev-artifacts-example\"],\"Sid\":\"DeploymentBuckets\"},{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":\"arn:aws:s3:::prod-us-west-2-starport-layer-bucket/*\",\"Sid\":\"ImageLayers\"}],\"Version\":\"2012-10-17\"}",
+     "prefix_list_id": "pl-68a54001",
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "requester_managed": false,
+     "resource_configuration_arn": "",
+     "route_table_ids": [],
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.s3",
+     "service_network_arn": "",
+     "service_region": "us-west-2",
+     "state": "available",
+     "subnet_configuration": [
+      {
+       "ipv4": "10.20.39.166",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b3"
+      },
+      {
+       "ipv4": "10.20.74.16",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b4"
+      }
+     ],
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-s3"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-s3",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"secretsmanager\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "arn": "arn:aws:ec2:us-west-2:111122223333:vpc-endpoint/vpce-000000000000000b5",
+     "auto_accept": null,
+     "cidr_blocks": [],
+     "dns_entry": [
+      {
+       "dns_name": "vpce-000000000000000b5-example1.secretsmanager.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "vpce-000000000000000b5-example1-us-west-2b.secretsmanager.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "vpce-000000000000000b5-example1-us-west-2a.secretsmanager.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "secretsmanager.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      }
+     ],
+     "dns_options": [
+      {
+       "dns_record_ip_type": "ipv4",
+       "private_dns_only_for_inbound_resolver_endpoint": false,
+       "private_dns_preference": "",
+       "private_dns_specified_domains": []
+      }
+     ],
+     "id": "vpce-000000000000000b6",
+     "ip_address_type": "ipv4",
+     "network_interface_ids": [
+      "eni-000000000000000b7",
+      "eni-000000000000000b8"
+     ],
+     "owner_id": "111122223333",
+     "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":\"*\"}]}",
+     "prefix_list_id": null,
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "requester_managed": false,
+     "resource_configuration_arn": "",
+     "route_table_ids": [],
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.secretsmanager",
+     "service_network_arn": "",
+     "service_region": "us-west-2",
+     "state": "available",
+     "subnet_configuration": [
+      {
+       "ipv4": "10.20.37.197",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b3"
+      },
+      {
+       "ipv4": "10.20.83.60",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b4"
+      }
+     ],
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-secretsmanager"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-secretsmanager",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"sts\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "delete"
+    ],
+    "before": {
+     "arn": "arn:aws:ec2:us-west-2:111122223333:vpc-endpoint/vpce-000000000000000b9",
+     "auto_accept": null,
+     "cidr_blocks": [],
+     "dns_entry": [
+      {
+       "dns_name": "vpce-000000000000000b9-example1.sts.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "vpce-000000000000000b9-example1-us-west-2a.sts.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "vpce-000000000000000b9-example1-us-west-2b.sts.us-west-2.vpce.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "sts.us-west-2.amazonaws.com",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      },
+      {
+       "dns_name": "sts.us-west-2.api.aws",
+       "hosted_zone_id": "Z0123456789EXAMPLE"
+      }
+     ],
+     "dns_options": [
+      {
+       "dns_record_ip_type": "ipv4",
+       "private_dns_only_for_inbound_resolver_endpoint": false,
+       "private_dns_preference": "",
+       "private_dns_specified_domains": []
+      }
+     ],
+     "id": "vpce-000000000000000ba",
+     "ip_address_type": "ipv4",
+     "network_interface_ids": [
+      "eni-000000000000000bb",
+      "eni-000000000000000bc"
+     ],
+     "owner_id": "111122223333",
+     "policy": "{\"Statement\":[{\"Action\":\"*\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":\"*\"}]}",
+     "prefix_list_id": null,
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "requester_managed": false,
+     "resource_configuration_arn": "",
+     "route_table_ids": [],
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.sts",
+     "service_network_arn": "",
+     "service_region": "us-west-2",
+     "state": "available",
+     "subnet_configuration": [
+      {
+       "ipv4": "10.20.44.199",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b3"
+      },
+      {
+       "ipv4": "10.20.71.66",
+       "ipv6": "",
+       "subnet_id": "subnet-000000000000000b4"
+      }
+     ],
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-sts"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-sts",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after": null,
+    "after_unknown": {}
+   }
+  }
+ ],
+ "resource_changes": [
+  {
+   "address": "aws_eip.load_balancer[0]",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "load_balancer",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "address": null,
+     "associate_with_private_ip": null,
+     "customer_owned_ipv4_pool": null,
+     "domain": "vpc",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-load-balancer-us-west-2a"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-load-balancer-us-west-2a",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after_unknown": {
+     "allocation_id": true,
+     "arn": true,
+     "association_id": true,
+     "carrier_ip": true,
+     "customer_owned_ip": true,
+     "id": true,
+     "instance": true,
+     "ipam_pool_id": true,
+     "network_border_group": true,
+     "network_interface": true,
+     "private_dns": true,
+     "private_ip": true,
+     "ptr_record": true,
+     "public_dns": true,
+     "public_ip": true,
+     "public_ipv4_pool": true,
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  },
+  {
+   "address": "aws_eip.load_balancer[1]",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "load_balancer",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "address": null,
+     "associate_with_private_ip": null,
+     "customer_owned_ipv4_pool": null,
+     "domain": "vpc",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-load-balancer-us-west-2b"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-load-balancer-us-west-2b",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after_unknown": {
+     "allocation_id": true,
+     "arn": true,
+     "association_id": true,
+     "carrier_ip": true,
+     "customer_owned_ip": true,
+     "id": true,
+     "instance": true,
+     "ipam_pool_id": true,
+     "network_border_group": true,
+     "network_interface": true,
+     "private_dns": true,
+     "private_ip": true,
+     "ptr_record": true,
+     "public_dns": true,
+     "public_ip": true,
+     "public_ipv4_pool": true,
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  },
+  {
+   "address": "aws_eip.nat",
+   "mode": "managed",
+   "type": "aws_eip",
+   "name": "nat",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "address": null,
+     "associate_with_private_ip": null,
+     "customer_owned_ipv4_pool": null,
+     "domain": "vpc",
+     "region": "us-west-2",
+     "tags": {
+      "Name": "trove-dev-nat"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-nat",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after_unknown": {
+     "allocation_id": true,
+     "arn": true,
+     "association_id": true,
+     "carrier_ip": true,
+     "customer_owned_ip": true,
+     "id": true,
+     "instance": true,
+     "ipam_pool_id": true,
+     "network_border_group": true,
+     "network_interface": true,
+     "private_dns": true,
+     "private_ip": true,
+     "ptr_record": true,
+     "public_dns": true,
+     "public_ip": true,
+     "public_ipv4_pool": true,
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  },
+  {
+   "address": "aws_nat_gateway.this",
+   "mode": "managed",
+   "type": "aws_nat_gateway",
+   "name": "this",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "availability_zone_address": [],
+     "connectivity_type": "public",
+     "region": "us-west-2",
+     "subnet_id": "subnet-000000000000000ac",
+     "tags": {
+      "Name": "trove-dev"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev",
+      "Project": "Trove"
+     },
+     "timeouts": null
+    },
+    "after_unknown": {
+     "allocation_id": true,
+     "association_id": true,
+     "auto_provision_zones": true,
+     "auto_scaling_ips": true,
+     "availability_mode": true,
+     "availability_zone_address": [],
+     "id": true,
+     "network_interface_id": true,
+     "private_ip": true,
+     "public_ip": true,
+     "regional_nat_gateway_address": true,
+     "regional_nat_gateway_auto_mode": true,
+     "route_table_id": true,
+     "secondary_allocation_ids": true,
+     "secondary_private_ip_address_count": true,
+     "secondary_private_ip_addresses": true,
+     "tags": {},
+     "tags_all": {},
+     "vpc_id": true
+    }
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"s3\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "auto_accept": null,
+     "dns_options": [
+      {
+       "private_dns_only_for_inbound_resolver_endpoint": false
+      }
+     ],
+     "policy": "{\"Statement\":[{\"Action\":\"s3:*\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":[\"arn:aws:s3:::trove-dev-backups-example/*\",\"arn:aws:s3:::trove-dev-backups-example\",\"arn:aws:s3:::trove-dev-artifacts-example/*\",\"arn:aws:s3:::trove-dev-artifacts-example\"],\"Sid\":\"DeploymentBuckets\"},{\"Action\":\"s3:GetObject\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Resource\":\"arn:aws:s3:::prod-us-west-2-starport-layer-bucket/*\",\"Sid\":\"ImageLayers\"}],\"Version\":\"2012-10-17\"}",
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "resource_configuration_arn": null,
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.s3",
+     "service_network_arn": null,
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-s3"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-s3",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after_unknown": {
+     "arn": true,
+     "cidr_blocks": true,
+     "dns_entry": true,
+     "dns_options": [
+      {
+       "dns_record_ip_type": true,
+       "private_dns_preference": true,
+       "private_dns_specified_domains": true
+      }
+     ],
+     "id": true,
+     "ip_address_type": true,
+     "network_interface_ids": true,
+     "owner_id": true,
+     "prefix_list_id": true,
+     "requester_managed": true,
+     "route_table_ids": true,
+     "security_group_ids": [
+      false
+     ],
+     "service_region": true,
+     "state": true,
+     "subnet_configuration": true,
+     "subnet_ids": [
+      false,
+      false
+     ],
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"secretsmanager\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "auto_accept": null,
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "resource_configuration_arn": null,
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.secretsmanager",
+     "service_network_arn": null,
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-secretsmanager"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-secretsmanager",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after_unknown": {
+     "arn": true,
+     "cidr_blocks": true,
+     "dns_entry": true,
+     "dns_options": true,
+     "id": true,
+     "ip_address_type": true,
+     "network_interface_ids": true,
+     "owner_id": true,
+     "policy": true,
+     "prefix_list_id": true,
+     "requester_managed": true,
+     "route_table_ids": true,
+     "security_group_ids": [
+      false
+     ],
+     "service_region": true,
+     "state": true,
+     "subnet_configuration": true,
+     "subnet_ids": [
+      false,
+      false
+     ],
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  },
+  {
+   "address": "aws_vpc_endpoint.interface[\"sts\"]",
+   "mode": "managed",
+   "type": "aws_vpc_endpoint",
+   "name": "interface",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "auto_accept": null,
+     "private_dns_enabled": true,
+     "region": "us-west-2",
+     "resource_configuration_arn": null,
+     "security_group_ids": [
+      "sg-000000000000000b2"
+     ],
+     "service_name": "com.amazonaws.us-west-2.sts",
+     "service_network_arn": null,
+     "subnet_ids": [
+      "subnet-000000000000000b3",
+      "subnet-000000000000000b4"
+     ],
+     "tags": {
+      "Name": "trove-dev-sts"
+     },
+     "tags_all": {
+      "Environment": "dev",
+      "Name": "trove-dev-sts",
+      "Project": "Trove"
+     },
+     "timeouts": null,
+     "vpc_endpoint_type": "Interface",
+     "vpc_id": "vpc-000000000000000ad"
+    },
+    "after_unknown": {
+     "arn": true,
+     "cidr_blocks": true,
+     "dns_entry": true,
+     "dns_options": true,
+     "id": true,
+     "ip_address_type": true,
+     "network_interface_ids": true,
+     "owner_id": true,
+     "policy": true,
+     "prefix_list_id": true,
+     "requester_managed": true,
+     "route_table_ids": true,
+     "security_group_ids": [
+      false
+     ],
+     "service_region": true,
+     "state": true,
+     "subnet_configuration": true,
+     "subnet_ids": [
+      false,
+      false
+     ],
+     "tags": {},
+     "tags_all": {}
+    }
+   }
+  }
+ ]
+}

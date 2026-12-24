@@ -99,6 +99,15 @@ CERTIFICATE_RUNTIME = {
     'aws_iam_role_policy.workload["certificate-publisher"]',
 }
 RUNTIME_INSTANCES |= CERTIFICATE_RUNTIME
+# The second budget stage deletes these resources, see aws/account/spend_limit.py. A plan that creates one again must
+# know these arguments. Every other value it knows must match too.
+SPEND_LIMIT_REMOVALS = {
+    "aws_nat_gateway.this": {"connectivity_type", "subnet_id", "tags_all"},
+    **dict.fromkeys(("aws_eip.nat", "aws_eip.load_balancer[0]", "aws_eip.load_balancer[1]"), {"domain", "tags_all"}),
+    **dict.fromkeys((f'aws_vpc_endpoint.interface["{service}"]' for service in ("s3", "sts", "secretsmanager")),
+                    {"private_dns_enabled", "security_group_ids", "service_name", "subnet_ids", "tags_all", "vpc_endpoint_type", "vpc_id"}),
+}
+SPEND_LIMIT_REMOVALS['aws_vpc_endpoint.interface["s3"]'] = SPEND_LIMIT_REMOVALS['aws_vpc_endpoint.interface["s3"]'] | {"policy"}
 SESSION_MANAGER = {f"{address}[0]" for address in RUNTIME_COUNTED if "session_manager" in address}
 CLUSTER_ROOT_INSTANCES = {
     "helm_release.argocd", "kubernetes_manifest.project", "kubernetes_manifest.root",
@@ -501,6 +510,37 @@ def has_unknown(value):
     if isinstance(value, list):
         return any(map(has_unknown, value))
     return value is not False
+
+
+def keeps_configuration(after, before, unknown):
+    """Whether every value that the plan knows equals the applied one. The provider reads unset arguments back as empty."""
+    if unknown is True:
+        return True
+    if isinstance(after, dict) and isinstance(before, dict):
+        nested = unknown if isinstance(unknown, dict) else {}
+        return all(keeps_configuration(after.get(name), before.get(name), nested.get(name)) for name in after.keys() | before.keys())
+    if isinstance(after, list) and isinstance(before, list) and len(after) == len(before):
+        nested = unknown if isinstance(unknown, list) else [False] * len(after)
+        return len(nested) == len(after) and all(map(keeps_configuration, after, before, nested))
+    empty = (None, "", [], {})
+    return after == before or after in empty and before in empty
+
+
+def restores_spend_limit_removal(lost, prior, by_address):
+    """Whether the plan creates a resource that the spend limit deleted again, with the configuration last applied."""
+    address = lost["address"]
+    change = by_address.get(address, {})
+    before, after, unknown = lost["change"].get("before"), change.get("after"), change.get("after_unknown")
+    if (address not in SPEND_LIMIT_REMOVALS or address in prior or lost["change"]["actions"] != ["delete"] or
+            change.get("actions") != ["create"] or change.get("before") is not None or
+            any(not isinstance(value, dict) for value in (before, after, unknown)) or
+            any(after.get(name) is None or has_unknown(unknown.get(name, False)) for name in SPEND_LIMIT_REMOVALS[address])):
+        return False
+    # The address of the gateway is unknown only while the plan creates that address again too.
+    if (address == "aws_nat_gateway.this" and unknown.get("allocation_id") is True and
+            by_address.get("aws_eip.nat", {}).get("actions") != ["create"]):
+        return False
+    return keeps_configuration(after, before, unknown)
 
 
 def verify_backup_rules(rules, *, legacy=False):
@@ -1095,8 +1135,12 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             if resource["mode"] == "managed" and (resource["change"]["actions"] not in (["no-op"], ["create"], ["update"]) or
                                                   resource.get("previous_address") or resource["change"].get("importing") is not None):
                 raise ValueError(f"The plan may only create or update resources, not move or adopt them: {resource['address']}.")
+        repair = (before == flags == {"runtime_enabled": True, "runtime_access_fenced": False} and
+                  not (setup or policy_change or retention_transition or refresh_only))
         for resource in drift:
-            if resource.get("mode") == "managed" and any(action in ("delete", "forget") for action in resource.get("change", {}).get("actions", [])):
+            if (resource.get("mode") == "managed" and
+                    any(action in ("delete", "forget") for action in resource.get("change", {}).get("actions", [])) and
+                    not (repair and restores_spend_limit_removal(resource, prior, by_address))):
                 raise ValueError("A missing managed resource requires separate reconciliation before changing the runtime.")
 
     if before["runtime_access_fenced"] is True and flags["runtime_enabled"] and not flags["runtime_access_fenced"]:

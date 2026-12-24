@@ -230,6 +230,30 @@ def existing_setup_plan():
     return plan
 
 
+def spend_limit_plan(missing=None):
+    """An ordinary plan after the second budget stage, with the drift and creations that a provider plan recorded."""
+    recorded = json.loads((Path(__file__).parent / "fixtures/spend-limit-removals-plan.json").read_text())
+    plan = existing_setup_plan()
+    for section in ("prior_state", "planned_values"):
+        values = plan[section]["values"] if section == "prior_state" else plan[section]
+        for address in ("aws_vpc.this", "aws_eks_cluster.this", "aws_route_table.private"):
+            values["root_module"]["resources"].append({"address": address, "mode": "managed", "values": {"id": address}})
+    plan["resource_changes"].append({"address": "aws_vpc.this", "mode": "managed", "change": {
+        "actions": ["no-op"], "before": {"id": "aws_vpc.this"}, "after": {"id": "aws_vpc.this"}, "after_unknown": {}}})
+    plan["resource_changes"].append({"address": "aws_route_table.private", "mode": "managed", "change": {
+        "actions": ["update"], "before": {"id": "aws_route_table.private"}, "after": {"id": "aws_route_table.private"},
+        "after_unknown": {"route": True}}})
+    plan["resource_drift"] = [item for item in recorded["resource_drift"] if missing is None or item["address"] in missing]
+    for item in recorded["resource_changes"]:
+        if missing is not None and item["address"] not in missing:
+            continue
+        plan["resource_changes"].append(item)
+        plan["planned_values"]["root_module"]["resources"].append({
+            "address": item["address"], "mode": "managed", "values": item["change"]["after"]})
+    plan["output_changes"]["load_balancer_addresses"] = {"before": ["192.0.2.1", "192.0.2.2"], "after_unknown": True}
+    return plan
+
+
 def reopening_plan():
     plan = restoration_plan()
     set_flag(plan, "runtime_enabled", True, True)
@@ -805,6 +829,100 @@ class RuntimePlanTests(unittest.TestCase):
             validator.verify_runtime_plan(plan, setup=True)
         with self.assertRaisesRegex(ValueError, "enabled runtime with its access fence already open"):
             validator.verify_runtime_plan(removal_plan(), setup=True)
+
+    def test_ordinary_plan_restores_what_the_spend_limit_deleted(self):
+        nat, address = "aws_nat_gateway.this", "aws_eip.nat"
+        validator.verify_runtime_plan(spend_limit_plan())
+        for missing in ({nat, address}, {address, "aws_eip.load_balancer[1]"}, {'aws_vpc_endpoint.interface["sts"]'}):
+            with self.subTest(missing=missing):
+                validator.verify_runtime_plan(spend_limit_plan(missing))
+        # The address of the gateway stays when its release failed. The plan then knows it.
+        plan = spend_limit_plan({nat})
+        change = plan_change(plan, nat)
+        change["after_unknown"].pop("allocation_id")
+        change["after"]["allocation_id"] = plan["resource_drift"][0]["change"]["before"]["allocation_id"]
+        validator.verify_runtime_plan(plan)
+        change["after"]["allocation_id"] = "eipalloc-00000000000000fff"
+        with self.assertRaisesRegex(ValueError, "missing managed resource"):
+            validator.verify_runtime_plan(plan)
+
+    def test_ordinary_plan_refuses_every_other_missing_resource(self):
+        refused = self.assertRaisesRegex(ValueError, "missing managed resource")
+        lost = [item["address"] for item in spend_limit_plan()["resource_drift"]]
+        self.assertEqual(set(lost), set(validator.SPEND_LIMIT_REMOVALS))
+        for address in lost:
+            plan = spend_limit_plan()
+            plan["resource_changes"] = [item for item in plan["resource_changes"] if item["address"] != address]
+            with self.subTest(address=address, defect="not created"), refused:
+                validator.verify_runtime_plan(plan)
+            plan = spend_limit_plan()
+            plan["prior_state"]["values"]["root_module"]["resources"].append(
+                {"address": address, "mode": "managed", "values": {"id": "fixture"}})
+            with self.subTest(address=address, defect="present"), refused:
+                validator.verify_runtime_plan(plan)
+        with self.subTest(defect="gateway without its address"), refused:
+            validator.verify_runtime_plan(spend_limit_plan({"aws_nat_gateway.this"}))
+        others = validator.RUNTIME_INSTANCES - validator.SPEND_LIMIT_REMOVALS.keys() - validator.CERTIFICATE_RUNTIME
+        for address in sorted(others | {'aws_secretsmanager_secret.deployment["server-credentials"]'}):
+            plan = spend_limit_plan()
+            plan["resource_drift"].append({"address": address, "mode": "managed", "change": {
+                "actions": ["delete"], "before": {"id": address}, "after": None}})
+            # Creating it again does not admit it.
+            for resources in (plan["prior_state"]["values"]["root_module"]["resources"], plan["resource_changes"]):
+                resources[:] = [item for item in resources if item["address"] != address]
+            plan["resource_changes"].append({"address": address, "mode": "managed", "change": {
+                "actions": ["create"], "before": None, "after": {"id": address}, "after_unknown": {}}})
+            with self.subTest(address=address), refused:
+                validator.verify_runtime_plan(plan)
+        for options in ({"setup": True}, {"policy_change": True, "desired_policy": POLICY}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(spend_limit_plan(), **options)
+        for change in ({"actions": ["update"]}, {"before": {"id": "fixture"}}):
+            plan = spend_limit_plan()
+            plan_change(plan, "aws_eip.nat").update(change)
+            with self.subTest(change=change), refused:
+                validator.verify_runtime_plan(plan)
+        source = spend_limit_plan()
+        recorded = {item["address"]: item for item in source["resource_changes"] if item["address"] in lost}
+        for enabled in (True, False):
+            plan = restoration_plan()
+            set_flag(plan, "runtime_enabled", True, enabled)
+            plan["resource_changes"] = [recorded.get(item["address"], item) for item in plan["resource_changes"]]
+            validator.verify_runtime_plan(plan)
+            plan["resource_drift"] = source["resource_drift"]
+            with self.subTest(fenced=True, enabled=enabled), refused:
+                validator.verify_runtime_plan(plan)
+        plan = refresh_plan()
+        plan["resource_drift"] = source["resource_drift"]
+        with self.subTest(refresh=True), refused:
+            validator.verify_runtime_plan(plan)
+
+    def test_restored_resources_keep_the_applied_configuration(self):
+        endpoint = 'aws_vpc_endpoint.interface["s3"]'
+        for address, name, value in (
+                ("aws_nat_gateway.this", "subnet_id", "subnet-00000000000000fff"),
+                ("aws_nat_gateway.this", "connectivity_type", "private"),
+                ("aws_eip.nat", "domain", "standard"),
+                ("aws_eip.nat", "customer_owned_ipv4_pool", "ipv4pool-coip-example"),
+                ("aws_eip.load_balancer[0]", "tags_all", {"Environment": "dev", "Project": "Trove"}),
+                (endpoint, "security_group_ids", ["sg-00000000000000fff"]),
+                (endpoint, "subnet_ids", ["subnet-00000000000000fff"]),
+                (endpoint, "private_dns_enabled", False),
+                (endpoint, "service_name", "com.amazonaws.us-west-2.ec2"),
+                (endpoint, "policy", '{"Statement":[{"Action":"*","Effect":"Allow","Principal":"*","Resource":"*"}]}'),
+                (endpoint, "dns_options", [{"private_dns_only_for_inbound_resolver_endpoint": True}])):
+            plan = spend_limit_plan()
+            plan_change(plan, address)["after"][name] = value
+            with self.subTest(address=address, name=name), self.assertRaisesRegex(ValueError, "missing managed resource"):
+                validator.verify_runtime_plan(plan)
+        for address, names in validator.SPEND_LIMIT_REMOVALS.items():
+            for name in names:
+                plan = spend_limit_plan()
+                change = plan_change(plan, address)
+                change["after"].pop(name)
+                change["after_unknown"][name] = True
+                with self.subTest(address=address, unknown=name), self.assertRaisesRegex(ValueError, "missing managed resource"):
+                    validator.verify_runtime_plan(plan)
 
     def test_ordinary_plans_cannot_move_import_or_read_managed_resources(self):
         for factory, setup in ((existing_setup_plan, False), (existing_setup_plan, True), (setup_plan, True)):
