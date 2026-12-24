@@ -15,6 +15,8 @@ import TroveAPIServer
 
 final class PublishedStudy: Model, @unchecked Sendable {
     static let schema = "published_studies"
+    /// Exports keep one bit per revision for each record node, so publication refuses a later revision.
+    static let maximumRevision = 1 << 16
 
     @ID(key: .id) var id: UUID?
 

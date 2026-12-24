@@ -37,6 +37,7 @@
     "test:e2e:coverage": "COVERAGE=true playwright test; test_status=$?; nyc report --reporter=lcov --reporter=text-summary --report-dir coverage-e2e; coverage_status=$?; if [ \"$test_status\" -ne 0 ]; then exit \"$test_status\"; fi; exit \"$coverage_status\""
   },
   "dependencies": {
+    "@noble/hashes": "^2.4.0",
     "@schmiedmayerlab/anvil-core": "0.1.0-beta.1",
     "@schmiedmayerlab/anvil-react": "0.1.0-beta.1",
     "@schmiedmayerlab/grove-design-system": "^0.1.2",

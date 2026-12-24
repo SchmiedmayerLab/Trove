@@ -1772,7 +1772,7 @@ public struct Client: APIProtocol {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId returns the same export; the same requestId with other versions receives 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -2020,9 +2020,9 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// Write the NDJSON file of a captured study export once
+    /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -2044,6 +2044,13 @@ public struct Client: APIProtocol {
                     method: .post
                 )
                 suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "background",
+                    value: input.query.background
+                )
                 converter.setAcceptHeader(
                     in: &request.headerFields,
                     contentTypes: input.headers.accept
@@ -2276,9 +2283,9 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// Download the NDJSON file of a ready study export
+    /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The bytes are the stored file after its SHA-256 check.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -2368,6 +2375,476 @@ public struct Client: APIProtocol {
                         headers: headers,
                         body: body
                     ))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Close browser archive downloads for the current session
+    ///
+    /// Requires the current interactive Keycloak account, client, issuer and session. Closes the session to new browser archive grants and cancels unreleased transfers before acknowledging the operation. An already accepted release may finish. Repeating this operation is safe. The operation grants no study access.
+    ///
+    ///
+    /// - Remark: HTTP `POST /exports/browser-downloads/close-session`.
+    /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)`.
+    public func closeStudyExportBrowserDownloadSession(_ input: Operations.CloseStudyExportBrowserDownloadSession.Input) async throws -> Operations.CloseStudyExportBrowserDownloadSession.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CloseStudyExportBrowserDownloadSession.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/exports/browser-downloads/close-session",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    return .noContent(.init())
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Create a one-use browser archive grant
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
+    public func createStudyExportBrowserDownload(_ input: Operations.CreateStudyExportBrowserDownload.Input) async throws -> Operations.CreateStudyExportBrowserDownload.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateStudyExportBrowserDownload.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/exports/{}/browser-downloads",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.exportId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateStudyExportBrowserDownload.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyExportBrowserGrant.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Redeem the grant as a native browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/attachment`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)`.
+    public func redeemStudyExportBrowserDownload(_ input: Operations.RedeemStudyExportBrowserDownload.Input) async throws -> Operations.RedeemStudyExportBrowserDownload.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RedeemStudyExportBrowserDownload.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/exports/{}/browser-downloads/attachment",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.exportId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .urlEncodedForm(value):
+                    body = try converter.setRequiredRequestBodyAsURLEncodedForm(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/x-www-form-urlencoded"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers = .init(
+                        cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                            in: response.headerFields,
+                            name: "Cache-Control",
+                            as: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers.CacheControlPayload.self
+                        ),
+                        contentDisposition: try converter.getRequiredHeaderFieldAsURI(
+                            in: response.headerFields,
+                            name: "Content-Disposition",
+                            as: Swift.String.self
+                        )
+                    )
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/octet-stream"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/octet-stream":
+                        body = try converter.getResponseBodyAsBinary(
+                            OpenAPIRuntime.HTTPBody.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .binary(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Cancel an unreleased browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)`.
+    public func cancelStudyExportBrowserDownload(_ input: Operations.CancelStudyExportBrowserDownload.Input) async throws -> Operations.CancelStudyExportBrowserDownload.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CancelStudyExportBrowserDownload.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/exports/{}/browser-downloads/cancel",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.exportId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .urlEncodedForm(value):
+                    body = try converter.setRequiredRequestBodyAsURLEncodedForm(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/x-www-form-urlencoded"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    return .noContent(.init())
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Read progress for the initiating session
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)`.
+    public func getStudyExportBrowserDownload(_ input: Operations.GetStudyExportBrowserDownload.Input) async throws -> Operations.GetStudyExportBrowserDownload.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetStudyExportBrowserDownload.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/exports/{}/browser-downloads/{}",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.exportId,
+                        input.path.downloadId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetStudyExportBrowserDownload.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyExportBrowserProgress.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Authorize the final archive bytes for the initiating session
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)`.
+    public func releaseStudyExportBrowserDownload(_ input: Operations.ReleaseStudyExportBrowserDownload.Input) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ReleaseStudyExportBrowserDownload.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/exports/{}/browser-downloads/{}/release",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.exportId,
+                        input.path.downloadId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    return .noContent(.init())
                 default:
                     let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
                     let body: Components.Responses.OperationFailure.Body
@@ -2646,6 +3123,110 @@ public struct Client: APIProtocol {
                         preconditionFailure("bestContentType chose an invalid content type.")
                     }
                     return .serviceUnavailable(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Read the source records omitted from a study's data
+    ///
+    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)`.
+    public func getStudyOmissions(_ input: Operations.GetStudyOmissions.Input) async throws -> Operations.GetStudyOmissions.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetStudyOmissions.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/data/omissions",
+                    parameters: [
+                        input.path.studyId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "before",
+                    value: input.query.before
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.GetStudyOmissions.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Operations.GetStudyOmissions.Output.Ok.Headers.CacheControlPayload.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetStudyOmissions.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyOmissionPage.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
                         headers: headers,
                         body: body
                     ))

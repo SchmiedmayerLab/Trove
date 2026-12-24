@@ -191,10 +191,18 @@ struct ArtifactStore: Sendable {
         return try Self.verified(try await storage.download(key: reference.key, maximumBytes: reference.byteCount), reference)
     }
 
-    /// Checks bytes downloaded earlier against the current retained record, without another storage read.
-    func check(_ bytes: Data, id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String)) async throws
-        -> Data {
-        try Self.verified(bytes, try await retainedReference(id: id, ownerID: ownerID, purpose: purpose, expected: expected, scope: nil))
+    /// Revalidates a prefetched publication and holds its custody stable until capture commits.
+    func checkPublication(_ bytes: Data, id: UUID, expected: (key: String, digest: String), custody: StudyArtifactScope) async throws -> Data {
+        guard database.inTransaction else { throw Failure.transactionRequired }
+        guard let sql = database as? any SQLDatabase else { throw Failure.unsupportedDatabase }
+        if sql.dialect.name == "postgresql" {
+            // SQLite's capture transaction already holds its writer lock.
+            _ = try await sql.raw("SELECT id FROM stored_artifacts WHERE id = \(bind: id) FOR SHARE").first()
+        }
+        let reference = try await retainedReference(
+            id: id, ownerID: custody.studyID, purpose: .publication, expected: expected, scope: .study(custody)
+        )
+        return try Self.verified(bytes, reference)
     }
 
     private func retainedReference(

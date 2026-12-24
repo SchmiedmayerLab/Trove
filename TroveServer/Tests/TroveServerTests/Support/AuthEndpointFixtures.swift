@@ -208,6 +208,7 @@ extension AuthIntegrationTests {
                 "\(base)/studies/\(studyId)/enrollments/\(dummyId)/account-attributes/bloodType", success: .notFound
             ),
             dataRead("\(base)/studies/\(studyId)/data"),
+            dataRead("\(base)/studies/\(studyId)/data/omissions"),
             AuthEndpoint(
                 method: .POST,
                 path: "\(base)/studies/\(studyId)/tasks/\(dummyTask)/excusal",
@@ -217,29 +218,19 @@ extension AuthIntegrationTests {
                 successStatus: .notFound,
                 ifMatch: "\"1\""
             ),
-            AuthEndpoint(
-                method: .GET,
-                path: "\(base)/studies/\(studyId)/tasks",
-                body: nil,
-                contentType: nil,
-                role: .dataReader,
-                successStatus: .ok
-            ),
+            dataRead("\(base)/studies/\(studyId)/tasks"),
             investigator(
                 .POST, "\(base)/studies/\(studyId)/exports", successStatus: .ok, body: jsonData(["requestId": UUID().uuidString, "versions": "current"])
             ),
             investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)", successStatus: .notFound),
             investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution", successStatus: .notFound),
+            investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution?background=false", successStatus: .notFound),
+            AuthEndpoint(
+                method: .POST, path: "\(base)/exports/browser-downloads/close-session", body: nil, contentType: nil, role: .authenticated, successStatus: .noContent
+            ),
             investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/records", successStatus: .notFound),
             investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/download", successStatus: .notFound),
-            AuthEndpoint(
-                method: .GET,
-                path: "\(base)/studies/\(studyId)/data/recordings/\(dummyId)",
-                body: nil,
-                contentType: nil,
-                role: .dataReader,
-                successStatus: .notFound
-            ),
+            dataRead("\(base)/studies/\(studyId)/data/recordings/\(dummyId)", success: .notFound),
 
             // The positive administrator fixture has an accepted publication.
             researcher(.DELETE, "\(base)/studies/\(studyId)", draftRevision: ids.draftRevision, minRole: .admin, successStatus: .conflict),

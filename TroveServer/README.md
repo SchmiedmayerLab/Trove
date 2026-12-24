@@ -321,9 +321,10 @@ audit intent; request fewer outputs to reduce page size.
 
 ### Frozen study exports
 
-`POST /studies/{studyId}/exports` captures one export: the eligible clinical outputs
-and every task occurrence of the study's enrolled, not withdrawn participants, with
-the state each had at capture. Creation, execution, every manifest and index read,
+`POST /studies/{studyId}/exports` captures eligible clinical outputs and task
+occurrences for participants whose enrollment has not been withdrawn. It includes
+occurrences whose performance windows open at or before `capturedAt`, with the state
+each had at capture. Creation, execution, every manifest and index read,
 and every download require a researcher in the study group's `data-reader` and
 `principal-investigator` subgroups, recheck every member under the participant and
 enrollment locks, and record audit intent before returning anything. The development
@@ -333,6 +334,15 @@ automatically. A withdrawn enrollment, a retracted record or a changed accepted
 result denies the whole export. Execution writes one NDJSON file once; later
 downloads return the same bytes. The executed file, at most the configured page byte
 limit, stays stored with its export job.
+
+Creation selects the export's clinical events once, in descending receipt time and
+event ID order, after it has locked every selected participant and enrollment. On
+PostgreSQL the selection is one snapshot behind a transaction-local cursor. Creation
+holds these locks until it commits, so event acceptance, retraction, withdrawal and
+consent changes for those participants wait. Each page of events reads its outputs
+again as currently eligible and leaves out an output that is no longer eligible. An
+event that becomes eligible only after the selection, such as by a retraction
+reversal, is not added.
 
 Task occurrences are exported in the experimental Grove Study Exchange
 (`org.grovealliance.fhir.study`): one `grove-study-questionnaire-task` Task per
@@ -406,6 +416,25 @@ disclosure is recorded. Such a study cannot obtain these recordings.
 
 The rule applies only to disclosure. Retained bytes, record identity, deduplication,
 receipts and retractions never depend on it.
+
+### Omitted records
+
+`GET /api/v0/studies/{studyId}/data/omissions?limit=50&before={cursor}` requires the
+same researcher and `data-reader` access as data pages and commits a
+`study.omissions.disclosure` intent before it returns. It counts the study's
+omitted source records by stream, kind and reason code, and pages the entries
+newest first. An entry names the record's native identity, stream, measured
+interval, origin and reasons; it never contains clinical content.
+
+Participant apps submit entries through
+`POST /api/v0/participant/sources/{sourceId}/omissions` with the installation
+headers, and the provider worker retains Withings converter omissions while it
+stages a page. Each target consent is authorized as a record output is: the consent
+belongs to the participant, its enrollment is not withdrawn, the exact publication
+matches, and the accepted window selects the stream and interval. Omissions of a
+withdrawn enrollment are excluded from the page. Entries and targets are
+append-only; a client-assigned identity binds one content, and a retry may add a
+target that is authorized at that time.
 
 File-backed recording attachments in a derived Bundle point to a study recording
 download route, using one of that output's exact grant identifiers and the page's

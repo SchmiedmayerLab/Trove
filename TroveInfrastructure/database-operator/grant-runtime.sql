@@ -39,13 +39,16 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
 -- A table-level revoke leaves column grants untouched. Reset this login's explicit column ACLs
--- on protected account and authoring relations.
+-- on protected export, account and authoring relations.
 SELECT format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I', a.attname, n.nspname, c.relname, :'runtime_name')
 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
     AND c.relname IN (
+        'study_export_jobs', 'study_export_files', 'study_export_file_members', 'study_export_index_builds',
+        'study_export_capture_builds', 'study_export_capture_members', 'study_export_executions', 'study_export_attempts',
+        'study_export_dispatch', 'browser_export_transfers', 'browser_export_session_fences',
         'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy',
         'expired_account_attribute_observations',
         'authoring_jobs', 'inference_connections', 'inference_connection_approvals',
@@ -58,6 +61,12 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
     )
 \gexec
+REVOKE ALL ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
+    public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid),
+    public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
+    public.trove_guard_browser_export_expiry()
+FROM PUBLIC, :"runtime_name";
+
 REVOKE ALL ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets FROM PUBLIC;
 REVOKE ALL ON public.account_attribute_observations, public.account_attribute_disclosures,
     public.account_attribute_policy, public.expired_account_attribute_observations FROM PUBLIC;
@@ -94,9 +103,13 @@ REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.tro
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.groups, public.studies, public.components, public.component_schedules,
-    public.participants, public.invitation_codes, public.enrollments, public.stored_artifacts,
+    public.participants, public.invitation_codes, public.stored_artifacts,
     public.notification_devices
 TO :"runtime_name";
+REVOKE ALL (id, participant_id, study_id, invitation_code_id, current_revision, state_version,
+    ends_at, withdrawn_at, participation_data, created_at, updated_at, task_closure_base) ON public.enrollments FROM :"runtime_name";
+GRANT SELECT, INSERT ON public.enrollments TO :"runtime_name";
+GRANT UPDATE (current_revision, state_version, ends_at, withdrawn_at, updated_at, task_closure_base) ON public.enrollments TO :"runtime_name";
 -- Outcome claims are written by the receipt triggers. The runtime has no direct access.
 GRANT SELECT, INSERT ON public.task_sessions, public.task_completions, public.task_failures, public.task_excusals TO :"runtime_name";
 GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO :"runtime_name";
@@ -105,7 +118,20 @@ GRANT SELECT, INSERT ON public.account_attribute_observations TO :"runtime_name"
 GRANT SELECT ON public.account_attribute_policy TO :"runtime_name";
 GRANT INSERT ON public.account_attribute_disclosures TO :"runtime_name";
 GRANT DELETE ON public.expired_account_attribute_observations TO :"runtime_name";
-GRANT SELECT, INSERT ON public.study_export_jobs, public.study_export_files TO :"runtime_name";
+-- Export capture and archive evidence is append-only. Lease transitions use security-definer functions.
+GRANT SELECT, INSERT ON public.study_export_jobs, public.study_export_files, public.study_export_file_members TO :"runtime_name";
+GRANT INSERT ON public.study_export_index_builds TO :"runtime_name";
+GRANT INSERT ON public.study_export_capture_builds TO :"runtime_name";
+GRANT SELECT, INSERT ON public.study_export_capture_members TO :"runtime_name";
+GRANT SELECT ON public.study_export_executions TO :"runtime_name";
+GRANT INSERT (id) ON public.study_export_executions TO :"runtime_name";
+GRANT SELECT, INSERT ON public.study_export_dispatch TO :"runtime_name";
+GRANT UPDATE (not_before, denied, dispatch_version) ON public.study_export_dispatch TO :"runtime_name";
+GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
+    public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid) TO :"runtime_name";
+GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO :"runtime_name";
+GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO :"runtime_name";
+GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO :"runtime_name";
 GRANT SELECT, INSERT ON public.published_studies, public.enrollment_consents TO :"runtime_name";
 -- Language approvals are written once; a trigger admits only their revocation afterwards.
 GRANT SELECT, INSERT ON public.questionnaire_language_approvals TO :"runtime_name";
@@ -187,7 +213,7 @@ GRANT SELECT, INSERT ON public.provider_staged_records, public.provider_query_co
 GRANT UPDATE (event_id) ON public.provider_staged_records TO :"runtime_name";
 GRANT SELECT, UPDATE ON public.provider_dispatch_budgets TO :"runtime_name";
 
--- The only definer bridge reveals a Boolean, never settings, paths or privileged operations.
+-- This status function reveals only whether TimescaleDB is preloaded.
 CREATE OR REPLACE FUNCTION public.trove_timescale_preloaded() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog
 AS $$

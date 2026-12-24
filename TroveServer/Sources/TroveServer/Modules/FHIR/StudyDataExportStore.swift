@@ -16,6 +16,12 @@ import TroveAPIServer
 /// Loads one bounded custody record at a time under StudyDataQuery's locks. No result from
 /// this store may leave the server before researcher authorization and audit commit.
 struct StudyDataExportStore {
+    struct ProjectedRecord {
+        let id: UUID
+        let projection: StudyExportProjection
+        let outputs: [Components.Schemas.StudyDataOutput]
+    }
+
     static let maximumResponseBytes = StudyExportLimits.maximumPageBytes
 
     let database: any Database
@@ -39,28 +45,16 @@ struct StudyDataExportStore {
         studyID: UUID,
         versions: StudyDataQuery.Versions,
         evidence: StudyDataFence,
-        recordedAt: Date = Date(),
-        frozen: ExportMembership? = nil
+        recordedAt: Date = Date()
     ) async throws -> Components.Schemas.StudyDataPage {
-        guard database.inTransaction else { throw AuditError.transactionRequired }
-        let grouped = Dictionary(grouping: evidence.page.outputs, by: \.eventID)
-        var visited: Set<UUID> = []
         var records: [Components.Schemas.StudyDataRecord] = []
         // Reserve the bounded page envelope and record-array punctuation before retaining records.
         var encodedBytes = 1024
-        let receiving = try await StudyDeviceUnitDisclosure.receivingEvents(
-            Set(evidence.page.outputs.map(\.eventID)), studyID: studyID, on: database
-        )
-        for output in evidence.page.outputs where visited.insert(output.eventID).inserted {
-            try Task.checkCancellation()
-            guard let outputs = grouped[output.eventID] else { throw ServerError.unexpectedError }
-            let record = try await record(
-                studyID: studyID,
-                versions: versions,
-                outputs: outputs,
-                evidence: evidence,
-                recordedAt: recordedAt,
-                receivesDeviceUnitIdentifiers: receiving.contains(output.eventID) && (frozen?.receiving.contains(output.eventID) ?? true)
+        try await forEachRecord(studyID: studyID, versions: versions, evidence: evidence, recordedAt: recordedAt) { _, projected in
+            guard projected.projection.count <= StudyPointExport.maximumEntries else { throw StudyProjectionJSON.Failure.outputTooLarge }
+            let bytes = try projected.projection.encoded(maximumBytes: limits.bundleBytes)
+            let record = Components.Schemas.StudyDataRecord(
+                id: projected.id.uuidString, bundleBase64: bytes.base64EncodedString(), outputs: projected.outputs
             )
             let size = try JSONEncoder().encode(record).count
             guard size <= limits.pageBytes - encodedBytes else { throw StudyProjectionJSON.Failure.outputTooLarge }
@@ -79,6 +73,35 @@ struct StudyDataExportStore {
         return page
     }
 
+    /// Visits logical records in fence order without assembling a response page.
+    nonisolated(nonsending) func forEachRecord(
+        studyID: UUID,
+        versions: StudyDataQuery.Versions,
+        evidence: StudyDataFence,
+        recordedAt: Date,
+        consume: ([StudyDataQuery.Output], ProjectedRecord) throws -> Void
+    ) async throws {
+        guard database.inTransaction else { throw AuditError.transactionRequired }
+        let grouped = Dictionary(grouping: evidence.page.outputs, by: \.eventID)
+        var visited: Set<UUID> = []
+        let receiving = try await StudyDeviceUnitDisclosure.receivingEvents(
+            Set(evidence.page.outputs.map(\.eventID)), studyID: studyID, on: database
+        )
+        for output in evidence.page.outputs where visited.insert(output.eventID).inserted {
+            try Task.checkCancellation()
+            guard let outputs = grouped[output.eventID] else { throw ServerError.unexpectedError }
+            let record = try await record(
+                studyID: studyID,
+                versions: versions,
+                outputs: outputs,
+                evidence: evidence,
+                recordedAt: recordedAt,
+                receivesDeviceUnitIdentifiers: receiving.contains(output.eventID)
+            )
+            try consume(outputs, record)
+        }
+    }
+
     // swiftlint:disable:next function_parameter_count
     private func record(
         studyID: UUID,
@@ -87,12 +110,15 @@ struct StudyDataExportStore {
         evidence: StudyDataFence,
         recordedAt: Date,
         receivesDeviceUnitIdentifiers: Bool
-    ) async throws -> Components.Schemas.StudyDataRecord {
+    ) async throws -> ProjectedRecord {
         guard let first = outputs.first, outputs.allSatisfy({ $0.enrollmentID == first.enrollmentID && $0.eventID == first.eventID }),
               let enrollment = evidence.enrollments.first(where: { $0.id == first.enrollmentID }) else { throw ServerError.unexpectedError }
         let nodes = Dictionary(uniqueKeysWithValues: outputs.map { ($0.nodeID, $0) })
         let identities = StudyDataIdentifiers(studyID: studyID)
-        let grants = try evidence.grants.filter { nodes[$0.nodeID] != nil }.map { grant in
+        let ordered = evidence.grants.filter { nodes[$0.nodeID] != nil }.sorted {
+            ($0.nodeID.uuidString, $0.revision, $0.id.uuidString) < ($1.nodeID.uuidString, $1.revision, $1.id.uuidString)
+        }
+        let grants = try ordered.map { grant in
             guard let output = nodes[grant.nodeID], grant.enrollmentID == first.enrollmentID else { throw ServerError.unexpectedError }
             return try StudyPointExport.Grant(
                 id: grant.id,
@@ -108,26 +134,18 @@ struct StudyDataExportStore {
                 event, output: output, grant: grant, studyID: studyID, otherwise: .internalServerError("Study data is unavailable")
             )
         }
-        var recordingURLs: [String: String] = [:]
-        for attachment in event.recordings {
-            let address = attachment.declaration.output.fullURL
-            guard let grant = grants.first(where: { $0.outputFullURL == address }) else { continue }
-            recordingURLs[address] = StudyRecordingLocation.path(studyID: studyID, grantID: grant.id, versions: versions)
+        let recordingURLs = Self.recordingURLs(event, studyID: studyID, versions: versions) { address in
+            grants.first { $0.outputFullURL == address }?.id
         }
+        let context = try identities.context(enrollmentID: enrollment.id, endsAt: enrollment.endsAt, recordedAt: recordedAt)
         let result = try StudyPointExport.build(
             event,
             grants: grants,
-            context: identities.context(enrollmentID: enrollment.id, endsAt: enrollment.endsAt, recordedAt: recordedAt),
+            context: context,
             receivesDeviceUnitIdentifiers: receivesDeviceUnitIdentifiers,
-            recordingURLs: recordingURLs,
-            maximumBytes: limits.bundleBytes
+            recordingURLs: recordingURLs
         )
-        let lineage = Dictionary(uniqueKeysWithValues: result.sourceEntries.map { ($0.originalFullURL, $0) })
-        let selected: [Components.Schemas.StudyDataOutput] = try outputs.map { output in
-            guard let entry = lineage[output.fullURL] else { throw ServerError.unexpectedError }
-            return .init(fullUrl: entry.derivedFullURL, isCurrent: output.isCurrent, sourceProfiles: entry.sourceProfiles)
-        }
-        return .init(id: result.id.uuidString, bundleBase64: result.json.base64EncodedString(), outputs: selected)
+        return try Self.record(result, outputs: outputs)
     }
 
     func retainedEvent(id: UUID) async throws -> ValidatedExchangeEvent {
@@ -140,5 +158,30 @@ struct StudyDataExportStore {
         let validator = try row.decode(column: "validator_identity", as: String.self)
         let recordings = try await ClinicalRecordingStore.retained(eventID: id, on: database)
         return try Self.validateRetainedRecord(bytes: bytes, digest: digest, validator: validator, recordings: recordings)
+    }
+}
+
+
+extension StudyDataExportStore {
+    /// Each recording links through the grant that `grant` selects for its output.
+    static func recordingURLs(
+        _ event: ValidatedExchangeEvent, studyID: UUID, versions: StudyDataQuery.Versions, grant: (String) -> UUID?
+    ) -> [String: String] {
+        var recordingURLs: [String: String] = [:]
+        for attachment in event.recordings {
+            let address = attachment.declaration.output.fullURL
+            guard let id = grant(address) else { continue }
+            recordingURLs[address] = StudyRecordingLocation.path(studyID: studyID, grantID: id, versions: versions)
+        }
+        return recordingURLs
+    }
+
+    static func record(_ result: StudyPointExport.Result, outputs: [StudyDataQuery.Output]) throws -> ProjectedRecord {
+        let lineage = Dictionary(uniqueKeysWithValues: result.sourceEntries.map { ($0.originalFullURL, $0) })
+        let selected: [Components.Schemas.StudyDataOutput] = try outputs.map { output in
+            guard let entry = lineage[output.fullURL] else { throw ServerError.unexpectedError }
+            return .init(fullUrl: entry.derivedFullURL, isCurrent: output.isCurrent, sourceProfiles: entry.sourceProfiles)
+        }
+        return .init(id: result.id, projection: result.projection, outputs: selected)
     }
 }

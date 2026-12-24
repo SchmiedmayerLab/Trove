@@ -55,4 +55,5 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateStudyLifecycles())
     // Frozen study export jobs and their written files.
     app.migrations.add(CreateStudyExports())
+    app.migrations.add(CreateStudyExportBrowserDownloads())
 }

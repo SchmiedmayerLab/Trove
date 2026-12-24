@@ -195,6 +195,8 @@ struct AuthIntegrationTests {
         try await TestApp.withApp { app, _ in
             let registeredRoutes = Self.normalizedRoutes(from: app)
             let testedRoutes = Self.normalizedTestedRoutes()
+                .union(StudyExportBrowserDownloadTests.bearerAuthRoutes)
+                .union(StudyExportBrowserDownloadTests.formCapabilityRoutes)
 
             let missing = registeredRoutes.subtracting(testedRoutes)
             let extra = testedRoutes.subtracting(registeredRoutes)

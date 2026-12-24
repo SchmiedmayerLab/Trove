@@ -29,7 +29,7 @@ struct FrozenTaskLateExportTests {
                     language: try #require(LanguageTag(rawValue: "en-US")),
                     startedAt: startedAt
                 )
-                let bytes = try Fixture.response(for: session, authored: StudyPointExport.timestamp(authored))
+                let bytes = try Fixture.response(for: session, authored: TroveDateTranscoder().encode(authored))
                 let command = UUID()
                 if early {
                     #expect(await Fixture.refuses(.conflict) {
@@ -56,14 +56,15 @@ struct FrozenTaskLateExportTests {
             )
             let cutoff = try #require(task.cutoffAt)
             let exporter = try await FrozenTaskExportTests.exporter()
-            let beforePath = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: exporter)
+            let beforePath = try await FrozenTaskExportTests.capture(assignment.study, at: task.opensAt, app: app)
             let before = try await FrozenTaskExportTests.execute(beforePath, app: app, bearer: exporter)
+            #expect(before.members.first { $0.bundleId == task.id }?.taskStatus == .ready)
             let opens = task.opensAt
             let receipt = try await Self.complete(task, cutoff: cutoff, early: early, on: app)
             #expect(receipt.acceptedAt == (early ? opens.addingTimeInterval(40) : cutoff.addingTimeInterval(3 * 86_400)))
             let download = try await app.sendRequest(.GET, before.path + "/download") { $0.bearerAuth(exporter) }
             #expect(download.status == .ok && Data(download.body.readableBytesView) == before.data)
-            let afterPath = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: exporter)
+            let afterPath = try await FrozenTaskExportTests.capture(assignment.study, at: receipt.acceptedAt, app: app)
             let after = try await FrozenTaskExportTests.execute(afterPath, app: app, bearer: exporter)
             let line = try FrozenStudyExportTests.task(try FrozenStudyExportTests.lines(after.data), id: task.id)
             let resource = try #require(line.resources.first)

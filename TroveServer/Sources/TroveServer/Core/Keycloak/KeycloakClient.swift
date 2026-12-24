@@ -177,6 +177,39 @@ struct KeycloakClient: Sendable {
         }
     }
 
+    func checkBrowserSession(_ session: StudyExportBrowserDownloads.Session) async throws {
+        struct Session: Decodable {
+            let id: String
+            let start: Int64
+            let clients: [String: String]
+        }
+        guard session.issuer.utf8.elementsEqual(config.issuer.utf8),
+              !session.subject.isEmpty, session.subject.utf8.count <= 255 else {
+            throw ServerError.forbidden
+        }
+        let sessions: [Session]
+        do {
+            let token = try await authorityToken()
+            let user = Self.encodeSegment(session.subject)
+            let realm = Self.encodeSegment(config.realm)
+            let url = "\(config.url)/admin/realms/\(realm)/users/\(user)/sessions"
+            do {
+                sessions = try JSONDecoder().decode([Session].self, from: await authorityDocument(url, token, nil))
+            } catch KeycloakError.failedToFetchAuthority(statusCode: 404) {
+                sessions = []
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+        }
+        guard let current = sessions.first(where: { $0.id.utf8.elementsEqual(session.id.utf8) }),
+              current.clients.values.contains(where: { $0.utf8.elementsEqual(session.client.utf8) }) else { throw ServerError.forbidden }
+        // Keycloak's UserSessionRepresentation start is Unix time in milliseconds.
+        let age = Date().timeIntervalSince1970 - Double(current.start) / 1_000
+        guard (-60...StudyExportBrowserDownloads.maximumSessionAge).contains(age) else { throw ServerError.forbidden }
+    }
+
     private func authorityToken() async throws -> String {
         let form = ["grant_type": "client_credentials", "client_id": config.clientId, "client_secret": config.clientSecret]
             .sorted(by: { $0.key < $1.key })

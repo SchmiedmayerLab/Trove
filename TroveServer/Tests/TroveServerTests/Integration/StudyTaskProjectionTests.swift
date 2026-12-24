@@ -32,7 +32,9 @@ struct StudyTaskProjectionTests {
             excused: excused,
             lastModified: completion?.acceptedAt ?? opened.addingTimeInterval(-30),
             completion: completion,
-            identityHash: ""
+            failure: nil,
+            identityHash: "",
+            pauseCancellation: nil
         )
     }
 
@@ -51,9 +53,12 @@ struct StudyTaskProjectionTests {
             consent: UUID(),
             responseArtifact: UUID(),
             responseDigest: FHIRValidationClient.digest(source),
+            authored: "2026-08-01T09:01:00Z",
             version: 9,
             acceptedAt: opened.addingTimeInterval(61),
+            startedAt: opened,
             language: "de",
+            approvalID: UUID(),
             evidenceHashes: []
         )
         return (source, completion)

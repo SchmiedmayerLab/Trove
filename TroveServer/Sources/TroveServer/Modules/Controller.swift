@@ -15,10 +15,12 @@ import Vapor
 
 struct Controller: APIProtocol {
     private var grove: GroveVapor
+    let browserDownloads: StudyExportBrowserDownloads
     let inferenceConnections: InferenceConnectionHTTPRuntime?
 
-    init(grove: GroveVapor, inferenceConnections: InferenceConnectionHTTPRuntime? = nil) {
+    init(grove: GroveVapor, browserDownloads: StudyExportBrowserDownloads, inferenceConnections: InferenceConnectionHTTPRuntime? = nil) {
         self.grove = grove
+        self.browserDownloads = browserDownloads
         self.inferenceConnections = inferenceConnections
     }
 }

@@ -12,20 +12,25 @@ struct TaskExportPublication {
 
     /// - Parameter instruments: The instruments of every exported occurrence of this revision.
     static func load(
-        _ instruments: [PublishedStudyService.TaskInstrument], objects: TaskExportObjects, using artifacts: ArtifactStore
+        _ instruments: [PublishedStudyService.TaskInstrument], group: UUID, using artifacts: ArtifactStore, prefetched: TaskExportObjects? = nil
     ) async throws -> Self {
         guard let instrument = instruments.first,
               instruments.allSatisfy({ $0.publicationID == instrument.publicationID && $0.revision == instrument.revision }),
               let publication = try await PublishedStudy.find(instrument.publicationID, on: artifacts.database),
               publication.$study.id == instrument.studyID, publication.revision == instrument.revision,
               publication.artifactID == instrument.artifactID else { throw ServerError.forbidden }
-        let archive = try await objects.bytes(
-            id: instrument.artifactID,
-            ownerID: instrument.studyID,
-            purpose: .publication,
-            expected: (publication.bundleKey, publication.bundleDigest),
-            using: artifacts
-        )
+        let expected = (key: publication.bundleKey, digest: publication.bundleDigest)
+        let custody = StudyArtifactScope(studyID: instrument.studyID, groupID: group)
+        let archive: Data
+        if let prefetched {
+            archive = try await prefetched.bytes(
+                id: instrument.artifactID, custody: custody, expected: expected, using: artifacts
+            )
+        } else {
+            archive = try await artifacts.download(
+                id: instrument.artifactID, ownerID: instrument.studyID, purpose: .publication, expected: expected, scope: .study(custody)
+            )
+        }
         guard let graph = try StudyBundleService.taskDefinitions(in: archive, study: instrument.studyID) else {
             throw ServerError.conflict("The published revision has no task definitions")
         }

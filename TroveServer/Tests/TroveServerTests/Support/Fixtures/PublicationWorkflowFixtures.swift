@@ -17,8 +17,12 @@ import VaporTesting
 /// Explicit authority and validator configuration for publication workflow tests.
 enum PublicationWorkflowFixtures {
     static func withApp(
+        token: TestApp.Token = .researcher(),
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
+        collectionCapacity: CollectionCapacityConfiguration = .standard,
+        grantorAuthority: GrantorAuthorityProvider? = nil,
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let authority = GrantorAuthorityProvider { actor in
@@ -27,7 +31,7 @@ enum PublicationWorkflowFixtures {
                 subject: actor.subject,
                 enabled: true,
                 roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin"]
+                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
             )
         }
         let effectiveValidator = validator ?? FHIRValidationClient(
@@ -37,7 +41,15 @@ enum PublicationWorkflowFixtures {
                 return (503, Data())
             }
         )
-        try await TestApp.withApp(storageProvider: storageProvider, validator: effectiveValidator, grantorAuthority: authority, test)
+        try await TestApp.withApp(
+            token: token,
+            storageProvider: storageProvider,
+            validator: effectiveValidator,
+            grantorAuthority: grantorAuthority ?? authority,
+            collectionCapacity: collectionCapacity,
+            browserDownloads: browserDownloads,
+            test
+        )
     }
 
     /// Validates the current draft after approving its administration languages; approval rules have their own tests.
