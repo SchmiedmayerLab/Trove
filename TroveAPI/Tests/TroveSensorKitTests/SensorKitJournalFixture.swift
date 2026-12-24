@@ -21,7 +21,7 @@ struct SensorKitJournalFixture {
     let enrollmentID = UUID()
     let consentID = UUID()
     let recordID = UUID()
-    let instant = Date.now.addingTimeInterval(-60)
+    var instant = Date.now.addingTimeInterval(-60)
     let scope = EventDeliveryJournal.Scope(backend: "https://trove.test", issuer: "https://identity.test", subject: "sensor-participant")
 
     func withJournal(
@@ -58,9 +58,12 @@ struct SensorKitJournalFixture {
 
     func batch(
         valid: Bool = true,
+        coordinate: String = "durable-batch-one",
+        offset: TimeInterval = 0,
         acknowledge: @escaping @Sendable () async throws -> Void = {}
     ) throws -> SensorKitAcquisition.Batch {
-        let sourceID = SensorKitSourceRecordID(recordID)
+        let instant = instant.addingTimeInterval(offset)
+        let sourceID = SensorKitSourceRecordID(offset == 0 ? recordID : UUID())
         let record = SensorKitOnWristRecord(
             sourceRecordID: sourceID,
             timestamp: instant,
@@ -70,7 +73,7 @@ struct SensorKitJournalFixture {
             crownOrientation: .right
         )
         return try .init(
-            coordinate: "durable-batch-one",
+            coordinate: coordinate,
             sourceToken: token(),
             deviceProductType: "Watch1,1",
             inputs: [
@@ -118,12 +121,13 @@ struct SensorKitJournalFixture {
         )
     }
 
-    private func snapshot() throws -> ParticipantCollectionSnapshot {
+    func snapshot(ending end: Date? = nil) throws -> ParticipantCollectionSnapshot {
         let start = instant.addingTimeInterval(-3600)
         let plan = Components.Schemas.ParticipantCollectionPlan(
             enrollmentId: enrollmentID.uuidString.lowercased(),
             studyId: UUID().uuidString.lowercased(),
             title: .init([.enUS: "Sensor study"]),
+            endsAt: end,
             stateVersion: 1,
             asOf: instant,
             windows: [
@@ -132,12 +136,14 @@ struct SensorKitJournalFixture {
                     publicationId: UUID().uuidString.lowercased(),
                     revision: 1,
                     start: start,
+                    end: end,
                     requirements: [
                         .init(
                             profile: CollectionObservationProfile.onWrist.rawValue,
                             sourceTypeIdentifier: try token(),
                             sourceKind: .participantApp,
-                            start: start
+                            start: start,
+                            end: end
                         )
                     ]
                 )
