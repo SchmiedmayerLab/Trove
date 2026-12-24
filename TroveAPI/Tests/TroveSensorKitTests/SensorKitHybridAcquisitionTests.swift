@@ -13,7 +13,7 @@ import GroveFHIRContract
 import GroveSensorKitFHIR
 import SensorKit
 import Testing
-import TroveAPIClient
+@testable import TroveAPIClient
 @testable import TroveSensorKit
 
 
@@ -135,6 +135,97 @@ struct SensorKitHybridAcquisitionTests {
 
 
 extension SensorKitHybridAcquisitionTests {
+    private actor Replays {
+        private(set) var tokens: [GroveSensorKit.SensorKit.BatchReplayToken] = []
+
+        func record(_ token: GroveSensorKit.SensorKit.BatchReplayToken) { tokens.append(token) }
+    }
+
+    /// A retained batch is read again once for a study that joins later, and never for the study that already received it.
+    @Test
+    func aStudyThatJoinsLaterReceivesARetainedBatch() async throws {
+        let fixture = SensorKitRecordingFixture(contract: .deviceUsage)
+        let both = try fixture.snapshot(studyWindows: [(-3_600, nil), (-3_600, nil)])
+        // The snapshot orders its plans by enrollment identifier, and the fixture's identifiers are random.
+        let firstID = fixture.journal.enrollmentID
+        let first = try ParticipantCollectionSnapshot(
+            plans: both.plans.filter { UUID(uuidString: $0.enrollmentId) == firstID }, enrollmentIDs: [firstID]
+        )
+        let (batch, token) = try Self.replayableBatch(fixture)
+        try await fixture.journal.withJournal(sourceToken: fixture.entry.sourceToken, collectionSnapshot: first) { journal, _ in
+            let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.journal.scope, validateSession: {})
+            _ = try await acquisition.stage(batch, localID: fixture.journal.localID, queryID: fixture.journal.localID)
+            let beforeJoining = try await Self.replayHistory(in: journal, acquisition: acquisition, fixture: fixture, batch: batch)
+            #expect(beforeJoining.isEmpty)
+
+            try await journal.retainCollectionSnapshot(both, replacing: journal.collectionState())
+            let afterJoining = try await Self.replayHistory(in: journal, acquisition: acquisition, fixture: fixture, batch: batch)
+            #expect(afterJoining == [token])
+            let evidence = try await journal.sensorKitBatchEvidencePage(
+                sourceID: fixture.journal.sourceID, sourceTypeIdentifier: fixture.entry.sourceToken
+            )
+            #expect(evidence.map(\.stagedConsents) == [[fixture.journal.consentID, fixture.recordingConsentID]])
+
+            let again = try await Self.replayHistory(in: journal, acquisition: acquisition, fixture: fixture, batch: batch)
+            #expect(again.isEmpty)
+        }
+    }
+}
+
+
+extension SensorKitHybridAcquisitionTests {
+    /// Returns the tokens of the batches that were read again.
+    private static func replayHistory(
+        in journal: EventDeliveryJournal,
+        acquisition: SensorKitAcquisition,
+        fixture: SensorKitRecordingFixture,
+        batch: SensorKitAcquisition.Batch
+    ) async throws -> [GroveSensorKit.SensorKit.BatchReplayToken] {
+        let state = try await journal.collectionState()
+        let context = try SensorKitAcquisition.ReplayContext(
+            sourceID: fixture.journal.sourceID,
+            sourceToken: fixture.entry.sourceToken,
+            profile: #require(SensorKitAcquisition.requiredProfiles(for: fixture.entry).first),
+            state: state,
+            authority: #require(state.snapshot).authorityFingerprint()
+        )
+        let replays = Replays()
+        let localID = fixture.journal.localID
+        let isFinished = try await acquisition.replayHistory(
+            context: context,
+            replay: { token in
+                await replays.record(token)
+                return batch
+            },
+            collect: { batch, queryID in _ = try await acquisition.stage(batch, localID: localID, queryID: queryID) }
+        )
+        #expect(isFinished)
+        return await replays.tokens
+    }
+
+    private static func replayableBatch(
+        _ fixture: SensorKitRecordingFixture
+    ) throws -> (SensorKitAcquisition.Batch, GroveSensorKit.SensorKit.BatchReplayToken) {
+        let batch = try batch(fixture)
+        let start = fixture.journal.instant
+        let anchor = try ManagedQueryAnchor.ephemeral(startDate: start).value.preparing(
+            .sampleCount(deliveryTimestamp: start.addingTimeInterval(60), sampleCount: 1)
+        )
+        let token = try GroveSensorKit.SensorKit.BatchReplayToken(
+            sensorIdentifier: Sensor.deviceUsage.id, deviceProductType: batch.deviceProductType, anchor: anchor
+        )
+        let replayable = try SensorKitAcquisition.Batch(
+            coordinate: token.acquisitionBatch.stableValue,
+            sourceToken: batch.sourceToken,
+            deviceProductType: batch.deviceProductType,
+            inputs: batch.inputs,
+            facts: batch.facts,
+            acknowledge: {},
+            replayToken: token.encoded()
+        )
+        return (replayable, token)
+    }
+
     private static func nativeUsageBatch(
         start: Date
     ) throws -> GroveSensorKit.SensorKit.AnchoredBatch<SRDeviceUsageReport.SafeRepresentation> {

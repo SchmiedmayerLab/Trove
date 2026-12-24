@@ -96,9 +96,7 @@ extension SensorKitAcquisition {
             context: ReplayContext(
                 sourceID: sourceID, sourceToken: entry.sourceToken, profile: profile, state: state, authority: snapshot.authorityFingerprint()
             ),
-            sensorKit: sensorKit,
-            sensor: sensor,
-            ecgProcessingLimits: ecgProcessingLimits ?? .init(),
+            replay: { try await sensorKit.replay($0, from: sensor, ecgProcessingLimits: ecgProcessingLimits ?? .init()) },
             collect: collect
         ) else { return false }
         var pages = 0
