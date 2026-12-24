@@ -221,6 +221,20 @@ struct RecordingDownloadIntegrationTests {
         #expect(try !server.log().contains("/forbidden"))
     }
 
+    /// The commands and the sign-in use URLSession, which follows redirects unless its delegate refuses them.
+    @Test
+    func urlSessionRequestsRefuseRedirects() async throws {
+        let server = try RecordingServer()
+        let options = try server.options(mode: "redirect")
+        let client = try await options.client()
+        await #expect(throws: CLIError.httpStatus(302)) {
+            _ = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
+        }
+        let (status, _) = try await URLSessionIdentityHTTP().get(#require(URL(string: options.server)))
+        #expect(status == 302)
+        #expect(try !server.log().contains("/forbidden"))
+    }
+
     @Test(.timeLimit(.minutes(2)))
     func pausedConsumerDoesNotBufferCompleteNetworkResponse() async throws {
         let server = try RecordingServer()
