@@ -151,6 +151,12 @@ class ExtractionTests(unittest.TestCase):
             {"location": "line:3", "text": "Wie geht es Ihnen?"},
         ])
 
+    def test_repeating_medications_source_yields_the_reviewed_passages(self):
+        source = (FIXTURES / "repeating-medications.txt").read_bytes()
+        expected = json.loads((FIXTURES / "repeating-medications.passages.json").read_text(encoding="utf-8"))
+        self.assertEqual(worker.extract("text", source), expected)
+        self.check_linux_child("text", source, expected)
+
     def test_bounds_and_binary_text(self):
         for source in [b"", b"x" * (worker.MAX_BYTES + 1), b"a\x00b", b"\xff"]:
             with self.assertRaises(ValueError):
