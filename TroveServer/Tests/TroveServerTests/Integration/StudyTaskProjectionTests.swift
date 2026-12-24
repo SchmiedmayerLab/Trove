@@ -38,6 +38,17 @@ struct StudyTaskProjectionTests {
         )
     }
 
+    private static func delivery(
+        _ member: TaskExportMember,
+        pins: StudyTaskDefinitions.Pins,
+        questionnaire: String,
+        response: Data?,
+        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
+    ) throws -> Data {
+        try StudyTaskProjection.deliveryProjection(member, pins: pins, questionnaire: questionnaire, response: response)
+            .encoded(maximumBytes: maximumBytes)
+    }
+
     private static func accepted(study: UUID, enrollment: UUID, opened: Date) -> (Data, TaskExportMember.Completion) {
         let subjectSystem = "urn:trove:study:" + study.uuidString.lowercased() + ":participants"
         let source = Data("""
@@ -75,13 +86,13 @@ struct StudyTaskProjectionTests {
             study: study, enrollment: enrollment, status: .completed, end: opened.addingTimeInterval(30), completion: completion
         )
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(early, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source)
+            try Self.delivery(early, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source)
         }
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|2", response: source)
+            try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|2", response: source)
         }
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source + Data(" ".utf8))
+            try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source + Data(" ".utf8))
         }
     }
 
@@ -94,7 +105,7 @@ struct StudyTaskProjectionTests {
         let (source, completion) = Self.accepted(study: study, enrollment: enrollment, opened: opened)
         let end = finite ? opened.addingTimeInterval(120) : nil
         let member = try Self.member(study: study, enrollment: enrollment, status: .completed, end: end, completion: completion)
-        let bytes = try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source)
+        let bytes = try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: source)
         let entries = try #require(try StudyProjectionJSON.readResult(bytes)["entry"]?.array)
         let task = try #require(entries.first?["resource"])
         let response = try #require(entries.last?["resource"])
@@ -116,30 +127,30 @@ struct StudyTaskProjectionTests {
     @Test
     func excusedTaskCarriesItsStatusReason() throws {
         let member = try Self.member(study: UUID(), enrollment: UUID(), status: .cancelled, end: nil, excused: true)
-        let bytes = try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
+        let bytes = try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
         let task = try #require(try StudyProjectionJSON.readResult(bytes)["entry"]?.array?.first?["resource"])
         #expect(task["statusReason"]?["coding"]?.array?.first?["code"]?.string == "excused")
         let ready = try Self.member(study: UUID(), enrollment: UUID(), status: .ready, end: nil, excused: true)
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(ready, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
+            try Self.delivery(ready, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
         }
     }
 
     @Test(arguments: [TaskExportMember.Status.ready, .cancelled])
     func openTasksCarryNoResult(status: TaskExportMember.Status) throws {
         let member = try Self.member(study: UUID(), enrollment: UUID(), status: status, end: nil)
-        let bytes = try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
+        let bytes = try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: nil)
         let entries = try #require(try StudyProjectionJSON.readResult(bytes)["entry"]?.array)
         #expect(entries.count == 1)
         let task = try #require(entries.first?["resource"])
         #expect(task["status"]?.string == status.rawValue && task["output"] == nil)
         #expect(task["input"]?.array?.first?["valuePeriod"]?["end"] == nil)
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: Data("{}".utf8))
+            try Self.delivery(member, pins: Self.pins, questionnaire: "https://example.org/q|1", response: Data("{}".utf8))
         }
         let unpinned = StudyTaskDefinitions.Pins(activity: "https://example.org/a", plan: Self.pins.plan)
         #expect(throws: ServerError.self) {
-            try StudyTaskProjection.delivery(member, pins: unpinned, questionnaire: "https://example.org/q|1", response: nil)
+            try Self.delivery(member, pins: unpinned, questionnaire: "https://example.org/q|1", response: nil)
         }
     }
 }

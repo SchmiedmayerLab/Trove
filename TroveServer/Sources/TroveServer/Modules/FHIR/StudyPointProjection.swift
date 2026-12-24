@@ -24,8 +24,6 @@ enum StudyPointProjection {
         let id: UUID
         var json: Data { get throws { try document.encoded() } }
         let document: StudyProjectionJSON
-        let sourceRecord: BusinessIdentifier
-        let sourceVersion: BusinessIdentifier
         let entries: [EntryLineage]
         var policy: String { StudyPointProjection.policy }
     }
@@ -87,8 +85,6 @@ enum StudyPointProjection {
             return try .init(
                 id: id,
                 document: bundle,
-                sourceRecord: record.sourceRecord,
-                sourceVersion: record.version.identifier.identifier,
                 entries: lineage
             )
         } catch let error as StudyProjectionJSON.Failure {

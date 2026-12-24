@@ -82,8 +82,6 @@ struct StudyPointProjectionTests {
         let second = try StudyPointProjection.project(event, outputs: selected, subject: StudyProjectionFixture.subject("enrollment-b"))
         let record = try ExchangeRecord(validating: event.rawBytes)
         #expect(first.id != second.id)
-        #expect(first.sourceVersion == record.version.identifier.identifier)
-        #expect(first.sourceRecord == record.sourceRecord)
         #expect(first.entries.allSatisfy { $0.derivedFullURL != $0.originalFullURL && !$0.sourceProfiles.isEmpty })
         for view in [first, second] {
             let text = try String(decoding: view.json, as: UTF8.self)

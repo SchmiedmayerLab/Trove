@@ -97,16 +97,8 @@ struct StudyExportArchiveWriterTests {
                 _ = try await writer.append(.ndjson(type: type, part: 1), byteCount: 0, read: bytes(Data()))
             }
         }
-        for selector in ["", String(repeating: "a", count: 256)] {
-            await #expect(throws: StudyExportArchiveWriter.Failure.invalidPath) {
-                _ = try await writer.append(.measurementNDJSON(selector: selector, part: 1), byteCount: 0, read: bytes(Data()))
-            }
-        }
         await #expect(throws: StudyExportArchiveWriter.Failure.invalidPartNumber) {
             _ = try await writer.append(.ndjson(type: "Task", part: 0), byteCount: 0, read: bytes(Data()))
-        }
-        await #expect(throws: StudyExportArchiveWriter.Failure.invalidPartNumber) {
-            _ = try await writer.append(.measurementNDJSON(selector: "steps", part: 0), byteCount: 0, read: bytes(Data()))
         }
         #expect(writeCount == 0)
     }
@@ -168,26 +160,6 @@ extension StudyExportArchiveWriterTests {
     }
 
     @Test
-    func streamsOnePartitionWithExactlyOneLineBreakPerResource() async throws {
-        var archiveBytes = Data()
-        let header = Data(#"{"scope":"collection"}"#.utf8)
-        var archive = try await StudyExportArchiveContents(capture: bytes(header)) { archiveBytes.append($0) }
-        try await archive.appendNDJSON(.ndjson(type: "Device", part: 1)) { nil }
-        let first = #"{"resourceType":"Observation","id":"a"}"#
-        let second = #"{"resourceType":"Observation","id":"b"}"#
-        var lines = [first, second].makeIterator()
-        try await archive.appendNDJSON(.ndjson(type: "Observation", part: 1)) {
-            lines.next().map { Data($0.utf8) }
-        }
-        let codebook = Data(#"{"Observation":"Measurement"}"#.utf8)
-        _ = try await archive.finish(codebookByteCount: UInt64(codebook.count), readCodebook: bytes(codebook))
-        let entries = try TarArchiveFixture.extract(archiveBytes).entries
-        #expect(entries.map(\.path) == ["data/Observation/part-1-1.ndjson", "codebook.json", "manifest.json"])
-        let part = try #require(entries.first)
-        #expect(part.bytes == Data("\(first)\n\(second)\n".utf8))
-    }
-
-    @Test
     func spooledManifestListsAllMembersAndTheirExactDigests() async throws {
         var archiveBytes = Data()
         let header = Data(#"{"capturedAt":"2026-12-01T18:00:00.123456Z"}"#.utf8)
@@ -219,9 +191,6 @@ extension StudyExportArchiveWriterTests {
         var writer = StudyExportArchiveWriter { archiveBytes.append($0) }
         let members: [StudyExportArchiveWriter.Member] = [
             .ndjson(type: "Task", part: 1), .ndjson(type: "Observation", part: 1), .ndjson(type: "Task", part: 1),
-            .measurementNDJSON(selector: "Task", part: 1), .measurementNDJSON(selector: "task", part: 1),
-            .measurementNDJSON(selector: "5461736b", part: 1),
-            .measurementNDJSON(selector: String(repeating: "a", count: 255), part: 1),
             .definition(filename: "Study.json"), .definition(filename: "study.json"), .definition(filename: "Study.json"),
             .definition(filename: filename), .codebook
         ]
@@ -234,14 +203,10 @@ extension StudyExportArchiveWriterTests {
         encoder.outputFormatting = .sortedKeys
         let manifest = try encoder.encode(["files": files])
         let receipt = try await writer.finish(manifestByteCount: UInt64(manifest.count), readManifest: bytes(manifest))
-        let longComponent = String(repeating: "61", count: 127)
         #expect(files.map(\.path) == [
             "data/Task/part-1-1.ndjson", "data/Observation/part-1-2.ndjson", "data/Task/part-1-3.ndjson",
-            "data/measurement-selectors/5461736b/part-1-4.ndjson", "data/measurement-selectors/7461736b/part-1-5.ndjson",
-            "data/measurement-selectors/3534363137333662/part-1-6.ndjson",
-            "data/measurement-selectors/\(longComponent)/\(longComponent)/61/part-1-7.ndjson",
-            "definitions/8/Study.json", "definitions/9/study.json", "definitions/10/Study.json",
-            "definitions/11/\(filename)", "codebook.json"
+            "definitions/4/Study.json", "definitions/5/study.json", "definitions/6/Study.json",
+            "definitions/7/\(filename)", "codebook.json"
         ])
 
         let extracted = try TarArchiveFixture.extract(archiveBytes)

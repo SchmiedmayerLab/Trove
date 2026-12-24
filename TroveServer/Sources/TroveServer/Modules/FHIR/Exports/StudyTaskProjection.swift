@@ -19,16 +19,6 @@ enum StudyTaskProjection {
     }
 
     /// One collection Bundle with the Task and, for a completed occurrence, its version-linked QuestionnaireResponse.
-    static func delivery(
-        _ member: TaskExportMember,
-        pins: StudyTaskDefinitions.Pins,
-        questionnaire: String,
-        response: Data?,
-        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
-    ) throws -> Data {
-        try deliveryProjection(member, pins: pins, questionnaire: questionnaire, response: response).encoded(maximumBytes: maximumBytes)
-    }
-
     static func deliveryProjection(
         _ member: TaskExportMember, pins: StudyTaskDefinitions.Pins, questionnaire: String, response: Data?
     ) throws -> StudyExportProjection {

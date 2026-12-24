@@ -76,40 +76,6 @@ struct StudyExportArchiveContents: ~Copyable {
         isOpen = true
     }
 
-    /// Spools one partition to obtain its exact tar header length. The caller supplies
-    /// one encoded resource at a time in stable order. An empty partition has no entry.
-    nonisolated(nonsending) mutating func appendNDJSON(
-        _ member: StudyExportArchiveWriter.Member,
-        next: () async throws -> Data?
-    ) async throws {
-        switch member {
-        case .ndjson, .measurementNDJSON, .clinicalMembership, .omissionCounts:
-            break
-        case .definition, .codebook:
-            throw StudyExportArchiveWriter.Failure.invalidPath
-        }
-        guard isOpen else { throw StudyExportArchiveWriter.Failure.invalidState }
-        let part = try Self.openSpool()
-        defer { try? part.close() }
-        isOpen = false
-        while let line = try await next() {
-            try Task.checkCancellation()
-            guard !line.isEmpty, !line.contains(0x0A), !line.contains(0x0D) else {
-                throw StudyExportArchiveWriter.Failure.invalidNDJSONLine
-            }
-            try part.write(contentsOf: line)
-            try part.write(contentsOf: Data([0x0A]))
-        }
-        let byteCount = try part.offset()
-        try part.seek(toOffset: 0)
-        isOpen = true
-        if byteCount > 0 {
-            try await append(member, byteCount: byteCount) { maximum in
-                try part.read(upToCount: maximum) ?? Data()
-            }
-        }
-    }
-
     nonisolated(nonsending) mutating func finish(
         codebookByteCount: UInt64, readCodebook: StudyExportArchiveWriter.Source
     ) async throws -> StudyExportArchiveWriter.Receipt {

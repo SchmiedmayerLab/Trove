@@ -16,27 +16,11 @@ struct StudyExportArchiveWriter: ~Copyable {
     enum Member: Sendable {
         /// Part numbers start at one. The type is the canonical FHIR R4 resource name.
         case ndjson(type: String, part: UInt64)
-        /// The selector is the caller's stable identifier for a measurement partition.
-        case measurementNDJSON(selector: String, part: UInt64)
         /// A single filename for the original, immutable bytes of the published definition.
         case definition(filename: String)
         case clinicalMembership
         case omissionCounts
         case codebook
-
-        private static func measurementPath(selector: String, part: UInt64, sequence: UInt64) throws -> String {
-            guard part > 0 else { throw Failure.invalidPartNumber }
-            let bytes = Array(selector.utf8.prefix(256))
-            guard !bytes.isEmpty, bytes.count <= 255 else { throw Failure.invalidPath }
-            // Lowercase hex preserves the exact selector bytes under case folding and
-            // Unicode normalization. Split at 127 bytes to keep each component portable.
-            let components = stride(from: 0, to: bytes.count, by: 127).map { offset in
-                bytes[offset..<min(offset + 127, bytes.count)]
-                    .map { String(format: "%02x", $0) }
-                    .joined()
-            }
-            return "data/measurement-selectors/\(components.joined(separator: "/"))/part-\(part)-\(sequence).ndjson"
-        }
 
         fileprivate func archivePath(sequence: UInt64) throws -> String {
             switch self {
@@ -46,8 +30,6 @@ struct StudyExportArchiveWriter: ~Copyable {
                       resourceType.rawValue.utf8.elementsEqual(type.utf8) else { throw Failure.invalidPath }
                 guard part > 0 else { throw Failure.invalidPartNumber }
                 return "data/\(type)/part-\(part)-\(sequence).ndjson"
-            case let .measurementNDJSON(selector, part):
-                return try Self.measurementPath(selector: selector, part: part, sequence: sequence)
             case let .definition(filename):
                 guard StudyExportTar.isPortableComponent(filename) else { throw Failure.invalidPath }
                 return "definitions/\(sequence)/\(filename)"
