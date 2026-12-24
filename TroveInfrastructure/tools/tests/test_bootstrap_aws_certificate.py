@@ -50,8 +50,9 @@ ENV = dict(AWS_REGION=REGION, AWS_DEFAULT_REGION=REGION, TROVE_ENVIRONMENT="dev"
            AWS_CONFIG_FILE=os.devnull, AWS_SHARED_CREDENTIALS_FILE=os.devnull)
 
 
-def operator_deployment(name, uid, replicas=1):
-    return {"metadata": {"name": name, "uid": uid}, "spec": {"replicas": replicas}, "status": {"replicas": replicas}}
+def operator_deployment(name, uid, replicas=1, account=None):
+    return {"metadata": {"name": name, "uid": uid}, "status": {"replicas": replicas},
+            "spec": {"replicas": replicas, "template": {"spec": {"serviceAccountName": account or name}}}}
 
 
 def owned_by(kind, name, uid, owner_uid, **fields):
@@ -110,6 +111,7 @@ class BootstrapTests(unittest.TestCase):
         self.jobs, self.pods, self.apps = [], [], {}
         # Deployments, ReplicaSets and pods of the operator namespaces, keyed by namespace.
         self.deployments, self.replicasets, self.operator_pods = {}, {}, {}
+        self.operator_jobs, self.operator_workloads = {}, {}
         self.cron = None
         self.lock = None
         self.lock_events = []
@@ -229,7 +231,9 @@ class BootstrapTests(unittest.TestCase):
             if args[1] == "cronjobs":
                 return {"items": [self.cron] if self.cron else []}
             if args[1] == "jobs":
-                return {"items": self.jobs}
+                return {"items": self.jobs if args[3] == "trove" else self.operator_jobs.get(args[3], [])}
+            if args[1] == "statefulsets,daemonsets,cronjobs":
+                return {"items": self.operator_workloads.get(args[3], [])}
             if args[1] == "pods":
                 return {"items": self.pods if args[3] == "trove" else self.operator_pods.get(args[3], [])}
             if args[1] in ("deployments", "replicasets"):
@@ -712,15 +716,57 @@ class BootstrapTests(unittest.TestCase):
         for index, (namespace, (controllers, webhook, account)) in enumerate(tool.LEGACY_OPERATORS.items()):
             deployment, revision, pod = [f"{index}000000{n}-aaaa-1234-1234-123456789012" for n in range(3)]
             self.deployments[namespace] = [
-                *(operator_deployment(name, OTHER, 0) for name in controllers), operator_deployment(webhook, deployment)]
+                *(operator_deployment(name, OTHER, 0) for name in controllers), operator_deployment(webhook, deployment, account=account)]
             self.replicasets[namespace] = [owned_by("Deployment", webhook, revision, deployment)]
             self.operator_pods[namespace] = [owned_by(
                 "ReplicaSet", webhook, pod, revision, spec={"serviceAccountName": account}, status={"phase": "Running"})]
 
     def test_admission_webhooks_may_run_during_registration(self):
         self.run_admission_webhooks()
+        # The finished API check of cert-manager.
+        self.operator_jobs["cert-manager"] = [{"metadata": {"name": "cert-manager-startupapicheck"}, "status": {
+            "conditions": [{"type": "Complete", "status": "True"}]}}]
         self.operator_pods["cert-manager"].append({"metadata": {"name": "completed"}, "status": {"phase": "Succeeded"}})
         self.assertTrue(self.apply(self.pin)["intent"].startswith("registered:"))
+
+    def test_admission_webhook_rollout_may_run_during_registration(self):
+        self.run_admission_webhooks()
+        for namespace, (controllers, webhook, account) in tool.LEGACY_OPERATORS.items():
+            owner = self.deployments[namespace][-1]["metadata"]["uid"]
+            self.replicasets[namespace].append(owned_by("Deployment", webhook, JOB_UID, owner))
+            self.operator_pods[namespace].append(owned_by(
+                "ReplicaSet", webhook, POD_UID, JOB_UID, spec={"serviceAccountName": account}, status={"phase": "Pending"}))
+            # A stopped controller keeps its earlier ReplicaSets.
+            self.replicasets[namespace].append(owned_by("Deployment", controllers[0], OTHER, OTHER))
+        self.assertTrue(self.apply(self.pin)["intent"].startswith("registered:"))
+
+    def test_webhook_deployment_with_another_service_account_is_refused(self):
+        for namespace, (controllers, _, _) in tool.LEGACY_OPERATORS.items():
+            for account in (controllers[0], None):
+                with self.subTest(namespace=namespace, account=account):
+                    self.run_admission_webhooks()
+                    self.deployments[namespace][-1]["spec"]["template"]["spec"] = {"serviceAccountName": account} if account else {}
+                    self.call(self.pin, refused=True)
+        self.assertFalse(self.changes)
+
+    def test_unexpected_workload_is_refused(self):
+        def job(*conditions):
+            return {"metadata": {"name": "unknown"}, "status": {"conditions": list(conditions)}}
+        workload = {"metadata": {"name": "unknown", "uid": OTHER}}
+        for namespace, (_, webhook, _) in tool.LEGACY_OPERATORS.items():
+            for name, inventory, item in (
+                    ("StatefulSet, DaemonSet or CronJob", "operator_workloads", workload),
+                    ("Job that has not started", "operator_jobs", workload),
+                    ("Job that runs", "operator_jobs", job({"type": "Complete", "status": "False"})),
+                    ("suspended Job", "operator_jobs", job({"type": "Suspended", "status": "True"})),
+                    ("ReplicaSet without an owner", "replicasets", workload),
+                    ("ReplicaSet of an unknown deployment", "replicasets", owned_by("Deployment", webhook, OTHER, POD_UID))):
+                with self.subTest(namespace=namespace, workload=name):
+                    self.run_admission_webhooks()
+                    self.operator_jobs, self.operator_workloads = {}, {}
+                    getattr(self, inventory).setdefault(namespace, []).append(item)
+                    self.call(self.pin, refused=True)
+        self.assertFalse(self.changes)
 
     def test_reconciling_controller_or_unknown_deployment_is_refused(self):
         self.assertEqual({name for controllers, _, _ in tool.LEGACY_OPERATORS.values() for name in controllers}, {
@@ -747,7 +793,11 @@ class BootstrapTests(unittest.TestCase):
             unowned = {"metadata": {"name": webhook + "-5d4f8-abcde", "uid": POD_UID}, **running}
             not_controller = copy.deepcopy(accepted)
             not_controller["metadata"]["ownerReferences"][0]["controller"] = False
+            two_owners = copy.deepcopy(accepted)
+            two_owners["metadata"]["ownerReferences"].append(
+                {"apiVersion": "v1", "kind": "ConfigMap", "name": "other", "uid": OTHER})
             stray = {
+                "with two owners": two_owners,
                 "without an owner": unowned,
                 "of an unknown ReplicaSet": owned_by("ReplicaSet", webhook, POD_UID, OTHER, **running),
                 "of a Job": owned_by("Job", webhook, POD_UID, revision, **running),

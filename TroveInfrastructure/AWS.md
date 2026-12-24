@@ -849,16 +849,16 @@ A failed check stops setup. Reconcile the live registration, outstanding Jobs an
 
 #### Controller Pause
 
-Pause each Application by setting `spec.syncPolicy.automated.enabled` to `false`, the root first. Without its `automated` object a child differs from Git, and the setup command refuses a root that is not synchronized. Then scale the reconciling controllers to zero and leave the admission webhooks running:
+Pause each Application by setting `spec.syncPolicy.automated.enabled` to `false`, the root first. Without its `automated` object a child differs from Git, and the setup command refuses a root that is not synchronized. Then scale the reconciling controllers to zero, leave the admission webhooks running, and wait until the controller pods have terminated:
 
 | Namespace | Scaled to zero | Keeps running |
 | --- | --- | --- |
 | `cert-manager` | `cert-manager`, `cert-manager-cainjector` | `cert-manager-webhook` |
 | `external-secrets` | `external-secrets-operator`, `external-secrets-operator-cert-controller` | `external-secrets-operator-webhook` |
 
-Argo CD compares `infrastructure` with a server-side dry run, which calls both webhooks. Without them the Application becomes `Unknown` after a few minutes, and `certificate-registration` refuses it. The stage also refuses every other deployment in the two namespaces and every active pod that does not belong to a webhook deployment through its ReplicaSet.
+Argo CD compares `infrastructure` with a server-side dry run, which calls both webhooks. Both have the failure policy `Fail`, so without them the comparison fails, the Application becomes `Unknown`, and `certificate-registration` refuses it because it is not `Synced`. The stage also refuses every other deployment, StatefulSet, DaemonSet, CronJob and unfinished Job in the two namespaces, and every ReplicaSet without one of these deployments as its owner. An active pod must belong to a webhook deployment through its ReplicaSet. The deployment and the pod must use the service account of the webhook, `cert-manager-webhook` or `external-secrets-webhook`.
 
-The webhooks answer admission requests and do not reconcile Certificates or ExternalSecrets. The service account of `cert-manager-webhook` can create Secrets in the namespace `cert-manager`, update its own `cert-manager-webhook-ca` there and create SubjectAccessReviews. Its mutating webhook applies only to new CertificateRequests. The service account of `external-secrets-operator-webhook` has no role binding. Neither has an AWS role or permission to write in the namespace `trove`.
+The webhooks answer admission requests and do not reconcile Certificates or ExternalSecrets. The service account of `cert-manager-webhook` can create Secrets in the namespace `cert-manager`, update its own `cert-manager-webhook-ca` there and create SubjectAccessReviews. Its mutating webhook applies only to new CertificateRequests. The service account `external-secrets-webhook` has no role binding. Neither has an AWS role or permission to write in the namespace `trove`.
 
 To resume, set `enabled` to `true` or remove the field on each paused Application. Resuming the root does not resume a child that was paused with `enabled: false`. Resume `cert-manager` and `external-secrets-operator` themselves, which restores the replicas of their controllers, and `infrastructure`.
 

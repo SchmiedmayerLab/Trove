@@ -499,13 +499,19 @@ class Bootstrap:
             evidence[application] = app["metadata"]["uid"] if app else None
         for namespace, (controllers, webhook, account) in LEGACY_OPERATORS.items():
             deployments = self.kube("get", "deployments", "-n", namespace)["items"]
+            jobs = self.kube("get", "jobs", "-n", namespace)["items"]
             replicasets = self.kube("get", "replicasets", "-n", namespace)["items"]
             pods = self.kube("get", "pods", "-n", namespace)["items"]
             webhooks = [deploy for deploy in deployments if deploy["metadata"]["name"] == webhook]
-            require(all(deploy in webhooks or deploy["metadata"]["name"] in controllers
-                        and deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
-                        for deploy in deployments),
+            require(all(deploy["metadata"]["name"] in controllers and deploy["spec"].get("replicas", 1) == 0
+                        and not deploy.get("status", {}).get("replicas") for deploy in deployments if deploy not in webhooks)
+                    and all(deploy["spec"]["template"]["spec"].get("serviceAccountName") == account for deploy in webhooks),
                     "Stop legacy controller deployments before migration. Only the admission webhooks may run.")
+            require(not self.kube("get", "statefulsets,daemonsets,cronjobs", "-n", namespace)["items"]
+                    and all(any(c["type"] in ("Complete", "Failed") and c["status"] == "True"
+                                for c in job.get("status", {}).get("conditions", [])) for job in jobs)
+                    and all(owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in deployments}) for item in replicasets),
+                    "Remove unexpected workloads from the operator namespaces before migration.")
             # A pod belongs to the webhook through its ReplicaSet. Its name and labels prove nothing.
             revisions = {item["metadata"]["uid"] for item in replicasets
                          if owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in webhooks})}
