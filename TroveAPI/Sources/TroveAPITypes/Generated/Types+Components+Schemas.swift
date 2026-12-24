@@ -11034,7 +11034,7 @@ extension Components {
         public struct ConsentContent: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/ConsentContent/title`.
             public var title: Swift.String
-            /// Consent document markdown
+            /// Consent document markdown. Publication accepts at most 8 signature controls.
             ///
             /// - Remark: Generated from `#/components/schemas/ConsentContent/content`.
             public var content: Swift.String
@@ -11042,7 +11042,7 @@ extension Components {
             ///
             /// - Parameters:
             ///   - title:
-            ///   - content: Consent document markdown
+            ///   - content: Consent document markdown. Publication accepts at most 8 signature controls.
             public init(
                 title: Swift.String,
                 content: Swift.String

@@ -8639,7 +8639,7 @@ components:
           type: string
         content:
           type: string
-          description: Consent document markdown
+          description: Consent document markdown. Publication accepts at most 8 signature controls.
 
     StudyConsent:
       type: object
@@ -8673,6 +8673,7 @@ components:
           $ref: '#/components/schemas/NameComponents'
         signature:
           type: string
+          maxLength: 524288
           description: Base64-encoded PKDrawing data
         size:
           type: array
@@ -8695,6 +8696,7 @@ components:
             type: string
         signatures:
           type: object
+          maxProperties: 8
           additionalProperties:
             $ref: '#/components/schemas/SignatureData'
 
