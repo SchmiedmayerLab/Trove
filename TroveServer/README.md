@@ -1273,7 +1273,7 @@ the client journal; the shared entry point checks this before compiling.
 
 ### Required full-validator CI lane
 
-The real-store job in `swift-package.yml` runs the full server suite with the
+The real-store jobs in `swift-package.yml` run the full server suite in shards with the
 checksum-pinned offline validator and the separately pinned receiver lifecycle
 corpus. `TROVE_REQUIRE_FULL_VALIDATOR=1` requires the nine named clinical test groups
 and the three Questionnaire groups to execute; missing or skipped groups fail

@@ -28,6 +28,9 @@ on:
 permissions:
   contents: read
 
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+
 jobs:
   test:
     name: Swift Test
@@ -78,12 +81,81 @@ jobs:
           path: ${{ inputs.path }}/${{ inputs.artifact-name }}
           if-no-files-found: error
 
-  postgres:
-    name: PostgreSQL, Timescale and Full Validator Tests
+  # Every shard of the real-store tests runs the binaries of these two builds at the same path.
+  real-store-build:
+    name: Real-Store Build (${{ matrix.product }})
     if: inputs.path == 'TroveServer'
     runs-on: ubuntu-24.04
-    # A cold run spent 38 minutes building before the serial real-store suite began.
-    timeout-minutes: 165
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        product: [tests, cli]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Build the server tests or the CLI
+        shell: bash
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          set -euo pipefail
+          docker run --rm --env PRODUCT --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
+            "$SWIFT_IMAGE" bash -euo pipefail -c '
+              apt-get update
+              apt-get install --yes --no-install-recommends python3 pkg-config libsqlite3-dev
+              if [[ "$PRODUCT" == tests ]]; then
+                exec bash scripts/check server-test-build
+              fi
+              # The bilingual study scenario publishes and downloads its export with the actual CLI.
+              mkdir -p TroveAPI/.build/verification
+              swift build --package-path TroveAPI --build-system native --force-resolved-versions --jobs 4 --product trove 2>&1 \
+                | tee TroveAPI/.build/verification/build.log
+            '
+      - name: Upload the log of a failed build
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TroveServer-real-store-build-log-${{ matrix.product }}
+          path: ${{ matrix.product == 'tests' && 'TroveServer' || 'TroveAPI' }}/.build/verification/build.log
+          include-hidden-files: true
+          if-no-files-found: warn
+      - name: Archive the binaries with their resources
+        shell: bash
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          binaries=.build/x86_64-unknown-linux-gnu/debug
+          if [[ "$PRODUCT" == tests ]]; then
+            files=("TroveServer/$binaries/TroveServerPackageTests.xctest" "TroveServer/$binaries"/*.resources
+              TroveServer/.build/verification/tests.txt TroveServer/.build/verification/package.json)
+          else
+            files=("TroveAPI/$binaries/trove" "TroveAPI/$binaries"/*.resources)
+          fi
+          # The archive keeps the executable permissions, which artifacts do not.
+          tar --zstd --create --file "$RUNNER_TEMP/binaries.tar.zst" "${files[@]}"
+          ls -l "$RUNNER_TEMP/binaries.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TroveServer-real-store-binaries-${{ matrix.product }}
+          path: ${{ runner.temp }}/binaries.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  postgres:
+    name: Real-Store Tests (${{ matrix.shard }})
+    needs: real-store-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/server-test-shards.py assigns every listed suite to one of these consecutive numbers.
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       DATABASE_CONTAINER: trove-test-database-${{ github.run_id }}-${{ github.run_attempt }}
       STORAGE_CONTAINER: trove-test-storage-${{ github.run_id }}-${{ github.run_attempt }}
@@ -94,7 +166,6 @@ jobs:
       DIRECTORY_CONTAINER: trove-test-directory-${{ github.run_id }}-${{ github.run_attempt }}
       # The same edition and server version as the development stack and every provider.
       TIMESCALE_IMAGE: timescale/timescaledb:2.32.3-pg18-oss@sha256:5a5ffbf915cbbf5dddd5faa4f3b184d7f0a2e986480b3b66bd2baee9f4379fb7
-      SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
       STORAGE_IMAGE: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,6 +201,7 @@ jobs:
           echo "FHIR_VALIDATOR_IMAGE=$(docker image inspect "trove-fhir-validator:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --format '{{.Id}}')" >> "$GITHUB_ENV"
           echo "FHIR_VALIDATOR_IDENTITY=sha256:$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
       - name: Check resources that need unpinned packages with the offline validator
+        if: matrix.shard == 1
         shell: bash
         run: |
           set -euo pipefail
@@ -192,6 +264,7 @@ jobs:
           echo "Isolated test database did not become healthy." >&2
           exit 1
       - name: Check the recovered artifact query on PostgreSQL
+        if: matrix.shard == 1
         # The tests start and remove their own container of the database image that the previous step pulled.
         timeout-minutes: 10
         shell: bash
@@ -233,17 +306,41 @@ jobs:
         shell: bash
         # OpenLDAP with synthetic people and a test authority that this job creates.
         run: bash TroveServer/tools/test-directory/start.sh "$DIRECTORY_CONTAINER" 16636 16389 "$RUNNER_TEMP/test-directory"
-      - name: Run the full server suite against PostgreSQL, Timescale, S3 and the pinned validator
-        # Leave time for fixture diagnostics and teardown after this step reaches its limit.
-        timeout-minutes: 145
+      - id: binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: TroveServer-real-store-binaries-*
+          path: ${{ runner.temp }}/binaries
+      - name: Require the binaries of both builds
+        # The download succeeds without a match, and can fail for an expired artifact.
+        if: ${{ !cancelled() && steps.binaries.outcome != 'skipped' }}
         shell: bash
         run: |
+          for product in tests cli; do
+            if [[ ! -f "$RUNNER_TEMP/binaries/TroveServer-real-store-binaries-$product/binaries.tar.zst" ]]; then
+              echo "::error::Real-store binaries expired, re-run all jobs. The $product archive is missing; it is kept for 7 days."
+              exit 1
+            fi
+          done
+      - name: Run one shard of the server suite against PostgreSQL, Timescale, S3 and the pinned validator
+        # Leave time for fixture diagnostics and teardown after this step reaches its limit.
+        timeout-minutes: 50
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
           set -euo pipefail
+          for archive in "$RUNNER_TEMP"/binaries/*/binaries.tar.zst; do
+            tar --zstd --extract --file "$archive"
+          done
+          rm -r "$RUNNER_TEMP/binaries"
           # Linux host networking keeps the test helper's fixed loopback boundary.
           docker run --name "$SWIFT_CONTAINER" --network host \
             --env TROVE_TEST_POSTGRES_PORT=15432 \
             --env TROVE_TEST_S3_PORT=18333 \
-            --env TROVE_REQUIRE_FULL_VALIDATOR=1 \
+            --env TROVE_REQUIRE_FULL_VALIDATOR=1 --env SHARD --env SHARDS \
+            --env TROVE_TEST_CLI_PATH=/workspace/TroveAPI/.build/x86_64-unknown-linux-gnu/debug/trove \
             --env TROVE_TEST_VALIDATOR_ASSETS=/validator-context/assets \
             --env TROVE_TEST_LIFECYCLE_CORPUS=/validator-context/corpus/Conformance/corpora/receiver-lifecycle \
             --env FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate --env FHIR_VALIDATOR_IDENTITY \
@@ -255,12 +352,7 @@ jobs:
             "$SWIFT_IMAGE" bash -euo pipefail -c '
               apt-get update
               apt-get install --yes --no-install-recommends python3 pkg-config libsqlite3-dev
-              # The bilingual study scenario publishes and downloads its export with the actual CLI.
-              cli=(swift build --package-path TroveAPI --build-system native --force-resolved-versions --jobs 4)
-              "${cli[@]}" --product trove
-              TROVE_TEST_CLI_PATH="$("${cli[@]}" --show-bin-path)/trove"
-              export TROVE_TEST_CLI_PATH
-              exec bash scripts/check swift TroveServer
+              exec bash scripts/check server-test-shard "$SHARD" "$SHARDS"
             '
           remaining="$(docker exec "$DATABASE_CONTAINER" psql -U trove_test -d postgres \
             --set ON_ERROR_STOP=1 --tuples-only --no-align \
@@ -291,7 +383,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: TroveServer-postgres-verification
+          name: TroveServer-postgres-verification-${{ matrix.shard }}
           path: TroveServer/.build/verification/
           include-hidden-files: true
           if-no-files-found: warn
@@ -322,3 +414,36 @@ jobs:
           if docker network inspect "$VALIDATOR_NETWORK" >/dev/null 2>&1; then
             docker network rm "$VALIDATOR_NETWORK"
           fi
+
+  postgres-report:
+    name: PostgreSQL, Timescale and Full Validator Tests
+    needs: [real-store-build, postgres]
+    # A skipped job would count as passed, so this job also runs and fails when a shard failed or was cancelled.
+    if: always() && inputs.path == 'TroveServer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every build and shard to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = "success success"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: TroveServer-postgres-verification-*
+          path: ${{ runner.temp }}/shards
+      - name: Require every built test to have run exactly once and merge the coverage
+        run: |
+          mkdir "$RUNNER_TEMP/verification"
+          first="$RUNNER_TEMP/shards/TroveServer-postgres-verification-1"
+          bash scripts/check server-test-report "$RUNNER_TEMP/shards" "$first/tests.txt" "$first/package.json" \
+            "$RUNNER_TEMP/verification/coverage.lcov"
+          cp "$first/tests.txt" "$RUNNER_TEMP/verification/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TroveServer-postgres-verification
+          path: ${{ runner.temp }}/verification/
+          if-no-files-found: error
