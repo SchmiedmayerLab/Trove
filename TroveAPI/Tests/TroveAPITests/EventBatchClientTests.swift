@@ -10,7 +10,7 @@ import Foundation
 import HTTPTypes
 import OpenAPIRuntime
 import Testing
-import TroveAPIClient
+@testable import TroveAPIClient
 
 
 struct EventBatchClientTests {
@@ -70,5 +70,34 @@ struct EventBatchClientTests {
             body: .json(.init(events: submissions))
         ))
         #expect(try response.ok.body.json == outcomes)
+    }
+
+    @Test
+    func singleEventGoneRetiresOnlyItsOriginalAttempt() async throws {
+        try await DeliveryFixture.withJournal { journal, url in
+            let id = try #require(await DeliveryFixture.stage(journal, changes: ["direct-closure"]).first)
+            let otherID = try #require(await DeliveryFixture.stage(journal, changes: ["other-event"]).first)
+            let attempt = try #require(await journal.prepareAttempt(id, at: Date()))
+            let other = try #require(await journal.prepareAttempt(otherID, at: Date()))
+            let installationID = DeliveryFixture.epoch
+            let transport = DeliveryTransport()
+            await transport.configure(.closure(.none))
+            let client = Client(serverURL: try #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport)
+            let credential = try await journal.installationCredential(for: installationID)
+            let response = try await client.postParticipantSourcesSourceIdEvents(.init(
+                path: .init(sourceId: attempt.commitment.sourceID.uuidString.lowercased()),
+                headers: .init(
+                    troveSourceInstallationID: installationID.uuidString.lowercased(), troveSourceCredential: credential.base64EncodedString()
+                ),
+                body: .json(.init(eventBase64: attempt.bytes.base64EncodedString(), targets: attempt.commitment.receiptLookup.targets))
+            ))
+            let problem = try response.gone.body.applicationProblemJson.details
+            #expect(try await !journal.recordCollectionClosure(problem, for: other, installationID: installationID, fence: .init()))
+            #expect(try await journal.recordCollectionClosure(problem, for: attempt, installationID: installationID, fence: .init()))
+            await journal.close()
+            let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
+            #expect(try await reopened.pendingDeliveryIDs() == [otherID])
+            await reopened.close()
+        }
     }
 }

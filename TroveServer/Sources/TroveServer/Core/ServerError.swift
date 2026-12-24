@@ -41,11 +41,24 @@ struct ServerError: Error, Sendable {
     /// Findings in the form draft validation reports them; empty for most problems.
     let diagnostics: [ValidationDiagnostic]
 
-    init(status: HTTPResponse.Status, title: String, detail: String, diagnostics: [ValidationDiagnostic] = []) {
+    let eventClosure: String?
+    /// Set only by ``deferred(until:asOf:title:detail:)``: whole seconds until this server's clock reaches a recorded time.
+    let clockWait: Int?
+
+    init(
+        status: HTTPResponse.Status,
+        title: String,
+        detail: String,
+        diagnostics: [ValidationDiagnostic] = [],
+        eventClosure: String? = nil,
+        clockWait: Int? = nil
+    ) {
         self.status = status
         self.title = title
         self.detail = detail
         self.diagnostics = diagnostics
+        self.eventClosure = eventClosure
+        self.clockWait = clockWait
     }
 
     static func badRequest(_ detail: String) -> Self {
@@ -80,6 +93,16 @@ struct ServerError: Error, Sendable {
         .conflict("\(resource) with identifier '\(identifier)' already exists")
     }
 
+    /// Refuses a request until this server's clock reaches a recorded time. The same request succeeds or is refused then.
+    static func deferred(until time: Date, asOf: Date, title: String, detail: String) -> Self {
+        let seconds = Int(exactly: time.timeIntervalSince(asOf).rounded(.up)) ?? 1
+        return Self(status: .serviceUnavailable, title: title, detail: detail, clockWait: max(1, seconds))
+    }
+
+    static func isClockDeferral(_ error: any Error) -> Bool {
+        (error as? Self)?.clockWait != nil
+    }
+
     static func internalServerError(_ detail: String, title: String = "Internal Server Error") -> Self {
         Self(status: .internalServerError, title: title, detail: detail)
     }
@@ -88,11 +111,15 @@ struct ServerError: Error, Sendable {
 extension ServerError {
     var httpResponse: (HTTPResponse, HTTPBody?) {
         let problemDetails = Components.Schemas.ProblemDetails(
-            title: title, status: status.code, detail: detail, diagnostics: diagnostics.isEmpty ? nil : diagnostics
+            title: title, status: status.code, detail: detail, diagnostics: diagnostics.isEmpty ? nil : diagnostics, eventClosure: eventClosure
         )
 
         var headerFields = HTTPFields()
         headerFields[.contentType] = "application/problem+json; charset=utf-8"
+        headerFields[.cacheControl] = "no-store"
+        if let clockWait {
+            headerFields[.retryAfter] = String(clockWait)
+        }
 
         let body: HTTPBody?
         if let data = try? JSONEncoder().encode(problemDetails) {

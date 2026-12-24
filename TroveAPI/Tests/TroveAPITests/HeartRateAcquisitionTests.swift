@@ -477,9 +477,10 @@ extension HealthKitAcquisitionTests {
                             publicationId: UUID().uuidString.lowercased(),
                             revision: 1,
                             start: start,
-                            requirements: [.init(profile: ParticipantCollectionSnapshot.heartRateProfile, sourceKind: .participantApp, start: start)]
+                            requirements: [HeartRatePlannerFixture.requirement(start: start)]
                         )
-                    ]
+                    ],
+                    studyExecution: .active
                 )
             }
         }

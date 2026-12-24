@@ -68,7 +68,9 @@ extension SleepAcquisitionTests {
     private static func retainPlans(in journal: EventDeliveryJournal) async throws -> ParticipantCollectionState {
         var first = Fixture.plan(start: 50, end: 125), second = Fixture.plan(start: 75, end: 175)
         first.windows[0].requirements[0].profile = ParticipantCollectionSnapshot.sleepStageProfile
+        first.windows[0].requirements[0].sourceTypeIdentifier = "HKCategoryTypeIdentifierSleepAnalysis"
         second.windows[0].requirements[0].profile = ParticipantCollectionSnapshot.sleepStageProfile
+        second.windows[0].requirements[0].sourceTypeIdentifier = "HKCategoryTypeIdentifierSleepAnalysis"
         return try await Fixture.retain([first, second], in: journal)
     }
 

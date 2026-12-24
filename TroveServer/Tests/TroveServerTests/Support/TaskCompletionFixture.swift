@@ -20,11 +20,19 @@ import VaporTesting
 
 /// A participant's study with one published bilingual Questionnaire and its materialized assignments.
 enum TaskCompletionFixture {
+    typealias Publication = (UUID, UUID, UUID) async throws -> Void
+
     struct Assignment: Sendable {
         let task: TaskOccurrenceStore.Item
         let consent: UUID
         let study: UUID
         let checkpoint: UUID
+    }
+
+    struct ScheduleAvailability {
+        var sameDay = false
+        var dueOnEnrollment = false
+        var includeFuture = false
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from response: TestingHTTPResponse) throws -> T {
@@ -50,18 +58,30 @@ enum TaskCompletionFixture {
     }
 
     private static func schedule(
-        component: UUID, dueOnEnrollment: Bool, notify: Bool, reminder: Components.Schemas.ScheduleTime?, on app: Application
+        component: UUID,
+        availability: ScheduleAvailability,
+        notify: Bool,
+        reminder: Components.Schemas.ScheduleTime?,
+        on app: Application
     ) async throws -> UUID {
-        let daily = StudyDefinition.ComponentSchedule.ScheduleDefinition.repeated(.daily(hour: 12), offset: .init(day: 1))
-        let definitions: [StudyDefinition.ComponentSchedule.ScheduleDefinition] = dueOnEnrollment ? [.once(.event(.enrollment)), daily] : [daily]
+        let daily = StudyDefinition.ComponentSchedule.ScheduleDefinition.repeated(
+            .daily(hour: availability.sameDay ? 23 : 12), offset: .init(day: availability.sameDay ? 0 : 1)
+        )
+        var definitions: [(definition: StudyDefinition.ComponentSchedule.ScheduleDefinition, opensAtDue: Bool)] = [(daily, false)]
+        if availability.dueOnEnrollment {
+            definitions.insert((.once(.event(.enrollment)), false), at: 0)
+        }
+        if availability.includeFuture {
+            definitions.append((.repeated(.daily(hour: 13), offset: .init(day: 1)), true))
+        }
         var ids: [UUID] = []
-        for definition in definitions {
+        for (definition, opensAtDue) in definitions {
             let id = UUID()
             let data = StudyDefinition.ComponentSchedule(
                 id: id,
                 componentId: component,
                 scheduleDefinition: definition,
-                completionPolicy: .anytime,
+                completionPolicy: opensAtDue ? .afterStart : (availability.sameDay ? .sameDay : .anytime),
                 notifications: notify ? .enabled(thread: .task, time: try reminder.map { try .init($0) }) : .disabled
             )
             try await ComponentSchedule(componentId: component, scheduleData: data).create(on: app.db)
@@ -74,15 +94,26 @@ enum TaskCompletionFixture {
         app: Application,
         researcher: String?,
         finite: Bool = false,
+        sameDay: Bool = false,
         dueOnEnrollment: Bool = false,
+        includeFuture: Bool = false,
         notify: Bool = false,
-        reminder: Components.Schemas.ScheduleTime? = nil
+        reminder: Components.Schemas.ScheduleTime? = nil,
+        collectionRequirements: [CollectionRequirement] = [],
+        publication: Publication? = nil
     ) async throws -> Assignment {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
         let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+        if sameDay {
+            // Leave several hours before the 23:00 due time, regardless of when the suite runs.
+            let utc = try PublishedTaskPlan.calendar(timeZone: "UTC")
+            let zone = utc.component(.hour, from: Date()) < 20 ? "UTC" : "America/Los_Angeles"
+            study.enrollmentPeriod = .init(calendar: .gregorian, timeZone: zone)
+        }
         if finite { study.enrollmentPeriod.duration = .init(day: 10) }
         study.consent[.enUS] = ConsentContent(title: "Consent", content: PublishedStudyFixtures.requiredConsentMarkdown)
+        study.collectionRequirements = collectionRequirements
         try await study.save(on: app.db)
         let studyID = try study.requireId()
         let bytes = try QuestionnaireResponseValidationTests.questionnaire()
@@ -97,7 +128,33 @@ enum TaskCompletionFixture {
         }
         try #require(imported.status == .created)
         let component = try Self.decode(Components.Schemas.QuestionnaireComponentResponse.self, from: imported).id.requireId()
-        let schedule = try await Self.schedule(component: component, dueOnEnrollment: dueOnEnrollment, notify: notify, reminder: reminder, on: app)
+        return try await publishAndEnroll(
+            studyID: studyID,
+            component: component,
+            questionnaire: bytes,
+            app: app,
+            researcher: researcher,
+            availability: .init(sameDay: sameDay, dueOnEnrollment: dueOnEnrollment, includeFuture: includeFuture),
+            notify: notify,
+            reminder: reminder,
+            publication: publication
+        )
+    }
+
+    /// Schedules an existing Questionnaire component, approves both administration languages of its exact bytes,
+    /// publishes the study and enrolls the consenting participant.
+    static func publishAndEnroll(
+        studyID: UUID,
+        component: UUID,
+        questionnaire bytes: Data,
+        app: Application,
+        researcher: String?,
+        availability: ScheduleAvailability = .init(),
+        notify: Bool = false,
+        reminder: Components.Schemas.ScheduleTime? = nil,
+        publication: Publication? = nil
+    ) async throws -> Assignment {
+        let schedule = try await Self.schedule(component: component, availability: availability, notify: notify, reminder: reminder, on: app)
         for language in ["en-US", "de"] {
             let approval = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/\(component)/language-approvals") { request in
                 request.bearerAuth(researcher)
@@ -105,7 +162,7 @@ enum TaskCompletionFixture {
             }
             try #require(approval.status == .created)
         }
-        try await publish(studyID: studyID, app: app, researcher: researcher)
+        try await publish(studyID: studyID, app: app, researcher: researcher, publication: publication)
         return try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let enrollment = try await app.grove[ParticipantEnrollmentService.self].enroll(studyId: studyID, invitationCode: nil)
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment.requireID(), on: app)
@@ -116,7 +173,7 @@ enum TaskCompletionFixture {
         }
     }
 
-    static func publish(studyID: UUID, app: Application, researcher: String?) async throws {
+    static func publish(studyID: UUID, app: Application, researcher: String?, publication: Publication? = nil) async throws {
         let draft = try #require(try await Study.find(studyID, on: app.db))
         let validation = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/draft/validations") { request in
             request.bearerAuth(researcher)
@@ -125,6 +182,10 @@ enum TaskCompletionFixture {
         try #require(validation.status == .created)
         let report = try Self.decode(Components.Schemas.StudyDraftValidation.self, from: validation)
         let candidate = try #require(report.candidate)
+        if let publication {
+            try await publication(studyID, report.draftRevision.requireId(), candidate.id.requireId())
+            return
+        }
         let published = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/publish") { request in
             request.bearerAuth(researcher)
             request.headers.replaceOrAdd(name: "If-Match", value: "\"\(report.draftRevision)\"")
@@ -172,8 +233,16 @@ enum TaskCompletionFixture {
         json["subject"] = [
             "type": "Patient", "identifier": ["system": session.subjectIdentifier.system, "value": session.subjectIdentifier.value]
         ]
-        json["authored"] = authored ?? StudyPointExport.timestamp(TaskClock.now())
+        json["authored"] = authored ?? authoredTimestamp(at: TaskClock.now())
         return try JSONSerialization.data(withJSONObject: json)
+    }
+
+    /// Choose a representable authored time that has arrived even when the test clock is frozen.
+    private static func authoredTimestamp(at now: Date) -> String {
+        let second = now.flooredToSecond
+        let micros = Int((now.timeIntervalSince(second) * 1_000_000).rounded(.down))
+        let whole = second.formatted(.iso8601).dropLast()
+        return "\(whole).\(String(format: "%06d", micros))Z"
     }
 
     static func complete(
@@ -209,6 +278,13 @@ enum TaskCompletionFixture {
     static func count(_ table: String, on app: Application) async throws -> Int {
         let sql = try #require(app.db as? any SQLDatabase)
         return try await sql.raw("SELECT id FROM \(unsafeRaw: table)").all().count
+    }
+
+    static func visible(_ task: TaskOccurrenceStore.Item, on app: Application) async throws -> TaskOccurrenceStore.Item {
+        try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            let snapshot = try await drain(app.grove[ConsentService.self], enrollment: task.enrollmentId.requireId(), from: nil)
+            return try #require(snapshot.items.first { $0.id == task.id })
+        }
     }
 
     static func stored(_ task: String, on app: Application) async throws -> (version: Int64, projection: String) {

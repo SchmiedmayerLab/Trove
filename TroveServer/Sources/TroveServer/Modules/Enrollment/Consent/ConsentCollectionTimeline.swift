@@ -54,27 +54,31 @@ enum ConsentCollectionTimeline {
                 collectionScope: record.collectionScope
             )
         }
-        let timeline = try windows(acceptances, currentRevision: enrollment.currentRevision, stateVersion: enrollment.stateVersion, asOf: asOf)
-        guard let end = enrollment.endsAt else {
-            return timeline
-        }
-        guard CollectionMeasurementWindow.valid(end), acceptances.allSatisfy({ $0.acceptedAt < end }) else { throw inconsistent }
-        return timeline.map { .init(acceptance: $0.acceptance, end: min($0.end ?? end, end)) }
+        return try windows(
+            acceptances, currentRevision: enrollment.currentRevision, stateVersion: enrollment.stateVersion, asOf: asOf, endsAt: enrollment.endsAt
+        )
     }
 
-    static func windows(_ history: [Acceptance], currentRevision: Int, stateVersion: Int64, asOf: Date) throws -> [Window] {
+    /// Refuses the whole history when it is inconsistent or accepted more than ``TaskResultEvidence/clockTolerance`` after `asOf`.
+    /// Defers the request for an acceptance within that tolerance, so no caller uses a consent before its time.
+    /// Each window ends no later than the enrollment's `endsAt`, which must follow every acceptance.
+    static func windows(
+        _ history: [Acceptance], currentRevision: Int, stateVersion: Int64, asOf: Date, endsAt: Date? = nil
+    ) throws -> [Window] {
         guard history.count <= maximumAcceptances, asOf.timeIntervalSinceReferenceDate.isFinite,
-              currentRevision > 0, stateVersion > 0 else { throw inconsistent }
+              currentRevision > 0, stateVersion > 0, endsAt.map(CollectionMeasurementWindow.valid) ?? true else { throw inconsistent }
         guard let last = history.last else {
             return []
         }
-        guard last.revision == currentRevision, last.stateVersion <= stateVersion else { throw inconsistent }
+        guard last.revision == currentRevision, last.stateVersion <= stateVersion,
+              endsAt.map({ end in history.allSatisfy { $0.acceptedAt < end } }) ?? true else { throw inconsistent }
+        let latest = asOf.addingTimeInterval(TaskResultEvidence.clockTolerance)
         var previousTime: Date?
         var previousVersion: Int64 = 0
         var previousRevision = 0
         var ids: Set<UUID> = []
         for record in history {
-            guard record.acceptedAt.timeIntervalSinceReferenceDate.isFinite, record.acceptedAt <= asOf,
+            guard record.acceptedAt.timeIntervalSinceReferenceDate.isFinite, record.acceptedAt <= latest,
                   previousTime.map({ record.acceptedAt >= $0 }) ?? true,
                   record.stateVersion > previousVersion, record.revision > previousRevision,
                   ids.insert(record.consentID).inserted else { throw inconsistent }
@@ -82,8 +86,19 @@ enum ConsentCollectionTimeline {
             previousVersion = record.stateVersion
             previousRevision = record.revision
         }
+        guard last.acceptedAt <= asOf else {
+            // Another replica's clock can run ahead of this one, and on this replica a consent can commit after the
+            // caller read its clock and before it held the enrollment lock.
+            throw ServerError.deferred(
+                until: last.acceptedAt,
+                asOf: asOf,
+                title: "Consent Time Not Reached",
+                detail: "Retry when server time reaches the recorded consent time"
+            )
+        }
         return history.indices.map { index in
-            Window(acceptance: history[index], end: index + 1 < history.count ? history[index + 1].acceptedAt : nil)
+            let next = index + 1 < history.count ? history[index + 1].acceptedAt : nil
+            return Window(acceptance: history[index], end: [next, endsAt].compactMap { $0 }.min())
         }
     }
 }

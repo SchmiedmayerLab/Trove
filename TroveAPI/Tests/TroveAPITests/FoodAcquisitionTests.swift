@@ -21,7 +21,7 @@ struct FoodAcquisitionTests {
         get throws { try ApplicationDevice(name: "Trove Test", bundleIdentifier: "org.trove.test", version: "1") }
     }
 
-    private static func plan(_ stream: HealthKitQueryDefinition.Stream) -> Components.Schemas.ParticipantCollectionPlan {
+    private static func plan(_ stream: HealthKitQueryDefinition.Stream) throws -> Components.Schemas.ParticipantCollectionPlan {
         var plan = Fixture.plan(start: 100, end: 150)
         plan.windows[0].requirements[0].profile = stream.profile.rawValue
         plan.windows[0].requirements[0].sourceTypeIdentifier = stream.sourceTypeIdentifier
@@ -73,7 +73,7 @@ struct FoodAcquisitionTests {
         let nutrientStream = try #require(HealthKitQueryDefinition.Stream(rawValue: nutrientType.identifier))
         let definition = try HealthKitQueryDefinition(stream: nutrientStream, kind: .live, start: Fixture.liveStart)
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, _ in
-            let parentPlan = Self.plan(foodStream), memberPlan = Self.plan(nutrientStream)
+            let parentPlan = try Self.plan(foodStream), memberPlan = try Self.plan(nutrientStream)
             let state = try await Fixture.retain(includeNutrient ? [parentPlan, memberPlan] : [parentPlan], in: journal)
             let protein = Self.nutrient(nutrientType), fiber = Self.nutrient(HKQuantityType(.dietaryFiber))
             let food = HKCorrelation(

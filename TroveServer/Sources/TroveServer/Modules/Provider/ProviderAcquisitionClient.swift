@@ -18,6 +18,19 @@ struct ProviderAcquisitionPage: Sendable {
     let complete: Bool
     /// Counts only source rows positively classified as outside requested scope or explicitly unsupported.
     let excludedRows: Int
+    /// Converter omissions of consented source rows. Out-of-demand rows are counted in `excludedRows` instead.
+    var omissions: [ProviderOmission] = []
+}
+
+
+/// A consented provider row the converter could not carry, entirely or in part, named by its opaque source identity.
+struct ProviderOmission: Sendable, Equatable {
+    let kind: CollectionOmissionEntry.Kind
+    let sourceToken: String
+    let recordSystem: String
+    let recordValue: String
+    let effectiveAt: Date
+    let reasons: [CollectionOmissionEntry.Reason]
 }
 
 

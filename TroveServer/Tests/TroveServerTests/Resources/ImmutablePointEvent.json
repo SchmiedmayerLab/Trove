@@ -125,7 +125,8 @@
         "id": "GroveMobileExchangeHeartRateExample",
         "meta": {
           "profile": [
-            "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate"
+            "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate",
+            "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-observation"
           ]
         },
         "code": {
@@ -165,6 +166,10 @@
         ],
         "extension": [
           {
+            "url": "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-source-type",
+            "valueCode": "HKQuantityTypeIdentifierHeartRate"
+          },
+          {
             "url": "http://hl7.org/fhir/StructureDefinition/observation-gatewayDevice",
             "valueReference": {
               "reference": "urn:uuid:5afa0f42-eff6-5665-b7f6-e3c2ef5cfbc4"
@@ -203,7 +208,6 @@
           }
         ],
         "effectiveDateTime": "2026-08-20T08:30:00.251-07:00",
-        "issued": "2026-08-20T17:30:02Z",
         "valueQuantity": {
           "value": 72,
           "code": "/min",
@@ -236,7 +240,7 @@
         "id": "GroveMobileExchangeProvenanceExample",
         "meta": {
           "profile": [
-            "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-conversion-provenance"
+            "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-conversion-provenance"
           ]
         },
         "activity": {

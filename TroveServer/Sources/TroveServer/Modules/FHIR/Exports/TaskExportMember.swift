@@ -102,6 +102,7 @@ extension TaskExportMember {
         let cutoff = try row.decode(column: "cutoff_at", as: Date?.self)
         guard try record.requireID() == enrollment, record.$study.id == study, record.$participant.id == participant,
               item.id == occurrence, UUID(uuidString: item.enrollmentId) == enrollment,
+              item.state == .assigned, item.statusReason == nil, item.resultReferences.isEmpty,
               try row.decode(column: "assigned_version", as: Int64.self) == item.version, Self.same(assignedAt, item.assignedAt),
               try row.decode(column: "publication_id", as: UUID.self) == publication,
               TaskOccurrenceID.make(enrollment: enrollment, publication: publication, schedule: schedule, due: item.dueAt) == occurrence,
@@ -113,7 +114,14 @@ extension TaskExportMember {
             String(item.opensAt.timeIntervalSinceReferenceDate), String(item.dueAt.timeIntervalSinceReferenceDate),
             item.cutoffAt.map { String($0.timeIntervalSinceReferenceDate) } ?? "none"
         ].joined(separator: "/").utf8))
-        let state = try Self.state(row: row, item: item, study: study, assignedAt: assignedAt, window: window)
+        // The stored projection keeps the original assignment; a completion, failure or excusal is projected from its row.
+        let outcomeVersion = try row.decode(column: "outcome_version", as: Int64?.self)
+        // Conflicting or out-of-order evidence refuses the member before it is projected.
+        guard try row.decode(column: "outcome_count", as: Int.self) <= 1, outcomeVersion.map({ $0 > item.version }) ?? true else {
+            throw ServerError.forbidden
+        }
+        let current = try TaskOutcomeProjection.item(from: row, at: outcomeVersion ?? item.version)
+        let state = try Self.state(row: row, item: current, study: study, assignedAt: assignedAt, window: window)
         status = state.status
         excused = state.excused
         lastModified = state.lastModified
@@ -125,8 +133,8 @@ extension TaskExportMember {
         try await sql.raw("""
             SELECT o.id, o.enrollment_id, o.publication_id, o.due_at, o.cutoff_at, o.assigned_version, o.invalidated_version,
                    o.assigned_at, o.invalidated_at, o.projection, e.participant_id, s.id AS session_id, s.evidence,
-                   c.id AS completion_id, c.session_id AS completion_session_id, c.command_id, c.receipt, c.response_artifact_id,
-                   c.version AS completion_version, f.id AS failure_id, f.session_id AS failure_session_id, f.version AS failure_version,
+                   \(TaskOutcomeProjection.columns), c.session_id AS completion_session_id, c.command_id, c.receipt,
+                   c.response_artifact_id, c.version AS completion_version, f.session_id AS failure_session_id,
                    f.receipt AS failure_receipt, x.version AS excusal_version, x.excused_at
             FROM task_occurrences o JOIN enrollments e ON e.id = o.enrollment_id
             LEFT JOIN task_sessions s ON s.task_id = o.id
@@ -167,18 +175,21 @@ extension TaskExportMember {
         let excusal = try row.decode(column: "excusal_version", as: Int64?.self)
         // An enrollment closure records a removal time without a version and keeps every outcome.
         guard invalidated == nil || removedAt != nil else { throw ServerError.forbidden }
-        if item.state == .completed, item.statusReason == nil, completed, !failed, excusal == nil, invalidated == nil {
+        // A session confirmed before a revision adoption or pause removed the occurrence may still record its outcome;
+        // the removal then lies between the assignment and the outcome.
+        let assigned = try row.decode(column: "assigned_version", as: Int64.self)
+        let outcomeAfterRemoval = invalidated.map { $0 > assigned && $0 < item.version } ?? true
+        if item.state == .completed, item.statusReason == nil, completed, !failed, excusal == nil, outcomeAfterRemoval {
             let completion = try Self.completion(row: row, item: item, study: study, window: window)
             let lastModified = changed(at: completion.acceptedAt, assignedAt: assignedAt)
             return .init(status: .completed, excused: false, lastModified: lastModified, completion: completion)
         }
         if item.state == .failed, item.statusReason == nil, item.resultReferences.isEmpty, failed, !completed, excusal == nil,
-           invalidated == nil {
+           outcomeAfterRemoval {
             let failedAt = try Self.failure(row: row, item: item, study: study, window: window)
             return .init(status: .failed, excused: false, lastModified: changed(at: failedAt, assignedAt: assignedAt), completion: nil)
         }
-        if item.state == .cancelled, item.statusReason == .excused, !completed, !failed, excusal == item.version, invalidated == nil {
-            // The excusal sets the projection version, so both name the same change.
+        if item.state == .cancelled, item.statusReason == .excused, !completed, !failed, excusal != nil, invalidated == nil {
             let excusedAt = try row.decode(column: "excused_at", as: Date.self)
             // Cancelling an occurrence whose window already ended cannot remove it from the missed count.
             let excusedInWindow = window.end.map { excusedAt < $0 } ?? true
@@ -219,7 +230,7 @@ extension TaskExportMember {
         let session = try row.decode(column: "session_id", as: UUID.self)
         guard matches(admission, item: item, study: study, window: window), receipt.failedAt >= admission.startedAt.flooredToSecond,
               try row.decode(column: "failure_session_id", as: UUID.self) == session,
-              try row.decode(column: "failure_version", as: Int64.self) == item.version, receipt.version == item.version,
+              receipt.version == item.version,
               try UUID(uuidString: receipt.id) == row.decode(column: "failure_id", as: UUID.self),
               UUID(uuidString: receipt.sessionId) == session, receipt.taskId == item.id,
               TaskWindow(opensAt: window.start, cutoffAt: window.end).admits(receipt.failedAt) else { throw ServerError.forbidden }
@@ -239,7 +250,7 @@ extension TaskExportMember {
         let receiptWindow = Window(start: receipt.performanceWindow.start, end: receipt.performanceWindow.end)
         // The authored time decides the window; the server acceptance time may lie before the opening by the clock tolerance
         // and after the cutoff, so it is not checked against the window.
-        guard try row.decode(column: "completion_session_id", as: UUID.self) == session, version == item.version,
+        guard try row.decode(column: "completion_session_id", as: UUID.self) == session,
               item.resultReferences == [id.uuidString.lowercased()], matches(admission, item: item, study: study, window: window),
               receiptWindow == window,
               UUID(uuidString: receipt.id) == id, UUID(uuidString: receipt.sessionId) == session, receipt.taskId == item.id,

@@ -17,6 +17,29 @@ import Vapor
 /// Real custody transactions with synthetic validator replies; no claim of full-IG validation.
 struct SourceInstallationAdmissionTests {
     @Test
+    func eventCannotImpersonateAnotherRegisteredSource() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let otherInstallationID = UUID()
+                let otherSource = try await app.grove[SourceBindingService.self].registerSource(
+                    registrationID: otherInstallationID, repositoryKind: .sensorKit
+                )
+                // The event names the other source's store, so only its registered identity is wrong.
+                await #expect {
+                    try await ClinicalEventStore(database: app.db).accept(
+                        ClinicalEventStoreTests.event(source: fixture.source, repositoryKind: .sensorKit),
+                        sourceID: otherSource.id,
+                        targets: fixture.targets,
+                        installation: SourceBindingFixture.proof(otherInstallationID)
+                    )
+                } throws: { ($0 as? ServerError)?.status.code == 403 }
+                try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+            }
+        }
+    }
+
+    @Test
     func revocationDuringValidationPreventsAllCustodyAndGrantMutations() async throws {
         try await Self.withFixture { app, fixture in
             let validator = ClinicalEventBatchTests.validator {

@@ -21,7 +21,9 @@ struct BodyWeightAcquisitionTests {
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, _ in
             var first = Fixture.plan(start: 50, end: 125), second = Fixture.plan(start: 75, end: 175)
             first.windows[0].requirements[0].profile = CollectionObservationProfile.bodyWeight.rawValue
+            first.windows[0].requirements[0].sourceTypeIdentifier = "HKQuantityTypeIdentifierBodyMass"
             second.windows[0].requirements[0].profile = CollectionObservationProfile.bodyWeight.rawValue
+            second.windows[0].requirements[0].sourceTypeIdentifier = "HKQuantityTypeIdentifierBodyMass"
             let state = try await Fixture.retain([first, second, Fixture.plan()], in: journal)
             let sample = Self.sample(pounds: pounds)
             let delta = HealthKitAcquisition.Delta(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)))

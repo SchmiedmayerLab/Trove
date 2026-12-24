@@ -75,9 +75,17 @@ struct CreateAuditEvents: AsyncMigration {
                 outcome TEXT NOT NULL,
                 correlation_id UUID NOT NULL,
                 application_revision TEXT,
+                account_attribute_receipt_id UUID GENERATED ALWAYS AS (
+                    CASE WHEN action = 'account.attribute.disclosed' THEN target_id END
+                ) STORED REFERENCES account_attribute_disclosures(receipt_id) DEFERRABLE INITIALLY DEFERRED,
                 CONSTRAINT audit_events_scope CHECK (\(unsafeRaw: scopeConstraint())),
                 CONSTRAINT audit_events_action_scope CHECK (\(unsafeRaw: actionScopeConstraint()))
             ) \(tableStorage)
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE UNIQUE INDEX audit_account_attribute_receipt ON audit_events (account_attribute_receipt_id)
+            WHERE account_attribute_receipt_id IS NOT NULL
             """)
             .run()
     }
@@ -154,7 +162,8 @@ struct CreateAuditEvents: AsyncMigration {
         // SQLite can replace a row without firing its delete trigger.
         try await sql.raw("""
             CREATE TRIGGER audit_events_no_replace BEFORE INSERT ON audit_events
-            WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id)
+            WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id
+                OR account_attribute_receipt_id = NEW.account_attribute_receipt_id)
             BEGIN SELECT RAISE(ABORT, 'Audit history is append-only'); END
             """)
             .run()

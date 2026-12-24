@@ -41,6 +41,7 @@ struct ProviderWorkerIdentity: Sendable {
 struct ProviderWorkerAuthority: Sendable {
     struct Authorized: Sendable {
         let registrationID: UUID
+        let connection: ProviderConnection
         let source: SourceBinding
         let audit: AuditEvent.Context
         let demands: [ProviderDemand]
@@ -101,7 +102,11 @@ struct ProviderWorkerAuthority: Sendable {
         let demands = try retainedCheckpoint.coverage.intersecting(currentDemands)
         guard !demands.isEmpty else { throw ProviderFailure.scopeLost }
         return try await Authorized(
-            registrationID: registrationID, source: source, audit: worker.audit(participantID: participantID, on: database), demands: demands
+            registrationID: registrationID,
+            connection: connection,
+            source: source,
+            audit: worker.audit(participantID: participantID, on: database),
+            demands: demands
         )
     }
 }

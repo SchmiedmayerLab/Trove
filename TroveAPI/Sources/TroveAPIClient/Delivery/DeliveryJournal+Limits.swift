@@ -14,7 +14,7 @@ extension DeliveryJournal.Limits {
               (DeliveryJournalSchema.minimumDatabaseBytes...1024 * 1024 * 1024).contains(maximumDatabaseBytes),
               (1...Int(Int32.max)).contains(maximumRecordingBytes),
               (1...64 * 1024 * 1024 * 1024).contains(maximumPendingRecordingBytes),
-              (1...65_536).contains(maximumRecordingFiles) else {
+              (1...65_536).contains(maximumRecordingFiles), (1...65_536).contains(maximumOmissions) else {
             throw DeliveryJournalError.invalidConfiguration
         }
     }

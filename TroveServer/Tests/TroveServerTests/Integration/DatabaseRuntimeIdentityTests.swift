@@ -42,7 +42,8 @@ extension DatabaseRuntimePrivilegesTests {
                     } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
                 }
                 #expect(try await service.recover(registrationID: id, credential: credential).registration == registered)
-                let revoked = try await service.revoke(registrationID: id)
+                let (revoked, changed) = try await service.revoke(registrationID: id)
+                #expect(changed)
                 #expect(revoked.installation.revokedAt != nil)
                 await #expect {
                     try await sql.raw("UPDATE source_installations SET revoked_at = NULL").run()

@@ -223,9 +223,10 @@ extension ParticipantCollectionSnapshotTests {
                     publicationId: UUID().uuidString.lowercased(),
                     revision: 1,
                     start: start,
-                    requirements: [.init(profile: ParticipantCollectionSnapshot.heartRateProfile, sourceKind: .participantApp, start: start)]
+                    requirements: [HeartRatePlannerFixture.requirement(start: start)]
                 )
-            ]
+            ],
+            studyExecution: .active
         )
     }
 
@@ -243,6 +244,7 @@ extension ParticipantCollectionSnapshotTests {
             var plan = index == 0 ? first : second
             plan.windows[0].requirements.append(.init(
                 profile: ParticipantCollectionSnapshot.sleepStageProfile,
+                sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis",
                 sourceKind: .participantApp,
                 start: Self.start,
                 end: Self.start.addingTimeInterval(120)
@@ -263,7 +265,10 @@ extension ParticipantCollectionSnapshotTests {
     func duplicateSleepRequirementCannotWidenAuthority() throws {
         var plan = Self.plan()
         let sleep = Components.Schemas.CollectionPlanRequirement(
-            profile: ParticipantCollectionSnapshot.sleepStageProfile, sourceKind: .participantApp, start: Self.start
+            profile: ParticipantCollectionSnapshot.sleepStageProfile,
+            sourceTypeIdentifier: "HKCategoryTypeIdentifierSleepAnalysis",
+            sourceKind: .participantApp,
+            start: Self.start
         )
         plan.windows[0].requirements = [sleep, sleep]
         #expect(throws: ParticipantCollectionSnapshot.CollectionError.invalidPlan) { try Self.snapshot([plan]) }

@@ -344,6 +344,40 @@ extension PublicationSnapshotIntegrationTests {
             #expect(await storage.downloads.isEmpty)
         }
     }
+
+    @Test
+    func bundleDigestsBindAZeroTaskEnrollmentAndItsOfferToExactArchives() async throws {
+        try await PublicationWorkflowFixtures.withApp(storageProvider: PublicationStorage()) { app, researcher in
+            let study = try await Self.study(on: app)
+            let studyID = try study.requireId()
+            try await Self.publish(studyID, app: app, token: researcher, expected: .created)
+            let participant = try await Self.enroll(on: app, studyID: studyID)
+
+            study.consent[.enUS] = ConsentContent(title: "Updated consent", content: "Review this revision")
+            study.draftRevision = UUID()
+            try await study.save(on: app.db)
+            try await Self.publish(studyID, app: app, token: researcher, expected: .created)
+
+            let listing = try await app.grove[PublishedStudyRepository.self].listLatestPublicStudies()
+            #expect(listing.filter { $0.$study.id == studyID }.map(\.revision) == [2])
+            let enrollments = try await Enrollment.query(on: app.db).filter(\.$study.$id == studyID).all()
+            let enrollmentID = try #require(enrollments.first).requireId()
+            #expect(try await TaskCompletionFixture.count("task_occurrences", on: app) == 0)
+            let path = "\(apiBasePath)/participant/enrollments/\(enrollmentID)/revision-offers"
+            let response = try await app.sendRequest(.GET, path) { $0.bearerAuth(participant) }
+            try #require(response.status == .ok)
+            let offer = try TaskCompletionFixture.decode(Components.Schemas.RevisionOffer.self, from: response)
+            #expect(offer.currentRevision == 1 && offer.offeredRevision == 2)
+            let offeredDigest = try #require(offer.offeredBundleSha256)
+            #expect(offer.currentBundleSha256 != offeredDigest)
+            for (revision, digest) in [(1, offer.currentBundleSha256), (2, offeredDigest)] {
+                let path = "\(apiBasePath)/participant/studies/\(studyID)/\(revision)/bundle"
+                let bundle = try await app.sendRequest(.GET, path) { $0.bearerAuth(participant) }
+                try #require(bundle.status == .ok)
+                #expect(Self.digest(Data(buffer: bundle.body)) == digest)
+            }
+        }
+    }
 }
 
 

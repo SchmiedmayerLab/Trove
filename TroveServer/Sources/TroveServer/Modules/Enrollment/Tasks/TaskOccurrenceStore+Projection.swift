@@ -11,9 +11,6 @@ import TroveAPITypes
 
 
 extension TaskOccurrenceStore {
-    /// How many days ahead, from the start of today in the enrollment time zone, occurrences are assigned.
-    static let assignmentHorizonDays = 60
-
     /// Projections keep the wire's microsecond precision, so a stored occurrence equals the one the API returns.
     static func encode(_ item: Item) throws -> String {
         let encoder = JSONEncoder()

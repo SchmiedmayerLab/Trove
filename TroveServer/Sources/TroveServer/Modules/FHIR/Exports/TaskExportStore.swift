@@ -56,7 +56,9 @@ extension TaskExportMember {
             guard let now = byID[member.occurrence], now.assignment == member.assignment, now.instrument == member.instrument,
                   now.assignedAt == member.assignedAt, now.window == member.window,
                   member.status != .completed && member.status != .failed || now == member,
-                  member.status != .cancelled || now.status == .cancelled else { throw ServerError.forbidden }
+                  // A removed occurrence can still record the outcome of a session confirmed before the removal.
+                  member.status != .cancelled || now.status == .cancelled
+                    || !member.excused && (now.status == .completed || now.status == .failed) else { throw ServerError.forbidden }
             try await member.authorize(group: study.$group.id, cache: &cache, on: database)
         }
     }

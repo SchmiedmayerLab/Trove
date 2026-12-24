@@ -501,6 +501,37 @@ storage shutdown releases its credentials without shutting down another service'
 HTTP connections. Ingress must verify the backend's certificate and hostname.
 Network isolation and certificate issuance are deployment responsibilities.
 
+## Refresh Notifications
+
+The server asks a participant's devices to refresh their collection plans after a
+withdrawal, a source or installation revocation, a new enrollment (which resolves
+its end) or a consent that adopts a revision. Each notification is an APNs
+background notification with the payload `{"aps":{"content-available":1}}`, push
+type `background`, priority 5 and immediate delivery only. It contains no study,
+participant or clinical content. Sending starts after the change has committed and
+cannot fail or delay the command; failures are logged without device tokens. A
+token that APNs reports as unregistered or invalid is removed if its registration
+is still current. Each account keeps
+its 16 most recently registered tokens, and registering a token moves it from any
+other account.
+
+Notifications are sent only when a deployment sets both `APNS_CONFIGURATION_FILE`
+and `APNS_KEY_FILE` to absolute paths. Without them, registration still succeeds and
+no notification is sent; only one of them fails startup. The configuration file is
+a regular file that is not writable by group or others:
+
+```json
+{"version": 1, "keyID": "ABC123DEFG", "teamID": "TEAM123456", "topic": "org.troveplatform.app", "environment": "production"}
+```
+
+`keyID` and `teamID` are the 10-character APNs authentication key and team
+identifiers, `topic` is the app's bundle identifier, and `environment` is `sandbox`
+for development builds or `production`. `APNS_KEY_FILE` names the APNs
+authentication key in PEM (`.p8`) form; it must not be readable by others or
+writable by group. The server signs ES256 provider tokens with it and sends over
+HTTP/2 to the environment's APNs host, which must satisfy the outbound transport
+policy above.
+
 ## Participant Data Sources
 
 Participant identity is the verified token's exact issuer and subject pair. Each
@@ -662,6 +693,10 @@ alongside accepted siblings' receipts. Transport grouping does not enter custody
 identity, and rejected siblings are not retained as accepted bytes. See the
 [Bundle wire limits and retry rules](../TroveAPI/README.md#record-bundle-delivery).
 
+After the refusal audits commit, a single submission or batch member carries closure evidence only when all of its exact consent/output targets belong to studies that have closed collection.
+That evidence binds the original record bytes, target intent, source and submitting installation.
+If open targets provide incomplete coverage, the server refuses admission and sends no closure evidence.
+
 Only an actual byte-limit overflow returns HTTP 413. Interrupted reads and inconsistent
 declared lengths return a sanitized HTTP 503; cancellation stops processing. Incomplete
 bodies never reach validation or storage. A client retains staged bytes after an uncertain
@@ -722,6 +757,19 @@ consent; only explicitly selected outputs receive a read grant for that study.
 The server stores the original event once, node addresses, exact quantity text or
 coded values, measurement start/end times, independent study grants, and audit records. Composite foreign keys prevent grants from
 crossing participant, study, enrollment, consent, or publication identities.
+
+A request that depends on a consent recorded up to 300 seconds ahead of the server's
+clock, for example by another replica, fails with status 503 and admits or discloses nothing.
+A batch member reports the status inside the HTTP 200 batch result. The participant app
+retries the unchanged record, omission or task outcome. A researcher
+request for a data page or status page fails and can be repeated. A consent recorded more
+than 300 seconds ahead returns HTTP 403.
+Accepting another revision waits for the previous consent in the same way; the app keeps the
+signed consent and offers a retry.
+
+A record, an omission or a recording transfer whose measurement ends ahead of the server's clock
+follows the same rule: status 503 up to 300 seconds ahead, HTTP 403 beyond. The consent and
+enrollment at the time of the retry decide, so a withdrawal in between refuses the record.
 
 A requirement may declare `measurementWindow` with the Gregorian calendar, an
 explicit IANA time zone (or UTC), an existing `ExportSessionStartDate` strategy,
@@ -902,6 +950,12 @@ operations pass an explicit transaction to their repositories and audit writes.
 
 There is no generic FHIR resource upload route, legacy-data import or compatibility schema.
 
+
+## Task assignment configuration
+
+`TASK_ASSIGNMENT_HORIZON_DAYS` sets how many civil days of task occurrences the server assigns, starting today in the enrollment time zone.
+The default is 60, and valid values range from 1 to 366.
+An invalid value prevents startup.
 
 ## Collection capacity configuration
 

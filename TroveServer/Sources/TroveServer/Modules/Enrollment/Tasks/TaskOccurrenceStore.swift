@@ -24,8 +24,12 @@ struct TaskOccurrenceStore {
     var participantID: UUID { enrollment.$participant.id }
     let audit: AuditEvent.Context
     let scope: AuditEvent.Scope
+    /// How many days ahead, from the start of today in the enrollment time zone, occurrences are assigned.
+    let horizonDays: Int
 
-    init(on database: any Database, enrollment: Enrollment, context: AuditEvent.Context, scope: AuditEvent.Scope) throws {
+    init(
+        on database: any Database, enrollment: Enrollment, context: AuditEvent.Context, scope: AuditEvent.Scope, horizonDays: Int
+    ) throws {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
         self.sql = sql
         self.database = database
@@ -33,6 +37,7 @@ struct TaskOccurrenceStore {
         self.enrollment = enrollment
         audit = context
         self.scope = scope
+        self.horizonDays = horizonDays
     }
 
     static func assignmentWindow(enrollmentID: UUID, from lower: Date, until end: Date) -> SQLQueryString {
@@ -50,61 +55,23 @@ struct TaskOccurrenceStore {
         }
     }
 
-    func reconcile(now: Date, adoptingRevision: Bool = false) async throws -> Int64 {
-        if let base = enrollment.taskClosureBase {
-            return base * 2
-        }
-        var version = try await watermark()
-        guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ now < $0 }) ?? true else {
-            // One terminal mutation covers every still-active assignment. Its removal version
-            // is the stored base plus the occurrence's last change version, which no longer moves once the enrollment closes.
-            guard version <= Int64.max / 2 else { throw ServerError.unexpectedError }
-            enrollment.taskClosureBase = version
-            try await sql.raw("UPDATE enrollments SET task_closure_base = \(bind: version) WHERE id = \(bind: enrollmentID)").run()
-            try await sql.raw(
-                """
-                UPDATE task_occurrences SET invalidated_at = \(bind: now)
-                WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_version IS NULL
-                """
-            )
-                .run()
-            if version > 0 { try await record(.tasksInvalidated, occurrence: "enrollment-closure", version: version * 2) }
-            return version * 2
-        }
-        let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: now)
-        guard let adoption = timeline.last?.acceptance else {
-            return version
-        }
-        guard let publication = try await PublishedStudy.find(adoption.publicationID, on: database),
-            publication.$study.id == enrollment.$study.id, publication.revision == enrollment.currentRevision
-        else {
-            throw ConsentCollectionTimeline.inconsistent
-        }
-        if adoptingRevision && timeline.count > 1 {
-            try await invalidate(obsoleteBefore: adoption.publicationID, adoptedAt: adoption.acceptedAt, now: now, version: &version)
-        }
-        try await assign(
-            publication: publication,
-            adoption: adoption,
-            firstAdoption: timeline.count == 1,
-            now: now,
-            version: &version
-        )
-        return version
-    }
-
     func watermark() async throws -> Int64 {
         let row = try await sql.raw(
             """
-            SELECT MAX(v) AS version FROM (
-                SELECT COALESCE(MAX(assigned_version), 0) AS v FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
+            SELECT MAX(v) AS version, MAX(outcome_count) AS outcome_count FROM (
+                SELECT COALESCE(MAX(assigned_version), 0) AS v, 0 AS outcome_count
+                FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
                 UNION ALL
-                SELECT COALESCE(MAX(invalidated_version), 0) AS v FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
+                SELECT COALESCE(MAX(invalidated_version), 0), 0 FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
+                UNION ALL
+                SELECT COALESCE(MAX(\(TaskOutcomeProjection.version)), 0), MAX(\(TaskOutcomeProjection.count))
+                \(outcomeScope)
             ) versions
             """
         )
             .first()
         guard let row else { throw ServerError.unexpectedError }
+        guard try row.decode(column: "outcome_count", as: Int.self) <= 1 else { throw TaskOutcomeProjection.conflictingEvidence }
         return try row.decode(column: "version", as: Int64.self)
     }
 
@@ -120,12 +87,12 @@ struct TaskOccurrenceStore {
         )
     }
 
-    private func invalidate(obsoleteBefore publication: UUID, adoptedAt: Date, now: Date, version: inout Int64) async throws {
+    /// Removes the open assignments that match `condition` and have no outcome.
+    private func invalidate(_ condition: SQLQueryString, now: Date, version: inout Int64) async throws {
         let rows = try await sql.raw(
             """
             SELECT id FROM task_occurrences WHERE enrollment_id = \(bind: enrollmentID)
-                AND invalidated_version IS NULL AND publication_id <> \(bind: publication)
-                AND due_at >= \(bind: adoptedAt)
+                AND invalidated_at IS NULL AND \(condition)
                 AND NOT EXISTS (SELECT 1 FROM task_completions c WHERE c.task_id = task_occurrences.id)
                 AND NOT EXISTS (SELECT 1 FROM task_failures f WHERE f.task_id = task_occurrences.id)
                 AND NOT EXISTS (SELECT 1 FROM task_excusals x WHERE x.task_id = task_occurrences.id)
@@ -145,11 +112,13 @@ struct TaskOccurrenceStore {
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     func assign(
         publication: PublishedStudy,
         adoption: ConsentCollectionTimeline.Acceptance,
         firstAdoption: Bool,
         now: Date,
+        skipping pauses: [Range<Date>],
         version: inout Int64
     ) async throws {
         guard let enrolledAt = enrollment.createdAt,
@@ -158,7 +127,7 @@ struct TaskOccurrenceStore {
             throw ServerError.conflict("The adopted publication has no executable schedule evidence")
         }
         let today = calendar.startOfDay(for: now)
-        let horizon = try TaskRecurrence.dayBoundary(after: Self.assignmentHorizonDays, from: today, calendar: calendar)
+        let horizon = try TaskRecurrence.dayBoundary(after: horizonDays, from: today, calendar: calendar)
         let end = min(enrollment.endsAt ?? horizon, horizon)
         // The first consent can activate today's enrollment-triggered task. A later adoption starts a new window.
         let lower = max(today, firstAdoption ? enrolledAt : adoption.acceptedAt)
@@ -179,7 +148,7 @@ struct TaskOccurrenceStore {
                 backdated = true
                 dates = [due]
             }
-            for due in try dates.map(Self.microseconds) where due < end {
+            for due in try dates.map(Self.microseconds) where due < end && !pauses.contains(where: { $0.contains(due) }) {
                 let id = TaskOccurrenceID.make(
                     enrollment: enrollmentID,
                     publication: adoption.publicationID,
@@ -273,5 +242,74 @@ struct TaskOccurrenceStore {
             assignedAt: now,
             resultReferences: []
         )
+    }
+}
+
+
+extension TaskOccurrenceStore {
+    func reconcile(now: Date, adoptingRevision: Bool = false) async throws -> Int64 {
+        if let base = enrollment.taskClosureBase {
+            return base * 2
+        }
+        var version = try await watermark()
+        let lifecycle = try await StudyLifecycle.current(studyID: enrollment.$study.id, on: database)
+        guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ now < $0 }) ?? true, lifecycle.collectsData else {
+            return try await close(now: now, version: version)
+        }
+        let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: now)
+        guard let adoption = timeline.last?.acceptance else {
+            return version
+        }
+        guard let publication = try await PublishedStudy.find(adoption.publicationID, on: database),
+            publication.$study.id == enrollment.$study.id, publication.revision == enrollment.currentRevision
+        else {
+            throw ConsentCollectionTimeline.inconsistent
+        }
+        if adoptingRevision && timeline.count > 1 {
+            try await invalidate(
+                "publication_id <> \(bind: adoption.publicationID) AND (cutoff_at IS NULL OR cutoff_at > \(bind: adoption.acceptedAt))",
+                now: now,
+                version: &version
+            )
+        }
+        // Work that fell due while the study was paused is not kept or assigned later.
+        let pauses = try await StudyLifecycle.completedPauses(studyID: enrollment.$study.id, on: database)
+        for pause in pauses {
+            let dueWhilePaused: SQLQueryString = """
+                due_at >= \(bind: pause.lowerBound) AND due_at < \(bind: pause.upperBound)
+                AND NOT EXISTS (SELECT 1 FROM task_sessions WHERE task_sessions.task_id = task_occurrences.id)
+                """
+            // Store the effective cancellation, independent of the reconciliation clock and any later offline session.
+            try await invalidate(dueWhilePaused, now: pause.lowerBound, version: &version)
+        }
+        guard !lifecycle.isPaused else {
+            return version
+        }
+        try await assign(
+            publication: publication,
+            adoption: adoption,
+            firstAdoption: timeline.count == 1,
+            now: now,
+            skipping: pauses,
+            version: &version
+        )
+        return version
+    }
+
+    private func close(now: Date, version: Int64) async throws -> Int64 {
+        // One terminal mutation covers every still-active assignment. Its removal version
+        // is the stored base plus the occurrence's last change version, which no longer moves once the enrollment closes.
+        guard version <= Int64.max / 2 else { throw ServerError.unexpectedError }
+        enrollment.taskClosureBase = version
+        try await sql.raw("UPDATE enrollments SET task_closure_base = \(bind: version) WHERE id = \(bind: enrollmentID)").run()
+        try await sql.raw(
+            """
+            UPDATE task_occurrences SET invalidated_at = \(bind: now)
+            WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_at IS NULL
+            """
+        )
+            .run()
+        if version > 0 { try await record(.tasksInvalidated, occurrence: "enrollment-closure", version: version * 2) }
+        return version * 2
     }
 }

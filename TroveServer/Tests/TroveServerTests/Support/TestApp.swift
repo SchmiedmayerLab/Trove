@@ -58,9 +58,12 @@ enum TestApp {
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
+        taskAssignmentSettings: TaskAssignmentSettings? = nil,
         clientPolicy: KeycloakClientPolicy = .production,
         logger: Logger? = nil,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
+        scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
+        refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
@@ -78,8 +81,11 @@ enum TestApp {
                 authoringExtractor: authoringExtractor,
                 recordingDownloadByteLimit: recordingDownloadByteLimit,
                 collectionCapacity: collectionCapacity,
+                taskAssignmentSettings: taskAssignmentSettings,
                 clientPolicy: clientPolicy,
                 providerRuntime: providerRuntime,
+                scheduleRefresh: scheduleRefresh,
+                refreshNotifications: refreshNotifications,
                 inferenceConnections: inferenceConnections
             )
             let token: String? = switch tokenConfig {
@@ -140,8 +146,11 @@ enum TestApp {
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
+        taskAssignmentSettings: TaskAssignmentSettings? = nil,
         clientPolicy: KeycloakClientPolicy = .production,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
+        scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
+        refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil
     ) async throws -> JWTKeyCollection {
         try await TestDatabase.configure(for: app)
@@ -160,7 +169,10 @@ enum TestApp {
             collectionCapacity: collectionCapacity,
             studyCanonicalBase: studyCanonicalBase,
             authoringExtractor: authoringExtractor,
-            providerRuntime: runtime
+            taskAssignmentSettings: taskAssignmentSettings,
+            providerRuntime: runtime,
+            refreshNotifications: refreshNotifications,
+            scheduleRefresh: scheduleRefresh
         )
 
         let inferenceRuntime = try await inferenceConnections?(app)

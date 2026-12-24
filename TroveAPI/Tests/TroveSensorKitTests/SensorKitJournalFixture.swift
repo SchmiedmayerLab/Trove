@@ -141,7 +141,8 @@ struct SensorKitJournalFixture {
                         )
                     ]
                 )
-            ]
+            ],
+            studyExecution: .active
         )
         return try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [enrollmentID])
     }

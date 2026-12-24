@@ -45,6 +45,8 @@ final class EnrollmentRepository: Module, Sendable {
     func create(_ enrollment: Enrollment, period: EnrollmentPeriod = .ongoing) async throws -> Enrollment {
         try period.validate()
         return try await database.transaction { transaction in
+            // Holds the lifecycle state until the enrollment commits, so a concurrent pause or closure waits for it.
+            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireRecruitment()
             try await enrollment.save(on: transaction)
             guard let stored = try await Enrollment.find(enrollment.requireID(), on: transaction), let start = stored.createdAt else {
                 throw ServerError.unexpectedError

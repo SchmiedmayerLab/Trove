@@ -16,29 +16,32 @@ extension ConsentService {
     }
 
     private static func excuse(task: String, expected: Int64, store: TaskOccurrenceStore) async throws -> TaskOccurrenceStore.Item {
-        let version = try await TaskReceiptTransaction.nextVersion(after: store.watermark())
-        let id = UUID()
-        var result: TaskOccurrenceStore.Item?
-        do {
-            try await TaskOutcomeChange.apply(task: task, expectedVersion: expected, version: version, store: store) { item in
-                item.state = .cancelled
-                item.statusReason = .excused
-                result = item
-            }
-        } catch let error as ServerError where error.status == .conflict {
-            let row = try await store.sql.raw(
-                "SELECT assigned_version FROM task_occurrences WHERE id = \(bind: task) AND enrollment_id = \(bind: store.enrollmentID)"
-            )
-                .first()
-            guard try row?.decode(column: "assigned_version", as: Int64.self) == expected else {
-                throw ServerError.preconditionFailed("The occurrence version changed")
-            }
-            throw ServerError.conflict("The occurrence is not open")
+        let row = try await store.sql.raw(
+            """
+            SELECT t.projection, t.assigned_version, COALESCE(\(TaskOutcomeProjection.version), t.assigned_version) AS version,
+                t.invalidated_at, \(TaskOutcomeProjection.count) AS outcome_count
+            FROM task_occurrences t \(TaskOutcomeProjection.joins)
+            WHERE t.id = \(bind: task) AND t.enrollment_id = \(bind: store.enrollmentID)
+            """
+        )
+            .first()
+        if let row, try row.decode(column: "outcome_count", as: Int.self) > 1 {
+            throw TaskOutcomeProjection.conflictingEvidence
         }
+        guard let row, try row.decode(column: "version", as: Int64.self) == expected else {
+            throw ServerError.preconditionFailed("The occurrence version changed")
+        }
+        var item = try TaskOccurrenceStore.decode(row.decode(column: "projection", as: String.self))
+        guard try row.decode(column: "assigned_version", as: Int64.self) == expected,
+            try row.decode(column: "invalidated_at", as: Date?.self) == nil,
+            item.id == task, item.version == expected, item.state == .assigned
+        else { throw ServerError.conflict("The occurrence is not open") }
+        let (version, admittedAt) = try await TaskReceiptTransaction.admitOutcome(store: store)
+        let id = UUID()
         try await store.sql.raw(
             """
             INSERT INTO task_excusals (id, task_id, version, excused_at)
-            VALUES (\(bind: id), \(bind: task), \(bind: version), \(bind: TaskClock.now()))
+            VALUES (\(bind: id), \(bind: task), \(bind: version), \(bind: admittedAt))
             """
         )
             .run()
@@ -46,8 +49,9 @@ extension ConsentService {
             .init(context: store.audit, action: .taskExcused, scope: store.scope, target: .init(id: id, version: "\(version)/\(task)")),
             on: store.database
         )
-        guard var item = result else { throw ServerError.unexpectedError }
         item.version = version
+        item.state = .cancelled
+        item.statusReason = .excused
         try await AuditRepository.recordDisclosureIntent(
             .init(context: store.audit, action: .tasksDisclosure, scope: store.scope, target: .init(id: store.enrollmentID, version: "\(version)")),
             on: store.database
@@ -86,11 +90,13 @@ extension ConsentService {
             guard enrollment.taskClosureBase == nil, enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
                 throw ServerError.conflict("The enrollment is closed")
             }
+            try await StudyLifecycle.current(studyID: studyID, on: transaction).requireDataCollection()
             let store = try TaskOccurrenceStore(
                 on: transaction,
                 enrollment: enrollment,
                 context: actor.auditContext,
-                scope: .study(studyID: studyID, groupID: study.$group.id)
+                scope: .study(studyID: studyID, groupID: study.$group.id),
+                horizonDays: self.taskAssignment.horizonDays
             )
             return try await Self.excuse(task: task, expected: expected, store: store)
         }

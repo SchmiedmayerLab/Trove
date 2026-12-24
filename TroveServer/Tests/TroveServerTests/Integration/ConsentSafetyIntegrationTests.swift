@@ -68,7 +68,7 @@ struct ConsentSafetyIntegrationTests {
             let enrollment = try await Self.fixture(on: app)
             let id = try enrollment.requireId()
             let presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: id.uuidString, token: token)
-            try await PublishedStudyFixtures.createPublishedStudy(
+            let target = try await PublishedStudyFixtures.createPublishedStudy(
                 on: app.db,
                 studyId: enrollment.$study.id,
                 revision: 2,
@@ -81,7 +81,8 @@ struct ConsentSafetyIntegrationTests {
                     enrollmentETag: presentation.enrollmentETag,
                     consentData: Self.consentData(),
                     presentation: presentation.presentation,
-                    reviewedRevision: reviewedRevision
+                    reviewedRevision: reviewedRevision,
+                    reviewedBundleSha256: target.bundleDigest
                 )
             }) { response in
                 #expect(response.status.code == (reviewedRevision == 0 ? 400 : 409))

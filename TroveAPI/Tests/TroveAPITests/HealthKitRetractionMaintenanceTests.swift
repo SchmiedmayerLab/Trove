@@ -127,6 +127,7 @@ extension HealthKitRetractionMaintenanceTests {
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, url in
             var plan = Fixture.plan(start: 0)
             plan.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+            plan.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
             plan.windows[0].requirements[0].includeWorkoutRoutes = true
             _ = try await Fixture.retain([plan], in: journal)
             let route = try WorkoutRouteFixture.sample(start: Fixture.date(25), end: Fixture.date(150), count: 1)

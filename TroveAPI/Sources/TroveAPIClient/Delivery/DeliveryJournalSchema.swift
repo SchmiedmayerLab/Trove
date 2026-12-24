@@ -28,11 +28,20 @@ enum DeliveryJournalSchema {
         let contract: String
     }
 
+    // The confirmed session contains fixed identifiers, a bounded language tag and up to three timestamps.
+    static let taskConfirmationBytes = 1024
     static let maximumPayloadBytes = EventSubmissionLimits.maximumEventBytes
-    /// An empty journal of the current format occupies 33 pages of 4 KiB (132 KiB). A smaller budget cannot hold
-    /// the schema, so it is rejected as configuration and not left to fail inside SQLite.
-    static let minimumDatabaseBytes = 136 * 1024
-    private static let version: Int64 = 20
+    // Journals use 4 KiB pages. Allow for schema pages, the stop reservation and an identity
+    // with four 2,048-byte fields whose JSON escaping can expand each byte sixfold.
+    static let minimumDatabaseBytes = 368 * 1024
+    static let maximumStops = 4096
+    // One UUID revision, an overflow flag and a JSON UUID array (39 bytes per element), including room for [].
+    static let stopReservationBytes = 37 + 39 * maximumStops + 2
+    static let collectionRevisionSQL = """
+        coalesce(CAST(nullif(substr(collection_stop.content, 1, 36), zeroblob(36)) AS TEXT), collection_state.revision)
+        """
+    static let version: Int64 = 29
+    static let maximumConsentMetadataBytes = 1_048_576
 
     static func checkByteLimit(_ database: DeliverySQLite, maximumBytes: Int) throws {
         let sizes = try database.query("""
@@ -53,6 +62,11 @@ enum DeliveryJournalSchema {
                     + length(coordinate) + 192), 0) FROM sensorkit_batch_evidence)
                 + (SELECT count(*) * 96 FROM sensorkit_recording_slice)
                 + (SELECT coalesce(sum(length(instruction) + 80), 0) FROM native_collection_reconciliation)
+                + (SELECT coalesce(sum(length(content) + 160), 0) FROM task_session)
+                + (SELECT coalesce(sum(length(command) + length(confirmation) + 208), 0) FROM task_outcome_outbox)
+                + (SELECT coalesce(sum(length(content) + 80), 0) FROM task_outcome_response)
+                + (SELECT coalesce(sum(length(content) + 160), 0) FROM collection_omission)
+                + (SELECT coalesce(sum(length(evidence) + length(pdf) + 144), 0) FROM pending_consent)
             """) { sqlite3_column_int64($0, 0) }
         guard let size = sizes.first, size <= maximumBytes else { throw DeliveryJournalError.capacityExceeded }
     }
@@ -95,14 +109,41 @@ enum DeliveryJournalSchema {
         #endif
     }
 
-    static func configure(
-        _ database: DeliverySQLite, scope: DeliveryScope, contract: String, create: Bool, limits: (databaseBytes: Int, contentBytes: Int)
-    ) throws {
+    static func open<Contract: DeliveryContract>(
+        url: URL,
+        scope: DeliveryScope,
+        contract: Contract.Type,
+        create: Bool,
+        maximumDatabaseBytes: Int
+    ) throws -> DeliverySQLite {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let scopeBytes = try encoder.encode(Identity(scope: scope, contract: contract))
-        let priorVersion = try create ? Self.version : validateExisting(database, scopeBytes: scopeBytes)
-        let journalMode = try database.query("PRAGMA journal_mode = DELETE") { try DeliverySQLite.text($0, 0) }
+        let scopeBytes = try encoder.encode(Identity(scope: scope, contract: Contract.identifier))
+        let database = try DeliverySQLite(url: url)
+        let reader = try create ? nil : DeliverySQLite(url: url, readOnly: true)
+        defer { reader?.close() }
+        // A writable first read can recover and unlink a hot journal. The read-only snapshot
+        // stays locked until the writable transaction has reserved the same database.
+        if let reader {
+            try database.inspectBeforeFirstRead {
+                try reader.beginJournalInspection()
+                try validateExisting(reader, scopeBytes: scopeBytes)
+            }
+        }
+        try configureConnection(database, create: create, maximumBytes: maximumDatabaseBytes)
+        if create {
+            try database.transaction {
+                for statement in statements { try database.execute(statement) }
+                try database.execute("INSERT INTO journal_identity(id, scope) VALUES (1, ?)", [.blob(scopeBytes)])
+                try database.execute("PRAGMA user_version = \(Self.version)")
+            }
+        }
+        return database
+    }
+
+    private static func configureConnection(_ database: DeliverySQLite, create: Bool, maximumBytes: Int) throws {
+        if create { try database.execute("PRAGMA page_size = 4096") }
+        let journalMode = try database.query(create ? "PRAGMA journal_mode = DELETE" : "PRAGMA journal_mode") { try DeliverySQLite.text($0, 0) }
         guard journalMode == ["delete"] else { throw DeliveryJournalError.invalidConfiguration }
         try database.execute("PRAGMA synchronous = EXTRA")
         try database.execute("PRAGMA foreign_keys = ON")
@@ -121,96 +162,24 @@ enum DeliveryJournalSchema {
         guard let pageSize = try database.query("PRAGMA page_size", read: { sqlite3_column_int64($0, 0) }).first, pageSize > 0 else {
             throw DeliveryJournalError.corruptJournal
         }
-        let maximumPages = Int64(limits.databaseBytes) / pageSize
+        guard !create || pageSize == 4096 else { throw DeliveryJournalError.invalidConfiguration }
+        let maximumPages = Int64(maximumBytes) / pageSize
         // Only a checked integer derived from configuration is interpolated into this pragma.
         let acceptedPages = try database.query("PRAGMA max_page_count = \(maximumPages)") { sqlite3_column_int64($0, 0) }
         guard acceptedPages == [maximumPages] else { throw DeliveryJournalError.capacityExceeded }
-        try initializeStorage(database, scopeBytes: scopeBytes, create: create, priorVersion: priorVersion, maximumBytes: limits.contentBytes)
     }
 
-    private static func initializeStorage(
-        _ database: DeliverySQLite, scopeBytes: Data, create: Bool, priorVersion: Int64, maximumBytes: Int
-    ) throws {
-        if create {
-            try database.transaction {
-                for statement in statements + upgrades.flatMap(\.statements) { try database.execute(statement) }
-                try database.execute("INSERT INTO journal_identity(id, scope) VALUES (1, ?)", [.blob(scopeBytes)])
-                try database.execute("PRAGMA user_version = \(Self.version)")
-            }
-        } else if priorVersion < Self.version {
-            // This additive migration leaves every queued payload, source binding, receipt and cursor intact.
-            // Scope was verified before any pragma or schema mutation; SQLite rolls back all DDL on failure.
-            try database.transaction {
-                for upgrade in upgrades where priorVersion < upgrade.version {
-                    for statement in upgrade.statements { try database.execute(statement) }
-                }
-                try checkByteLimit(database, maximumBytes: maximumBytes)
-                try database.execute("PRAGMA user_version = \(Self.version)")
-            }
-        }
-    }
-
-    private static func validateExisting(_ database: DeliverySQLite, scopeBytes: Data) throws -> Int64 {
-        let storedVersion = try database.query("PRAGMA user_version") { sqlite3_column_int64($0, 0) }
-        guard storedVersion.count == 1, let prior = storedVersion.first, (17...Self.version).contains(prior) else {
+    private static func validateExisting(_ database: DeliverySQLite, scopeBytes: Data) throws {
+        guard try database.query("PRAGMA user_version", read: { sqlite3_column_int64($0, 0) }) == [version] else {
             throw DeliveryJournalError.unsupportedFormat
         }
         let stored = try database.query("SELECT scope FROM journal_identity WHERE id = 1") { try DeliverySQLite.blob($0, 0) }
         guard stored == [scopeBytes] else { throw DeliveryJournalError.wrongScope }
-        return prior
     }
 }
 
 
 extension DeliveryJournalSchema {
-    /// Additive tables in the order their formats introduced them; a new journal creates all of them.
-    private static let upgrades: [(version: Int64, statements: [String])] = [
-        (18, replayStatements), (19, sliceStatements), (20, reconciliationStatements)
-    ]
-
-    private static let reconciliationStatements = [
-        """
-        CREATE TABLE native_collection_reconciliation (
-            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36) REFERENCES acquisition_query(id) ON DELETE RESTRICT,
-            instruction BLOB NOT NULL CHECK (length(instruction) BETWEEN 1 AND 16384),
-            server_acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (server_acknowledged IN (0, 1))
-        ) STRICT
-        """
-    ]
-
-    private static let sliceStatements = [
-        """
-        CREATE TABLE sensorkit_recording_slice (
-            batch_id INTEGER NOT NULL REFERENCES sensorkit_batch_evidence(id),
-            row_start INTEGER NOT NULL CHECK (row_start >= 0),
-            row_end INTEGER NOT NULL CHECK (row_end > row_start AND row_end <= 2147483647),
-            source_record_id TEXT NOT NULL CHECK (length(source_record_id) = 36),
-            sha256 BLOB NOT NULL CHECK (length(sha256) = 32),
-            PRIMARY KEY(batch_id, row_start),
-            UNIQUE(source_record_id)
-        ) STRICT
-        """
-    ]
-
-    private static let replayStatements = [
-        """
-        CREATE TABLE sensorkit_batch_evidence (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id TEXT NOT NULL REFERENCES source_state(source_id),
-            source_type_identifier TEXT NOT NULL CHECK (length(source_type_identifier) BETWEEN 1 AND 512),
-            device_product_type TEXT NOT NULL CHECK (length(device_product_type) BETWEEN 1 AND 256),
-            coordinate TEXT NOT NULL CHECK (length(coordinate) BETWEEN 1 AND 1024),
-            effective_start REAL NOT NULL,
-            effective_end REAL NOT NULL CHECK (effective_end >= effective_start),
-            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 131072),
-            sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-            staged_authority TEXT CHECK (staged_authority IS NULL OR length(staged_authority) = 64),
-            UNIQUE (source_id, source_type_identifier, device_product_type, coordinate)
-        ) STRICT
-        """,
-        "CREATE INDEX sensorkit_evidence_window ON sensorkit_batch_evidence(source_id, source_type_identifier, effective_start, effective_end)"
-    ]
-
     private static let statements = [
         """
         CREATE TABLE collection_state (
@@ -231,6 +200,7 @@ extension DeliveryJournalSchema {
             next_sequence INTEGER NOT NULL CHECK (next_sequence > 0),
             collection_consents BLOB CHECK (collection_consents IS NULL OR length(collection_consents) BETWEEN 1 AND 8388608),
             query_sweep_start INTEGER CHECK (query_sweep_start IS NULL OR query_sweep_start >= 0),
+            inactive INTEGER NOT NULL DEFAULT 0 CHECK (inactive IN (0, 1)),
             CHECK ((source_id IS NULL AND producer_system IS NULL AND binding IS NULL AND next_sequence = 1)
                 OR (source_id IS NOT NULL AND length(source_id) = 36 AND producer_system IS NOT NULL
                     AND length(producer_system) BETWEEN 1 AND 512 AND binding IS NOT NULL))
@@ -312,6 +282,93 @@ extension DeliveryJournalSchema {
             detected_at REAL NOT NULL CHECK (detected_at BETWEEN 0 AND 253402300799),
             PRIMARY KEY (query_id, record_id)
         ) STRICT
+        """,
+        """
+        CREATE TABLE sensorkit_batch_evidence (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id TEXT NOT NULL REFERENCES source_state(source_id),
+            source_type_identifier TEXT NOT NULL CHECK (length(source_type_identifier) BETWEEN 1 AND 512),
+            device_product_type TEXT NOT NULL CHECK (length(device_product_type) BETWEEN 1 AND 256),
+            coordinate TEXT NOT NULL CHECK (length(coordinate) BETWEEN 1 AND 1024),
+            effective_start REAL NOT NULL,
+            effective_end REAL NOT NULL CHECK (effective_end >= effective_start),
+            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 131072),
+            sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+            staged_authority TEXT CHECK (staged_authority IS NULL OR length(staged_authority) = 64),
+            UNIQUE (source_id, source_type_identifier, device_product_type, coordinate)
+        ) STRICT
+        """,
+        "CREATE INDEX sensorkit_evidence_window ON sensorkit_batch_evidence(source_id, source_type_identifier, effective_start, effective_end)",
+        """
+        CREATE TABLE sensorkit_recording_slice (
+            batch_id INTEGER NOT NULL REFERENCES sensorkit_batch_evidence(id),
+            row_start INTEGER NOT NULL CHECK (row_start >= 0),
+            row_end INTEGER NOT NULL CHECK (row_end > row_start AND row_end <= 2147483647),
+            source_record_id TEXT NOT NULL CHECK (length(source_record_id) = 36),
+            sha256 BLOB NOT NULL CHECK (length(sha256) = 32),
+            PRIMARY KEY(batch_id, row_start),
+            UNIQUE(source_record_id)
+        ) STRICT
+        """,
+        """
+        CREATE TABLE native_collection_reconciliation (
+            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36) REFERENCES acquisition_query(id) ON DELETE RESTRICT,
+            instruction BLOB NOT NULL CHECK (length(instruction) BETWEEN 1 AND 16384),
+            server_acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (server_acknowledged IN (0, 1))
+        ) STRICT
+        """,
+        """
+        CREATE TABLE task_session (
+            task_id TEXT PRIMARY KEY NOT NULL CHECK (length(task_id) = 64),
+            enrollment_id TEXT NOT NULL CHECK (length(enrollment_id) = 36),
+            content BLOB NOT NULL CHECK (length(content) > 0)
+        ) STRICT, WITHOUT ROWID
+        """,
+        """
+        CREATE TABLE collection_stop (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            content BLOB NOT NULL CHECK (length(content) = \(stopReservationBytes))
+        ) STRICT
+        """,
+        "INSERT INTO collection_stop(id, content) VALUES (1, zeroblob(\(stopReservationBytes)))",
+        """
+        CREATE TABLE task_outcome_outbox (
+            task_id TEXT UNIQUE NOT NULL REFERENCES task_session(task_id) ON DELETE RESTRICT,
+            command BLOB NOT NULL CHECK (length(command) > 0),
+            confirmation BLOB NOT NULL DEFAULT (zeroblob(\(taskConfirmationBytes)))
+                CHECK (length(confirmation) = \(taskConfirmationBytes)),
+            acknowledgement BLOB NOT NULL DEFAULT (zeroblob(68)) CHECK (length(acknowledgement) = 68),
+            superseded INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1)),
+            CHECK (acknowledgement = zeroblob(68) OR (superseded = 0 AND confirmation <> zeroblob(\(taskConfirmationBytes))))
+        ) STRICT
+        """,
+        // The immutable response can span overflow pages. Updating an acknowledgement never rewrites those pages.
+        """
+        CREATE TABLE task_outcome_response (
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES task_outcome_outbox(task_id) ON DELETE RESTRICT,
+            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND \(maximumPayloadBytes))
+        ) STRICT, WITHOUT ROWID
+        """,
+        // Omission entries: source records collection refused or kept with omitted fields, awaiting upload.
+        """
+        CREATE TABLE collection_omission (
+            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+            source_id TEXT NOT NULL REFERENCES source_state(source_id),
+            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 32768),
+            content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 1000000),
+            retry_after REAL NOT NULL DEFAULT 0 CHECK (retry_after BETWEEN 0 AND 253402300799),
+            blocked BLOB CHECK (blocked IS NULL OR length(blocked) BETWEEN 1 AND 128),
+            UNIQUE (source_id, content_sha256)
+        ) STRICT
+        """,
+        """
+        CREATE TABLE pending_consent (
+            enrollment_id TEXT PRIMARY KEY NOT NULL CHECK (length(enrollment_id) = 36),
+            command_id TEXT NOT NULL CHECK (length(command_id) = 36),
+            evidence BLOB NOT NULL CHECK (length(evidence) BETWEEN 1 AND \(maximumConsentMetadataBytes)),
+            pdf BLOB NOT NULL CHECK (length(pdf) BETWEEN 1 AND \(PendingConsentCommand.maximumPDFBytes))
+        ) STRICT, WITHOUT ROWID
         """
     ]
 }

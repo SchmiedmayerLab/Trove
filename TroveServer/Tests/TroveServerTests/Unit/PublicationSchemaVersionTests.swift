@@ -21,7 +21,8 @@ struct PublicationSchemaVersionTests {
         {"collectionWindow":"retained-measurement-window","contractRevision":"805da4180ac1c42e8d5383a0e74d0f1e91a62a83",\
         "contractVersion":"0.9.0","enrollmentPeriod":{"calendar":"gregorian","timeZone":"UTC"},\
         "receivesDeviceUnitIdentifiers":false,"requirements":[{"includeWorkoutRoutes":false,\
-        "profile":"https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate","sourceKind":"participant-app"}],\
+        "profile":"https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate","sourceKind":"participant-app",\
+        "sourceTypeIdentifier":"HKQuantityTypeIdentifierHeartRate"}],\
         "revision":1,"schemaVersion":6,"studyID":"6C2B1F0E-6E8B-4C33-9D0B-0D4C49A50A11","valueShape":"profiled-observation"}
         """
 
@@ -32,13 +33,15 @@ struct PublicationSchemaVersionTests {
         let requirements = try policy.validatedRequirements(studyID: Self.studyID, revision: 1)
         #expect(requirements.map(\.requirement) == [.required])
         let acceptedAt = Date(timeIntervalSince1970: 1_750_000_000)
-        #expect(policy.permits(
+        #expect(try policy.permits(
             studyID: Self.studyID,
             revision: 1,
             profile: CollectionObservationProfile.heartRate.rawValue,
             sourceKind: .participantApp,
             effectiveAt: acceptedAt,
-            consentAcceptedAt: acceptedAt
+            consentAcceptedAt: acceptedAt,
+            scope: AcceptedCollectionScope(requirements: requirements, acceptedAt: acceptedAt),
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         ))
     }
 
@@ -52,7 +55,11 @@ struct PublicationSchemaVersionTests {
 
     @Test
     func currentPoliciesRecordUnavailableOptionalRequirementsAndGrantNone() throws {
-        let available = CollectionRequirement(profile: CollectionObservationProfile.heartRate.rawValue, sourceKind: .participantApp)
+        let available = CollectionRequirement(
+            profile: CollectionObservationProfile.heartRate.rawValue,
+            sourceKind: .participantApp,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
+        )
         let unavailable = CollectionRequirement(
             profile: CollectionObservationProfile.heartRate.rawValue,
             sourceKind: .participantApp,
@@ -104,7 +111,11 @@ struct PublicationSchemaVersionTests {
         #expect(!unsupported.hasSupportedNativeSource)
         try CollectionRequirement.validate([unsupported], requiringSupportedSources: false)
         #expect(throws: ServerError.self) { try CollectionRequirement.validate([unsupported]) }
-        let unknownProfile = CollectionRequirement(profile: "https://example.org/unknown", sourceKind: .participantApp)
+        let unknownProfile = CollectionRequirement(
+            profile: "https://example.org/unknown",
+            sourceKind: .participantApp,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
+        )
         #expect(throws: ServerError.self) { try CollectionRequirement.validate([unknownProfile], requiringSupportedSources: false) }
     }
 }

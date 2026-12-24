@@ -37,8 +37,8 @@ extension HealthKitAcquisition {
             profile: stream.profile,
             start: start,
             end: end,
-            requiresWorkoutRoute: stream == .workoutRoute,
             sourceTypeIdentifier: stream.sourceTypeIdentifier,
+            requiresWorkoutRoute: stream == .workoutRoute,
             timeBasis: stream.timeBasis
         )
         .filter { nativeConsents.contains($0) }

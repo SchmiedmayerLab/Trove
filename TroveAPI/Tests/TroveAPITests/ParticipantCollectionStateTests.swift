@@ -177,6 +177,29 @@ struct ParticipantCollectionStateTests {
     }
 
     @Test
+    func completeDiscoveryKeepsKnownStopsWhenReplacementExceedsCapacity() async throws {
+        try await DeliveryFixture.withJournal { journal, url in
+            let old = Self.plan()
+            let retained = try await journal.retainCollectionSnapshot(Self.snapshot([old]), replacing: journal.collectionState())
+            let id = try #require(UUID(uuidString: old.enrollmentId))
+            await journal.close()
+            let limits = EventDeliveryJournal.Limits(maximumBytes: 1)
+            let bounded = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting, limits: limits)
+            await #expect(throws: DeliveryJournalError.capacityExceeded) {
+                try await bounded.retainCollectionSnapshot(Self.snapshot([Self.plan()]), replacing: retained)
+            }
+            await bounded.close()
+            let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting, limits: limits)
+            let stopped = try await reopened.collectionState()
+            #expect(stopped.stoppedEnrollmentIDs == [id])
+            #expect(stopped.collections.map(\.plan) == [old])
+            #expect(stopped.collections.first?.isStopped == true)
+            #expect(try await reopened.checkpoint(for: DeliveryFixture.sourceID).collectionRevision == stopped.revision)
+            await reopened.close()
+        }
+    }
+
+    @Test
     func corruptRetainedAuthorityIsRefusedWithoutRecreatingOrLosingQueuedData() async throws {
         try await DeliveryFixture.withJournal { journal, url in
             let ids = try await DeliveryFixture.stage(journal, changes: ["preserved"])
@@ -205,15 +228,10 @@ extension ParticipantCollectionStateTests {
                     publicationId: UUID().uuidString.lowercased(),
                     revision: 1,
                     start: start,
-                    requirements: [
-                        .init(
-                            profile: ParticipantCollectionSnapshot.heartRateProfile,
-                            sourceKind: .participantApp,
-                            start: start.addingTimeInterval(-15_552_000)
-                        )
-                    ]
+                    requirements: [HeartRatePlannerFixture.requirement(start: start.addingTimeInterval(-15_552_000))]
                 )
-            ]
+            ],
+            studyExecution: .active
         )
     }
 

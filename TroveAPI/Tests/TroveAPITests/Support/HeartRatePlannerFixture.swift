@@ -18,10 +18,19 @@ enum HeartRatePlannerFixture {
 
     static func definition() throws -> Data { try HealthKitQueryDefinition(profile: .heartRate, kind: .live, start: liveStart).encoded() }
 
-    static func plan(start: Double = -600, end: Double? = nil) -> Components.Schemas.ParticipantCollectionPlan {
-        let requirement = Components.Schemas.CollectionPlanRequirement(
-            profile: ParticipantCollectionSnapshot.heartRateProfile, sourceKind: .participantApp, start: date(start), end: end.map(date)
+    /// An accepted heart-rate requirement for the participant app's native stream.
+    static func requirement(start: Date, end: Date? = nil) -> Components.Schemas.CollectionPlanRequirement {
+        .init(
+            profile: ParticipantCollectionSnapshot.heartRateProfile,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate",
+            sourceKind: .participantApp,
+            start: start,
+            end: end
         )
+    }
+
+    static func plan(start: Double = -600, end: Double? = nil) -> Components.Schemas.ParticipantCollectionPlan {
+        let requirement = Self.requirement(start: date(start), end: end.map(date))
         let window = Components.Schemas.ConsentCollectionWindow(
             consentId: UUID().uuidString, publicationId: UUID().uuidString, revision: 1, start: origin, requirements: [requirement]
         )
@@ -31,7 +40,8 @@ enum HeartRatePlannerFixture {
             title: .init([.enUS: "Saved Study"]),
             stateVersion: 1,
             asOf: liveStart,
-            windows: [window]
+            windows: [window],
+            studyExecution: .active
         )
     }
 
@@ -45,7 +55,7 @@ enum HeartRatePlannerFixture {
             next.windows[index].requirements[requirement].end = date(offset)
         }
         let requirements: [Components.Schemas.CollectionPlanRequirement] = start.map {
-            [.init(profile: ParticipantCollectionSnapshot.heartRateProfile, sourceKind: .participantApp, start: date($0))]
+            [Self.requirement(start: date($0))]
         } ?? []
         next.windows.append(.init(
             consentId: UUID().uuidString,

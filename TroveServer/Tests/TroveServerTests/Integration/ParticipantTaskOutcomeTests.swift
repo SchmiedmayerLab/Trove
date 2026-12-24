@@ -22,7 +22,7 @@ private actor ExcusalResult {
 
 
 /// A server clock a test can move while a completion is in flight.
-private final class MovableClock: @unchecked Sendable {
+final class MovableClock: @unchecked Sendable {
     private let lock = NSLock()
     private var instant: Date
 
@@ -36,6 +36,31 @@ private final class MovableClock: @unchecked Sendable {
 
     func move(to instant: Date) {
         lock.withLock { self.instant = instant }
+    }
+}
+
+
+/// Returns the earlier time for a fixed number of admission checks, then advances to the write boundary.
+final class AdvancingTaskClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let before: Date
+    private let after: Date
+    private var earlierReads: Int
+
+    init(before: Date, after: Date, earlierReads: Int) {
+        self.before = before
+        self.after = after
+        self.earlierReads = earlierReads
+    }
+
+    func read() -> Date {
+        lock.withLock {
+            guard earlierReads > 0 else {
+                return after
+            }
+            earlierReads -= 1
+            return before
+        }
     }
 }
 
@@ -138,44 +163,6 @@ struct ParticipantTaskOutcomeTests {
         #expect(throws: ServerError.self) { try check(response, cutoff: nil) }
     }
 
-    /// An enrollment end bounds the window: completion is admitted before it, and at the end, also when it passes during
-    /// validation, the closed enrollment refuses the completion.
-    @Test(arguments: ["before", "during", "at"])
-    func finiteWindowCutoff(moment: String) async throws {
-        let storage = PublicationStorage()
-        try await PublicationWorkflowFixtures.withApp(storageProvider: storage, validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
-            let end = try #require(assignment.task.cutoffAt)
-            let clock = MovableClock(moment == "at" ? end : end.addingTimeInterval(-60))
-            try await TaskClock.$now.withValue({ clock.now }) {
-                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                    let service = app.grove[ConsentService.self]
-                    let english = try #require(LanguageTag(rawValue: "en-US"))
-                    if moment == "at" {
-                        #expect(await Fixture.refuses(.conflict) {
-                            try await service.startTaskSession(task: assignment.task.id, tag: "\"\(assignment.task.version)\"", language: english)
-                        })
-                        #expect(try await Fixture.count("task_sessions", on: app) == 0)
-                        return
-                    }
-                    let session = try await service.startTaskSession(task: assignment.task.id, tag: "\"\(assignment.task.version)\"", language: english)
-                    #expect(session.performanceWindow.end == end)
-                    let bytes = try Fixture.response(for: session)
-                    if moment == "during" {
-                        await storage.afterNextUpload { clock.move(to: end) }
-                        #expect(await Fixture.refuses(.conflict) {
-                            try await Fixture.complete(assignment.task.id, session: session, bytes: bytes, on: app)
-                        })
-                        #expect(try await Fixture.count("task_completions", on: app) == 0)
-                        return
-                    }
-                    let receipt = try await Fixture.complete(assignment.task.id, session: session, bytes: bytes, on: app)
-                    #expect(receipt.acceptedAt < end && receipt.performanceWindow.end == end)
-                }
-            }
-        }
-    }
-
     /// A same-day cutoff that passes while a response authored before it is validated does not refuse it: the upload may
     /// arrive after the cutoff while the enrollment is open.
     @Test
@@ -221,24 +208,6 @@ struct ParticipantTaskOutcomeTests {
                     try await app.grove[ConsentService.self].failTask(task: task.id, session: session.id.requireId(), command: UUID(), failedAt: last)
                 }
                 #expect(receipt.failedAt == last)
-            }
-        }
-    }
-
-    /// A window without an end has no deadline, so completion is accepted long after its start.
-    @Test
-    func windowWithoutAnEndAcceptsCompletionAtAnyLaterTime() async throws {
-        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher)
-            #expect(assignment.task.cutoffAt == nil)
-            let later = Date().addingTimeInterval(400 * 86_400)
-            try await TaskClock.$now.withValue({ later }) {
-                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                    let session = try await Fixture.start(assignment.task, on: app)
-                    #expect(session.performanceWindow.end == nil)
-                    let receipt = try await Fixture.complete(assignment.task.id, session: session, bytes: Fixture.response(for: session), on: app)
-                    #expect(receipt.acceptedAt == later && receipt.performanceWindow.end == nil)
-                }
             }
         }
     }
@@ -299,6 +268,16 @@ struct ParticipantTaskOutcomeTests {
 
 
 extension ParticipantTaskOutcomeTests {
+    private static let dataReader = AuthContext(
+        issuer: TestApp.issuer,
+        subject: "researcher-test-user",
+        email: "test@example.test",
+        roles: [TestApp.researcherRole],
+        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
+        researcherRole: TestApp.researcherRole,
+        participantRole: TestApp.participantRole
+    )
+
     private static func excuse(_ task: TaskOccurrenceStore.Item, study: UUID, version: Int64, bearer: String?, on app: Application) async throws
         -> TestingHTTPResponse {
         try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/tasks/\(task.id)/excusal") { request in
@@ -365,8 +344,7 @@ extension ParticipantTaskOutcomeTests {
             }
             #expect(try await Fixture.count("task_completions", on: app) == 0)
             #expect(try await Fixture.count("task_excusals", on: app) == 1)
-            let stored = try await Fixture.stored(task.id, on: app)
-            let item = try TaskOccurrenceStore.decode(stored.projection)
+            let item = try await Fixture.visible(task, on: app)
             #expect(item.state == .cancelled && item.statusReason == .excused)
         }
     }
@@ -382,12 +360,11 @@ extension ParticipantTaskOutcomeTests {
                 let session = try await Fixture.start(task, on: app)
                 return try await Fixture.complete(task.id, session: session, bytes: Fixture.response(for: session), on: app)
             }
-            let stored = try await Fixture.stored(task.id, on: app)
+            let item = try await Fixture.visible(task, on: app)
             let stale = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app)
-            let current = try await Self.excuse(task, study: assignment.study, version: stored.version, bearer: reader, on: app)
+            let current = try await Self.excuse(task, study: assignment.study, version: item.version, bearer: reader, on: app)
             #expect(stale.status == .preconditionFailed && current.status == .conflict)
             #expect(try await Fixture.count("task_excusals", on: app) == 0)
-            let item = try TaskOccurrenceStore.decode(stored.projection)
             #expect(item.state == .completed && item.resultReferences == [receipt.id])
         }
     }

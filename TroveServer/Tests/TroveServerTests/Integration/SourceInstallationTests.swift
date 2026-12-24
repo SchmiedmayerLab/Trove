@@ -52,10 +52,13 @@ struct SourceInstallationTests {
             let proof = try Self.credential()
             let first = try await service.register(registrationID: firstID, repositoryKind: .healthKit, credential: proof)
             let second = try await service.register(registrationID: secondID, repositoryKind: .healthKit, credential: proof)
-            let revoked = try await service.revoke(registrationID: firstID)
+            let (revoked, changed) = try await service.revoke(registrationID: firstID)
+            #expect(changed)
             #expect(revoked.source.revokedAt == nil)
             #expect(revoked.installation.revokedAt != nil)
-            #expect(try await service.revoke(registrationID: firstID) == revoked)
+            let replay = try await service.revoke(registrationID: firstID)
+            #expect(replay.registration == revoked)
+            #expect(!replay.changed)
             #expect(try await service.register(registrationID: firstID, repositoryKind: .healthKit, credential: proof) == revoked)
             await #expect { try await service.recover(registrationID: firstID, credential: proof) } throws: {
                 ($0 as? ServerError)?.status.code == 409

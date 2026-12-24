@@ -79,7 +79,8 @@ struct CollectionRouteAvailabilityTests {
                 providerRegistrationID: UUID(),
                 sourceTypeIdentifier: "getmeas:1"
             )
-            let native = CollectionRequirement(profile: CollectionObservationProfile.heartRate.rawValue, sourceKind: .participantApp)
+            let (heartRate, source) = (CollectionObservationProfile.heartRate.rawValue, "HKQuantityTypeIdentifierHeartRate")
+            let native = CollectionRequirement(profile: heartRate, sourceKind: .participantApp, sourceTypeIdentifier: source)
             let requirements = [qualified, otherProfile, unknownRegistration, native]
             let routes = try await app.db.transaction { try await service.routes(for: requirements, lock: false, on: $0) }
             #expect(routes.map(\.available) == [true, false, false, true])

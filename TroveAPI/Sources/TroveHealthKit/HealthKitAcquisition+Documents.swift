@@ -56,8 +56,8 @@ extension HealthKitAcquisition {
 
     #if !os(watchOS)
     static func clinicalType(for stream: HealthKitQueryDefinition.Stream) throws -> SampleType<HKClinicalRecord> {
-        guard stream.timeBasis == .clinicalRecordDownload, let identifier = stream.sourceTypeIdentifier,
-              let type = SampleType<HKClinicalRecord>(HKClinicalTypeIdentifier(rawValue: identifier)) else {
+        guard stream.timeBasis == .clinicalRecordDownload,
+              let type = SampleType<HKClinicalRecord>(HKClinicalTypeIdentifier(rawValue: stream.sourceTypeIdentifier)) else {
             throw AcquisitionError.unsupportedDelta
         }
         return type

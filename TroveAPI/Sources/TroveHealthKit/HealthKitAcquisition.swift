@@ -201,12 +201,15 @@ public struct HealthKitAcquisition: Sendable {
             configuration: Self.conversionConfiguration(application: application, host: host)
         )
         let cursor = try JSONEncoder().encode(delta.nextAnchor)
+        let recordSystem = try registration.source.nativeRecordIdentifierSystem().rawValue
+        let omissions = try prepared.omissions.map { try $0.omission(recordSystem: recordSystem) }
         try await checkSession()
         let ids = try await journal.stage(
             from: checkpoint,
             nextCursor: cursor,
             payloads: prepared.payloads,
             recordingDeclarations: prepared.recordingDeclarations,
+            omissions: omissions,
             observedDeletions: delta.deletedIDs,
             queryExhausted: changeCount == 0
         )

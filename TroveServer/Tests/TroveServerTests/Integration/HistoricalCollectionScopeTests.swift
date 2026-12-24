@@ -88,7 +88,12 @@ extension HistoricalCollectionScopeTests {
         )
         let period = EnrollmentPeriod(calendar: .gregorian, timeZone: "America/Los_Angeles", duration: .init(month: 6))
         let patch = Components.Schemas.StudyPatchInput(enrollmentPeriod: period, collectionRequirements: [
-            .init(measurementWindow: window, profile: CollectionRequirement.supportedProfile, sourceKind: .participantApp)
+            .init(
+                measurementWindow: window,
+                profile: CollectionRequirement.supportedProfile,
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate",
+                sourceKind: .participantApp
+            )
         ])
         try await app.test(.PATCH, "\(apiBasePath)/studies/\(studyID)", beforeRequest: { request in
             request.bearerAuth(token)

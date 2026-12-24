@@ -27,7 +27,7 @@ public struct RecordingTransferCommitment: Sendable {
         let attachmentPath: String
         let outputFullURL: String
         let profile: String
-        let sourceTypeIdentifier: String?
+        let sourceTypeIdentifier: String
         let format: String
         let effectiveAt: Date
         let effectiveEnd: Date
@@ -48,7 +48,8 @@ public struct RecordingTransferCommitment: Sendable {
               path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
               path.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 47, 95].contains($0) }),
               Self.admitsSourceFormat(declaration),
-              declaration.sourceTypeIdentifier.map({ (1...256).contains($0.utf8.count) && $0.utf8.allSatisfy { (33...126).contains($0) } }) ?? true,
+              (1...256).contains(declaration.sourceTypeIdentifier.utf8.count),
+              declaration.sourceTypeIdentifier.utf8.allSatisfy({ (33...126).contains($0) }),
               Self.validDate(declaration.effectiveAt), Self.validDate(declaration.effectiveEnd),
               declaration.effectiveAt <= declaration.effectiveEnd,
               (1...Int64(Int32.max)).contains(content.storedByteCount), (1...Int64(Int32.max)).contains(content.sourceByteCount),
@@ -137,8 +138,7 @@ extension RecordingTransferCommitment {
         if declaration.profile == Profile.healthkitRecordingDocument.value?.url.absoluteString {
             switch format {
             case .locationTrackSamples:
-                return declaration.sourceTypeIdentifier == nil
-                    || declaration.sourceTypeIdentifier == SampleType.workoutRoute.hkSampleType.identifier
+                return declaration.sourceTypeIdentifier == SampleType.workoutRoute.hkSampleType.identifier
             case .beatIntervalSeries:
                 return declaration.sourceTypeIdentifier == SampleType.heartbeatSeries.hkSampleType.identifier
             default: return false
@@ -155,16 +155,17 @@ extension RecordingTransferCommitment {
             return true
         }
         if declaration.profile == Profile.groveSensorRecordingDocument.value?.url.absoluteString {
-            guard format == .providerResponseJSON, let token = declaration.sourceTypeIdentifier else {
+            guard format == .providerResponseJSON else {
                 return false
             }
             return ProviderCapabilities.Provider.allCases.contains { provider in
-                ProviderCapabilities.sources(for: provider).contains { $0.token == token && $0.conversionSupport == .nativeRecording }
+                ProviderCapabilities.sources(for: provider).contains {
+                    $0.token == declaration.sourceTypeIdentifier && $0.conversionSupport == .nativeRecording
+                }
             }
         }
         guard declaration.profile == SensorKitContract.recordingDocumentProfile,
-              let token = declaration.sourceTypeIdentifier,
-              let source = SensorKitCatalog.current.entry(sourceToken: token)?.implementedOutput else {
+              let source = SensorKitCatalog.current.entry(sourceToken: declaration.sourceTypeIdentifier)?.implementedOutput else {
             return false
         }
         return source.recordingProfiles.contains(declaration.profile) && source.recordingFormats.contains(format)

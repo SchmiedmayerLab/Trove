@@ -65,9 +65,16 @@ struct SleepCollectionTests {
         var entries = try #require(document["entry"] as? [[String: Any]])
         let index = try #require(entries.firstIndex { ($0["resource"] as? [String: Any])?["resourceType"] as? String == "Observation" })
         var observation = try #require(entries[index]["resource"] as? [String: Any])
-        observation["meta"] = ["profile": [CollectionObservationProfile.sleepStage.rawValue]]
+        let healthKit = "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-observation"
+        observation["meta"] = ["profile": [CollectionObservationProfile.sleepStage.rawValue, healthKit]]
         let measurement = ["system": "https://grovealliance.org/fhir/mobile/CodeSystem/grove-mobile-measurement", "code": "sleep-stage"]
         observation["code"] = ["coding": [measurement]]
+        let sourceType = "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-source-type"
+        // Keep the study and gateway extensions; only the HealthKit source type changes.
+        var extensions = try #require(observation["extension"] as? [[String: Any]])
+        let marker = try #require(extensions.firstIndex { $0["url"] as? String == sourceType })
+        extensions[marker]["valueCode"] = "HKCategoryTypeIdentifierSleepAnalysis"
+        observation["extension"] = extensions
         observation.removeValue(forKey: "effectiveDateTime")
         observation.removeValue(forKey: "valueQuantity")
         // The interval starts before both consents and ends after them, before receipt.

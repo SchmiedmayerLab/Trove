@@ -97,13 +97,16 @@ extension ClinicalEventService {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
                 let status = (error as? ServerError)?.status.code ?? 500
-                if status >= 500 {
+                if ServerError.isClockDeferral(error) {
+                    database.logger.notice("Clinical record deferred", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
+                } else if status >= 500 {
                     database.logger.error("Clinical record failed", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
                 }
                 results.append(.ProblemDetails(.init(
                     title: status >= 500 ? "Record Unavailable" : "Record Rejected",
                     status: status,
-                    detail: status >= 500 ? "Retry the unchanged record" : "The record could not be admitted"
+                    detail: status >= 500 ? "Retry the unchanged record" : "The record could not be admitted",
+                    eventClosure: (error as? ServerError)?.eventClosure
                 )))
             }
         }

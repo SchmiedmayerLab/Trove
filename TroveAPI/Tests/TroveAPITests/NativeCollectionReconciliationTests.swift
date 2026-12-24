@@ -15,7 +15,7 @@ import Testing
 struct NativeCollectionReconciliationTests {
     private typealias Fixture = HeartRatePlannerFixture
 
-    private static func plan() -> Components.Schemas.ParticipantCollectionPlan {
+    private static func plan() throws -> Components.Schemas.ParticipantCollectionPlan {
         var plan = Fixture.plan(start: 100, end: 150)
         plan.endsAt = Fixture.date(150)
         plan.windows[0].end = plan.endsAt
@@ -40,7 +40,7 @@ struct NativeCollectionReconciliationTests {
             publicationId: window.publicationId,
             revision: window.revision,
             profile: CollectionObservationProfile.sleepStage.rawValue,
-            sourceTypeIdentifier: try #require(HealthKitQueryDefinition.Stream.sleepStage.sourceTypeIdentifier),
+            sourceTypeIdentifier: HealthKitQueryDefinition.Stream.sleepStage.sourceTypeIdentifier,
             start: Fixture.date(100),
             end: Fixture.date(150),
             includeWorkoutRoutes: false
@@ -49,7 +49,7 @@ struct NativeCollectionReconciliationTests {
 
     @Test
     func explicitInstructionPreservesTheEndedPlanAndSelectsWholeOverlappingSleepOnly() throws {
-        let plan = Self.plan()
+        let plan = try Self.plan()
         let id = try #require(UUID(uuidString: plan.enrollmentId))
         let cached = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [id])
         #expect(try cached.active(at: Fixture.date(200)).acquisitionStreams.isEmpty)
@@ -74,7 +74,7 @@ struct NativeCollectionReconciliationTests {
 
     @Test(arguments: ["source", "state", "window", "expiry", "consent"])
     func changedOrStaleInstructionNeverAcquires(mode: String) throws {
-        let plan = Self.plan()
+        let plan = try Self.plan()
         var value = try Self.instruction(plan)
         switch mode {
         case "source": value.sourceId = UUID().uuidString
@@ -90,7 +90,7 @@ struct NativeCollectionReconciliationTests {
 
     @Test
     func renewalKeepsTheOriginalPredicateAndCannotBecomeAnOrdinaryOfflinePlan() async throws {
-        let plan = Self.plan()
+        let plan = try Self.plan()
         var value = try Self.instruction(plan)
         let first = try NativeCollectionReconciliation(value, plan: plan, sourceID: DeliveryFixture.sourceID, at: Fixture.date(200))
         value.issuedAt = Fixture.date(240)
@@ -110,7 +110,7 @@ struct NativeCollectionReconciliationTests {
 
     @Test(arguments: [false, true])
     func routeSweepRequiresTheAcceptedRouteOption(accepted: Bool) throws {
-        var plan = Self.plan()
+        var plan = try Self.plan()
         plan.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
         plan.windows[0].requirements[0].sourceTypeIdentifier = HealthKitQueryDefinition.Stream.workout.sourceTypeIdentifier
         plan.windows[0].requirements[0].includeWorkoutRoutes = accepted

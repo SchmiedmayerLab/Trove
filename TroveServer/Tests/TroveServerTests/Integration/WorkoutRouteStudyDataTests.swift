@@ -90,7 +90,8 @@ extension WorkoutRouteStudyDataTests {
                     profile: CollectionObservationProfile.workout.rawValue,
                     sourceKind: .participantApp,
                     measurementWindow: window,
-                    includeWorkoutRoutes: true
+                    includeWorkoutRoutes: true,
+                    sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
                 )
             ]
         )

@@ -181,12 +181,13 @@ extension RecordingContentVerificationTests {
     private static func apiDeclaration(
         source: Data, stored: Data, compressed: Bool, format: RegisteredRecordingFormat = .locationTrackSamples
     ) throws -> Components.Schemas.RecordingTransferDeclaration {
+        let sourceType = format == .beatIntervalSeries ? SampleType.heartbeatSeries.hkSampleType : SampleType.workoutRoute.hkSampleType
         let output = "urn:uuid:fe604690-0681-4bb2-ad3c-d5b28c013143"
         return .init(
             attachmentPath: "recordings/route.csv",
             outputFullUrl: output,
             profile: FHIRRecordingProjection.profile,
-            sourceTypeIdentifier: format == .beatIntervalSeries ? SampleType.heartbeatSeries.hkSampleType.identifier : nil,
+            sourceTypeIdentifier: sourceType.identifier,
             format: format.rawValue,
             effectiveAt: Date(timeIntervalSince1970: 1_787_005_800),
             effectiveEnd: Date(timeIntervalSince1970: 1_787_005_801),

@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import HTTPTypes
 import Testing
 @testable import TroveServer
 
@@ -30,7 +31,7 @@ struct ConsentCollectionTimelineTests {
         #expect(try ConsentCollectionTimeline.windows([], currentRevision: 3, stateVersion: 1, asOf: Date()).isEmpty)
     }
 
-    @Test(arguments: ["backward-time", "future-time", "nonfinite-time", "backward-revision", "backward-version", "duplicate-id"])
+    @Test(arguments: ["backward-time", "nonfinite-time", "backward-revision", "backward-version", "duplicate-id"])
     func inconsistentHistoryFailsAsAWhole(failure: String) {
         let first = Self.acceptance(revision: 1, time: 100)
         let second = ConsentCollectionTimeline.Acceptance(
@@ -45,9 +46,57 @@ struct ConsentCollectionTimelineTests {
                 [first, second],
                 currentRevision: second.revision,
                 stateVersion: 3,
-                asOf: Date(timeIntervalSince1970: failure == "future-time" ? 100 : 200)
+                asOf: Date(timeIntervalSince1970: 200)
             )
         }
+    }
+
+    @Test(arguments: [
+        (0.005, 503), (TaskResultEvidence.clockTolerance, 503), (TaskResultEvidence.clockTolerance + 1, 403)
+    ])
+    func acceptanceAheadOfTheClockIsRetryableOnlyWithinTheTolerance(ahead: Double, status: Int) throws {
+        let history = [Self.acceptance(revision: 1, time: 100), Self.acceptance(revision: 2, time: 200)]
+        let accepted = history[1].acceptedAt
+        #expect {
+            try ConsentCollectionTimeline.windows(history, currentRevision: 2, stateVersion: 3, asOf: accepted.addingTimeInterval(-ahead))
+        } throws: { ($0 as? ServerError)?.status.code == status }
+        #expect(try ConsentCollectionTimeline.windows(history, currentRevision: 2, stateVersion: 3, asOf: accepted).count == 2)
+    }
+
+    @Test
+    func invalidEnrollmentEndIsNotRetryableWhileTheLastAcceptanceIsAhead() {
+        let history = [Self.acceptance(revision: 1, time: 100), Self.acceptance(revision: 2, time: 110)]
+        for end in [Date(timeIntervalSince1970: 110), Date(timeIntervalSince1970: 105), Date.distantFuture] {
+            #expect {
+                try ConsentCollectionTimeline.windows(
+                    history, currentRevision: 2, stateVersion: 3, asOf: Date(timeIntervalSince1970: 100), endsAt: end
+                )
+            } throws: { ($0 as? ServerError)?.status.code == 403 }
+        }
+        let windows = try? ConsentCollectionTimeline.windows(
+            history, currentRevision: 2, stateVersion: 3, asOf: Date(timeIntervalSince1970: 110), endsAt: Date(timeIntervalSince1970: 120)
+        )
+        #expect(windows?.map(\.end) == [Date(timeIntervalSince1970: 110), Date(timeIntervalSince1970: 120)])
+    }
+
+    @Test
+    func deferralTellsTheClientWhenToRetry() throws {
+        let history = [Self.acceptance(revision: 1, time: 100.2)]
+        let error = try #require(throws: ServerError.self) {
+            try ConsentCollectionTimeline.windows(history, currentRevision: 1, stateVersion: 2, asOf: Date(timeIntervalSince1970: 40))
+        }
+        #expect(ServerError.isClockDeferral(error))
+        #expect(error.clockWait == 61)
+        #expect(error.httpResponse.0.headerFields[.retryAfter] == "61")
+        #expect(!ServerError.isClockDeferral(FHIRValidationClient.unavailable))
+    }
+
+    @Test
+    func inconsistentHistoryIsNotRetryableWhileItsLastAcceptanceIsAhead() {
+        let history = [Self.acceptance(revision: 1, time: 101), Self.acceptance(revision: 2, time: 100.5)]
+        #expect {
+            try ConsentCollectionTimeline.windows(history, currentRevision: 2, stateVersion: 3, asOf: Date(timeIntervalSince1970: 100))
+        } throws: { ($0 as? ServerError)?.status.code == 403 }
     }
 
     @Test(arguments: [(1, Int64(3)), (2, 2)])

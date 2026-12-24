@@ -220,7 +220,8 @@ extension StudyDataQueryTests {
             .init(
                 profile: CollectionRequirement.supportedProfile,
                 sourceKind: .participantApp,
-                measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6))))
+                measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))),
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
             )
         ]
         try await study.save(on: app.db)

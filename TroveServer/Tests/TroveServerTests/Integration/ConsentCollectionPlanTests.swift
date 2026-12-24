@@ -27,6 +27,35 @@ struct ConsentCollectionPlanTests {
         }
     }
 
+    @Test
+    func collectionPlanKeepsWindowsDuringPauseAndRemovesThemOnClosure() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let studyID = fixture.studyIDs[0]
+            let enrollmentID = fixture.enrollmentIDs[0]
+            let active = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(active.studyExecution == .active)
+            try #require(!active.windows.isEmpty)
+
+            let sql = try Self.sql(app)
+            try await sql.raw("""
+                INSERT INTO study_lifecycles (study_id, version, paused_at)
+                VALUES (\(bind: studyID), 2, \(bind: Date()))
+                ON CONFLICT (study_id) DO UPDATE
+                SET version = study_lifecycles.version + 1, paused_at = excluded.paused_at
+                """)
+                .run()
+            let paused = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(paused.studyExecution == .paused)
+            #expect(paused.windows == active.windows)
+
+            try await StudyLifecycleFixture.closeDataCollection(studyID, on: app.db)
+            let closed = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(closed.studyExecution == .closed)
+            #expect(closed.windows.isEmpty)
+        }
+    }
+
     @Test(arguments: 0..<4)
     func acceptedReceiptUsesTheStoredTimelineInstant(_: Int) async throws {
         try await TestApp.withApp { app, _ in
@@ -58,9 +87,7 @@ struct ConsentCollectionPlanTests {
             #expect(plan.windows.count == 1)
             #expect(window.consentId == fixture.consentIDs[0].uuidString.lowercased())
             #expect(window.revision == 1 && window.end == nil && window.start <= plan.asOf)
-            #expect(window.requirements == [
-                .init(includeWorkoutRoutes: false, profile: CollectionRequirement.supportedProfile, sourceKind: .participantApp, start: window.start)
-            ])
+            #expect(window.requirements == [Self.heartRatePlanRequirement(start: window.start)])
             let sql = try Self.sql(app)
             let audit = try #require(try await sql.raw("""
                 SELECT actor_subject, study_id, group_id, target_id, outcome FROM audit_events WHERE action = 'collection.plan.disclosure'
@@ -85,7 +112,7 @@ struct ConsentCollectionPlanTests {
                 studyId: fixture.studyIDs[0],
                 revision: 2,
                 title: "Revised Study Name",
-                collectionRequirements: [.init(profile: CollectionRequirement.supportedProfile, sourceKind: .participantApp)]
+                collectionRequirements: [.nativeHeartRate()]
             )
             let published = try await Self.read(fixture.enrollmentIDs[0], on: app, token: token)
             #expect(published.windows == before.windows && published.stateVersion == before.stateVersion)
@@ -120,7 +147,8 @@ struct ConsentCollectionPlanTests {
                         .init(
                             profile: CollectionObservationProfile.workout.rawValue,
                             sourceKind: .participantApp,
-                            includeWorkoutRoutes: includesRoutes
+                            includeWorkoutRoutes: includesRoutes,
+                            sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
                         )
                     ]
                 )
@@ -225,6 +253,7 @@ struct ConsentCollectionPlanTests {
             retained.presentationProof = .init(
                 presentationID: try publication.requireID(), locale: "en-US", digest: retained.presentationProof.digest
             )
+            retained.collectionScope = try AcceptedCollectionScope(requirements: [], acceptedAt: Date())
             try await retained.save(on: app.db)
             enrollment.stateVersion = 2
             try await enrollment.save(on: app.db)
@@ -256,13 +285,23 @@ extension ConsentCollectionPlanTests {
 
     private static func sql(_ app: Application) throws -> any SQLDatabase { try #require(app.db as? any SQLDatabase) }
 
+    private static func heartRatePlanRequirement(start: Date) -> Components.Schemas.CollectionPlanRequirement {
+        .init(
+            includeWorkoutRoutes: false,
+            profile: CollectionRequirement.supportedProfile,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate",
+            sourceKind: .participantApp,
+            start: start
+        )
+    }
+
     private static func read(_ id: UUID, on app: Application, token: String?) async throws -> Components.Schemas.ParticipantCollectionPlan {
         var plan: Components.Schemas.ParticipantCollectionPlan?
         try await app.test(.GET, path(id), beforeRequest: { $0.bearerAuth(token) }) { response in
             try #require(response.status == .ok)
             #expect(response.headers.first(name: "Cache-Control") == "no-store")
             let json = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])
-            #expect(Set(json.keys) == ["enrollmentId", "studyId", "title", "stateVersion", "asOf", "windows"])
+            #expect(Set(json.keys) == ["enrollmentId", "studyId", "title", "stateVersion", "asOf", "windows", "studyExecution"])
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .custom { value in
                 try TroveDateTranscoder().decode(value.singleValueContainer().decode(String.self))
@@ -271,5 +310,38 @@ extension ConsentCollectionPlanTests {
             #expect(!response.body.string.contains("userResponses") && !response.body.string.contains("signatures"))
         }
         return try #require(plan)
+    }
+}
+
+
+extension ConsentCollectionPlanTests {
+    /// Another replica recorded the first consent with a clock that runs ahead of this server.
+    @Test(arguments: [(60.0, 503), (600, 403)])
+    func aNewConsentWaitsUntilTheClockReachesThePreviousOne(ahead: Double, status: Int) async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 1)
+            let enrollmentID = fixture.enrollmentIDs[0]
+            let first = try #require(try await EnrollmentConsent.find(fixture.consentIDs[0], on: app.db))
+            let accepted = try #require(first.createdAt)
+            let before = try #require(try await Enrollment.find(enrollmentID, on: app.db))
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.researcher) {
+                try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
+            }
+            try await ClinicalEventBatchTests.setAcceptance(Date().addingTimeInterval(ahead), consent: fixture.consentIDs[0], on: app.db)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                await #expect {
+                    try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollmentID, on: app, revision: 2)
+                } throws: { error in
+                    (error as? ServerError)?.status.code == status && ServerError.isClockDeferral(error) == (status == 503)
+                }
+                let refused = try #require(try await Enrollment.find(enrollmentID, on: app.db))
+                #expect(refused.currentRevision == before.currentRevision && refused.stateVersion == before.stateVersion)
+                #expect(try await EnrollmentConsent.query(on: app.db).count() == 1)
+
+                try await ClinicalEventBatchTests.setAcceptance(accepted, consent: fixture.consentIDs[0], on: app.db)
+                let second = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollmentID, on: app, revision: 2)
+                #expect(try #require(second.createdAt) >= accepted)
+            }
+        }
     }
 }

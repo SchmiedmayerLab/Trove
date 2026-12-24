@@ -115,7 +115,8 @@ extension HealthDataCollectionSettingsTests {
             title: .init([.enUS: "Saved Study"]),
             stateVersion: 1,
             asOf: Date(timeIntervalSince1970: 1),
-            windows: []
+            windows: [],
+            studyExecution: .active
         ), isStopped: stopped)
     }
 }

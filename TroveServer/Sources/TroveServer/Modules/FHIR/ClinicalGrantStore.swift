@@ -92,7 +92,10 @@ struct ClinicalGrantStore: Sendable {
         self.providerRegistrationID = providerRegistrationID
     }
 
-    func authorities(outputs: [Output], intent: ClinicalEventIntent, requireCustodyCoverage: Bool) async throws -> [Authority] {
+    /// A check that admission repeats later passes `recordsRefusals: false`, so one refusal is recorded once.
+    func authorities(
+        outputs: [Output], intent: ClinicalEventIntent, requireCustodyCoverage: Bool, recordsRefusals: Bool = true
+    ) async throws -> [Authority] {
         guard database.inTransaction else { throw ServerError.unexpectedError }
         guard (source.kind == .serverWorker) == (providerRegistrationID != nil) else { throw ProviderFailure.fenced }
         var records: [(ClinicalEventTarget, EnrollmentConsent)] = []
@@ -133,7 +136,58 @@ struct ClinicalGrantStore: Sendable {
                 throw ServerError.forbidden("Every retained clinical output requires a consented collection purpose")
             }
         }
-        return result
+        let admitted = try await excludingClosedStudies(
+            result, outputs: outputs, requireCustodyCoverage: requireCustodyCoverage, recordsRefusals: recordsRefusals
+        )
+        // Every refusal above is final. Only a record that would be admitted waits for the clock.
+        let selected = admitted.reduce(into: Set<String>()) { $0.formUnion($1.outputs) }
+        for output in try Self.collected(outputs) where requireCustodyCoverage || selected.contains(output.fullURL) {
+            try output.measurementBounds.requireReached(at: acceptedAt)
+        }
+        return admitted
+    }
+
+    /// A closed study's target is refused. The record is admitted only when the open targets still cover it.
+    private func excludingClosedStudies(
+        _ result: [Authority], outputs: [Output], requireCustodyCoverage: Bool, recordsRefusals: Bool
+    ) async throws -> [Authority] {
+        let closed = try await closedStudies(Set(result.map(\.studyID)))
+        let refused = result.filter { closed.contains($0.studyID) }
+        guard !refused.isEmpty else {
+            return result
+        }
+        let open = result.filter { !closed.contains($0.studyID) }
+        let covered = open.reduce(into: Set<String>()) { $0.formUnion($1.custody) }
+        let selected = Set(open.flatMap(\.outputs))
+        let requested = Set(result.flatMap(\.outputs))
+        let coversRecord = covered == Set(outputs.map(\.fullURL)) && selected == requested
+        guard !open.isEmpty, !requireCustodyCoverage || coversRecord else {
+            throw CollectionClosedRefusal(events: refused.map(refusalEvent), allTargetsClosed: open.isEmpty)
+        }
+        for authority in refused where recordsRefusals {
+            try await AuditRepository.recordMutation(refusalEvent(authority), on: database)
+        }
+        return open
+    }
+
+    /// The targeted studies whose data collection is closed. Holds each state until the admission commits.
+    private func closedStudies(_ studies: Set<UUID>) async throws -> Set<UUID> {
+        var closed: Set<UUID> = []
+        for study in studies.sorted(by: { $0.uuidString < $1.uuidString })
+        where !(try await StudyLifecycle.current(studyID: study, on: database).collectsData) {
+            closed.insert(study)
+        }
+        return closed
+    }
+
+    /// Records the refused consent and revision; the audit event carries the refusal time.
+    private func refusalEvent(_ authority: Authority) -> AuditEvent {
+        .init(
+            context: auditContext,
+            action: .studyDataRefused,
+            scope: .study(studyID: authority.studyID, groupID: authority.groupID),
+            target: .init(id: authority.consentID, version: String(authority.revision))
+        )
     }
 
     func insert(_ authority: Authority, nodeID: UUID) async throws -> UUID {
@@ -166,6 +220,11 @@ struct ClinicalGrantStore: Sendable {
 
 
 extension ClinicalGrantStore {
+    /// The outputs with the profile and measurement time that decide their collection.
+    private static func collected(_ outputs: [Output]) throws -> [Output] {
+        try FHIRHealthKitECGBoundary.collectionOutputs(FHIRWorkoutProjection.collectionOutputs(outputs))
+    }
+
     private func authority(
         target: ClinicalEventTarget, interval: ConsentCollectionTimeline.Window, enrollment: Enrollment, outputs: [Output]
     ) async throws -> Authority {
@@ -177,13 +236,13 @@ extension ClinicalGrantStore {
               let study = try await Study.find(enrollment.$study.id, on: database) else {
             throw ServerError.forbidden("Exact reviewed publication is required for study data")
         }
-        let selection = try FHIRHealthKitECGBoundary.collectionOutputs(FHIRWorkoutProjection.collectionOutputs(outputs))
+        let selection = try Self.collected(outputs)
         let permitted = Set(selection.filter { output in
             guard let profile = output.collectionProfile else {
                 return false
             }
             return !output.lacksRowEvidence
-                && (try? output.measurementBounds.ends(onOrBefore: acceptedAt)) == true
+                && (try? output.measurementBounds.endsWithinTolerance(of: acceptedAt)) == true
                 && publication.collectionPolicy.permits(
                     studyID: enrollment.$study.id,
                     revision: consent.revision,

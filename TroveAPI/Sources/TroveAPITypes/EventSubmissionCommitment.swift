@@ -49,6 +49,21 @@ public struct EventSubmissionCommitment: Sendable {
         nodeCount = envelope.entry.count
     }
 
+    /// Binds an all-closed refusal to an authenticated source installation and the exact original submission.
+    public static func closureBinding(
+        sourceID: UUID, installationID: UUID, payloadSHA256: String, targetIntentSHA256: String
+    ) -> String {
+        let scope = sourceID.uuidString.lowercased() + ":" + installationID.uuidString.lowercased()
+        return "urn:trove:event-closure:\(scope):\(payloadSHA256):\(targetIntentSHA256)"
+    }
+
+    /// Returns the binding expected in a refusal of this submission.
+    public func closureBinding(installationID: UUID) -> String {
+        Self.closureBinding(
+            sourceID: sourceID, installationID: installationID, payloadSHA256: payloadSHA256, targetIntentSHA256: targetIntent.sha256
+        )
+    }
+
     /// Reject partial, foreign, altered or malformed acknowledgements; HTTP success alone is insufficient.
     public func verify(_ receipt: Components.Schemas.EventReceipt) throws {
         guard UUID(uuidString: receipt.eventId) != nil, UUID(uuidString: receipt.sourceId) == sourceID,

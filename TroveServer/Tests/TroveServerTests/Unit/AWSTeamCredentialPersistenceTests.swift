@@ -30,6 +30,8 @@ struct AWSTeamCredentialPersistenceTests {
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             try await sql.raw("CREATE TABLE groups (id UUID PRIMARY KEY NOT NULL)").run()
+            // Audit events reference account attribute receipts.
+            try await sql.raw("CREATE TABLE account_attribute_disclosures (receipt_id UUID PRIMARY KEY NOT NULL)").run()
             try await CreateAuditEvents().prepare(on: database)
             try await CreateIntegrationCredentials().prepare(on: database)
             try await CreateInferenceConnections().prepare(on: database)

@@ -16,7 +16,7 @@ import TroveAPIClient
 
 /// Generated-client peer that consumes upload chunks without collecting them. Clinical admission is tested by the receiver.
 actor RecordingTransferTransport: ClientTransport {
-    enum Behavior { case accept, loseRegistration, loseUpload, mismatchedRegistration, mismatchedReceipt, unauthorized }
+    enum Behavior { case accept, loseRegistration, loseUpload, mismatchedRegistration, mismatchedReceipt, unauthorized, goneAtDeclaration }
     private let transfer: DeliveryRecordingTransfer
     private var behavior: Behavior = .accept
     private var lostResponse = false
@@ -48,6 +48,9 @@ actor RecordingTransferTransport: ClientTransport {
             #expect(request.headerFields[header] == nil)
             reply = try receipt.map(encoded) ?? rejected(404)
         case Operations.DeclareParticipantRecordingTransfer.id:
+            if behavior == .goneAtDeclaration {
+                return rejected(410)
+            }
             let body = try #require(body)
             let bytes = try await Data(collecting: body, upTo: RecordingTransferCommitment.maximumBytes)
             let decoder = JSONDecoder()

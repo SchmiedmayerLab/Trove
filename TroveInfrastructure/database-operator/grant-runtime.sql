@@ -39,13 +39,15 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
 -- A table-level revoke leaves column grants untouched. Reset this login's explicit column ACLs
--- on protected authoring relations.
+-- on protected account and authoring relations.
 SELECT format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I', a.attname, n.nspname, c.relname, :'runtime_name')
 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
     AND c.relname IN (
+        'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy',
+        'expired_account_attribute_observations',
         'authoring_jobs', 'inference_connections', 'inference_connection_approvals',
         'inference_credential_versions', 'inference_credential_commands', 'inference_route_registrations',
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
@@ -56,6 +58,13 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
     )
 \gexec
+REVOKE ALL ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets FROM PUBLIC;
+REVOKE ALL ON public.account_attribute_observations, public.account_attribute_disclosures,
+    public.account_attribute_policy, public.expired_account_attribute_observations FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_check_account_attribute_disclosure(), public.trove_guard_disclosed_observation_id()
+FROM PUBLIC, :"runtime_name";
+
 REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
 REVOKE ALL (id, study_id, owner_key, delegation_id, request_id, base_revision, format, source_digest, source_bytes,
     work_until, status, passages, candidate, applied_revision, attempt, lease_until, revoked_at)
@@ -85,16 +94,25 @@ REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.tro
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.groups, public.studies, public.components, public.component_schedules,
-    public.participants, public.invitation_codes, public.enrollments, public.stored_artifacts
+    public.participants, public.invitation_codes, public.enrollments, public.stored_artifacts,
+    public.notification_devices
 TO :"runtime_name";
+-- Outcome claims are written by the receipt triggers. The runtime has no direct access.
 GRANT SELECT, INSERT ON public.task_sessions, public.task_completions, public.task_failures, public.task_excusals TO :"runtime_name";
+GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO :"runtime_name";
+GRANT SELECT, INSERT ON public.study_lifecycle_transitions TO :"runtime_name";
+GRANT SELECT, INSERT ON public.account_attribute_observations TO :"runtime_name";
+GRANT SELECT ON public.account_attribute_policy TO :"runtime_name";
+GRANT INSERT ON public.account_attribute_disclosures TO :"runtime_name";
+GRANT DELETE ON public.expired_account_attribute_observations TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_export_jobs, public.study_export_files TO :"runtime_name";
 GRANT SELECT, INSERT ON public.published_studies, public.enrollment_consents TO :"runtime_name";
 -- Language approvals are written once; a trigger admits only their revocation afterwards.
 GRANT SELECT, INSERT ON public.questionnaire_language_approvals TO :"runtime_name";
 GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject) ON public.questionnaire_language_approvals TO :"runtime_name";
 GRANT SELECT, INSERT ON public.task_occurrences TO :"runtime_name";
-GRANT UPDATE (invalidated_version, invalidated_at, assigned_version, projection) ON public.task_occurrences TO :"runtime_name";
+REVOKE UPDATE (assigned_version, projection) ON public.task_occurrences FROM :"runtime_name";
+GRANT UPDATE (invalidated_version, invalidated_at) ON public.task_occurrences TO :"runtime_name";
 GRANT SELECT, INSERT, DELETE ON public.task_sync_cursors TO :"runtime_name";
 GRANT SELECT, INSERT ON public.native_collection_reconciliations TO :"runtime_name";
 GRANT UPDATE (instruction, completed_at) ON public.native_collection_reconciliations TO :"runtime_name";
@@ -155,6 +173,9 @@ GRANT SELECT, INSERT ON public.clinical_events, public.clinical_event_representa
     public.clinical_retraction_reversals, public.clinical_questionnaire_contexts, public.clinical_point_derivations,
     public.clinical_output_dependencies,
     public.clinical_attribution_commands TO :"runtime_name";
+-- Omissions and their study targets are append-only, like the clinical custody they describe.
+GRANT SELECT, INSERT ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets
+TO :"runtime_name";
 GRANT SELECT, INSERT ON public.recording_transfers, public.recording_transfer_attempts, public.recording_transfer_receipts,
     public.clinical_recording_attachments TO :"runtime_name";
 -- Provider collection state is updated in place; its identity scopes, coverage and conversion instants are append-only.

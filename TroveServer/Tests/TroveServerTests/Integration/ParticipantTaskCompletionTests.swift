@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Fluent
 import Foundation
 import SQLKit
 import Testing
@@ -153,14 +154,15 @@ struct ParticipantTaskCompletionTests {
         }
     }
 
-    /// A due occurrence of revision A is not admitted under consent to revision B; B's own occurrence is.
-    @Test
-    func revisionAdoptionAdmitsOnlyTheAdoptedRevision() async throws {
+    /// Adoption removes future-due occurrences from sync, but sessions started in an already-open same-day window
+    /// can still complete under their original consent. A first start under the new consent cannot claim the old occurrence.
+    @Test(arguments: [false, true])
+    func revisionAdoptionAdmitsTheStartedSessionOfTheEarlierRevision(offline: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher, dueOnEnrollment: true)
+            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true, sameDay: true)
             try await Fixture.publish(studyID: assignment.study, app: app, researcher: researcher)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await Self.checkRevisionAdoption(assignment, on: app)
+                try await Self.checkRevisionAdoption(assignment, offline: offline, on: app)
             }
         }
     }
@@ -307,26 +309,96 @@ extension ParticipantTaskCompletionTests {
         })
     }
 
-    private static func checkRevisionAdoption(_ assignment: Fixture.Assignment, on app: Application) async throws {
-        let enrollment = try assignment.task.enrollmentId.requireId()
+    private static func checkRevisionAdoption(_ assignment: Fixture.Assignment, offline: Bool, on app: Application) async throws {
+        let task = assignment.task
+        let enrollment = try task.enrollmentId.requireId()
         let service = app.grove[ConsentService.self]
-        let owner = try await Fixture.token()
-        let nextRevision = assignment.task.revision + 1
-        let sessionA = try await Fixture.startHTTPSession(assignment.task, owner: owner, language: "en-US", on: app)
-        #expect(UUID(uuidString: sessionA.consentId) == assignment.consent)
-        let bytesA = try Fixture.response(for: sessionA)
-        let consentB = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment, on: app, revision: nextRevision).requireID()
+        let language = try #require(LanguageTag(rawValue: "en-US"))
+        let id = UUID()
+        let startedAt = try TaskOccurrenceStore.microseconds(TaskClock.now())
+        let cutoff = try #require(task.cutoffAt)
+        @Sendable
+        func confirm(id: UUID, at start: Date) async throws -> Components.Schemas.TaskSession {
+            try await service.startTaskSession(task: task.id, tag: "\"\(task.version)\"", session: id, language: language, startedAt: start)
+        }
+        let confirmed = offline ? nil : try await confirm(id: id, at: startedAt)
+        let nextRevision = task.revision + 1
+        let adoption = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment, on: app, revision: nextRevision)
+        let adoptedAt = try #require(adoption.createdAt)
+        let calendar = try PublishedTaskPlan.calendar(timeZone: task.timeZone)
+        try #require(task.opensAt <= startedAt && startedAt < adoptedAt && adoptedAt < task.dueAt && task.dueAt < cutoff)
+        #expect(calendar.isDate(adoptedAt, inSameDayAs: task.dueAt))
+
         let delta = try await service.taskPage(enrollmentID: enrollment, cursor: assignment.checkpoint, limit: 100)
-        let replacement = try #require(delta.items.first { $0.revision == nextRevision && $0.state == .assigned })
-        let sessionB = try await Fixture.startHTTPSession(replacement, owner: owner, language: "de", on: app)
-        #expect(UUID(uuidString: sessionB.consentId) == consentB && consentB != assignment.consent)
-        #expect(await Fixture.refuses(.conflict) { try await Fixture.complete(assignment.task.id, session: sessionA, bytes: bytesA, on: app) })
-        #expect(await Fixture.refuses(.conflict) {
-            try await service.startTaskSession(task: assignment.task.id, tag: "\"\(assignment.task.version)\"", language: sessionA.language)
-        })
-        #expect(try await Fixture.count("task_completions", on: app) == 0)
-        let receiptB = try await Fixture.complete(replacement.id, session: sessionB, bytes: Fixture.response(for: sessionB), on: app)
-        #expect(receiptB.consentId == sessionB.consentId && receiptB.revision == nextRevision)
+        #expect(delta.invalidated.contains(task.id) && !delta.items.contains { $0.id == task.id })
+        if offline {
+            let obsolete = await Fixture.attempt { try await confirm(id: UUID(), at: adoptedAt) }
+            if case .failure(let error) = obsolete {
+                #expect((error as? ServerError)?.status == .conflict)
+                #expect((error as? ServerError)?.detail == "The adopted task revision changed")
+            } else {
+                Issue.record("A first session was confirmed under the obsolete revision")
+            }
+            let enrollmentRow = try #require(try await Enrollment.find(enrollment, on: app.db))
+            let end = try #require(enrollmentRow.endsAt)
+            await TaskClock.$now.withValue({ end }) {
+                #expect(await Fixture.refuses(.conflict) { try await confirm(id: id, at: startedAt) })
+            }
+            #expect(try await Fixture.count("task_sessions", on: app) == 0)
+        }
+        let sessionA = try await confirm(id: id, at: startedAt)
+        if let confirmed { #expect(sessionA == confirmed) }
+        #expect(UUID(uuidString: sessionA.consentId) == assignment.consent)
+        let competing = await Fixture.attempt { try await confirm(id: UUID(), at: startedAt) }
+        if case .failure(let error) = competing {
+            #expect((error as? ServerError)?.title == "Task Session Superseded")
+        } else {
+            Issue.record("A competing session was confirmed")
+        }
+        let replacement = try #require(delta.items.first { $0.revision == nextRevision && $0.dueAt == task.dueAt })
+        let sessionB = try await Fixture.start(replacement, on: app, language: "de")
+        #expect(UUID(uuidString: sessionB.consentId) == (try adoption.requireID()))
+        let checkpoint = try #require(delta.checkpoint.flatMap(UUID.init(uuidString:)))
+        try await Self.checkLateRevisionCompletion(assignment, session: sessionA, cutoff: cutoff, afterAdoption: checkpoint, on: app)
+    }
+
+    private static func checkLateRevisionCompletion(
+        _ assignment: Fixture.Assignment, session: Components.Schemas.TaskSession, cutoff: Date, afterAdoption: UUID, on app: Application
+    ) async throws {
+        let task = assignment.task
+        // An export captured while the occurrence is removed keeps it cancelled after the late completion.
+        let exporter = try await FrozenTaskExportTests.exporter()
+        let earlier = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: exporter)
+        let authored = StudyPointExport.timestamp(task.dueAt)
+        let bytes = try Fixture.response(for: session, authored: authored)
+        let command = UUID()
+        let receipt = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(60) }) {
+            let receipt = try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command)
+            #expect(try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command) == receipt)
+            return receipt
+        }
+        #expect(UUID(uuidString: receipt.consentId) == assignment.consent && receipt.revision == task.revision)
+        #expect(receipt.questionnaireSHA256 == task.sha256 && receipt.performanceWindow == session.performanceWindow && receipt.authored == authored)
+        #expect(try await Fixture.count("task_completions", on: app) == 1)
+        let service = app.grove[ConsentService.self]
+        let enrollment = try task.enrollmentId.requireId()
+        let caughtUp = try await Fixture.drain(service, enrollment: enrollment, from: assignment.checkpoint)
+        let outcome = try #require(caughtUp.items.first { $0.id == task.id })
+        #expect(outcome.state == .completed && outcome.resultReferences == [receipt.id])
+        #expect(!caughtUp.invalidated.contains(task.id))
+        let afterRemoval = try await service.taskPage(enrollmentID: enrollment, cursor: afterAdoption, limit: 100)
+        #expect(afterRemoval.items == [outcome] && afterRemoval.invalidated.isEmpty)
+        let sql = try #require(app.db as? any SQLDatabase)
+        let row = try #require(try await sql.raw("SELECT invalidated_version, invalidated_at FROM task_occurrences WHERE id = \(bind: task.id)").first())
+        let removal = try row.decode(column: "invalidated_version", as: Int64.self)
+        #expect(task.version < removal && removal < outcome.version)
+        #expect(try row.decode(column: "invalidated_at", as: Date?.self) != nil)
+        let frozen = try await FrozenTaskExportTests.execute(earlier, app: app, bearer: exporter)
+        #expect(frozen.members.first { $0.bundleId == task.id }?.taskStatus == .cancelled)
+        // The removed occurrence still exports with the outcome of its earlier session.
+        let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: exporter)
+        let export = try await FrozenTaskExportTests.execute(path, app: app, bearer: exporter)
+        #expect(export.members.first { $0.bundleId == task.id }?.taskStatus == .completed)
     }
 
     private static func checkOwnedHTTPCompletion(_ assignment: Fixture.Assignment, finite: Bool, on app: Application) async throws {

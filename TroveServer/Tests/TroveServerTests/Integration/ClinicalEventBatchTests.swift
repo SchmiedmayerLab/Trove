@@ -7,7 +7,11 @@
 //
 
 import Crypto
+import Fluent
+import FluentPostgresDriver
+import FluentSQLiteDriver
 import Foundation
+import SQLKit
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -54,6 +58,38 @@ struct ClinicalEventBatchTests {
                     #expect(replay[3].problemStatus == 409)
                     try await ClinicalEventStoreTests.expectRows(events: 2, nodes: 2 * receipt.nodeCount, facts: 2, grants: 4, on: reopened.db)
                 }
+            }
+        }
+    }
+
+    /// Another replica accepted the consent with a clock that runs a minute ahead of this server.
+    @Test
+    func consentAheadOfTheServerClockDefersTheUnchangedRecord() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let consent = try #require(try await EnrollmentConsent.find(fixture.consentIDs[0], on: app.db))
+            let accepted = try #require(consent.createdAt)
+            let submission = try Self.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let service = TestApp.clinicalService(database: app.db, validator: Self.validator())
+                try await Self.setAcceptance(Date().addingTimeInterval(60), consent: fixture.consentIDs[0], on: app.db)
+                let deferred = try await service.acceptBatch([submission], sourceID: fixture.source.id, installation: fixture.installation)
+                #expect(deferred.map(\.problemStatus) == [503])
+                try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+
+                try await Self.setAcceptance(Date().addingTimeInterval(600), consent: fixture.consentIDs[0], on: app.db)
+                let refused = try await service.acceptBatch([submission], sourceID: fixture.source.id, installation: fixture.installation)
+                #expect(refused.map(\.problemStatus) == [403])
+                try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+
+                // The original time stands for a server clock that has caught up with the consent.
+                try await Self.setAcceptance(accepted, consent: fixture.consentIDs[0], on: app.db)
+                let admitted = try await service.acceptBatch([submission], sourceID: fixture.source.id, installation: fixture.installation)
+                guard case .EventReceipt(let receipt) = admitted.first else {
+                    Issue.record("The unchanged record was not admitted once the clock reached the consent")
+                    return
+                }
+                try await ClinicalEventStoreTests.expectRows(events: 1, nodes: receipt.nodeCount, facts: 1, grants: 2, on: app.db)
             }
         }
     }
@@ -193,6 +229,27 @@ extension ClinicalEventBatchTests {
     }
 
     private static let identity = "sha256:" + String(repeating: "a", count: 64)
+
+    /// No product route changes an accepted time. Restore the append-only trigger before committing.
+    static func setAcceptance(_ date: Date, consent: UUID, on database: any Database) async throws {
+        try await database.transaction { transaction in
+            let sql = try #require(transaction as? any SQLDatabase)
+            let update: SQLQueryString = "UPDATE enrollment_consents SET created_at = \(bind: date) WHERE id = \(bind: consent)"
+            if transaction is any PostgresDatabase {
+                try await sql.raw("ALTER TABLE enrollment_consents DISABLE TRIGGER enrollment_consents_no_mutation").run()
+                try await sql.raw(update).run()
+                try await sql.raw("ALTER TABLE enrollment_consents ENABLE TRIGGER enrollment_consents_no_mutation").run()
+            } else {
+                try #require(transaction is any SQLiteDatabase)
+                let trigger = "enrollment_consents_no_update"
+                let row = try #require(try await sql.raw("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = \(bind: trigger)").first())
+                let definition = try row.decode(column: "sql", as: String.self)
+                try await sql.raw("DROP TRIGGER \(ident: trigger)").run()
+                try await sql.raw(update).run()
+                try await sql.raw("\(unsafeRaw: definition)").run()
+            }
+        }
+    }
 
     static func validator(beforeValidation: @escaping @Sendable () async throws -> Void = {}) -> FHIRValidationClient {
         .init(expectedIdentity: identity) { bytes in

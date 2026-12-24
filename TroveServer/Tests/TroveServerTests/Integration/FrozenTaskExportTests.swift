@@ -79,9 +79,12 @@ struct FrozenTaskExportTests {
     private static func checkCompleted(
         _ export: Export, assignment: Fixture.Assignment, receipt: Components.Schemas.TaskCompletionReceipt, finite: Bool, on app: Application
     ) async throws {
-        let stored = try await Fixture.stored(assignment.task.id, on: app)
+        // The completion keeps its own version; the stored assignment version does not change.
+        let sql = try #require(app.db as? any SQLDatabase)
+        let row = try #require(try await sql.raw("SELECT version FROM task_completions WHERE id = \(bind: try receipt.id.requireId())").first())
+        let version = try row.decode(column: "version", as: Int64.self)
         let completed = export.members.filter { $0.taskStatus == .completed }
-        #expect(completed.map(\.versions) == [["QuestionnaireResponse/\(receipt.id.lowercased())/_history/\(stored.version)"]])
+        #expect(completed.map(\.versions) == [["QuestionnaireResponse/\(receipt.id.lowercased())/_history/\(version)"]])
         let lines = try FrozenStudyExportTests.lines(export.data)
         let line = try FrozenStudyExportTests.task(lines, id: assignment.task.id)
         let task = try #require(line.resources.first)
@@ -103,6 +106,7 @@ struct FrozenTaskExportTests {
         }
         try #require(excused.status == .ok)
         let sql = try #require(app.db as? any SQLDatabase)
+        try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
         try await sql.raw("UPDATE task_excusals SET excused_at = \(bind: windowEnd.addingTimeInterval(3600)) WHERE task_id = \(bind: task.id)").run()
     }
 
@@ -157,12 +161,12 @@ struct FrozenTaskExportTests {
             let open = try await Self.tasks(assignment, on: app)
             let excusable = try #require(open.last)
             let lapsed = try #require(open.dropLast().last)
-            try await Self.excuseAfterWindow(lapsed, study: assignment.study, bearer: exporter, on: app)
             let excused = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(assignment.study)/tasks/\(excusable.id)/excusal") { request in
                 request.bearerAuth(exporter)
                 request.headers.replaceOrAdd(name: "If-Match", value: "\"\(excusable.version)\"")
             }
             try #require(excused.status == .ok)
+            try await Self.excuseAfterWindow(lapsed, study: assignment.study, bearer: exporter, on: app)
             try await Fixture.publish(studyID: assignment.study, app: app, researcher: researcher)
             _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await ClinicalEventStoreTests.acceptConsent(enrollmentID: assignment.task.enrollmentId.requireId(), on: app, revision: 2)
@@ -231,6 +235,7 @@ struct FrozenTaskExportTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let row = try #require(try await sql.raw("SELECT assigned_at FROM task_occurrences WHERE id = \(bind: task.id)").first())
             let assignedAt = try row.decode(column: "assigned_at", as: Date.self)
+            try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
             try await sql.raw("UPDATE task_excusals SET excused_at = \(bind: assignedAt.addingTimeInterval(-10)) WHERE task_id = \(bind: task.id)").run()
             let export = try await Self.execute(try await Self.create(assignment.study, app: app, bearer: exporter), app: app, bearer: exporter)
             let resource = try #require(try FrozenStudyExportTests.task(FrozenStudyExportTests.lines(export.data), id: task.id).resources.first)
@@ -269,6 +274,7 @@ struct FrozenTaskExportTests {
             let receipt = try row.decode(column: "receipt", as: String.self)
             let changed = receipt.replacingOccurrences(of: "\"language\":\"de\"", with: "\"language\":\"en-US\"")
             try #require(changed != receipt)
+            try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
             try await sql.raw("UPDATE task_completions SET receipt = \(bind: changed)").run()
             try await app.test(.POST, path + "/execution", beforeRequest: { $0.bearerAuth(exporter) }) { #expect($0.status == .forbidden) }
             let denied = try await FrozenStudyExportTests.create(study: assignment.study, request: UUID(), app: app, bearer: exporter)

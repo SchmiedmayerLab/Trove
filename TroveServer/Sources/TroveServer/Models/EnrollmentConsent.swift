@@ -72,6 +72,9 @@ final class EnrollmentConsent: Model, @unchecked Sendable {
 
     @Field(key: "evidence_digest") var evidenceDigest: String
 
+    /// Exact ZIP digest supplied by the client when reviewing a publication for adoption.
+    @OptionalField(key: "reviewed_bundle_digest") var reviewedBundleDigest: String?
+
     @Field(key: "artifact_id") var artifactID: UUID
 
     @Field(key: "presentation_proof") var presentationProof: ConsentPresentationProof
@@ -103,6 +106,7 @@ final class EnrollmentConsent: Model, @unchecked Sendable {
         commandID: UUID,
         expectedEnrollmentVersion: Int64,
         acceptedEnrollmentVersion: Int64,
+        reviewedBundleDigest: String? = nil,
         id: UUID? = nil
     ) {
         self.id = id
@@ -113,6 +117,7 @@ final class EnrollmentConsent: Model, @unchecked Sendable {
         self.userResponses = userResponses
         self.evidenceKey = evidenceKey
         self.evidenceDigest = evidenceDigest
+        self.reviewedBundleDigest = reviewedBundleDigest
         self.artifactID = artifactID
         self.presentationProof = presentationProof
         self.commandID = commandID

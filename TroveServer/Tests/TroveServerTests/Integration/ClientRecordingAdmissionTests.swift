@@ -119,6 +119,7 @@ extension ClientRecordingAdmissionTests {
             journal: journal,
             scope: journal.scope,
             client: TroveAPIClient.Client(serverURL: Servers.Server1.url(), configuration: .trove, transport: transport),
+            fence: .init(),
             validateSession: {},
             now: now
         )

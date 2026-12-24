@@ -34,7 +34,7 @@ public enum SourceRegistration {
         let setup = try await journal.sourceSetup(for: localID)
         try await checkSession(validateSession)
         // Permanent local revocation needs no remote refresh and cannot be cleared by a reply.
-        if setup.binding?.isRevoked == true {
+        if setup.isRevoked {
             return setup
         }
         let credential = try await journal.installationCredential(for: localID).base64EncodedString()

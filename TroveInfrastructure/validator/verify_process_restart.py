@@ -488,7 +488,9 @@ class Checkpoint:
             revision = response_uuid(created, "draftRevision")
             edited = self.api_json(f"/studies/{study}", researcher, "PATCH", {
                 "consent": {"en-US": {"title": "Synthetic Consent", "content": '<toggle id="agree" expected-value="true">I agree.</toggle>'}},
-                "collectionRequirements": [{"profile": PROFILE, "sourceKind": "participant-app"}],
+                "collectionRequirements": [{
+                    "profile": PROFILE, "sourceKind": "participant-app", "sourceTypeIdentifier": "HKQuantityTypeIdentifierHeartRate",
+                }],
                 "readinessFacts": READINESS}, headers={"If-Match": '"' + revision + '"'})
             require(response_uuid(edited, "id") == study, "Edit selected a different study")
             self.publish_draft(study, researcher, response_uuid(edited, "draftRevision"))

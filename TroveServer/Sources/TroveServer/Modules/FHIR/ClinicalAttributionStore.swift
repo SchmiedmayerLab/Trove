@@ -30,7 +30,7 @@ struct ClinicalAttributionStore: Sendable {
         let context = try AuthContext.checkIsParticipant()
         guard !targets.isEmpty else { throw ServerError.badRequest("Attribution requires explicit consent targets") }
         let intent = try ClinicalEventIntent(targets: targets)
-        return try await database.transaction { transaction in
+        return try await CollectionClosedRefusal.committing(on: database) { transaction in
             let source = try await ClinicalEventStore(database: transaction).lockSourceOwner(
                 sourceID: sourceID, context: context, on: transaction, requireActive: false
             )
@@ -78,7 +78,9 @@ struct ClinicalAttributionStore: Sendable {
             acceptedAt: Date(),
             providerRegistrationID: authorization.registrationID
         )
-        return try await insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
+        return try await CollectionClosedRefusal.endingProviderScope {
+            try await insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
+        }
     }
 
     private func insert(

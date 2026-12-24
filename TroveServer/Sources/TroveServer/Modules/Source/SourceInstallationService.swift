@@ -88,14 +88,14 @@ final class SourceInstallationService: Module, Sendable {
     }
 
     /// The verified owner can revoke a lost installation without possessing its credential.
-    func revoke(registrationID: UUID) async throws -> Registration {
+    func revoke(registrationID: UUID) async throws -> (registration: Registration, changed: Bool) {
         let context = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
             let participantID = try await SourceBindingService.lockParticipant(context, on: transaction)
             let sql = try Self.sql(transaction)
             let registration = try await Self.registration(registrationID, participantID: participantID, on: sql)
             guard registration.installation.revokedAt == nil else {
-                return registration
+                return (registration, false)
             }
             try await sql.raw("""
                 UPDATE source_installations SET revoked_at = \(bind: max(Date(), registration.installation.createdAt))
@@ -105,7 +105,7 @@ final class SourceInstallationService: Module, Sendable {
             try await Self.audit(
                 .sourceInstallationRevoked, registrationID: registrationID, source: registration.source, context: context, on: transaction
             )
-            return try await Self.registration(registrationID, participantID: participantID, on: sql)
+            return (try await Self.registration(registrationID, participantID: participantID, on: sql), true)
         }
     }
 }

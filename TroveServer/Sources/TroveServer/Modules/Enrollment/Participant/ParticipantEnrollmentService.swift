@@ -14,6 +14,7 @@ import GroveStudyDefinition
 
 final class ParticipantEnrollmentService: Module, @unchecked Sendable {
     @Dependency(EnrollmentRepository.self) var enrollmentRepository
+    @Dependency(TaskAssignmentSettings.self) var taskAssignment
     @Dependency(ProfileService.self) var profileService
     @Dependency(PublishedStudyRepository.self) var publishedStudyRepository
     @Dependency(InvitationCodeService.self) var invitationCodeService
@@ -68,10 +69,13 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
     }
 
     func withdraw(enrollmentId: UUID) async throws -> Enrollment {
-        _ = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
+        let owner = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
+        let participantID = owner.$participant.id
 
         let actor = try AuthContext.checkIsParticipant()
         return try await enrollmentRepository.database.transaction { transaction in
+            // Serialize withdrawal with disclosure in participant, then enrollment lock order.
+            _ = try await self.consentRepository.lockParticipant(id: participantID, on: transaction)
             let enrollment = try await self.consentRepository.lockEnrollment(id: enrollmentId, on: transaction)
             guard enrollment.withdrawnAt == nil else {
                 throw ServerError.conflict("Already withdrawn from this study")
@@ -94,7 +98,8 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
                 on: transaction,
                 enrollment: enrollment,
                 context: actor.auditContext,
-                scope: .study(studyID: enrollment.$study.id, groupID: study.$group.id)
+                scope: .study(studyID: enrollment.$study.id, groupID: study.$group.id),
+                horizonDays: self.taskAssignment.horizonDays
             )
             _ = try await tasks.reconcile(now: Date())
             return enrollment

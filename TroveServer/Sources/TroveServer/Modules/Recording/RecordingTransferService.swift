@@ -214,9 +214,13 @@ final class RecordingTransferService: Module, Sendable {
             sourceID: authorization.sourceID, context: authorization.context, on: transaction
         )
         _ = try await authorization.installation.validate(source: source, on: transaction)
-        _ = try await ClinicalGrantStore(database: transaction, source: source, context: authorization.context, acceptedAt: now).authorities(
-            outputs: [declaration.output], intent: declaration.intent, requireCustodyCoverage: true
-        )
+        do {
+            _ = try await ClinicalGrantStore(database: transaction, source: source, context: authorization.context, acceptedAt: now)
+                .authorities(outputs: [declaration.output], intent: declaration.intent, requireCustodyCoverage: true, recordsRefusals: false)
+        } catch is CollectionClosedRefusal {
+            // The record's admission records the refusal; a transfer check only reports it.
+            throw CollectionClosedRefusal.gone
+        }
         return source
     }
 }

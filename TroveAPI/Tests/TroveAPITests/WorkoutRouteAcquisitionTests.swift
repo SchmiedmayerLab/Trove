@@ -256,8 +256,10 @@ extension WorkoutRouteAcquisitionTests {
     static func plans() -> [Components.Schemas.ParticipantCollectionPlan] {
         var route = Fixture.plan(start: 50, end: 125), summary = Fixture.plan(start: 75, end: 175)
         route.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        route.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         route.windows[0].requirements[0].includeWorkoutRoutes = true
         summary.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
+        summary.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
         return [route, summary]
     }
 }

@@ -80,7 +80,7 @@ struct EnrollmentEndTests {
                 #expect(adopted.endsAt == stored.endsAt)
                 let plan = try await app.grove[ConsentService.self].collectionPlan(enrollmentID: enrollment.requireID())
                 #expect(plan.endsAt == stored.endsAt && plan.windows.last?.end == stored.endsAt)
-                #expect(try Components.Schemas.EnrollmentResponse(adopted).endsAt == stored.endsAt)
+                #expect(try Components.Schemas.EnrollmentResponse(adopted, lifecycle: nil).endsAt == stored.endsAt)
             }
         }
     }
@@ -90,7 +90,7 @@ struct EnrollmentEndTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 1)
             let original = try #require(try await EnrollmentConsent.find(fixture.consentIDs[0], on: app.db))
-            try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
+            let target = try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let service = app.grove[ConsentService.self]
                 let (review, version) = try await service.getPresentation(enrollmentId: fixture.enrollmentIDs[0], locale: "en-US", revision: 2)
@@ -105,7 +105,9 @@ struct EnrollmentEndTests {
                         reviewedRevision: review.revision,
                         presentationProof: .init(presentationID: review.presentationID, locale: review.locale, digest: review.digest),
                         userResponses: .init(toggles: ["agree": true]),
-                        pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8)
+                        pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8),
+                        reviewedBundleDigest: target.bundleDigest,
+                        clientCapabilities: ConsentRequestFixtures.capabilities
                     )
                 } throws: { ($0 as? ServerError)?.status.code == 409 }
                 let replay = try await service.createConsent(

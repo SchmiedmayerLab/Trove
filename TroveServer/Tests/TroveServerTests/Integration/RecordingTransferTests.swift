@@ -400,7 +400,8 @@ extension RecordingTransferTests {
                 sourceSHA256: ArtifactStore.digest(bytes),
                 encoding: .identity
             ),
-            targets: [.init(consentID: fixture.consentIDs[studyIndex], outputFullURLs: [output])]
+            targets: [.init(consentID: fixture.consentIDs[studyIndex], outputFullURLs: [output])],
+            sourceTypeIdentifier: "HKWorkoutRouteTypeIdentifier"
         )
     }
 

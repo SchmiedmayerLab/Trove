@@ -11,6 +11,7 @@ import Foundation
 import GroveConsent
 import Testing
 @testable import Trove
+@testable import struct Trove.PendingConsentCommand
 import TroveAPIClient
 
 

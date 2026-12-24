@@ -582,6 +582,10 @@ extension Components {
                 ])
             }
         }
+        /// A delivery refusal. A closure proof requires exactly one closure binding and no receipt fields.
+        ///
+        /// - Remark: Generated from `#/components/schemas/DeliveryProblem`.
+        public typealias DeliveryProblem = TroveAPITypes.DeliveryProblem
         /// RFC 7807 Problem Details for HTTP APIs
         ///
         /// - Remark: Generated from `#/components/schemas/ProblemDetails`.
@@ -603,6 +607,18 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ProblemDetails/diagnostics`.
             public var diagnostics: [Components.Schemas.ValidationDiagnostic]?
+            /// Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProblemDetails/eventClosure`.
+            public var eventClosure: Swift.String?
+            /// Present on a 410 omission batch member only after every exact requested consent was authorized and refused because study collection closed. The binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>, with lowercase UUIDs and comma-separated consent IDs in ascending order.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProblemDetails/omissionClosure`.
+            public var omissionClosure: Swift.String?
+            /// A container of undocumented properties.
+            public var additionalProperties: OpenAPIRuntime.OpenAPIObjectContainer
             /// Creates a new `ProblemDetails`.
             ///
             /// - Parameters:
@@ -610,22 +626,96 @@ extension Components {
             ///   - status: The HTTP status code
             ///   - detail: A human-readable explanation specific to this occurrence
             ///   - diagnostics: Findings that explain a refusal in the form draft validation returns, for example the collection routes that became unavailable between validation and publication.
+            ///   - eventClosure: Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
+            ///   - omissionClosure: Present on a 410 omission batch member only after every exact requested consent was authorized and refused because study collection closed. The binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>, with lowercase UUIDs and comma-separated consent IDs in ascending order.
+            ///   - additionalProperties: A container of undocumented properties.
             public init(
                 title: Swift.String,
                 status: Swift.Int,
                 detail: Swift.String? = nil,
-                diagnostics: [Components.Schemas.ValidationDiagnostic]? = nil
+                diagnostics: [Components.Schemas.ValidationDiagnostic]? = nil,
+                eventClosure: Swift.String? = nil,
+                omissionClosure: Swift.String? = nil,
+                additionalProperties: OpenAPIRuntime.OpenAPIObjectContainer = .init()
             ) {
                 self.title = title
                 self.status = status
                 self.detail = detail
                 self.diagnostics = diagnostics
+                self.eventClosure = eventClosure
+                self.omissionClosure = omissionClosure
+                self.additionalProperties = additionalProperties
             }
             public enum CodingKeys: String, CodingKey {
                 case title
                 case status
                 case detail
                 case diagnostics
+                case eventClosure
+                case omissionClosure
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.title = try container.decode(
+                    Swift.String.self,
+                    forKey: .title
+                )
+                self.status = try container.decode(
+                    Swift.Int.self,
+                    forKey: .status
+                )
+                self.detail = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .detail
+                )
+                self.diagnostics = try container.decodeIfPresent(
+                    [Components.Schemas.ValidationDiagnostic].self,
+                    forKey: .diagnostics
+                )
+                self.eventClosure = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .eventClosure
+                )
+                self.omissionClosure = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .omissionClosure
+                )
+                additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [
+                    "title",
+                    "status",
+                    "detail",
+                    "diagnostics",
+                    "eventClosure",
+                    "omissionClosure"
+                ])
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(
+                    self.title,
+                    forKey: .title
+                )
+                try container.encode(
+                    self.status,
+                    forKey: .status
+                )
+                try container.encodeIfPresent(
+                    self.detail,
+                    forKey: .detail
+                )
+                try container.encodeIfPresent(
+                    self.diagnostics,
+                    forKey: .diagnostics
+                )
+                try container.encodeIfPresent(
+                    self.eventClosure,
+                    forKey: .eventClosure
+                )
+                try container.encodeIfPresent(
+                    self.omissionClosure,
+                    forKey: .omissionClosure
+                )
+                try encoder.encodeAdditionalProperties(additionalProperties)
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyDataVersions`.
@@ -1249,6 +1339,8 @@ extension Components {
             case task_session_disclosure = "task.session.disclosure"
             case task_excused = "task.excused"
             case task_failed = "task.failed"
+            case study_lifecycle_changed = "study.lifecycle.changed"
+            case study_data_refused = "study.data.refused"
             case consent_pdf_disclosure = "consent.pdf.disclosure"
             case consent_records_disclosure = "consent.records.disclosure"
             case tasks_assigned = "tasks.assigned"
@@ -1274,6 +1366,7 @@ extension Components {
             case artifact_discard_scheduled = "artifact.discard.scheduled"
             case study_data_granted = "study.data.granted"
             case study_audit_disclosure = "study.audit.disclosure"
+            case account_attribute_disclosed = "account.attribute.disclosed"
             case study_export_created = "study.export.created"
             case study_export_executed = "study.export.executed"
             case study_export_disclosure = "study.export.disclosure"
@@ -1287,6 +1380,114 @@ extension Components {
             case authoring_job_cancelled = "authoring.job.cancelled"
             case authoring_job_revoked = "authoring.job.revoked"
             case authoring_job_disclosure = "authoring.job.disclosure"
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountAttribute`.
+        @frozen public enum AccountAttribute: String, Codable, Hashable, Sendable, CaseIterable {
+            case biologicalSex = "biologicalSex"
+            case bloodType = "bloodType"
+            case dateOfBirth = "dateOfBirth"
+            case fitzpatrickSkinType = "fitzpatrickSkinType"
+            case wheelchairUse = "wheelchairUse"
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountAttributeValue`.
+        public struct AccountAttributeValue: Codable, Hashable, Sendable {
+            /// HealthKit enumeration code or Gregorian YYYY-MM-DD birth date
+            ///
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeValue/value`.
+            public var value: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeValue/observedAt`.
+            public var observedAt: Foundation.Date
+            /// Creates a new `AccountAttributeValue`.
+            ///
+            /// - Parameters:
+            ///   - value: HealthKit enumeration code or Gregorian YYYY-MM-DD birth date
+            ///   - observedAt:
+            public init(
+                value: Swift.String,
+                observedAt: Foundation.Date
+            ) {
+                self.value = value
+                self.observedAt = observedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case value
+                case observedAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.value = try container.decode(
+                    Swift.String.self,
+                    forKey: .value
+                )
+                self.observedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .observedAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "value",
+                    "observedAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation`.
+        public struct AccountAttributeObservation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation/observationId`.
+            public var observationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation/attribute`.
+            public var attribute: Components.Schemas.AccountAttribute
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation/observedAt`.
+            public var observedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation/value`.
+            public var value: Swift.String
+            /// Creates a new `AccountAttributeObservation`.
+            ///
+            /// - Parameters:
+            ///   - observationId:
+            ///   - attribute:
+            ///   - observedAt:
+            ///   - value:
+            public init(
+                observationId: Swift.String,
+                attribute: Components.Schemas.AccountAttribute,
+                observedAt: Foundation.Date,
+                value: Swift.String
+            ) {
+                self.observationId = observationId
+                self.attribute = attribute
+                self.observedAt = observedAt
+                self.value = value
+            }
+            public enum CodingKeys: String, CodingKey {
+                case observationId
+                case attribute
+                case observedAt
+                case value
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.observationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .observationId
+                )
+                self.attribute = try container.decode(
+                    Components.Schemas.AccountAttribute.self,
+                    forKey: .attribute
+                )
+                self.observedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .observedAt
+                )
+                self.value = try container.decode(
+                    Swift.String.self,
+                    forKey: .value
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "observationId",
+                    "attribute",
+                    "observedAt",
+                    "value"
+                ])
+            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyPublicationInput`.
         public struct StudyPublicationInput: Codable, Hashable, Sendable {
@@ -3878,10 +4079,10 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/RecordingTransferDeclaration/profile`.
             public var profile: Swift.String
-            /// Exact native or provider catalog source token, independently verified against the final recording's source evidence. Required for new declarations; absent only in retained HealthKit workout-route evidence.
+            /// Exact native or provider catalog source token, independently verified against the final recording's source evidence.
             ///
             /// - Remark: Generated from `#/components/schemas/RecordingTransferDeclaration/sourceTypeIdentifier`.
-            public var sourceTypeIdentifier: Swift.String?
+            public var sourceTypeIdentifier: Swift.String
             /// Registered Grove recording-format code, checked with the exact source token and output profile.
             ///
             /// - Remark: Generated from `#/components/schemas/RecordingTransferDeclaration/format`.
@@ -3904,7 +4105,7 @@ extension Components {
             ///   - attachmentPath: Stable relative attachment path; no empty, dot or parent segments, escapes, query or fragment.
             ///   - outputFullUrl: Exact recording DocumentReference address in its immutable clinical record.
             ///   - profile: Supported recording-document profile, independently checked against collection authority.
-            ///   - sourceTypeIdentifier: Exact native or provider catalog source token, independently verified against the final recording's source evidence. Required for new declarations; absent only in retained HealthKit workout-route evidence.
+            ///   - sourceTypeIdentifier: Exact native or provider catalog source token, independently verified against the final recording's source evidence.
             ///   - format: Registered Grove recording-format code, checked with the exact source token and output profile.
             ///   - effectiveAt:
             ///   - effectiveEnd: Inclusive measurement end, at or after effectiveAt; actual recording bounds are checked at clinical admission.
@@ -3914,7 +4115,7 @@ extension Components {
                 attachmentPath: Swift.String,
                 outputFullUrl: Swift.String,
                 profile: Swift.String,
-                sourceTypeIdentifier: Swift.String? = nil,
+                sourceTypeIdentifier: Swift.String,
                 format: Swift.String,
                 effectiveAt: Foundation.Date,
                 effectiveEnd: Foundation.Date,
@@ -3956,7 +4157,7 @@ extension Components {
                     Swift.String.self,
                     forKey: .profile
                 )
-                self.sourceTypeIdentifier = try container.decodeIfPresent(
+                self.sourceTypeIdentifier = try container.decode(
                     Swift.String.self,
                     forKey: .sourceTypeIdentifier
                 )
@@ -4405,42 +4606,392 @@ extension Components {
                 ])
             }
         }
-        /// An immutable custody receipt or a per-event problem. Retry transient problems (408, 429, 5xx) with unchanged bytes and targets and bounded backoff. Preserve other rejected events for inspection. Never interpret an outer HTTP 200 as acceptance of every member.
+        /// An immutable custody receipt or a per-event problem. Retry transient problems (408, 429, 5xx) and any 410 without matching eventClosure with unchanged bytes and targets and bounded backoff. Preserve other rejected events for inspection. An outer HTTP 200 only confirms receipt of the batch response.
         ///
         ///
         /// - Remark: Generated from `#/components/schemas/EventBatchResult`.
-        @frozen public enum EventBatchResult: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/EventBatchResult/case1`.
-            case EventReceipt(Components.Schemas.EventReceipt)
-            /// - Remark: Generated from `#/components/schemas/EventBatchResult/case2`.
-            case ProblemDetails(Components.Schemas.ProblemDetails)
-            public init(from decoder: any Swift.Decoder) throws {
-                var errors: [any Swift.Error] = []
-                do {
-                    self = .EventReceipt(try .init(from: decoder))
-                    return
-                } catch {
-                    errors.append(error)
-                }
-                do {
-                    self = .ProblemDetails(try .init(from: decoder))
-                    return
-                } catch {
-                    errors.append(error)
-                }
-                throw Swift.DecodingError.failedToDecodeOneOfSchema(
-                    type: Self.self,
-                    codingPath: decoder.codingPath,
-                    errors: errors
-                )
+        public typealias EventBatchResult = TroveAPITypes.EventBatchOutcome
+        /// `record-refused`: the converter produced no record, and collection continued past it. `fields-omitted`: the record was collected, but the converter could not carry some of the source record's fields or outputs.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionKind`.
+        @frozen public enum CollectionOmissionKind: String, Codable, Hashable, Sendable, CaseIterable {
+            case recordRefused = "record-refused"
+            case fieldsOmitted = "fields-omitted"
+        }
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionReason`.
+        public struct CollectionOmissionReason: Codable, Hashable, Sendable {
+            /// Registered converter diagnostic code, such as `mobile-input.value-outside-domain` or `provider-omission.not-admitted`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReason/code`.
+            public var code: Swift.String
+            /// Source element the reason applies to, such as `HKSample.value`. Never a source value.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReason/location`.
+            public var location: Swift.String
+            /// Creates a new `CollectionOmissionReason`.
+            ///
+            /// - Parameters:
+            ///   - code: Registered converter diagnostic code, such as `mobile-input.value-outside-domain` or `provider-omission.not-admitted`.
+            ///   - location: Source element the reason applies to, such as `HKSample.value`. Never a source value.
+            public init(
+                code: Swift.String,
+                location: Swift.String
+            ) {
+                self.code = code
+                self.location = location
             }
-            public func encode(to encoder: any Swift.Encoder) throws {
-                switch self {
-                case let .EventReceipt(value):
-                    try value.encode(to: encoder)
-                case let .ProblemDetails(value):
-                    try value.encode(to: encoder)
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case location
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.code = try container.decode(
+                    Swift.String.self,
+                    forKey: .code
+                )
+                self.location = try container.decode(
+                    Swift.String.self,
+                    forKey: .location
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "code",
+                    "location"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord`.
+        public struct CollectionOmissionRecord: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/kind`.
+            public var kind: Components.Schemas.CollectionOmissionKind
+            /// Collection profile of the stream the record belongs to.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/profile`.
+            public var profile: Swift.String
+            /// Native source type of the stream, such as a HealthKit type identifier or a provider source token.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/sourceTypeIdentifier`.
+            public var sourceTypeIdentifier: Swift.String
+            /// The source record's native identity in its repository.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/sourceRecord`.
+            public struct SourceRecordPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/sourceRecord/system`.
+                public var system: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/sourceRecord/value`.
+                public var value: Swift.String
+                /// Creates a new `SourceRecordPayload`.
+                ///
+                /// - Parameters:
+                ///   - system:
+                ///   - value:
+                public init(
+                    system: Swift.String,
+                    value: Swift.String
+                ) {
+                    self.system = system
+                    self.value = value
                 }
+                public enum CodingKeys: String, CodingKey {
+                    case system
+                    case value
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.system = try container.decode(
+                        Swift.String.self,
+                        forKey: .system
+                    )
+                    self.value = try container.decode(
+                        Swift.String.self,
+                        forKey: .value
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "system",
+                        "value"
+                    ])
+                }
+            }
+            /// The source record's native identity in its repository.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/sourceRecord`.
+            public var sourceRecord: Components.Schemas.CollectionOmissionRecord.SourceRecordPayload
+            /// Start of the source record's measured interval, or its instant.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/effectiveStart`.
+            public var effectiveStart: Foundation.Date
+            /// Exclusive end of the measured interval. Omitted for an instant.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/effectiveEnd`.
+            public var effectiveEnd: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionRecord/reasons`.
+            public var reasons: [Components.Schemas.CollectionOmissionReason]
+            /// Creates a new `CollectionOmissionRecord`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - profile: Collection profile of the stream the record belongs to.
+            ///   - sourceTypeIdentifier: Native source type of the stream, such as a HealthKit type identifier or a provider source token.
+            ///   - sourceRecord: The source record's native identity in its repository.
+            ///   - effectiveStart: Start of the source record's measured interval, or its instant.
+            ///   - effectiveEnd: Exclusive end of the measured interval. Omitted for an instant.
+            ///   - reasons:
+            public init(
+                kind: Components.Schemas.CollectionOmissionKind,
+                profile: Swift.String,
+                sourceTypeIdentifier: Swift.String,
+                sourceRecord: Components.Schemas.CollectionOmissionRecord.SourceRecordPayload,
+                effectiveStart: Foundation.Date,
+                effectiveEnd: Foundation.Date? = nil,
+                reasons: [Components.Schemas.CollectionOmissionReason]
+            ) {
+                self.kind = kind
+                self.profile = profile
+                self.sourceTypeIdentifier = sourceTypeIdentifier
+                self.sourceRecord = sourceRecord
+                self.effectiveStart = effectiveStart
+                self.effectiveEnd = effectiveEnd
+                self.reasons = reasons
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case profile
+                case sourceTypeIdentifier
+                case sourceRecord
+                case effectiveStart
+                case effectiveEnd
+                case reasons
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.CollectionOmissionKind.self,
+                    forKey: .kind
+                )
+                self.profile = try container.decode(
+                    Swift.String.self,
+                    forKey: .profile
+                )
+                self.sourceTypeIdentifier = try container.decode(
+                    Swift.String.self,
+                    forKey: .sourceTypeIdentifier
+                )
+                self.sourceRecord = try container.decode(
+                    Components.Schemas.CollectionOmissionRecord.SourceRecordPayload.self,
+                    forKey: .sourceRecord
+                )
+                self.effectiveStart = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .effectiveStart
+                )
+                self.effectiveEnd = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .effectiveEnd
+                )
+                self.reasons = try container.decode(
+                    [Components.Schemas.CollectionOmissionReason].self,
+                    forKey: .reasons
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "profile",
+                    "sourceTypeIdentifier",
+                    "sourceRecord",
+                    "effectiveStart",
+                    "effectiveEnd",
+                    "reasons"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/CollectionOmission`.
+        public struct CollectionOmission: Codable, Hashable, Sendable {
+            /// Client-assigned identity, unique within the source; the retry identity of this entry.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmission/omissionId`.
+            public var omissionId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/CollectionOmission/record`.
+            public var record: Components.Schemas.CollectionOmissionRecord
+            /// Exact consents whose accepted collection would have selected the record.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmission/consentIds`.
+            public var consentIds: [Swift.String]
+            /// Creates a new `CollectionOmission`.
+            ///
+            /// - Parameters:
+            ///   - omissionId: Client-assigned identity, unique within the source; the retry identity of this entry.
+            ///   - record:
+            ///   - consentIds: Exact consents whose accepted collection would have selected the record.
+            public init(
+                omissionId: Swift.String,
+                record: Components.Schemas.CollectionOmissionRecord,
+                consentIds: [Swift.String]
+            ) {
+                self.omissionId = omissionId
+                self.record = record
+                self.consentIds = consentIds
+            }
+            public enum CodingKeys: String, CodingKey {
+                case omissionId
+                case record
+                case consentIds
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.omissionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .omissionId
+                )
+                self.record = try container.decode(
+                    Components.Schemas.CollectionOmissionRecord.self,
+                    forKey: .record
+                )
+                self.consentIds = try container.decode(
+                    [Swift.String].self,
+                    forKey: .consentIds
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "omissionId",
+                    "record",
+                    "consentIds"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionSubmission`.
+        public struct CollectionOmissionSubmission: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionSubmission/omissions`.
+            public var omissions: [Components.Schemas.CollectionOmission]
+            /// Creates a new `CollectionOmissionSubmission`.
+            ///
+            /// - Parameters:
+            ///   - omissions:
+            public init(omissions: [Components.Schemas.CollectionOmission]) {
+                self.omissions = omissions
+            }
+            public enum CodingKeys: String, CodingKey {
+                case omissions
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.omissions = try container.decode(
+                    [Components.Schemas.CollectionOmission].self,
+                    forKey: .omissions
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "omissions"
+                ])
+            }
+        }
+        /// Retention acknowledgement for one omission entry and its exact submitted targets. The client matches the source and omission IDs and requires both target lists to contain unique, disjoint UUIDs whose union is the submitted set. The lists are optional on the wire to decode older replies, which do not confirm retention.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt`.
+        public struct CollectionOmissionReceipt: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/omissionId`.
+            public var omissionId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/sourceId`.
+            public var sourceId: Swift.String
+            /// When the omission was first retained, even if targets were added later.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/receivedAt`.
+            public var receivedAt: Foundation.Date
+            /// Exact submitted consents already retained or newly admitted.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/retainedConsentIds`.
+            public var retainedConsentIds: [Swift.String]?
+            /// Exact submitted consents refused because authorized study collection closed.
+            ///
+            /// - Remark: Generated from `#/components/schemas/CollectionOmissionReceipt/closedConsentIds`.
+            public var closedConsentIds: [Swift.String]?
+            /// Creates a new `CollectionOmissionReceipt`.
+            ///
+            /// - Parameters:
+            ///   - omissionId:
+            ///   - sourceId:
+            ///   - receivedAt: When the omission was first retained, even if targets were added later.
+            ///   - retainedConsentIds: Exact submitted consents already retained or newly admitted.
+            ///   - closedConsentIds: Exact submitted consents refused because authorized study collection closed.
+            public init(
+                omissionId: Swift.String,
+                sourceId: Swift.String,
+                receivedAt: Foundation.Date,
+                retainedConsentIds: [Swift.String]? = nil,
+                closedConsentIds: [Swift.String]? = nil
+            ) {
+                self.omissionId = omissionId
+                self.sourceId = sourceId
+                self.receivedAt = receivedAt
+                self.retainedConsentIds = retainedConsentIds
+                self.closedConsentIds = closedConsentIds
+            }
+            public enum CodingKeys: String, CodingKey {
+                case omissionId
+                case sourceId
+                case receivedAt
+                case retainedConsentIds
+                case closedConsentIds
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.omissionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .omissionId
+                )
+                self.sourceId = try container.decode(
+                    Swift.String.self,
+                    forKey: .sourceId
+                )
+                self.receivedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .receivedAt
+                )
+                self.retainedConsentIds = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .retainedConsentIds
+                )
+                self.closedConsentIds = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .closedConsentIds
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "omissionId",
+                    "sourceId",
+                    "receivedAt",
+                    "retainedConsentIds",
+                    "closedConsentIds"
+                ])
+            }
+        }
+        /// A retention receipt or a per-entry problem. Retry transient problems (408, 429, 5xx) unchanged with bounded backoff. A member-level 410 confirms closure only with an exact omissionClosure binding. An unconfirmed reply leaves that entry queued and other members are processed independently. Keep other refused entries for inspection.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/CollectionOmissionResult`.
+        public typealias CollectionOmissionResult = TroveAPITypes.CollectionOmissionOutcome
+        /// - Remark: Generated from `#/components/schemas/NotificationDeviceRegistration`.
+        public struct NotificationDeviceRegistration: Codable, Hashable, Sendable {
+            /// Lowercase hexadecimal Apple Push Notification service device token.
+            ///
+            /// - Remark: Generated from `#/components/schemas/NotificationDeviceRegistration/deviceToken`.
+            public var deviceToken: Swift.String
+            /// Creates a new `NotificationDeviceRegistration`.
+            ///
+            /// - Parameters:
+            ///   - deviceToken: Lowercase hexadecimal Apple Push Notification service device token.
+            public init(deviceToken: Swift.String) {
+                self.deviceToken = deviceToken
+            }
+            public enum CodingKeys: String, CodingKey {
+                case deviceToken
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.deviceToken = try container.decode(
+                    Swift.String.self,
+                    forKey: .deviceToken
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "deviceToken"
+                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/EventAttribution`.
@@ -5626,6 +6177,41 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt`.
+        @frozen public enum TaskOutcomeReceipt: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt/case1`.
+            case TaskCompletionReceipt(Components.Schemas.TaskCompletionReceipt)
+            /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt/case2`.
+            case TaskFailureReceipt(Components.Schemas.TaskFailureReceipt)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .TaskCompletionReceipt(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .TaskFailureReceipt(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .TaskCompletionReceipt(value):
+                    try value.encode(to: encoder)
+                case let .TaskFailureReceipt(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan`.
         public struct ParticipantCollectionPlan: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan/enrollmentId`.
@@ -5652,6 +6238,8 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan/windows`.
             public var windows: [Components.Schemas.ConsentCollectionWindow]
+            /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan/studyExecution`.
+            public var studyExecution: Components.Schemas.StudyExecution
             /// Creates a new `ParticipantCollectionPlan`.
             ///
             /// - Parameters:
@@ -5662,6 +6250,7 @@ extension Components {
             ///   - stateVersion:
             ///   - asOf: Server observation time; not an expiration or promise of future eligibility.
             ///   - windows: Ordered by consent adoption, never by latest publication. Empty means no collection.
+            ///   - studyExecution:
             public init(
                 enrollmentId: Swift.String,
                 studyId: Swift.String,
@@ -5669,7 +6258,8 @@ extension Components {
                 endsAt: Foundation.Date? = nil,
                 stateVersion: Swift.Int64,
                 asOf: Foundation.Date,
-                windows: [Components.Schemas.ConsentCollectionWindow]
+                windows: [Components.Schemas.ConsentCollectionWindow],
+                studyExecution: Components.Schemas.StudyExecution
             ) {
                 self.enrollmentId = enrollmentId
                 self.studyId = studyId
@@ -5678,6 +6268,7 @@ extension Components {
                 self.stateVersion = stateVersion
                 self.asOf = asOf
                 self.windows = windows
+                self.studyExecution = studyExecution
             }
             public enum CodingKeys: String, CodingKey {
                 case enrollmentId
@@ -5687,6 +6278,7 @@ extension Components {
                 case stateVersion
                 case asOf
                 case windows
+                case studyExecution
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -5718,6 +6310,10 @@ extension Components {
                     [Components.Schemas.ConsentCollectionWindow].self,
                     forKey: .windows
                 )
+                self.studyExecution = try container.decode(
+                    Components.Schemas.StudyExecution.self,
+                    forKey: .studyExecution
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "enrollmentId",
                     "studyId",
@@ -5725,7 +6321,8 @@ extension Components {
                     "endsAt",
                     "stateVersion",
                     "asOf",
-                    "windows"
+                    "windows",
+                    "studyExecution"
                 ])
             }
         }
@@ -6225,10 +6822,10 @@ extension Components {
             public var includeWorkoutRoutes: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/CollectionPlanRequirement/profile`.
             public var profile: Swift.String
-            /// Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+            /// Exact catalog source token of the native stream or provider capability.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionPlanRequirement/sourceTypeIdentifier`.
-            public var sourceTypeIdentifier: Swift.String?
+            public var sourceTypeIdentifier: Swift.String
             /// Deployment-approved provider integration registration. Required for server-worker and forbidden for participant-app; distinct from the participant connection or source ID.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionPlanRequirement/providerRegistrationId`.
@@ -6255,7 +6852,7 @@ extension Components {
             /// - Parameters:
             ///   - includeWorkoutRoutes: Whether this accepted requirement includes precise workout routes. Only valid for the workout profile; omission means false.
             ///   - profile:
-            ///   - sourceTypeIdentifier: Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+            ///   - sourceTypeIdentifier: Exact catalog source token of the native stream or provider capability.
             ///   - providerRegistrationId: Deployment-approved provider integration registration. Required for server-worker and forbidden for participant-app; distinct from the participant connection or source ID.
             ///   - sourceKind:
             ///   - start: Inclusive window start; may precede consent adoption. Sleep records are included whole when they overlap the window.
@@ -6264,7 +6861,7 @@ extension Components {
             public init(
                 includeWorkoutRoutes: Swift.Bool? = nil,
                 profile: Swift.String,
-                sourceTypeIdentifier: Swift.String? = nil,
+                sourceTypeIdentifier: Swift.String,
                 providerRegistrationId: Swift.String? = nil,
                 sourceKind: Components.Schemas.CollectionPlanRequirement.SourceKindPayload,
                 start: Foundation.Date,
@@ -6300,7 +6897,7 @@ extension Components {
                     Swift.String.self,
                     forKey: .profile
                 )
-                self.sourceTypeIdentifier = try container.decodeIfPresent(
+                self.sourceTypeIdentifier = try container.decode(
                     Swift.String.self,
                     forKey: .sourceTypeIdentifier
                 )
@@ -6496,10 +7093,10 @@ extension Components {
             public var measurementWindow: Components.Schemas.CollectionMeasurementWindow?
             /// - Remark: Generated from `#/components/schemas/CollectionRequirement/profile`.
             public var profile: Swift.String
-            /// Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+            /// Exact catalog source token of the native stream or provider capability.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionRequirement/sourceTypeIdentifier`.
-            public var sourceTypeIdentifier: Swift.String?
+            public var sourceTypeIdentifier: Swift.String
             /// Deployment-approved provider integration registration. Required for server-worker and forbidden for participant-app; distinct from the participant connection or source ID.
             ///
             /// - Remark: Generated from `#/components/schemas/CollectionRequirement/providerRegistrationId`.
@@ -6521,7 +7118,7 @@ extension Components {
             ///   - includeWorkoutRoutes: Request precise workout routes in addition to workout sessions. Only valid for the workout profile; defaults to false and requires participant acceptance of the published revision.
             ///   - measurementWindow:
             ///   - profile:
-            ///   - sourceTypeIdentifier: Exact catalog source token. Required for new native streams and all provider requirements; legacy unqualified heart-rate, body-weight, sleep-stage and workout scopes remain supported.
+            ///   - sourceTypeIdentifier: Exact catalog source token of the native stream or provider capability.
             ///   - providerRegistrationId: Deployment-approved provider integration registration. Required for server-worker and forbidden for participant-app; distinct from the participant connection or source ID.
             ///   - sourceKind:
             ///   - requirement:
@@ -6530,7 +7127,7 @@ extension Components {
                 includeWorkoutRoutes: Swift.Bool? = nil,
                 measurementWindow: Components.Schemas.CollectionMeasurementWindow? = nil,
                 profile: Swift.String,
-                sourceTypeIdentifier: Swift.String? = nil,
+                sourceTypeIdentifier: Swift.String,
                 providerRegistrationId: Swift.String? = nil,
                 sourceKind: Components.Schemas.CollectionRequirement.SourceKindPayload,
                 requirement: Components.Schemas.CollectionRequirementLevel? = nil,
@@ -6569,7 +7166,7 @@ extension Components {
                     Swift.String.self,
                     forKey: .profile
                 )
-                self.sourceTypeIdentifier = try container.decodeIfPresent(
+                self.sourceTypeIdentifier = try container.decode(
                     Swift.String.self,
                     forKey: .sourceTypeIdentifier
                 )
@@ -9905,6 +10502,8 @@ extension Components {
             public var endsAt: Foundation.Date?
             /// - Remark: Generated from `#/components/schemas/EnrollmentResponse/withdrawnAt`.
             public var withdrawnAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/EnrollmentResponse/studyExecution`.
+            public var studyExecution: Components.Schemas.StudyExecution
             /// Creates a new `EnrollmentResponse`.
             ///
             /// - Parameters:
@@ -9916,6 +10515,7 @@ extension Components {
             ///   - enrolledAt:
             ///   - endsAt: Exclusive enrollment end retained when joining; independent of withdrawal and historical measurement ranges.
             ///   - withdrawnAt:
+            ///   - studyExecution:
             public init(
                 id: Swift.String,
                 studyId: Swift.String,
@@ -9924,7 +10524,8 @@ extension Components {
                 stateVersion: Swift.Int64,
                 enrolledAt: Foundation.Date,
                 endsAt: Foundation.Date? = nil,
-                withdrawnAt: Foundation.Date? = nil
+                withdrawnAt: Foundation.Date? = nil,
+                studyExecution: Components.Schemas.StudyExecution
             ) {
                 self.id = id
                 self.studyId = studyId
@@ -9934,6 +10535,7 @@ extension Components {
                 self.enrolledAt = enrolledAt
                 self.endsAt = endsAt
                 self.withdrawnAt = withdrawnAt
+                self.studyExecution = studyExecution
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -9944,6 +10546,387 @@ extension Components {
                 case enrolledAt
                 case endsAt
                 case withdrawnAt
+                case studyExecution
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleCommand`.
+        @frozen public enum StudyLifecycleCommand: String, Codable, Hashable, Sendable, CaseIterable {
+            case pause = "pause"
+            case resume = "resume"
+            case closeRecruitment = "closeRecruitment"
+            case closeDataCollection = "closeDataCollection"
+            case archive = "archive"
+        }
+        /// Whether the study runs task work. A closed study has closed data collection; it admits no task work, revision adoption or collected record.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyExecution`.
+        @frozen public enum StudyExecution: String, Codable, Hashable, Sendable, CaseIterable {
+            case active = "active"
+            case paused = "paused"
+            case closed = "closed"
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleState`.
+        public struct StudyLifecycleState: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/studyId`.
+            public var studyId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/version`.
+            public var version: Swift.Int64
+            /// Strong lifecycle state tag to send unchanged as If-Match.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/stateTag`.
+            public var stateTag: Swift.String
+            /// Whether new participants can enroll. A paused study does not enroll either.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/recruitment`.
+            @frozen public enum RecruitmentPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case open = "open"
+                case closed = "closed"
+            }
+            /// Whether new participants can enroll. A paused study does not enroll either.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/recruitment`.
+            public var recruitment: Components.Schemas.StudyLifecycleState.RecruitmentPayload
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/execution`.
+            public var execution: Components.Schemas.StudyExecution
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/archived`.
+            public var archived: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/recruitmentClosedAt`.
+            public var recruitmentClosedAt: Foundation.Date?
+            /// When the current pause began. Absent when the study is not paused.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/pausedAt`.
+            public var pausedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/dataCollectionClosedAt`.
+            public var dataCollectionClosedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleState/archivedAt`.
+            public var archivedAt: Foundation.Date?
+            /// Creates a new `StudyLifecycleState`.
+            ///
+            /// - Parameters:
+            ///   - studyId:
+            ///   - version:
+            ///   - stateTag: Strong lifecycle state tag to send unchanged as If-Match.
+            ///   - recruitment: Whether new participants can enroll. A paused study does not enroll either.
+            ///   - execution:
+            ///   - archived:
+            ///   - recruitmentClosedAt:
+            ///   - pausedAt: When the current pause began. Absent when the study is not paused.
+            ///   - dataCollectionClosedAt:
+            ///   - archivedAt:
+            public init(
+                studyId: Swift.String,
+                version: Swift.Int64,
+                stateTag: Swift.String,
+                recruitment: Components.Schemas.StudyLifecycleState.RecruitmentPayload,
+                execution: Components.Schemas.StudyExecution,
+                archived: Swift.Bool,
+                recruitmentClosedAt: Foundation.Date? = nil,
+                pausedAt: Foundation.Date? = nil,
+                dataCollectionClosedAt: Foundation.Date? = nil,
+                archivedAt: Foundation.Date? = nil
+            ) {
+                self.studyId = studyId
+                self.version = version
+                self.stateTag = stateTag
+                self.recruitment = recruitment
+                self.execution = execution
+                self.archived = archived
+                self.recruitmentClosedAt = recruitmentClosedAt
+                self.pausedAt = pausedAt
+                self.dataCollectionClosedAt = dataCollectionClosedAt
+                self.archivedAt = archivedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case studyId
+                case version
+                case stateTag
+                case recruitment
+                case execution
+                case archived
+                case recruitmentClosedAt
+                case pausedAt
+                case dataCollectionClosedAt
+                case archivedAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.studyId = try container.decode(
+                    Swift.String.self,
+                    forKey: .studyId
+                )
+                self.version = try container.decode(
+                    Swift.Int64.self,
+                    forKey: .version
+                )
+                self.stateTag = try container.decode(
+                    Swift.String.self,
+                    forKey: .stateTag
+                )
+                self.recruitment = try container.decode(
+                    Components.Schemas.StudyLifecycleState.RecruitmentPayload.self,
+                    forKey: .recruitment
+                )
+                self.execution = try container.decode(
+                    Components.Schemas.StudyExecution.self,
+                    forKey: .execution
+                )
+                self.archived = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .archived
+                )
+                self.recruitmentClosedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .recruitmentClosedAt
+                )
+                self.pausedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .pausedAt
+                )
+                self.dataCollectionClosedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .dataCollectionClosedAt
+                )
+                self.archivedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .archivedAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "studyId",
+                    "version",
+                    "stateTag",
+                    "recruitment",
+                    "execution",
+                    "archived",
+                    "recruitmentClosedAt",
+                    "pausedAt",
+                    "dataCollectionClosedAt",
+                    "archivedAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionInput`.
+        public struct StudyLifecycleTransitionInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionInput/command`.
+            public var command: Components.Schemas.StudyLifecycleCommand
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionInput/reason`.
+            public var reason: Swift.String
+            /// The approval, protocol section or decision that the transition follows.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionInput/policyReference`.
+            public var policyReference: Swift.String?
+            /// Creates a new `StudyLifecycleTransitionInput`.
+            ///
+            /// - Parameters:
+            ///   - command:
+            ///   - reason:
+            ///   - policyReference: The approval, protocol section or decision that the transition follows.
+            public init(
+                command: Components.Schemas.StudyLifecycleCommand,
+                reason: Swift.String,
+                policyReference: Swift.String? = nil
+            ) {
+                self.command = command
+                self.reason = reason
+                self.policyReference = policyReference
+            }
+            public enum CodingKeys: String, CodingKey {
+                case command
+                case reason
+                case policyReference
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.command = try container.decode(
+                    Components.Schemas.StudyLifecycleCommand.self,
+                    forKey: .command
+                )
+                self.reason = try container.decode(
+                    Swift.String.self,
+                    forKey: .reason
+                )
+                self.policyReference = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .policyReference
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "command",
+                    "reason",
+                    "policyReference"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition`.
+        public struct StudyLifecycleTransition: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/id`.
+            public var id: Swift.String
+            /// The lifecycle version the transition produced.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/version`.
+            public var version: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/command`.
+            public var command: Components.Schemas.StudyLifecycleCommand
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/reason`.
+            public var reason: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/policyReference`.
+            public var policyReference: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransition/occurredAt`.
+            public var occurredAt: Foundation.Date
+            /// Creates a new `StudyLifecycleTransition`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - version: The lifecycle version the transition produced.
+            ///   - command:
+            ///   - reason:
+            ///   - policyReference:
+            ///   - occurredAt:
+            public init(
+                id: Swift.String,
+                version: Swift.Int64,
+                command: Components.Schemas.StudyLifecycleCommand,
+                reason: Swift.String,
+                policyReference: Swift.String? = nil,
+                occurredAt: Foundation.Date
+            ) {
+                self.id = id
+                self.version = version
+                self.command = command
+                self.reason = reason
+                self.policyReference = policyReference
+                self.occurredAt = occurredAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case version
+                case command
+                case reason
+                case policyReference
+                case occurredAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.version = try container.decode(
+                    Swift.Int64.self,
+                    forKey: .version
+                )
+                self.command = try container.decode(
+                    Components.Schemas.StudyLifecycleCommand.self,
+                    forKey: .command
+                )
+                self.reason = try container.decode(
+                    Swift.String.self,
+                    forKey: .reason
+                )
+                self.policyReference = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .policyReference
+                )
+                self.occurredAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .occurredAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "version",
+                    "command",
+                    "reason",
+                    "policyReference",
+                    "occurredAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionReceipt`.
+        public struct StudyLifecycleTransitionReceipt: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionReceipt/transition`.
+            public var transition: Components.Schemas.StudyLifecycleTransition
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionReceipt/state`.
+            public var state: Components.Schemas.StudyLifecycleState
+            /// Creates a new `StudyLifecycleTransitionReceipt`.
+            ///
+            /// - Parameters:
+            ///   - transition:
+            ///   - state:
+            public init(
+                transition: Components.Schemas.StudyLifecycleTransition,
+                state: Components.Schemas.StudyLifecycleState
+            ) {
+                self.transition = transition
+                self.state = state
+            }
+            public enum CodingKeys: String, CodingKey {
+                case transition
+                case state
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.transition = try container.decode(
+                    Components.Schemas.StudyLifecycleTransition.self,
+                    forKey: .transition
+                )
+                self.state = try container.decode(
+                    Components.Schemas.StudyLifecycleState.self,
+                    forKey: .state
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "transition",
+                    "state"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyLifecycleHistory`.
+        public struct StudyLifecycleHistory: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleHistory/state`.
+            public var state: Components.Schemas.StudyLifecycleState
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleHistory/transitions`.
+            public var transitions: [Components.Schemas.StudyLifecycleTransition]
+            /// Pass as before for older transitions. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyLifecycleHistory/nextBefore`.
+            public var nextBefore: Swift.Int64?
+            /// Creates a new `StudyLifecycleHistory`.
+            ///
+            /// - Parameters:
+            ///   - state:
+            ///   - transitions:
+            ///   - nextBefore: Pass as before for older transitions. Omitted on the last page.
+            public init(
+                state: Components.Schemas.StudyLifecycleState,
+                transitions: [Components.Schemas.StudyLifecycleTransition],
+                nextBefore: Swift.Int64? = nil
+            ) {
+                self.state = state
+                self.transitions = transitions
+                self.nextBefore = nextBefore
+            }
+            public enum CodingKeys: String, CodingKey {
+                case state
+                case transitions
+                case nextBefore
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.state = try container.decode(
+                    Components.Schemas.StudyLifecycleState.self,
+                    forKey: .state
+                )
+                self.transitions = try container.decode(
+                    [Components.Schemas.StudyLifecycleTransition].self,
+                    forKey: .transitions
+                )
+                self.nextBefore = try container.decodeIfPresent(
+                    Swift.Int64.self,
+                    forKey: .nextBefore
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "state",
+                    "transitions",
+                    "nextBefore"
+                ])
             }
         }
         /// Summary of a published study for participant browsing
@@ -9966,6 +10949,10 @@ extension Components {
             public var metadata: Components.Schemas.StudyMetadataCodable
             /// - Remark: Generated from `#/components/schemas/PublishedStudyListItem/enrollmentConditions`.
             public var enrollmentConditions: Components.Schemas.EnrollmentConditions
+            /// Whether the study enrolls new participants now. Paused and closed studies do not.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PublishedStudyListItem/recruiting`.
+            public var recruiting: Swift.Bool
             /// Creates a new `PublishedStudyListItem`.
             ///
             /// - Parameters:
@@ -9974,18 +10961,21 @@ extension Components {
             ///   - bundleSha256: SHA-256 of the exact bundle archive of this revision, as the participant bundle download returns it.
             ///   - metadata:
             ///   - enrollmentConditions:
+            ///   - recruiting: Whether the study enrolls new participants now. Paused and closed studies do not.
             public init(
                 studyId: Swift.String,
                 revision: Swift.Int,
                 bundleSha256: Swift.String,
                 metadata: Components.Schemas.StudyMetadataCodable,
-                enrollmentConditions: Components.Schemas.EnrollmentConditions
+                enrollmentConditions: Components.Schemas.EnrollmentConditions,
+                recruiting: Swift.Bool
             ) {
                 self.studyId = studyId
                 self.revision = revision
                 self.bundleSha256 = bundleSha256
                 self.metadata = metadata
                 self.enrollmentConditions = enrollmentConditions
+                self.recruiting = recruiting
             }
             public enum CodingKeys: String, CodingKey {
                 case studyId
@@ -9993,6 +10983,7 @@ extension Components {
                 case bundleSha256
                 case metadata
                 case enrollmentConditions
+                case recruiting
             }
         }
         /// Study metadata as GroveStudyDefinition.StudyDefinition.Metadata. Mapped via typeOverride; the wire format matches Swift's auto-synthesized Codable output.
@@ -10220,6 +11211,253 @@ extension Components {
                 case presentationId
                 case locale
                 case digest
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/RevisionOffer`.
+        public struct RevisionOffer: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/enrollmentId`.
+            public var enrollmentId: Swift.String
+            /// The adopted revision; it changes only through accepted consent.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/currentRevision`.
+            public var currentRevision: Swift.Int
+            /// Lowercase SHA-256 of the exact published bundle ZIP for currentRevision.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/currentBundleSha256`.
+            public var currentBundleSha256: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/enrollmentStateVersion`.
+            public var enrollmentStateVersion: Swift.Int64
+            /// Strong enrollment state tag to submit unchanged as If-Match with the consent.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/enrollmentETag`.
+            public var enrollmentETag: Swift.String
+            /// The latest eligible published revision after the current one. When present, offeredBundleSha256, publishedAt and capabilities describe that revision.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/offeredRevision`.
+            public var offeredRevision: Swift.Int?
+            /// Lowercase SHA-256 of the exact published bundle ZIP for offeredRevision.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/offeredBundleSha256`.
+            public var offeredBundleSha256: Swift.String?
+            /// When the offered revision was published.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/publishedAt`.
+            public var publishedAt: Foundation.Date?
+            /// True exactly when a revision is offered. Every forward adoption requires fresh consent.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/reconsentRequired`.
+            public var reconsentRequired: Swift.Bool
+            /// Eligible when a revision is offered. If newer revisions exist and none qualifies for an active enrollment, this gives the reason the newest revision was ineligible. Otherwise absent. The consent command checks the reviewed revision's participation criteria and invitation requirement again.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/eligibility`.
+            @frozen public enum EligibilityPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case eligible = "eligible"
+                case participationCriteriaNotMet = "participationCriteriaNotMet"
+                case invitationRequired = "invitationRequired"
+            }
+            /// Eligible when a revision is offered. If newer revisions exist and none qualifies for an active enrollment, this gives the reason the newest revision was ineligible. Otherwise absent. The consent command checks the reviewed revision's participation criteria and invitation requirement again.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/eligibility`.
+            public var eligibility: Components.Schemas.RevisionOffer.EligibilityPayload?
+            /// - Remark: Generated from `#/components/schemas/RevisionOffer/capabilities`.
+            public var capabilities: Components.Schemas.RevisionCapabilities?
+            /// Creates a new `RevisionOffer`.
+            ///
+            /// - Parameters:
+            ///   - enrollmentId:
+            ///   - currentRevision: The adopted revision; it changes only through accepted consent.
+            ///   - currentBundleSha256: Lowercase SHA-256 of the exact published bundle ZIP for currentRevision.
+            ///   - enrollmentStateVersion:
+            ///   - enrollmentETag: Strong enrollment state tag to submit unchanged as If-Match with the consent.
+            ///   - offeredRevision: The latest eligible published revision after the current one. When present, offeredBundleSha256, publishedAt and capabilities describe that revision.
+            ///   - offeredBundleSha256: Lowercase SHA-256 of the exact published bundle ZIP for offeredRevision.
+            ///   - publishedAt: When the offered revision was published.
+            ///   - reconsentRequired: True exactly when a revision is offered. Every forward adoption requires fresh consent.
+            ///   - eligibility: Eligible when a revision is offered. If newer revisions exist and none qualifies for an active enrollment, this gives the reason the newest revision was ineligible. Otherwise absent. The consent command checks the reviewed revision's participation criteria and invitation requirement again.
+            ///   - capabilities:
+            public init(
+                enrollmentId: Swift.String,
+                currentRevision: Swift.Int,
+                currentBundleSha256: Swift.String,
+                enrollmentStateVersion: Swift.Int64,
+                enrollmentETag: Swift.String,
+                offeredRevision: Swift.Int? = nil,
+                offeredBundleSha256: Swift.String? = nil,
+                publishedAt: Foundation.Date? = nil,
+                reconsentRequired: Swift.Bool,
+                eligibility: Components.Schemas.RevisionOffer.EligibilityPayload? = nil,
+                capabilities: Components.Schemas.RevisionCapabilities? = nil
+            ) {
+                self.enrollmentId = enrollmentId
+                self.currentRevision = currentRevision
+                self.currentBundleSha256 = currentBundleSha256
+                self.enrollmentStateVersion = enrollmentStateVersion
+                self.enrollmentETag = enrollmentETag
+                self.offeredRevision = offeredRevision
+                self.offeredBundleSha256 = offeredBundleSha256
+                self.publishedAt = publishedAt
+                self.reconsentRequired = reconsentRequired
+                self.eligibility = eligibility
+                self.capabilities = capabilities
+            }
+            public enum CodingKeys: String, CodingKey {
+                case enrollmentId
+                case currentRevision
+                case currentBundleSha256
+                case enrollmentStateVersion
+                case enrollmentETag
+                case offeredRevision
+                case offeredBundleSha256
+                case publishedAt
+                case reconsentRequired
+                case eligibility
+                case capabilities
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.enrollmentId = try container.decode(
+                    Swift.String.self,
+                    forKey: .enrollmentId
+                )
+                self.currentRevision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .currentRevision
+                )
+                self.currentBundleSha256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .currentBundleSha256
+                )
+                self.enrollmentStateVersion = try container.decode(
+                    Swift.Int64.self,
+                    forKey: .enrollmentStateVersion
+                )
+                self.enrollmentETag = try container.decode(
+                    Swift.String.self,
+                    forKey: .enrollmentETag
+                )
+                self.offeredRevision = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .offeredRevision
+                )
+                self.offeredBundleSha256 = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .offeredBundleSha256
+                )
+                self.publishedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .publishedAt
+                )
+                self.reconsentRequired = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .reconsentRequired
+                )
+                self.eligibility = try container.decodeIfPresent(
+                    Components.Schemas.RevisionOffer.EligibilityPayload.self,
+                    forKey: .eligibility
+                )
+                self.capabilities = try container.decodeIfPresent(
+                    Components.Schemas.RevisionCapabilities.self,
+                    forKey: .capabilities
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "enrollmentId",
+                    "currentRevision",
+                    "currentBundleSha256",
+                    "enrollmentStateVersion",
+                    "enrollmentETag",
+                    "offeredRevision",
+                    "offeredBundleSha256",
+                    "publishedAt",
+                    "reconsentRequired",
+                    "eligibility",
+                    "capabilities"
+                ])
+            }
+        }
+        /// The study definition schema versions and questionnaire execution capabilities the submitting client runs. Required for adopting a forward revision, which must name one of each.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/ClientCapabilities`.
+        public struct ClientCapabilities: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ClientCapabilities/definitionSchemaVersions`.
+            public var definitionSchemaVersions: [Swift.String]
+            /// - Remark: Generated from `#/components/schemas/ClientCapabilities/executionCapabilities`.
+            public var executionCapabilities: [Swift.String]
+            /// Creates a new `ClientCapabilities`.
+            ///
+            /// - Parameters:
+            ///   - definitionSchemaVersions:
+            ///   - executionCapabilities:
+            public init(
+                definitionSchemaVersions: [Swift.String],
+                executionCapabilities: [Swift.String]
+            ) {
+                self.definitionSchemaVersions = definitionSchemaVersions
+                self.executionCapabilities = executionCapabilities
+            }
+            public enum CodingKeys: String, CodingKey {
+                case definitionSchemaVersions
+                case executionCapabilities
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.definitionSchemaVersions = try container.decode(
+                    [Swift.String].self,
+                    forKey: .definitionSchemaVersions
+                )
+                self.executionCapabilities = try container.decode(
+                    [Swift.String].self,
+                    forKey: .executionCapabilities
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "definitionSchemaVersions",
+                    "executionCapabilities"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/RevisionCapabilities`.
+        public struct RevisionCapabilities: Codable, Hashable, Sendable {
+            /// Version of the Grove study definition schema of the offered revision's bundle.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionCapabilities/definitionSchemaVersion`.
+            public var definitionSchemaVersion: Swift.String
+            /// The questionnaire execution capability the offered revision was validated for.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RevisionCapabilities/executionCapability`.
+            public var executionCapability: Swift.String
+            /// Creates a new `RevisionCapabilities`.
+            ///
+            /// - Parameters:
+            ///   - definitionSchemaVersion: Version of the Grove study definition schema of the offered revision's bundle.
+            ///   - executionCapability: The questionnaire execution capability the offered revision was validated for.
+            public init(
+                definitionSchemaVersion: Swift.String,
+                executionCapability: Swift.String
+            ) {
+                self.definitionSchemaVersion = definitionSchemaVersion
+                self.executionCapability = executionCapability
+            }
+            public enum CodingKeys: String, CodingKey {
+                case definitionSchemaVersion
+                case executionCapability
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.definitionSchemaVersion = try container.decode(
+                    Swift.String.self,
+                    forKey: .definitionSchemaVersion
+                )
+                self.executionCapability = try container.decode(
+                    Swift.String.self,
+                    forKey: .executionCapability
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "definitionSchemaVersion",
+                    "executionCapability"
+                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ConsentPresentationResponse`.

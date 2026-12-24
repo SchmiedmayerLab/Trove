@@ -180,6 +180,14 @@ struct AuthContext: Sendable {
     }
 
     /// Database callbacks use the captured verified actor, not request-local task storage.
+    func checkExactDataAccess(groupName: String) throws {
+        guard clientAccess == .interactive, roles.contains(researcherRole),
+              hasExactGroupRole(.researcher, groupName: groupName),
+              hasExactGroupPath(groupName: groupName, suffix: "data-reader") else {
+            throw ServerError.forbidden
+        }
+    }
+
     func checkDataAccess(groupName: String) throws {
         guard clientAccess == .interactive, roles.contains(researcherRole),
               groupMemberships[groupName] != nil, dataReaderGroups.contains(groupName) else {

@@ -13,6 +13,7 @@ import GroveFHIRContract
 import SQLKit
 import Testing
 import TroveAPIClient
+import TroveAPITypes
 @testable import TroveServer
 import Vapor
 
@@ -25,6 +26,19 @@ enum SourceBindingFixture {
 
     static func proof(_ registrationID: UUID) throws -> SourceInstallationProof {
         try .init(registrationID: registrationID, credential: .init(base64: credentialBase64(registrationID)))
+    }
+
+    /// The measurement that storage tests report from a store: heart rate from HealthKit, or the on-wrist state from SensorKit.
+    static func requirement(for repositoryKind: SourceRepositoryKind) -> CollectionRequirement {
+        repositoryKind == .sensorKit
+            ? .init(
+                profile: CollectionObservationProfile.onWrist.rawValue, sourceKind: .participantApp, sourceTypeIdentifier: "SRSensor.onWristState"
+            )
+            : .init(
+                profile: CollectionRequirement.supportedProfile,
+                sourceKind: .participantApp,
+                sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
+            )
     }
 
     static func registerJournal(

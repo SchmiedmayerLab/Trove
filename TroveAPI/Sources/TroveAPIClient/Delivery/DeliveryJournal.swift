@@ -27,6 +27,8 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
         public var maximumRecordingBytes: Int
         public var maximumPendingRecordingBytes: Int
         public var maximumRecordingFiles: Int
+        /// Retained omission entries awaiting upload; reaching it refuses staging, like the event limit.
+        public var maximumOmissions: Int
 
         public init(
             maximumPayloadBytes: Int = 4 * 1024 * 1024,
@@ -36,7 +38,8 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
             maximumDatabaseBytes: Int = 128 * 1024 * 1024,
             maximumRecordingBytes: Int = 128 * 1024 * 1024,
             maximumPendingRecordingBytes: Int = 1024 * 1024 * 1024,
-            maximumRecordingFiles: Int = 4096
+            maximumRecordingFiles: Int = 4096,
+            maximumOmissions: Int = 4096
         ) {
             self.maximumPayloadBytes = maximumPayloadBytes
             self.maximumBytes = maximumBytes
@@ -46,6 +49,7 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
             self.maximumRecordingBytes = maximumRecordingBytes
             self.maximumPendingRecordingBytes = maximumPendingRecordingBytes
             self.maximumRecordingFiles = maximumRecordingFiles
+            self.maximumOmissions = maximumOmissions
         }
     }
 
@@ -59,21 +63,6 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
             self.targets = targets
             self.recordings = recordings
         }
-    }
-
-    /// A snapshot for exactly one registered query. Only the journal constructs checkpoints.
-    public struct Checkpoint: Sendable, Equatable {
-        public let sourceID: UUID
-        public let queryID: UUID
-        public let epoch: UUID
-        public let queryDefinition: Data
-        public let cursor: Data?
-        public let lastServedSequence: Int64
-        public let queryExhausted: Bool
-        let scope: Scope
-        let revision: UUID
-        let collectionRevision: UUID?
-        var acquisitionDeadline: Date?
     }
 
     public struct Attempt: Sendable {
@@ -94,7 +83,7 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
         case pending
         case waiting(until: Date)
         case blocked(BlockReason)
-        case delivered
+        case delivered, removed // A drain reports `removed` when every study a record targets closed data collection.
     }
 
     public enum OpenMode: Sendable {
@@ -105,12 +94,19 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
     let database: DeliverySQLite
     let recordingFiles: DeliveryFileStore
     let limits: Limits
+    let validateSource: @Sendable (SourceSetup) throws -> Void
     let url: URL
     /// Immutable principal/backend binding used when constructing the authenticated drain.
     nonisolated public let scope: Scope
 
     /// Requires a private (0700) directory and owner-only (0600) files; never recreates missing journals or repairs unsafe permissions.
-    public init(url: URL, scope: Scope, mode: OpenMode, limits: Limits = .init()) throws {
+    public init(
+        url: URL,
+        scope: Scope,
+        mode: OpenMode,
+        limits: Limits = .init(),
+        validateSource: @escaping @Sendable (SourceSetup) throws -> Void = { _ in }
+    ) throws {
         guard url.isFileURL, !url.path.utf8.contains(0),
               [Contract.identifier, scope.backend, scope.issuer, scope.subject].allSatisfy({ (1...2048).contains($0.utf8.count) }) else {
             throw JournalError.invalidConfiguration
@@ -129,15 +125,14 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
         try DeliveryJournalSchema.checkProtection(of: url)
-        let database = try DeliverySQLite(url: url)
-        let budget = (limits.maximumDatabaseBytes, limits.maximumBytes)
-        try DeliveryJournalSchema.configure(
-            database, scope: scope, contract: Contract.identifier, create: mode == .createNew, limits: budget
+        let database = try DeliveryJournalSchema.open(
+            url: url, scope: scope, contract: Contract.self, create: mode == .createNew, maximumDatabaseBytes: limits.maximumDatabaseBytes
         )
         let recordingFiles = try DeliveryFileStore(directory: url.appendingPathExtension("recordings"), create: mode == .createNew)
         self.database = database
         self.recordingFiles = recordingFiles
         self.url = url
+        self.validateSource = validateSource
         self.limits = limits
         self.scope = scope
     }

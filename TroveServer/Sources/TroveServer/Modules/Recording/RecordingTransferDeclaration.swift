@@ -41,7 +41,7 @@ struct RecordingTransferDeclaration: Sendable {
         effectiveEnd: Date,
         content: Content,
         targets: [ClinicalEventTarget],
-        sourceTypeIdentifier: String? = nil
+        sourceTypeIdentifier: String
     ) throws {
         let commitment: RecordingTransferCommitment
         do {

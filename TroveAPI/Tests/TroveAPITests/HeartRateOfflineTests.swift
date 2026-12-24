@@ -129,9 +129,10 @@ extension HeartRateOfflineTests {
                     publicationId: UUID().uuidString.lowercased(),
                     revision: 1,
                     start: accepted,
-                    requirements: [.init(profile: ParticipantCollectionSnapshot.heartRateProfile, sourceKind: .participantApp, start: oldest)]
+                    requirements: [HeartRatePlannerFixture.requirement(start: oldest)]
                 )
-            ]
+            ],
+            studyExecution: .active
         )
         try await journal.retainCollectionSnapshot(.init(plans: [plan], enrollmentIDs: [id]), replacing: journal.collectionState())
     }

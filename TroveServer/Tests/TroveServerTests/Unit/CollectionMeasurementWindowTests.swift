@@ -36,7 +36,10 @@ struct CollectionMeasurementWindowTests {
             calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))
         )
         let requirement = CollectionRequirement(
-            profile: CollectionRequirement.supportedProfile, sourceKind: .participantApp, measurementWindow: window
+            profile: CollectionRequirement.supportedProfile,
+            sourceKind: .participantApp,
+            measurementWindow: window,
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         )
         let study = UUID(), anchor = (try Self.date("2024-08-31T19:00:00Z"))
         let policy = try PublishedCollectionPolicy.compile(studyID: study, revision: 1, requirements: [requirement])
@@ -59,7 +62,8 @@ struct CollectionMeasurementWindowTests {
         let requirement = CollectionRequirement(
             profile: CollectionRequirement.supportedProfile,
             sourceKind: .participantApp,
-            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: lower)), end: upper)
+            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: lower)), end: upper),
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         )
         let anchor = (try Self.date("2025-01-01T00:00:00Z")), study = UUID()
         let scope = try AcceptedCollectionScope(requirements: [requirement], acceptedAt: anchor)
@@ -93,7 +97,8 @@ struct CollectionMeasurementWindowTests {
         let requirement = CollectionRequirement(
             profile: CollectionRequirement.supportedProfile,
             sourceKind: .participantApp,
-            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: start)), end: end)
+            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: start)), end: end),
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         )
         let policy = try PublishedCollectionPolicy.compile(studyID: UUID(), revision: 1, requirements: [requirement])
         let json = try #require(JSONSerialization.jsonObject(with: policy.archiveBytes()) as? [String: Any])
@@ -112,7 +117,8 @@ struct CollectionMeasurementWindowTests {
         let requirement = CollectionRequirement(
             profile: CollectionRequirement.supportedProfile,
             sourceKind: .participantApp,
-            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6))))
+            measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))),
+            sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
         )
         #expect(try CollectionScopePresentation.markdown(requirements: [requirement], locale: "en-US").contains("6 months"))
         #expect(try CollectionScopePresentation.markdown(requirements: [requirement], locale: "de-DE").contains("6 Monate"))

@@ -271,6 +271,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
         case .unauthorized: throw ConsentFailure.signInRequired
         case .forbidden, .notFound: throw ConsentFailure.accessDenied
         case .badRequest: throw ConsentFailure.invalidPresentation
+        case .serviceUnavailable: throw ConsentFailure.outcomeUnknown
         case .undocumented(let status, _):
             throw status == 413 ? ConsentFailure.pdfTooLarge : ConsentFailure.outcomeUnknown
         }
