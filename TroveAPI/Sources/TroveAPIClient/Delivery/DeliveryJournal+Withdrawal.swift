@@ -11,16 +11,15 @@ import Foundation
 import TroveAPITypes
 
 
-/// The server refuses every record that targets a withdrawn enrollment, permanently and as a whole.
+/// The server refuses every record that targets a withdrawn enrollment, or a consent that ended before the measurement,
+/// permanently and as a whole.
 extension DeliveryJournal where Contract == TroveDeliveryContract {
-    private struct WithdrawnRecord {
+    private struct QueuedRecord {
         let id: UUID
         let targets: [EventTargetIntent.Target]
-        let wasAttempted: Bool
         let blocked: BlockReason?
+        let selectedAt: Date?
     }
-
-    private static var withdrawnConsents: String { "SELECT consent_id FROM withdrawn_consent" }
 
     private static func blockReason(_ statement: OpaquePointer, _ column: Int32) throws -> BlockReason? {
         guard sqlite3_column_type(statement, column) != SQLITE_NULL else {
@@ -51,59 +50,77 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     }
 
     /// Without another enrollment nothing is staged again, so the files are deleted here instead of with the next page.
-    private func reclaimRetiredFiles() throws {
+    func reclaimRetiredFiles() throws {
         let limit = 128
         while try reclaimRecordingFiles(limit: limit, includingReserved: false) == limit {}
     }
 
     private func applyConfirmedWithdrawals() throws {
-        let withdrawn = Set(try database.query(Self.withdrawnConsents) { try Self.identifier($0, 0) })
+        let withdrawn = Set(try database.query("SELECT consent_id FROM withdrawn_consent") { try Self.identifier($0, 0) })
         guard !withdrawn.isEmpty else {
             return
         }
-        for record in try withdrawnRecords() {
-            let remaining = record.targets.filter { !withdrawn.contains($0.consentID) }
-            if remaining.isEmpty {
-                try retireUnsentRecord(record.id)
-            } else if canChangeTargets(record) {
-                try retarget(record, to: remaining)
-            }
-        }
-        try removeWithdrawnOmissions(withdrawn)
+        try removeTargets(of: withdrawn) { _, _ in true }
     }
 
-    private func withdrawnRecords() throws -> [WithdrawnRecord] {
-        try database.query("""
-            SELECT id, targets, attempt_count, blocked FROM delivery
+    /// Removes the queued data that a consent no longer covers because a later one replaced it. A consent that covers the
+    /// same time receives the data when its plan is read. The caller holds the transaction that ends the consents.
+    func removeData(after ends: [UUID: Date]) throws {
+        guard !ends.isEmpty else {
+            return
+        }
+        let consents = Set(ends.keys)
+        let retired = try removeTargets(of: consents) { consent, instant in
+            ends[consent].map { end in instant.map { $0 >= end } ?? false } ?? false
+        }
+        try forgetSensorKitRecordingSlices(of: retired, endedConsents: consents)
+    }
+
+    /// Drops the listed consents from every unsent record and omission that `isRefused` for its measurement.
+    /// Returns the records that no remaining consent can receive.
+    @discardableResult
+    private func removeTargets(of consents: Set<UUID>, where isRefused: (UUID, Date?) -> Bool) throws -> [UUID] {
+        var retired: [UUID] = []
+        for record in try queuedRecords(for: consents) {
+            let remaining = record.targets.filter { !consents.contains($0.consentID) || !isRefused($0.consentID, record.selectedAt) }
+            guard remaining.count < record.targets.count else {
+                continue
+            }
+            // The server admits a record only when its targets cover every output. Every target of a HealthKit record covers
+            // it completely; a route is a record of its own. A study requests a SensorKit summary and its recording
+            // together, but their windows can end at different times.
+            if Set(remaining.flatMap(\.outputFullURLs)) == Set(record.targets.flatMap(\.outputFullURLs)) {
+                try retarget(record, to: remaining)
+            } else {
+                try retireUnsentRecord(record.id)
+                retired.append(record.id)
+            }
+        }
+        try removeOmissionTargets(where: { consents.contains($0) && isRefused($0, $1) })
+        return retired
+    }
+
+    private func queuedRecords(for consents: Set<UUID>) throws -> [QueuedRecord] {
+        let identifiers = try JSONEncoder().encode(consents.map { $0.uuidString.lowercased() })
+        return try database.query("""
+            SELECT id, targets, blocked, selected_at FROM delivery
             WHERE receipt IS NULL AND EXISTS (
                 SELECT 1 FROM json_each(CAST(delivery.targets AS TEXT)) target
-                WHERE json_extract(target.value, '$.consentId') IN (\(Self.withdrawnConsents))
+                WHERE json_extract(target.value, '$.consentId') IN (SELECT value FROM json_each(?))
             ) ORDER BY rowid
-            """) { statement in
-                WithdrawnRecord(
+            """, [.text(String(decoding: identifiers, as: UTF8.self))]) { statement in
+                QueuedRecord(
                     id: try Self.identifier(statement, 0),
                     targets: try JSONDecoder().decode([EventTargetIntent.Target].self, from: DeliverySQLite.blob(statement, 1)),
-                    wasAttempted: sqlite3_column_int64(statement, 2) > 0,
-                    blocked: try Self.blockReason(statement, 3)
+                    blocked: try Self.blockReason(statement, 2),
+                    selectedAt: sqlite3_column_type(statement, 3) == SQLITE_NULL
+                        ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
                 )
         }
     }
 
-    /// A record that was sent without an answer can already be retained for every original target. Its next attempt
-    /// looks up that receipt first, which the server also discloses after a withdrawal. A blocked record was answered;
-    /// it loses the withdrawn target and stays blocked, except after a 403, which the withdrawal explains.
-    private func canChangeTargets(_ record: WithdrawnRecord) -> Bool {
-        record.blocked != nil || !record.wasAttempted
-    }
-
-    /// The server admits a record only when its targets cover every output. Every target of a HealthKit record covers it
-    /// completely; a route is a record of its own. A study requests a SensorKit summary and its recording together, but
-    /// their windows can end at different times. A record whose remaining targets cover only one of them is removed.
-    private func retarget(_ record: WithdrawnRecord, to targets: [EventTargetIntent.Target]) throws {
-        guard Set(targets.flatMap(\.outputFullURLs)) == Set(record.targets.flatMap(\.outputFullURLs)) else {
-            try retireUnsentRecord(record.id)
-            return
-        }
+    /// A record that was already sent can change as well, because the server accepts it again for other targets.
+    private func retarget(_ record: QueuedRecord, to targets: [EventTargetIntent.Target]) throws {
         let attempt = try loadAttempt(record.id)
         let transfers = try attempt.recordings.compactMap { try recordingTransfer(for: $0.id) }
         let commitment = try Contract.commitment(sourceID: attempt.commitment.sourceID, originalBytes: attempt.bytes, targets: targets)
@@ -125,7 +142,6 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             [.blob(Contract.serializedTargets(for: commitment)), .text(metadata.targetSHA256), .text(record.id.uuidString.lowercased())]
         )
         if record.blocked == .rejected(statusCode: 403) {
-            // The attempt count stays, so the next attempt asks for a receipt before it sends the record again.
             try database.execute(
                 "UPDATE delivery SET blocked = NULL, retry_after = 0 WHERE id = ?", [.text(record.id.uuidString.lowercased())]
             )
@@ -150,7 +166,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     }
 
     /// An omission keeps one upload identity for every set of consents, so its targets can always change.
-    private func removeWithdrawnOmissions(_ withdrawn: Set<UUID>) throws {
+    private func removeOmissionTargets(where isRefused: (UUID, Date?) -> Bool) throws {
         let rows = try database.query("SELECT id, source_id, content, content_sha256, blocked FROM collection_omission") { statement in
             (
                 id: try DeliverySQLite.text(statement, 0),
@@ -159,8 +175,11 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 blocked: try Self.blockReason(statement, 4)
             )
         }
-        for row in rows where !withdrawn.isDisjoint(with: row.omission.consentIDs) {
-            let remaining = row.omission.consentIDs.filter { !withdrawn.contains($0) }
+        for row in rows {
+            let remaining = row.omission.consentIDs.filter { !isRefused($0, row.omission.effectiveStart) }
+            guard remaining.count < row.omission.consentIDs.count else {
+                continue
+            }
             guard !remaining.isEmpty else {
                 try database.execute("DELETE FROM collection_omission WHERE id = ?", [.text(row.id)])
                 continue

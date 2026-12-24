@@ -156,17 +156,14 @@ struct WithdrawnRecordTests {
     }
 
     @Test
-    func unansweredSharedRecordKeepsItsTargetsUntilTheServerAnswers() async throws {
+    func unansweredSharedRecordIsSentForTheRemainingStudy() async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             let left = Self.plan(), active = Self.plan()
             try await Self.refresh(journal, plans: [left, active])
             let shared = try await Self.stage("shared", for: [Self.consent(left), Self.consent(active)], in: journal)
             let attempt = try #require(await journal.prepareAttempt(shared))
             try await Self.refresh(journal, plans: [left, active], withdrawn: left)
-            #expect(try await journal.loadAttempt(shared).commitment.targetIntent.sha256 == attempt.commitment.targetIntent.sha256)
-
-            try await journal.block(shared, reason: .rejected(statusCode: 403))
-            try await journal.removeWithdrawnRecords()
+            #expect(try await journal.loadAttempt(shared).bytes == attempt.bytes)
             #expect(try await journal.status(for: shared) == .pending)
             // The server can still hold the record, so the next attempt asks for a receipt first.
             #expect(try await journal.prepareAttempt(shared)?.custodyWasUncertain == true)
