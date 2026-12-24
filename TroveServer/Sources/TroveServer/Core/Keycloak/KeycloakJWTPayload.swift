@@ -19,6 +19,7 @@ struct KeycloakJWTPayload: JWTPayload {
     var roles: [String]
     var groups: [String]? // swiftlint:disable:this discouraged_optional_collection
     var azp: String?
+    var sid: String?
 
     func verify(using algorithm: some JWTAlgorithm) async throws {
         try exp.verifyNotExpired()

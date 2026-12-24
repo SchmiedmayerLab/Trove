@@ -6,7 +6,12 @@
 // SPDX-License-Identifier: MIT
 //
 
-import type { QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { ApiError, client } from "../api/client";
 import {
   getStudiesByStudyIdComponentsOptions,
   getStudiesByStudyIdComponentsInformationalByComponentIdOptions,
@@ -19,7 +24,6 @@ import {
   postStudiesByStudyIdComponentsQuestionnaireMutation,
   postStudiesByStudyIdComponentsHealthDataMutation,
   putStudiesByStudyIdComponentsInformationalByComponentIdMutation,
-  putStudiesByStudyIdComponentsQuestionnaireByComponentIdMutation,
   putStudiesByStudyIdComponentsHealthDataByComponentIdMutation,
   putStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
   deleteStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
@@ -33,10 +37,22 @@ import {
   getStudiesByStudyIdComponentsQuestionnaireByComponentId,
   getStudiesByStudyIdComponentsHealthDataByComponentId,
   getStudiesByStudyIdComponentsByComponentIdSchedules,
+  putStudiesByStudyIdComponentsQuestionnaireByComponentId,
+  type Options,
 } from "../api/generated/sdk.gen";
+import type {
+  PutStudiesByStudyIdComponentsQuestionnaireByComponentIdData,
+  QuestionnaireComponentResponse,
+} from "../api/generated/types.gen";
 import type { ComponentType } from "../api/types";
 import { draftSnapshotQueryOptions, readDraftSnapshot } from "./draft";
-import { createMutationHook } from "./mutationCallbacks";
+import {
+  createMutationHook,
+  draftReads,
+  onMutationError,
+  useInvalidateFn,
+} from "./mutationCallbacks";
+import { studyResponseQueryOptions } from "./study";
 
 // --- Queries ---
 
@@ -51,7 +67,13 @@ export const loadComponentDraft = async (
       await queryClient.query(informationalRetrieveQueryOptions(path));
       break;
     case "questionnaire":
-      await queryClient.query(questionnaireRetrieveQueryOptions(path));
+      if (path.componentId) {
+        await queryClient.query(questionnaireRetrieveQueryOptions(path));
+      } else {
+        await queryClient.query(
+          studyResponseQueryOptions({ studyId: path.studyId }),
+        );
+      }
       break;
     case "health-data":
       await queryClient.query(healthDataRetrieveQueryOptions(path));
@@ -111,29 +133,69 @@ export const informationalRetrieveQueryOptions = ({
       : undefined,
   );
 
-export const questionnaireRetrieveQueryOptions = ({
-  studyId,
-  componentId,
-}: {
+const questionnaireDraftResponse = (
+  component: QuestionnaireComponentResponse,
+  componentId: string,
+) => {
+  if (
+    !component.draftRevision ||
+    component.id.toLowerCase() !== componentId.toLowerCase()
+  ) {
+    throw new Error(
+      "The questionnaire response does not match this draft. Reload the draft.",
+    );
+  }
+  return { ...component, draftRevision: component.draftRevision };
+};
+
+export const questionnaireRetrieveQueryOptions = (path: {
   studyId: string;
   componentId: string;
 }) =>
-  draftSnapshotQueryOptions(
-    studyId,
-    getStudiesByStudyIdComponentsQuestionnaireByComponentIdOptions({
-      path: { studyId, componentId },
-    }).queryKey,
-    async (signal) =>
-      componentId ?
-        (
-          await getStudiesByStudyIdComponentsQuestionnaireByComponentId({
-            path: { studyId, componentId },
-            signal,
-            throwOnError: true,
-          })
-        ).data
-      : undefined,
-  );
+  queryOptions({
+    queryKey: [
+      ...getStudiesByStudyIdComponentsQuestionnaireByComponentIdOptions({
+        path,
+      }).queryKey,
+    ],
+    queryFn: async ({ signal }) => {
+      const { data } =
+        await getStudiesByStudyIdComponentsQuestionnaireByComponentId({
+          path,
+          signal,
+          cache: "no-store",
+          throwOnError: true,
+        });
+      return questionnaireDraftResponse(data, path.componentId);
+    },
+  });
+
+export const refreshQuestionnaireDraft = async (
+  queryClient: QueryClient,
+  path: { studyId: string; componentId: string },
+  signal: AbortSignal,
+) => {
+  signal.throwIfAborted();
+  const options = questionnaireRetrieveQueryOptions(path);
+  const filter = { queryKey: options.queryKey, exact: true };
+  // A GET already running when the PUT completed may describe the old draft.
+  await queryClient.cancelQueries(filter);
+  signal.throwIfAborted();
+  const cancel = () => void queryClient.cancelQueries(filter);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const refreshed = await queryClient.query({
+      ...options,
+      staleTime: 0,
+      retry: false,
+      networkMode: "always",
+    });
+    signal.throwIfAborted();
+    return refreshed;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+};
 
 export const healthDataRetrieveQueryOptions = ({
   studyId,
@@ -220,25 +282,75 @@ export const useCreateHealthDataMutation = createMutationHook(
 export const useUpdateInformationalMutation = createMutationHook(
   putStudiesByStudyIdComponentsInformationalByComponentIdMutation,
   "Error updating component",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponents",
-  "getStudiesByStudyIdComponentsInformationalByComponentId",
+  ...draftReads,
 );
 
-export const useUpdateQuestionnaireMutation = createMutationHook(
-  putStudiesByStudyIdComponentsQuestionnaireByComponentIdMutation,
-  "Error updating component",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponents",
-  "getStudiesByStudyIdComponentsQuestionnaireByComponentId",
-);
+// Only a questionnaire PUT registers its request signal here. Observe a real
+// conflict before the SDK waits for a body that the visit can cancel.
+const questionnaireConflicts = new WeakMap<AbortSignal, () => void>();
+client.interceptors.response.use((response, request, { signal }) => {
+  if (response.status === 412 && request.method === "PUT" && signal)
+    questionnaireConflicts.get(signal)?.();
+  return response;
+});
+
+export const useUpdateQuestionnaireMutation = (onConflict: () => void) => {
+  // The editor reads its own questionnaire back after a save, see refreshQuestionnaireDraft.
+  const invalidate = useInvalidateFn(
+    ...draftReads.filter(
+      (id) => id !== "getStudiesByStudyIdComponentsQuestionnaireByComponentId",
+    ),
+  );
+  const reportError = onMutationError("Error updating component");
+  return useMutation({
+    mutationFn: async ({
+      signal: visit,
+      owner,
+      ...options
+    }: Pick<
+      Options<PutStudiesByStudyIdComponentsQuestionnaireByComponentIdData>,
+      "path" | "headers" | "body"
+    > & {
+      signal: AbortSignal;
+      owner: AbortSignal;
+    }) => {
+      visit.throwIfAborted();
+      const signal = AbortSignal.any([visit]);
+      questionnaireConflicts.set(signal, () => {
+        if (owner.aborted) return;
+        onConflict();
+        reportError(
+          new ApiError({ status: 412, title: "The study draft has changed" }),
+        );
+      });
+      try {
+        const { data } =
+          await putStudiesByStudyIdComponentsQuestionnaireByComponentId({
+            ...options,
+            signal,
+            throwOnError: true,
+          });
+        return questionnaireDraftResponse(data, options.path.componentId);
+      } finally {
+        questionnaireConflicts.delete(signal);
+      }
+    },
+    retry: false,
+    onSuccess: (_component, { signal }) => {
+      if (!signal.aborted) void invalidate();
+    },
+    onError: (error, { signal }) => {
+      if (signal.aborted || (error instanceof ApiError && error.status === 412))
+        return;
+      reportError(error);
+    },
+  });
+};
 
 export const useUpdateHealthDataMutation = createMutationHook(
   putStudiesByStudyIdComponentsHealthDataByComponentIdMutation,
   "Error updating component",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponents",
-  "getStudiesByStudyIdComponentsHealthDataByComponentId",
+  ...draftReads,
 );
 
 // --- Schedule mutations ---
@@ -246,22 +358,19 @@ export const useUpdateHealthDataMutation = createMutationHook(
 export const useCreateScheduleMutation = createMutationHook(
   postStudiesByStudyIdComponentsByComponentIdSchedulesMutation,
   "Error creating schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useUpdateScheduleMutation = createMutationHook(
   putStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
   "Error updating schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useDeleteScheduleMutation = createMutationHook(
   deleteStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
   "Error deleting schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useApproveLanguage = createMutationHook(

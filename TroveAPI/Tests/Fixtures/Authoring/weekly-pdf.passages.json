@@ -1,0 +1,14 @@
+[
+  {
+    "location": "page:1:block:1:bbox:40.000000,84.102000,287.588000,94.277000",
+    "text": "Weekly café check-in / Wöchentliche Café-Abfrage"
+  },
+  {
+    "location": "page:1:block:2:bbox:40.000000,174.102000,391.527000,184.277000",
+    "text": "Did you visit a café this week? / Waren Sie diese Woche in einem Café?"
+  },
+  {
+    "location": "page:1:block:3:bbox:40.000000,264.102000,510.184000,274.277000",
+    "text": "If yes: What did you drink? Coffee or Tea / Wenn ja: Was haben Sie getrunken? Kaffee oder Tee"
+  }
+]

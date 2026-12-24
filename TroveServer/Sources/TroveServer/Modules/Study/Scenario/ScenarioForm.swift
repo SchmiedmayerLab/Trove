@@ -69,7 +69,8 @@ struct ScenarioForm {
             }
             matches[child, default: []].append((item, path))
         }
-        for child in children {
+        // An item without a linkId has no instance, as in Grove, which creates no occurrence for it.
+        for child in children where structure.items[child].linkId != nil {
             let found = matches[child] ?? []
             if structure.items[child].isGroup {
                 try placeGroup(child, found: found, container: container)

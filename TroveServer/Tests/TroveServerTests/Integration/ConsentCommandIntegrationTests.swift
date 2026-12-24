@@ -295,7 +295,7 @@ extension ConsentCommandIntegrationTests {
             let receipt = try await context.submit(on: app, token: token, commandID: commandID)
             let accepted = try #require(try await EnrollmentConsent.query(on: app.db).first())
             let enrollment = try #require(try await Enrollment.find(context.enrollmentID, on: app.db))
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.POST, "\(context.path)/consents", beforeRequest: { request in
                 request.bearerAuth(token)
                 try context.encode(&request, commandID: commandID)

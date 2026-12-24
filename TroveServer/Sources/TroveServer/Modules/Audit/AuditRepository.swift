@@ -53,7 +53,20 @@ enum AuditRepository {
         return try await release(receipt)
     }
 
-    private static func append(_ event: AuditEvent, outcome: String, on database: any Database) async throws -> AuditReceipt {
+    static func recordInferenceDispatch(_ event: AuditEvent, binding: String, on transaction: any Database) async throws -> AuditReceipt {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let outcome: String
+        switch event.action {
+        case .authoringJobDisclosure: outcome = "disclosure_intent"
+        case .inferenceConnectionCheckIntent: outcome = "succeeded"
+        default: throw AuditError.invalidAction
+        }
+        return try await append(event, outcome: outcome, on: transaction, dispatchBinding: binding)
+    }
+
+    private static func append(
+        _ event: AuditEvent, outcome: String, on database: any Database, dispatchBinding: String? = nil
+    ) async throws -> AuditReceipt {
         try event.validate()
         guard let sql = database as? any SQLDatabase else {
             throw AuditError.unsupportedDatabase
@@ -69,6 +82,11 @@ enum AuditRepository {
         case let .study(study, group):
             (studyID, groupID, participantID, sourceBindingID) = (study, group, nil, nil)
             providerRegistrationID = nil
+        case let .group(group):
+            (studyID, groupID, participantID, sourceBindingID) = (nil, group, nil, nil)
+            providerRegistrationID = nil
+        case .platform:
+            (studyID, groupID, participantID, sourceBindingID, providerRegistrationID) = (nil, nil, nil, nil, nil)
         case let .participantSource(participant, source):
             (studyID, groupID, participantID, sourceBindingID) = (nil, nil, participant, source)
             providerRegistrationID = nil
@@ -84,14 +102,15 @@ enum AuditRepository {
                 id, occurred_at, actor_issuer, actor_subject, initiator_issuer, initiator_subject,
                 executing_client_id, delegation_id,
                 action, scope_kind, study_id, group_id, participant_id, source_binding_id, provider_registration_id,
-                target_id, target_version, outcome, correlation_id, application_revision
+                target_id, target_version, inference_dispatch, outcome, correlation_id, application_revision
             ) VALUES (
-                \(bind: event.id), \(bind: event.occurredAt), \(bind: event.context.actor.issuer), \(bind: event.context.actor.subject),
-                \(bind: event.context.initiator?.issuer), \(bind: event.context.initiator?.subject),
-                \(bind: event.context.executingClientID), \(bind: event.context.delegationID),
+                \(bind: event.id), \(bind: event.occurredAt),
+                \(bind: RedactedSQLBind(value: event.context.actor.issuer)), \(bind: RedactedSQLBind(value: event.context.actor.subject)),
+                \(bind: RedactedSQLBind(value: event.context.initiator?.issuer)), \(bind: RedactedSQLBind(value: event.context.initiator?.subject)),
+                \(bind: RedactedSQLBind(value: event.context.executingClientID)), \(bind: event.context.delegationID),
                 \(bind: event.action.rawValue), \(bind: event.scope.kind.rawValue), \(bind: studyID), \(bind: groupID),
                 \(bind: participantID), \(bind: sourceBindingID), \(bind: providerRegistrationID),
-                \(bind: event.target.id), \(bind: event.target.version), \(bind: outcome),
+                \(bind: event.target.id), \(bind: event.target.version), \(bind: dispatchBinding), \(bind: outcome),
                 \(bind: event.context.correlationID), \(bind: event.context.applicationRevision)
             )
             """)

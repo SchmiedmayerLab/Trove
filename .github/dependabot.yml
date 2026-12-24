@@ -59,6 +59,8 @@ updates:
       - dependency-name: "@tanstack/react-table"
         versions: [">=9"]
     groups:
+      anvil:
+        patterns: ["@schmiedmayerlab/anvil-*"]
       compatible-updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]

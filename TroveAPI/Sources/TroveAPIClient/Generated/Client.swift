@@ -5027,6 +5027,16 @@ public struct Client: APIProtocol {
                 )
                 try converter.setHeaderFieldAsURI(
                     in: &request.headerFields,
+                    name: "Trove-Authoring-Job-ID",
+                    value: input.headers.troveAuthoringJobID
+                )
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Authoring-Review-SHA256",
+                    value: input.headers.troveAuthoringReviewSHA256
+                )
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
                     name: "If-Match",
                     value: input.headers.ifMatch
                 )
@@ -13320,6 +13330,2821 @@ public struct Client: APIProtocol {
                     return .`default`(
                         statusCode: response.status.code,
                         .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
+    public func createAuthoringJob(_ input: Operations.CreateAuthoringJob.Input) async throws -> Operations.CreateAuthoringJob.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateAuthoringJob.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs",
+                    parameters: [
+                        input.path.studyId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Delegation-ID",
+                    value: input.headers.troveDelegationID
+                )
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "If-Match",
+                    value: input.headers.ifMatch
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateAuthoringJob.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Read one authorized authoring job
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)`.
+    public func getAuthoringJob(_ input: Operations.GetAuthoringJob.Input) async throws -> Operations.GetAuthoringJob.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetAuthoringJob.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Delegation-ID",
+                    value: input.headers.troveDelegationID
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetAuthoringJob.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Read the outcome of a job that ended with its delegation
+    ///
+    /// Requires an interactive researcher session with read access to the study. Delegated clients cannot call it. The outcome omits the job's document, passages and candidate, which revocation erased.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}/revocation`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/revocation/get(getAuthoringJobRevocation)`.
+    public func getAuthoringJobRevocation(_ input: Operations.GetAuthoringJobRevocation.Input) async throws -> Operations.GetAuthoringJobRevocation.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetAuthoringJobRevocation.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}/revocation",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetAuthoringJobRevocation.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJobRevocation.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Cancel the job and discard its source and extraction
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
+    public func cancelAuthoringJob(_ input: Operations.CancelAuthoringJob.Input) async throws -> Operations.CancelAuthoringJob.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CancelAuthoringJob.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}/cancel",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Delegation-ID",
+                    value: input.headers.troveDelegationID
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CancelAuthoringJob.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Extract source passages for review
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
+    public func extractAuthoringJob(_ input: Operations.ExtractAuthoringJob.Input) async throws -> Operations.ExtractAuthoringJob.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ExtractAuthoringJob.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}/extraction",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Delegation-ID",
+                    value: input.headers.troveDelegationID
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ExtractAuthoringJob.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
+    public func createAuthoringCandidate(_ input: Operations.CreateAuthoringCandidate.Input) async throws -> Operations.CreateAuthoringCandidate.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateAuthoringCandidate.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}/candidate",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Trove-Delegation-ID",
+                    value: input.headers.troveDelegationID
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateAuthoringCandidate.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// List deployment-configured inference routes
+    ///
+    /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
+    ///
+    ///
+    /// - Remark: HTTP `GET /platform/inference/routes`.
+    /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)`.
+    public func listPlatformInferenceRoutes(_ input: Operations.ListPlatformInferenceRoutes.Input) async throws -> Operations.ListPlatformInferenceRoutes.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListPlatformInferenceRoutes.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/routes",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.ListPlatformInferenceRoutes.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListPlatformInferenceRoutes.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PlatformInferenceRoutes.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Set the platform default to a reviewed active route
+    ///
+    /// Requires current interactive platform administration authority. The selection must match the active registered policy, and the expected revision must match the inventory. This setting grants neither team eligibility nor credential access.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)`.
+    public func setPlatformInferenceDefaultRoute(_ input: Operations.SetPlatformInferenceDefaultRoute.Input) async throws -> Operations.SetPlatformInferenceDefaultRoute.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.SetPlatformInferenceDefaultRoute.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/default-route",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PlatformInferenceDefault.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// List teams and their eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. Lists local teams in ascending group ID order. The default revision must still be selected. An untouched team has sequence zero and is ineligible. Eligibility alone does not authorize inference or grant access to a credential.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/default-route/teams`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)`.
+    public func listPlatformInferenceDefaultTeams(_ input: Operations.ListPlatformInferenceDefaultTeams.Input) async throws -> Operations.ListPlatformInferenceDefaultTeams.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListPlatformInferenceDefaultTeams.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/default-route/teams",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "defaultRevision",
+                    value: input.query.defaultRevision
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "afterGroupId",
+                    value: input.query.afterGroupId
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PlatformInferenceDefaultTeamPage.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Set a team's eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. The default revision must still be selected and active, and the expected grant sequence must match the team's current state. A stale revision or sequence returns 409. Granting eligibility does not assign a credential.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route/teams/{groupId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)`.
+    public func setPlatformInferenceDefaultEligibility(_ input: Operations.SetPlatformInferenceDefaultEligibility.Input) async throws -> Operations.SetPlatformInferenceDefaultEligibility.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.SetPlatformInferenceDefaultEligibility.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/default-route/teams/{}",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PlatformInferenceDefaultEligibility.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// List the active inference routes available to a team
+    ///
+    /// Requires current credential management permission for the team. The selected platform default appears only while a grant is active for that team and default revision.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-routes`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)`.
+    public func listGroupInferenceRoutes(_ input: Operations.ListGroupInferenceRoutes.Input) async throws -> Operations.ListGroupInferenceRoutes.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListGroupInferenceRoutes.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-routes",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.ListGroupInferenceRoutes.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListGroupInferenceRoutes.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            [Components.Schemas.GroupInferenceRoute].self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// List platform-owned inference credentials
+    ///
+    /// Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)`.
+    public func listPlatformInferenceCredentials(_ input: Operations.ListPlatformInferenceCredentials.Input) async throws -> Operations.ListPlatformInferenceCredentials.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListPlatformInferenceCredentials.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "afterId",
+                    value: input.query.afterId
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.ListPlatformInferenceCredentials.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListPlatformInferenceCredentials.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            [Components.Schemas.PlatformInferenceCredentialMetadata].self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Register a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. The route must match the active reviewed registration.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)`.
+    public func registerPlatformInferenceCredential(_ input: Operations.RegisterPlatformInferenceCredential.Input) async throws -> Operations.RegisterPlatformInferenceCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RegisterPlatformInferenceCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}",
+                    parameters: [
+                        input.path.credentialId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.RegisterPlatformInferenceCredential.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Activate a new platform credential version
+    ///
+    /// Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)`.
+    public func rotatePlatformInferenceCredential(_ input: Operations.RotatePlatformInferenceCredential.Input) async throws -> Operations.RotatePlatformInferenceCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RotatePlatformInferenceCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}/versions/{}",
+                    parameters: [
+                        input.path.credentialId,
+                        input.path.versionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.RotatePlatformInferenceCredential.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Finish activation of a provider-confirmed credential version
+    ///
+    /// Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}/activation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)`.
+    public func activateConfirmedPlatformInferenceCredential(_ input: Operations.ActivateConfirmedPlatformInferenceCredential.Input) async throws -> Operations.ActivateConfirmedPlatformInferenceCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ActivateConfirmedPlatformInferenceCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}/versions/{}/activation",
+                    parameters: [
+                        input.path.credentialId,
+                        input.path.versionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.ActivateConfirmedPlatformInferenceCredential.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Revoke a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Revocation is available after route retirement.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/revocation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)`.
+    public func revokePlatformInferenceCredential(_ input: Operations.RevokePlatformInferenceCredential.Input) async throws -> Operations.RevokePlatformInferenceCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RevokePlatformInferenceCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}/revocation",
+                    parameters: [
+                        input.path.credentialId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.RevokePlatformInferenceCredential.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// List the teams assigned to a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials/{credentialId}/assignments`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)`.
+    public func listPlatformInferenceCredentialAssignments(_ input: Operations.ListPlatformInferenceCredentialAssignments.Input) async throws -> Operations.ListPlatformInferenceCredentialAssignments.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListPlatformInferenceCredentialAssignments.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}/assignments",
+                    parameters: [
+                        input.path.credentialId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "afterId",
+                    value: input.query.afterId
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            [Components.Schemas.PlatformInferenceCredentialAssignmentMetadata].self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Grant or revoke an inference credential assignment
+    ///
+    /// Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/assignments/{assignmentId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)`.
+    public func setPlatformInferenceCredentialAssignment(_ input: Operations.SetPlatformInferenceCredentialAssignment.Input) async throws -> Operations.SetPlatformInferenceCredentialAssignment.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.SetPlatformInferenceCredentialAssignment.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/inference/credentials/{}/assignments/{}",
+                    parameters: [
+                        input.path.credentialId,
+                        input.path.assignmentId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.SetPlatformInferenceCredentialAssignment.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Create a group-owned inference connection with an initial credential
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. A route ID selects a maintainer-registered endpoint and model policy. The requested purpose does not grant approval. A successful create returns an inactive connection after its initial credential version and audit are committed. A failed create leaves no usable connection. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)`.
+    public func createInferenceConnection(_ input: Operations.CreateInferenceConnection.Input) async throws -> Operations.CreateInferenceConnection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateInferenceConnection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Idempotency-Key",
+                    value: input.headers.idempotencyKey
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 201:
+                    let headers: Operations.CreateInferenceConnection.Output.Created.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateInferenceConnection.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceCredentialWriteReceipt.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Get inference connection metadata
+    ///
+    /// Requires an interactive researcher with current metadata read permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group. Connections outside the authorized group are concealed as not found.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)`.
+    public func getInferenceConnection(_ input: Operations.GetInferenceConnection.Input) async throws -> Operations.GetInferenceConnection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetInferenceConnection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.GetInferenceConnection.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetInferenceConnection.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceConnectionMetadata.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Establish an inactive inference connection without a credential
+    ///
+    /// Requires current interactive team credential-management authority. Choose a new connection UUID and send the current route generation, evidence digest, and any required default grant from the team route list. Use credential selection to pin a granted version or credential rotation to install a team-owned key. An exact retry by the same actor returns the original inactive metadata while authority and route eligibility remain current. Other uses of an existing connection ID are refused.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)`.
+    public func establishInferenceConnection(_ input: Operations.EstablishInferenceConnection.Input) async throws -> Operations.EstablishInferenceConnection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.EstablishInferenceConnection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 201:
+                    let headers: Operations.EstablishInferenceConnection.Output.Created.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.EstablishInferenceConnection.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceConnectionMetadata.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Get credential choices for an existing inference connection
+    ///
+    /// Requires current interactive team credential-management authority and an eligible, active route registration. Choices contain only this team's active assignments for that reviewed route. Use the last choice ID as the exclusive cursor for the next page. The selected assignment retains the exact pinned version across rotation and is omitted after revocation. The selection ID is omitted before the first change.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)`.
+    public func getInferenceConnectionCredentialSelection(_ input: Operations.GetInferenceConnectionCredentialSelection.Input) async throws -> Operations.GetInferenceConnectionCredentialSelection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetInferenceConnectionCredentialSelection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/credential-selection",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "afterId",
+                    value: input.query.afterId
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceCredentialSelection.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Select a team-owned or assigned credential for an existing connection
+    ///
+    /// Requires current interactive team credential-management authority. Supply the selection ID last read from the connection when present. Selecting an assignment pins the specified active version. Selecting team-owned requires a configured team credential store for this route. Install or replace a team-owned key through the credential rotation operation.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)`.
+    public func selectInferenceConnectionCredential(_ input: Operations.SelectInferenceConnectionCredential.Input) async throws -> Operations.SelectInferenceConnectionCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.SelectInferenceConnectionCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/credential-selection",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .put
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.SelectInferenceConnectionCredential.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.SelectInferenceConnectionCredential.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceCredentialSelectionEpoch.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Install a new credential version
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. New admissions use the newly committed credential version and still require a current approval of the registered policy. Replaying a completed command returns its original credential version and leaves the current version in place. A superseded version cannot authorize further dispatch. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/rotate-credential`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)`.
+    public func rotateInferenceConnectionCredential(_ input: Operations.RotateInferenceConnectionCredential.Input) async throws -> Operations.RotateInferenceConnectionCredential.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RotateInferenceConnectionCredential.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/rotate-credential",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "Idempotency-Key",
+                    value: input.headers.idempotencyKey
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.RotateInferenceConnectionCredential.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.RotateInferenceConnectionCredential.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceCredentialWriteReceipt.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Disable an inference connection
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. Disabling the group's connection blocks new admissions and checks, including dispatch of previously queued work.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/disable`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)`.
+    public func disableInferenceConnection(_ input: Operations.DisableInferenceConnection.Input) async throws -> Operations.DisableInferenceConnection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.DisableInferenceConnection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/disable",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.DisableInferenceConnection.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Approve the reviewed route policy for questionnaire authoring
+    ///
+    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)`.
+    public func approveInferenceConnectionPolicy(_ input: Operations.ApproveInferenceConnectionPolicy.Input) async throws -> Operations.ApproveInferenceConnectionPolicy.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ApproveInferenceConnectionPolicy.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/policy-approvals",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 201:
+                    let headers: Operations.ApproveInferenceConnectionPolicy.Output.Created.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ApproveInferenceConnectionPolicy.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferencePolicyApproval.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Revoke an inference connection policy approval
+    ///
+    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)`.
+    public func revokeInferenceConnectionPolicyApproval(_ input: Operations.RevokeInferenceConnectionPolicyApproval.Input) async throws -> Operations.RevokeInferenceConnectionPolicyApproval.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RevokeInferenceConnectionPolicyApproval.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/policy-approvals/{}/revoke",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId,
+                        input.path.approvalId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 204:
+                    let headers: Operations.RevokeInferenceConnectionPolicyApproval.Output.NoContent.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    return .noContent(.init(headers: headers))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Run a fixed-input inference connection check
+    ///
+    /// Requires an interactive researcher with current separate check permission for the named group. Draft delegation grants no inference connection authority. The server checks that the group's connection is enabled and resolves its current credential version. The operation accepts no request body or configuration. It uses fixed synthetic input and the maintainer-registered endpoint and model under a check-specific deployment policy. Each admitted check is audited and makes at most one provider attempt, subject to time, token, response size and cost limits. Redirects are refused and there is no provider fallback. Returns 429 when a check budget or rate limit is exhausted. The result reports only the outcome. A successful check grants no authoring approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/check`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)`.
+    public func checkInferenceConnection(_ input: Operations.CheckInferenceConnection.Input) async throws -> Operations.CheckInferenceConnection.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CheckInferenceConnection.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/inference-connections/{}/check",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.connectionId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.CheckInferenceConnection.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CheckInferenceConnection.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.InferenceConnectionCheckResult.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
+                    )
+                }
+            }
+        )
+    }
+    /// Generate and review a proposal using an approved inference connection
+    ///
+    /// Requires an interactive researcher with current study edit permission and an approval that covers that researcher on an inference connection owned by the study's group. Immediately before provider dispatch and before saving a candidate, Trove rechecks the researcher's authority and the claimed job, component, draft revision, source, route approval and credential version. Revocation after dispatch prevents the candidate from being saved. Reusing the same job and request ID makes no additional provider request; read the authorized job for any saved candidate.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)`.
+    public func createHostedAuthoringCandidate(_ input: Operations.CreateHostedAuthoringCandidate.Input) async throws -> Operations.CreateHostedAuthoringCandidate.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateHostedAuthoringCandidate.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/authoring-jobs/{}/hosted-candidate",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.jobId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setHeaderFieldAsURI(
+                    in: &request.headerFields,
+                    name: "If-Match",
+                    value: input.headers.ifMatch
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let headers: Operations.CreateHostedAuthoringCandidate.Output.Ok.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateHostedAuthoringCandidate.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.AuthoringJob.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(
+                        headers: headers,
+                        body: body
+                    ))
+                default:
+                    let headers: Components.Responses.InferenceOperationFailure.Headers = .init(cacheControl: try converter.getRequiredHeaderFieldAsURI(
+                        in: response.headerFields,
+                        name: "Cache-Control",
+                        as: Components.Headers.InferenceNoStore.self
+                    ))
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.InferenceOperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(
+                            headers: headers,
+                            body: body
+                        )
                     )
                 }
             }

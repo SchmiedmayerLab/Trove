@@ -5,6 +5,7 @@ import { Button } from "@schmiedmayerlab/grove-design-system";
 import { useQuery } from "@tanstack/react-query";
 import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.gen";
 import { useAuth } from "@/lib/auth/AuthProvider";
+import { languageLabel } from "@/lib/languageTags";
 import { useApproveLanguage, useRevokeLanguage } from "@/lib/queries/component";
 import { groupRetrieveQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
@@ -67,7 +68,8 @@ export const LanguageApprovals = ({
             className="flex items-center gap-3"
           >
             <span>
-              {language}: {approval ? "Approved" : "Awaiting approval"}
+              {languageLabel(language)}:{" "}
+              {approval ? "Approved" : "Awaiting approval"}
             </span>
             {administrator && (approval !== undefined || canApprove) && (
               <Button
@@ -87,7 +89,8 @@ export const LanguageApprovals = ({
                     });
                 }}
               >
-                {approval ? "Revoke approval for" : "Approve"} {language}
+                {approval ? "Revoke approval for" : "Approve"}{" "}
+                {languageLabel(language)}
               </Button>
             )}
           </div>

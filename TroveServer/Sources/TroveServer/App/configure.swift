@@ -42,8 +42,8 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
     }
 }
 
-private func configureDevelopmentCORS(for app: Application) {
-    guard Environment.appEnvironment == .development else {
+func configureDevelopmentCORS(for app: Application, enabled: Bool = Environment.appEnvironment == .development) {
+    guard enabled else {
         return
     }
     app.middleware.use(
@@ -52,7 +52,8 @@ private func configureDevelopmentCORS(for app: Application) {
             allowedMethods: [.GET, .POST, .PUT, .PATCH, .DELETE, .OPTIONS],
             allowedHeaders: [
                 .accept, .authorization, .contentType, .origin, .xRequestedWith, .ifMatch,
-                "Trove-Delegation-ID", "Trove-Source-Installation-ID", "Trove-Source-Credential"
+                "Trove-Delegation-ID", "Trove-Source-Installation-ID", "Trove-Source-Credential",
+                "Trove-Authoring-Job-ID", "Trove-Authoring-Review-SHA256"
             ],
             exposedHeaders: [.contentDisposition, "X-Recording-Content-Type"]
         )),
@@ -70,21 +71,23 @@ private func configureObjectStorage(
         sourceBytes: Environment.get("RECORDING_MAX_SOURCE_BYTES"),
         leaseSeconds: Environment.get("RECORDING_UPLOAD_LEASE_SECONDS")
     )
-    if ephemeral {
-        app.logger.info("Configuring ephemeral UI-test object storage...")
+    func configureStorage(_ storage: any ObjectStorageProvider, validator: FHIRValidationClient) async throws {
         try await configureServices(
             for: app,
-            storageProvider: InMemoryObjectStorageProvider(),
-            validator: FHIRValidationClient(application: app),
+            storageProvider: storage,
+            validator: validator,
             sourceKeyring: sourceKeyring,
-            grantorAuthority: keycloak.authorityProvider,
-            clientPolicy: keycloak.config.clientPolicy,
+            keycloak: keycloak,
             recordingLimits: recordingLimits,
             recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
             collectionCapacity: collectionCapacity,
             providerConfiguration: providerConfiguration,
             nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS"))
         )
+    }
+    if ephemeral {
+        app.logger.info("Configuring ephemeral UI-test object storage...")
+        try await configureStorage(InMemoryObjectStorageProvider(), validator: FHIRValidationClient(application: app))
         return
     }
 
@@ -92,19 +95,7 @@ private func configureObjectStorage(
     let validator = try FHIRValidationClient(application: app)
     let storageProvider = try S3ObjectStorageProvider(application: app, config: S3ObjectStorageConfiguration())
     do {
-        try await configureServices(
-            for: app,
-            storageProvider: storageProvider,
-            validator: validator,
-            sourceKeyring: sourceKeyring,
-            grantorAuthority: keycloak.authorityProvider,
-            clientPolicy: keycloak.config.clientPolicy,
-            recordingLimits: recordingLimits,
-            recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
-            collectionCapacity: collectionCapacity,
-            providerConfiguration: providerConfiguration,
-            nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS"))
-        )
+        try await configureStorage(storageProvider, validator: validator)
     } catch {
         // The storage lifecycle is not registered yet; release the provider's own HTTP client.
         try? await storageProvider.shutdown()
@@ -156,7 +147,7 @@ public func configure(_ app: Application) async throws {
     guard app.environment.isServing else {
         return
     }
-    guard let keycloakConfig, let tokenPolicy, let keycloak, let sourceKeyring else {
+    guard let tokenPolicy, let keycloak, let sourceKeyring else {
         throw ServerError.internalServerError("Token verification is not configured")
     }
 
@@ -172,18 +163,10 @@ public func configure(_ app: Application) async throws {
         try await keycloak.fetchJWKS()
     }
 
-    try configureRoutes(for: app, middlewares: [
-        ErrorMiddleware(logger: app.logger),
-        AuthMiddleware(
-            keyProvider: signingKeys,
-            tokenPolicy: tokenPolicy,
-            researcherRole: keycloakConfig.researcherRole,
-            participantRole: keycloakConfig.participantRole,
-            logger: app.logger,
-            auditConfiguration: auditConfiguration,
-            clientPolicy: keycloakConfig.clientPolicy
-        )
-    ])
+    try await configureAuthenticatedRoutes(
+        for: app, keycloak: keycloak, tokenPolicy: tokenPolicy, signingKeys: signingKeys, audit: auditConfiguration
+    )
+    app.lifecycle.use(AuthoringRetentionLifecycle())
     logger.info("Server configuration complete.")
 }
 
@@ -194,12 +177,14 @@ func configureServices(
     validator: FHIRValidationClient,
     sourceKeyring: SourceIdentityKeyring,
     grantorAuthority: GrantorAuthorityProvider = .unavailable,
+    keycloak: KeycloakClient? = nil,
     clientPolicy: KeycloakClientPolicy = .production,
     recordingLimits: RecordingTransferService.Limits = .standard,
     recordingDownloadByteLimit: String? = nil,
     collectionCapacity: CollectionCapacityConfiguration = .standard,
     providerConfiguration: ProviderRuntimeConfiguration? = nil,
     studyCanonicalBase: String? = Environment.get("TROVE_STUDY_CANONICAL_BASE"),
+    authoringExtractor: AuthoringExtractor? = nil,
     nativeReconciliationSettings: NativeReconciliationSettings? = nil,
     providerRuntime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil
 ) async throws {
@@ -208,8 +193,12 @@ func configureServices(
     let storage = ObjectStorageService(provider: storageProvider)
     let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
-    let authorization = AuthorizationService(grantorAuthority: grantorAuthority)
+    let authorization = keycloak.map { AuthorizationService(grantorAuthority: $0.authorityProvider, platformAuthority: $0.platformAuthorityProvider) }
+        ?? AuthorizationService(grantorAuthority: grantorAuthority)
     let studies = StudyRepository(database: app.db(.psql))
+    let studyService = try configuredStudyService(
+        for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
+    )
     // Tests supply a runtime with fixed registrations; deployments configure it from the provider configuration.
     let providers = if let providerRuntime { providerRuntime(authorization, studies) } else { try await ProviderRuntime.configured(
         application: app,
@@ -228,9 +217,9 @@ func configureServices(
         downloads
 
         authorization
-        DelegationService(clientPolicy: clientPolicy)
+        DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy)
         GroupService()
-        StudyService(exportLimits: collectionCapacity.export)
+        studyService
         ComponentService()
         ComponentScheduleService()
         bundles
@@ -245,31 +234,84 @@ func configureServices(
         ParticipantEnrollmentService()
         ConsentService()
 
-        GroupRepository(database: app.db(.psql))
-        studies
-        ComponentRepository(database: app.db(.psql))
-        ComponentScheduleRepository(database: app.db(.psql))
-        InvitationCodeRepository(database: app.db(.psql))
-        ProfileRepository(database: app.db(.psql))
-        PublishedStudyRepository(database: app.db(.psql))
-        EnrollmentRepository(database: app.db(.psql))
-        ConsentRepository(database: app.db(.psql))
+        repositories(for: app, studies: studies)
     }
+}
+
+private func configuredStudyService(
+    for app: Application,
+    extractor: AuthoringExtractor?,
+    validator: FHIRValidationClient,
+    studies: StudyRepository,
+    collectionCapacity: CollectionCapacityConfiguration
+) throws -> StudyService {
+    try StudyService(
+        authoringExtractor: extractor ?? AuthoringExtractor(client: app.http.client.shared),
+        authoringValidator: validator,
+        exportLimits: collectionCapacity.export
+    )
+}
+
+@ModuleBuilder
+private func repositories(for app: Application, studies: StudyRepository) -> ModuleCollection {
+    GroupRepository(database: app.db(.psql))
+    studies
+    ComponentRepository(database: app.db(.psql))
+    ComponentScheduleRepository(database: app.db(.psql))
+    InvitationCodeRepository(database: app.db(.psql))
+    ProfileRepository(database: app.db(.psql))
+    PublishedStudyRepository(database: app.db(.psql))
+    EnrollmentRepository(database: app.db(.psql))
+    ConsentRepository(database: app.db(.psql))
 }
 
 /// The base path prefix for all API routes, derived from the OpenAPI spec.
 public let apiBasePath = try! String(Servers.Server1.url().path.dropFirst()) // swiftlint:disable:this force_try
 
+private func configureAuthenticatedRoutes(
+    for app: Application,
+    keycloak: KeycloakClient,
+    tokenPolicy: KeycloakTokenPolicy,
+    signingKeys: KeycloakSigningKeys,
+    audit: AuditConfiguration
+) async throws {
+    let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
+    let auth = AuthMiddleware(
+        keyProvider: signingKeys,
+        tokenPolicy: tokenPolicy,
+        researcherRole: keycloak.config.researcherRole,
+        participantRole: keycloak.config.participantRole,
+        logger: app.logger,
+        auditConfiguration: audit,
+        clientPolicy: keycloak.config.clientPolicy
+    )
+    try configureRoutes(
+        for: app,
+        middlewares: [ErrorMiddleware(logger: app.logger), auth],
+        inferenceConnections: inferenceConnections
+    )
+}
+
 /// Registers OpenAPI routes and the health endpoint.
 public func configureRoutes(for app: Application, middlewares: [any ServerMiddleware]) throws {
-    let controller = Controller(grove: app.grove)
+    try configureRoutes(for: app, middlewares: middlewares, inferenceConnections: nil)
+}
 
+func configureRoutes(
+    for app: Application,
+    middlewares: [any ServerMiddleware],
+    inferenceConnections: InferenceConnectionHTTPRuntime?
+) throws {
+    let controller = Controller(grove: app.grove, inferenceConnections: inferenceConnections)
     let transport = VaporTransport(routesBuilder: app)
     try controller.registerHandlers(
         on: transport,
         serverURL: try Servers.Server1.url(),
         configuration: .trove,
-        middlewares: middlewares + [ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits)]
+        middlewares: [InferenceCredentialCacheMiddleware()] + middlewares + [
+            ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits),
+            InferenceRequestBodyMiddleware()
+        ]
     )
 
     let components = apiBasePath.split(separator: "/")

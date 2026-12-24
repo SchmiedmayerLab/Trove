@@ -25,9 +25,11 @@ import { Route as dashboardIndexRouteImport } from './routes/~(dashboard)/~index
 import { Route as dashboardOnboardingRouteImport } from './routes/~(dashboard)/~onboarding'
 import { Route as dashboardGroupIndexRouteImport } from './routes/~(dashboard)/~$group/~index'
 import { Route as dashboardGroupStudyLayoutRouteImport } from './routes/~(dashboard)/~$group/~$study/~layout'
+import { Route as dashboardPlatformInferenceRouteImport } from './routes/~(dashboard)/~platform/~inference'
 import { Route as dashboardGroupStudyIndexRouteImport } from './routes/~(dashboard)/~$group/~$study/~index'
 import { Route as dashboardGroupStudyParticipantsRouteImport } from './routes/~(dashboard)/~$group/~$study/~participants'
 import { Route as dashboardGroupStudyResultsRouteImport } from './routes/~(dashboard)/~$group/~$study/~results'
+import { Route as dashboardGroupSettingsInferenceRouteImport } from './routes/~(dashboard)/~$group/~settings/~inference'
 import { Route as dashboardGroupStudyConfigurationIndexRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~index'
 import { Route as dashboardGroupStudyConfigurationCollectionRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~collection'
 import { Route as dashboardGroupStudyConfigurationConsentRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~consent'
@@ -68,6 +70,12 @@ const dashboardGroupStudyLayoutRoute =
     path: '/$group/$study',
     getParentRoute: () => dashboardLayoutRoute,
   } as any)
+const dashboardPlatformInferenceRoute =
+  dashboardPlatformInferenceRouteImport.update({
+    id: '/platform/inference',
+    path: '/platform/inference',
+    getParentRoute: () => dashboardLayoutRoute,
+  } as any)
 const dashboardGroupStudyIndexRoute =
   dashboardGroupStudyIndexRouteImport.update({
     id: '/',
@@ -85,6 +93,12 @@ const dashboardGroupStudyResultsRoute =
     id: '/results',
     path: '/results',
     getParentRoute: () => dashboardGroupStudyLayoutRoute,
+  } as any)
+const dashboardGroupSettingsInferenceRoute =
+  dashboardGroupSettingsInferenceRouteImport.update({
+    id: '/$group/settings/inference',
+    path: '/$group/settings/inference',
+    getParentRoute: () => dashboardLayoutRoute,
   } as any)
 const dashboardGroupStudyConfigurationIndexRoute =
   dashboardGroupStudyConfigurationIndexRouteImport.update({
@@ -149,9 +163,11 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof dashboardOnboardingRoute
   '/$group/': typeof dashboardGroupIndexRoute
   '/$group/$study': typeof dashboardGroupStudyLayoutRouteWithChildren
+  '/platform/inference': typeof dashboardPlatformInferenceRoute
   '/$group/$study/': typeof dashboardGroupStudyIndexRoute
   '/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/$group/$study/results': typeof dashboardGroupStudyResultsRoute
+  '/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/$group/$study/configuration/': typeof dashboardGroupStudyConfigurationIndexRoute
   '/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -167,9 +183,11 @@ export interface FileRoutesByTo {
   '/sign-in': typeof authSignInRoute
   '/onboarding': typeof dashboardOnboardingRoute
   '/$group': typeof dashboardGroupIndexRoute
+  '/platform/inference': typeof dashboardPlatformInferenceRoute
   '/$group/$study': typeof dashboardGroupStudyIndexRoute
   '/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/$group/$study/results': typeof dashboardGroupStudyResultsRoute
+  '/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/$group/$study/configuration': typeof dashboardGroupStudyConfigurationIndexRoute
   '/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -188,9 +206,11 @@ export interface FileRoutesById {
   '/(dashboard)/onboarding': typeof dashboardOnboardingRoute
   '/(dashboard)/$group/': typeof dashboardGroupIndexRoute
   '/(dashboard)/$group/$study': typeof dashboardGroupStudyLayoutRouteWithChildren
+  '/(dashboard)/platform/inference': typeof dashboardPlatformInferenceRoute
   '/(dashboard)/$group/$study/': typeof dashboardGroupStudyIndexRoute
   '/(dashboard)/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/(dashboard)/$group/$study/results': typeof dashboardGroupStudyResultsRoute
+  '/(dashboard)/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/(dashboard)/$group/$study/configuration/': typeof dashboardGroupStudyConfigurationIndexRoute
   '/(dashboard)/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/(dashboard)/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -209,9 +229,11 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/$group/'
     | '/$group/$study'
+    | '/platform/inference'
     | '/$group/$study/'
     | '/$group/$study/participants'
     | '/$group/$study/results'
+    | '/$group/settings/inference'
     | '/$group/$study/configuration/'
     | '/$group/$study/configuration/collection'
     | '/$group/$study/configuration/consent'
@@ -227,9 +249,11 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/onboarding'
     | '/$group'
+    | '/platform/inference'
     | '/$group/$study'
     | '/$group/$study/participants'
     | '/$group/$study/results'
+    | '/$group/settings/inference'
     | '/$group/$study/configuration'
     | '/$group/$study/configuration/collection'
     | '/$group/$study/configuration/consent'
@@ -247,9 +271,11 @@ export interface FileRouteTypes {
     | '/(dashboard)/onboarding'
     | '/(dashboard)/$group/'
     | '/(dashboard)/$group/$study'
+    | '/(dashboard)/platform/inference'
     | '/(dashboard)/$group/$study/'
     | '/(dashboard)/$group/$study/participants'
     | '/(dashboard)/$group/$study/results'
+    | '/(dashboard)/$group/settings/inference'
     | '/(dashboard)/$group/$study/configuration/'
     | '/(dashboard)/$group/$study/configuration/collection'
     | '/(dashboard)/$group/$study/configuration/consent'
@@ -310,6 +336,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof dashboardGroupStudyLayoutRouteImport
       parentRoute: typeof dashboardLayoutRoute
     }
+    '/(dashboard)/platform/inference': {
+      id: '/(dashboard)/platform/inference'
+      path: '/platform/inference'
+      fullPath: '/platform/inference'
+      preLoaderRoute: typeof dashboardPlatformInferenceRouteImport
+      parentRoute: typeof dashboardLayoutRoute
+    }
     '/(dashboard)/$group/$study/': {
       id: '/(dashboard)/$group/$study/'
       path: '/'
@@ -330,6 +363,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/$group/$study/results'
       preLoaderRoute: typeof dashboardGroupStudyResultsRouteImport
       parentRoute: typeof dashboardGroupStudyLayoutRoute
+    }
+    '/(dashboard)/$group/settings/inference': {
+      id: '/(dashboard)/$group/settings/inference'
+      path: '/$group/settings/inference'
+      fullPath: '/$group/settings/inference'
+      preLoaderRoute: typeof dashboardGroupSettingsInferenceRouteImport
+      parentRoute: typeof dashboardLayoutRoute
     }
     '/(dashboard)/$group/$study/configuration/': {
       id: '/(dashboard)/$group/$study/configuration/'
@@ -447,6 +487,8 @@ interface dashboardLayoutRouteChildren {
   dashboardOnboardingRoute: typeof dashboardOnboardingRoute
   dashboardGroupIndexRoute: typeof dashboardGroupIndexRoute
   dashboardGroupStudyLayoutRoute: typeof dashboardGroupStudyLayoutRouteWithChildren
+  dashboardPlatformInferenceRoute: typeof dashboardPlatformInferenceRoute
+  dashboardGroupSettingsInferenceRoute: typeof dashboardGroupSettingsInferenceRoute
 }
 
 const dashboardLayoutRouteChildren: dashboardLayoutRouteChildren = {
@@ -454,6 +496,8 @@ const dashboardLayoutRouteChildren: dashboardLayoutRouteChildren = {
   dashboardOnboardingRoute: dashboardOnboardingRoute,
   dashboardGroupIndexRoute: dashboardGroupIndexRoute,
   dashboardGroupStudyLayoutRoute: dashboardGroupStudyLayoutRouteWithChildren,
+  dashboardPlatformInferenceRoute: dashboardPlatformInferenceRoute,
+  dashboardGroupSettingsInferenceRoute: dashboardGroupSettingsInferenceRoute,
 }
 
 const dashboardLayoutRouteWithChildren = dashboardLayoutRoute._addFileChildren(

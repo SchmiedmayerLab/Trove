@@ -15,7 +15,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@schmiedmayerlab/grove-design-system";
-import { LogOut } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ListTree, LogOut } from "lucide-react";
 import { UserAvatar } from "@/components/interfaces/Header/UserAvatar";
 import { UserDropdownSkeleton } from "@/components/interfaces/Header/UserDropdownSkeleton";
 import { useAuth } from "@/lib/auth/AuthProvider";
@@ -61,6 +62,12 @@ export const MinimalUserDropdown = () => {
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <Link to="/platform/inference">
+            <ListTree aria-hidden="true" className="size-3.5 opacity-80" />
+            Platform inference routes
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={logout}>
           <LogOut className="size-3.5 opacity-80" />
           Sign out

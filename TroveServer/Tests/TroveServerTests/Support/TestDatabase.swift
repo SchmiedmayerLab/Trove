@@ -33,6 +33,7 @@ enum TestDatabase {
             CreateGroups().name,
             CreateStudy().name,
             CreateStudyDelegations().name,
+            CreateAuthoringJobs().name,
             CreateComponents().name,
             CreateComponentSchedules().name,
             CreateStoredArtifacts().name,
@@ -55,6 +56,12 @@ enum TestDatabase {
             CreateRecordingTransfers().name,
             CreateProviderConnections().name,
             AddPublicationReadiness().name,
+            CreateIntegrationCredentials().name,
+            CreateInferenceConnections().name,
+            CreateInferenceCredentialCommands().name,
+            CreateHostedAuthoringAttempts().name,
+            CreateInferencePlatformDefault().name,
+            CreateInferenceDefaultEligibility().name,
             CreateQuestionnaireLanguageApprovals().name
         ].sorted()
     }
@@ -102,6 +109,38 @@ enum TestDatabase {
 
     static func sqliteDirectory(for app: Application) -> URL? {
         app.storage[SQLiteDirectory.self]
+    }
+
+    /// Rejects every later audit insert, as failed audit storage would. Credential custody
+    /// references audit rows, so the table stays in place with its history and guards.
+    /// SQLite reports a trigger's `RAISE` as a constraint failure, which callers map to a
+    /// conflict, so its trigger reads a missing table to fail like unavailable storage.
+    static func rejectAuditInserts(on database: any Database) async throws {
+        guard let sql = database as? any SQLDatabase else {
+            throw Abort(.internalServerError, reason: "SQL test driver unavailable")
+        }
+        if database is any PostgresDatabase {
+            try await sql.raw("""
+                CREATE TRIGGER reject_audit_insert BEFORE INSERT ON audit_events FOR EACH ROW
+                EXECUTE FUNCTION trove_reject_audit_mutation()
+                """)
+                .run()
+        } else {
+            try await sql.raw("""
+                CREATE TRIGGER reject_audit_insert BEFORE INSERT ON audit_events
+                BEGIN SELECT 1 FROM audit_storage_unavailable; END
+                """)
+                .run()
+        }
+    }
+
+    /// Observe the disposable database when both of its application connections are in use.
+    static func postgresObserver(for app: Application) throws -> (sql: any SQLDatabase, databaseName: String) {
+        guard let databaseName = app.storage[CreatedDatabases.self]?.first,
+              let sql = app.db(adminID) as? any SQLDatabase else {
+            throw Abort(.internalServerError, reason: "No disposable PostgreSQL database to observe")
+        }
+        return (sql, databaseName)
     }
 
     /// Stops the application and all of its pools, then opens its existing disposable

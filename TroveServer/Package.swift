@@ -51,6 +51,7 @@ let package = Package(
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
                 .product(name: "OpenAPIVapor", package: "swift-openapi-vapor"),
@@ -62,6 +63,8 @@ let package = Package(
                 .product(name: "GroveFoundation", package: "Grove"),
                 .product(name: "GroveConsent", package: "Grove"),
                 .product(name: "GroveFHIRContract", package: "Grove"),
+                .product(name: "GroveLLM", package: "Grove"),
+                .product(name: "GroveLLMOpenAI", package: "Grove"),
                 .product(name: "GroveProviderFHIR", package: "Grove"),
                 .product(name: "GroveSensorKitFHIR", package: "Grove"),
                 .product(name: "GroveQuestionnaireFHIR", package: "Grove"),
@@ -71,6 +74,8 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "GroveLocalization", package: "Grove"),
                 .product(name: "SotoS3", package: "soto"),
+                .product(name: "SotoSecretsManager", package: "soto"),
+                .product(name: "SotoSTS", package: "soto"),
                 .product(name: "ModelsR4", package: "FHIRModels")
             ],
             swiftSettings: swiftSettings,
@@ -92,13 +97,16 @@ let package = Package(
                 .product(name: "TroveAPIClient", package: "TroveAPI"),
                 .product(name: "VaporTesting", package: "vapor"),
                 .product(name: "GroveFHIRContract", package: "Grove"),
+                .product(name: "GroveLLM", package: "Grove"),
+                .product(name: "GroveLLMOpenAI", package: "Grove"),
                 .product(name: "GroveProviderFHIR", package: "Grove"),
                 .product(name: "GroveSensorKitFHIR", package: "Grove"),
                 .product(name: "CryptoExtras", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
-                .product(name: "JWTKit", package: "jwt-kit")
+                .product(name: "JWTKit", package: "jwt-kit"),
+                .product(name: "SotoSTS", package: "soto")
             ],
             exclude: [
                 "Resources/ImmutablePointEvent.json.license", "Resources/HealthKitPointEvent.json.license",

@@ -66,10 +66,11 @@ struct QuestionnaireScenarioTests {
         #expect(result.items.map(\.state) == [.enabled, .notEvaluated, .notEvaluated])
     }
 
+    /// A calculated question is read by the answer the response carries, as R4 and SDC define.
     @Test(arguments: [false, true])
-    func existenceOfDisabledCalculatedAnswer(enabled: Bool) throws {
+    func calculatedQuestionIsReadByItsAnswer(enabled: Bool) throws {
         let expression: [String: Any] = [
-            "url": QuestionnaireStructure.calculatedExpressionURL,
+            "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-calculatedExpression",
             "valueExpression": ["language": "text/fhirpath", "expression": "1"]
         ]
         let bytes = try Self.questionnaire([
@@ -81,13 +82,16 @@ struct QuestionnaireScenarioTests {
             ],
             ["linkId": "absent", "type": "display", "enableWhen": [["question": "score", "operator": "exists", "answerBoolean": false]]]
         ])
-        let scenario = Components.Schemas.QuestionnaireScenario(name: "check", item: [.init(linkId: "flag", answer: [.init(valueBoolean: enabled)])])
+        let scenario = Components.Schemas.QuestionnaireScenario(name: "check", item: [
+            .init(linkId: "flag", answer: [.init(valueBoolean: enabled)]),
+            .init(linkId: "group", item: [.init(linkId: "score", answer: [.init(valueInteger: 1)])])
+        ])
         let (_, results) = try QuestionnaireScenarios.evaluate(bytes, scenarios: [scenario])
         let dependent = try #require(results.first?.items.last)
         let condition = try #require(dependent.conditions.first)
-        #expect(dependent.state == (enabled ? .notEvaluated : .enabled))
-        #expect(condition.outcome == (enabled ? .notEvaluated : .met))
-        #expect(condition.answers.isEmpty)
+        #expect(dependent.state == (enabled ? .disabled : .enabled))
+        #expect(condition.outcome == (enabled ? .notMet : .met))
+        #expect(condition.answers.count == (enabled ? 1 : 0))
     }
 
     @Test

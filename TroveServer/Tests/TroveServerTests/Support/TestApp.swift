@@ -9,6 +9,7 @@
 import Crypto
 import Fluent
 import JWTKit
+import Logging
 import NIOPosix
 import OpenAPIRuntime
 @testable import TroveServer
@@ -54,12 +55,19 @@ enum TestApp {
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
+        authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
+        clientPolicy: KeycloakClientPolicy = .production,
+        logger: Logger? = nil,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
+        inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let app = try await makeApplication()
+        if let logger {
+            app.logger = logger
+        }
 
         do {
             let keys = try await configureTesting(
@@ -67,9 +75,12 @@ enum TestApp {
                 storageProvider: storageProvider,
                 validator: validator,
                 grantorAuthority: grantorAuthority,
+                authoringExtractor: authoringExtractor,
                 recordingDownloadByteLimit: recordingDownloadByteLimit,
                 collectionCapacity: collectionCapacity,
-                providerRuntime: providerRuntime
+                clientPolicy: clientPolicy,
+                providerRuntime: providerRuntime,
+                inferenceConnections: inferenceConnections
             )
             let token: String? = switch tokenConfig {
             case .none:
@@ -126,9 +137,12 @@ enum TestApp {
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
+        authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
-        providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil
+        clientPolicy: KeycloakClientPolicy = .production,
+        providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
+        inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil
     ) async throws -> JWTKeyCollection {
         try await TestDatabase.configure(for: app)
         configureMigrations(for: app)
@@ -145,13 +159,20 @@ enum TestApp {
             recordingDownloadByteLimit: recordingDownloadByteLimit,
             collectionCapacity: collectionCapacity,
             studyCanonicalBase: studyCanonicalBase,
+            authoringExtractor: authoringExtractor,
             providerRuntime: runtime
         )
 
-        return try await configureTransport(for: app)
+        let inferenceRuntime = try await inferenceConnections?(app)
+        try await inferenceRuntime?.service.validateRouteRegistrations()
+        return try await configureTransport(for: app, clientPolicy: clientPolicy, inferenceConnections: inferenceRuntime)
     }
 
-    static func configureTransport(for app: Application) async throws -> JWTKeyCollection {
+    static func configureTransport(
+        for app: Application,
+        clientPolicy: KeycloakClientPolicy = .production,
+        inferenceConnections: InferenceConnectionHTTPRuntime? = nil
+    ) async throws -> JWTKeyCollection {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: testSecret), digestAlgorithm: .sha256, kid: "test-key")
         await keys.add(hmac: HMACKey(from: rotatedTestSecret), digestAlgorithm: .sha256, kid: "rotated-test-key")
@@ -164,11 +185,12 @@ enum TestApp {
                 researcherRole: researcherRole,
                 participantRole: participantRole,
                 logger: app.logger,
-                auditConfiguration: try .init(applicationRevision: "test-revision")
+                auditConfiguration: try .init(applicationRevision: "test-revision"),
+                clientPolicy: clientPolicy
             )
         ]
 
-        try configureRoutes(for: app, middlewares: middlewares)
+        try configureRoutes(for: app, middlewares: middlewares, inferenceConnections: inferenceConnections)
 
         return keys
     }
@@ -180,7 +202,8 @@ enum TestApp {
         roles: [String],
         groups: [String],
         expiration: Date = Date().addingTimeInterval(3600),
-        clientID: String? = "trove-web"
+        clientID: String? = "trove-web",
+        sessionID: String? = UUID().uuidString
     ) async throws -> String {
         let payload = KeycloakJWTPayload(
             iss: .init(value: issuer),
@@ -191,7 +214,8 @@ enum TestApp {
             email: email,
             roles: roles,
             groups: groups,
-            azp: clientID
+            azp: clientID,
+            sid: sessionID
         )
         return try await keys.sign(payload, kid: "test-key")
     }

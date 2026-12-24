@@ -135,7 +135,7 @@ struct StudyPublicationCandidateTests {
         try await TestApp.withApp(validator: Self.validator(), grantorAuthority: Self.authority) { app, token in
             let study = try await Self.study(on: app)
             let candidate = try await Self.validate(study, app: app, token: token)
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             #expect(try await Self.publish(study, candidate: candidate, app: app, token: token).status == .internalServerError)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)
             #expect(try await StoredArtifact.query(on: app.db).filter(\.$state == .ready).count() == 1)

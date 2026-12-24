@@ -991,6 +991,325 @@ extension APIProtocol {
             method: .post,
             path: server.apiPathComponentsWithServerPrefix("/participant/provider-connections/{connectionId}/disconnect")
         )
+        try transport.register(
+            {
+                try await server.createAuthoringJob(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs")
+        )
+        try transport.register(
+            {
+                try await server.getAuthoringJob(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}")
+        )
+        try transport.register(
+            {
+                try await server.getAuthoringJobRevocation(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}/revocation")
+        )
+        try transport.register(
+            {
+                try await server.cancelAuthoringJob(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}/cancel")
+        )
+        try transport.register(
+            {
+                try await server.extractAuthoringJob(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}/extraction")
+        )
+        try transport.register(
+            {
+                try await server.createAuthoringCandidate(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}/candidate")
+        )
+        try transport.register(
+            {
+                try await server.listPlatformInferenceRoutes(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/routes")
+        )
+        try transport.register(
+            {
+                try await server.setPlatformInferenceDefaultRoute(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/default-route")
+        )
+        try transport.register(
+            {
+                try await server.listPlatformInferenceDefaultTeams(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/default-route/teams")
+        )
+        try transport.register(
+            {
+                try await server.setPlatformInferenceDefaultEligibility(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/default-route/teams/{groupId}")
+        )
+        try transport.register(
+            {
+                try await server.listGroupInferenceRoutes(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-routes")
+        )
+        try transport.register(
+            {
+                try await server.listPlatformInferenceCredentials(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials")
+        )
+        try transport.register(
+            {
+                try await server.registerPlatformInferenceCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}")
+        )
+        try transport.register(
+            {
+                try await server.rotatePlatformInferenceCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}/versions/{versionId}")
+        )
+        try transport.register(
+            {
+                try await server.activateConfirmedPlatformInferenceCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}/versions/{versionId}/activation")
+        )
+        try transport.register(
+            {
+                try await server.revokePlatformInferenceCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}/revocation")
+        )
+        try transport.register(
+            {
+                try await server.listPlatformInferenceCredentialAssignments(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}/assignments")
+        )
+        try transport.register(
+            {
+                try await server.setPlatformInferenceCredentialAssignment(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/platform/inference/credentials/{credentialId}/assignments/{assignmentId}")
+        )
+        try transport.register(
+            {
+                try await server.createInferenceConnection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections")
+        )
+        try transport.register(
+            {
+                try await server.getInferenceConnection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}")
+        )
+        try transport.register(
+            {
+                try await server.establishInferenceConnection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}")
+        )
+        try transport.register(
+            {
+                try await server.getInferenceConnectionCredentialSelection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/credential-selection")
+        )
+        try transport.register(
+            {
+                try await server.selectInferenceConnectionCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .put,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/credential-selection")
+        )
+        try transport.register(
+            {
+                try await server.rotateInferenceConnectionCredential(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/rotate-credential")
+        )
+        try transport.register(
+            {
+                try await server.disableInferenceConnection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/disable")
+        )
+        try transport.register(
+            {
+                try await server.approveInferenceConnectionPolicy(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/policy-approvals")
+        )
+        try transport.register(
+            {
+                try await server.revokeInferenceConnectionPolicyApproval(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke")
+        )
+        try transport.register(
+            {
+                try await server.checkInferenceConnection(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/inference-connections/{connectionId}/check")
+        )
+        try transport.register(
+            {
+                try await server.createHostedAuthoringCandidate(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate")
+        )
     }
 }
 
@@ -5605,6 +5924,16 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                         in: request.headerFields,
                         name: "Trove-Delegation-ID",
                         as: Components.Parameters.DelegationId.self
+                    ),
+                    troveAuthoringJobID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Authoring-Job-ID",
+                        as: Swift.String.self
+                    ),
+                    troveAuthoringReviewSHA256: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Authoring-Review-SHA256",
+                        as: Swift.String.self
                     ),
                     ifMatch: try converter.getRequiredHeaderFieldAsURI(
                         in: request.headerFields,
@@ -13137,6 +13466,2823 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                     suppressUnusedWarning(value)
                     var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
                     suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
+    func createAuthoringJob(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CreateAuthoringJob.id,
+            using: {
+                APIHandler.createAuthoringJob($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CreateAuthoringJob.Input.Path = .init(studyId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "studyId",
+                    as: Components.Parameters.StudyId.self
+                ))
+                let headers: Operations.CreateAuthoringJob.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    ifMatch: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Components.Parameters.DraftIfMatch.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.CreateAuthoringJob.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.AuthoringSourceInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.CreateAuthoringJob.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Read one authorized authoring job
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)`.
+    func getAuthoringJob(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.GetAuthoringJob.id,
+            using: {
+                APIHandler.getAuthoringJob($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.GetAuthoringJob.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.GetAuthoringJob.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                return Operations.GetAuthoringJob.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Read the outcome of a job that ended with its delegation
+    ///
+    /// Requires an interactive researcher session with read access to the study. Delegated clients cannot call it. The outcome omits the job's document, passages and candidate, which revocation erased.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}/revocation`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/revocation/get(getAuthoringJobRevocation)`.
+    func getAuthoringJobRevocation(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.GetAuthoringJobRevocation.id,
+            using: {
+                APIHandler.getAuthoringJobRevocation($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.GetAuthoringJobRevocation.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.GetAuthoringJobRevocation.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.GetAuthoringJobRevocation.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Cancel the job and discard its source and extraction
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
+    func cancelAuthoringJob(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CancelAuthoringJob.id,
+            using: {
+                APIHandler.cancelAuthoringJob($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CancelAuthoringJob.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.CancelAuthoringJob.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                return Operations.CancelAuthoringJob.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Extract source passages for review
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
+    func extractAuthoringJob(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ExtractAuthoringJob.id,
+            using: {
+                APIHandler.extractAuthoringJob($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.ExtractAuthoringJob.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.ExtractAuthoringJob.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                return Operations.ExtractAuthoringJob.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
+    func createAuthoringCandidate(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CreateAuthoringCandidate.id,
+            using: {
+                APIHandler.createAuthoringCandidate($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CreateAuthoringCandidate.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.CreateAuthoringCandidate.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.CreateAuthoringCandidate.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.AuthoringCandidateInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.CreateAuthoringCandidate.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// List deployment-configured inference routes
+    ///
+    /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
+    ///
+    ///
+    /// - Remark: HTTP `GET /platform/inference/routes`.
+    /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)`.
+    func listPlatformInferenceRoutes(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ListPlatformInferenceRoutes.id,
+            using: {
+                APIHandler.listPlatformInferenceRoutes($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let headers: Operations.ListPlatformInferenceRoutes.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.ListPlatformInferenceRoutes.Input(headers: headers)
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Set the platform default to a reviewed active route
+    ///
+    /// Requires current interactive platform administration authority. The selection must match the active registered policy, and the expected revision must match the inventory. This setting grants neither team eligibility nor credential access.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)`.
+    func setPlatformInferenceDefaultRoute(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.SetPlatformInferenceDefaultRoute.id,
+            using: {
+                APIHandler.setPlatformInferenceDefaultRoute($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let headers: Operations.SetPlatformInferenceDefaultRoute.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.SetPlatformInferenceDefaultRoute.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceDefaultRouteInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.SetPlatformInferenceDefaultRoute.Input(
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// List teams and their eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. Lists local teams in ascending group ID order. The default revision must still be selected. An untouched team has sequence zero and is ineligible. Eligibility alone does not authorize inference or grant access to a credential.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/default-route/teams`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)`.
+    func listPlatformInferenceDefaultTeams(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ListPlatformInferenceDefaultTeams.id,
+            using: {
+                APIHandler.listPlatformInferenceDefaultTeams($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let query: Operations.ListPlatformInferenceDefaultTeams.Input.Query = .init(
+                    defaultRevision: try converter.getRequiredQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "defaultRevision",
+                        as: Swift.String.self
+                    ),
+                    afterGroupId: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "afterGroupId",
+                        as: Swift.String.self
+                    ),
+                    limit: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "limit",
+                        as: Swift.Int.self
+                    )
+                )
+                let headers: Operations.ListPlatformInferenceDefaultTeams.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.ListPlatformInferenceDefaultTeams.Input(
+                    query: query,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Set a team's eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. The default revision must still be selected and active, and the expected grant sequence must match the team's current state. A stale revision or sequence returns 409. Granting eligibility does not assign a credential.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route/teams/{groupId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)`.
+    func setPlatformInferenceDefaultEligibility(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.SetPlatformInferenceDefaultEligibility.id,
+            using: {
+                APIHandler.setPlatformInferenceDefaultEligibility($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.SetPlatformInferenceDefaultEligibility.Input.Path = .init(groupId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "groupId",
+                    as: Components.Parameters.GroupId.self
+                ))
+                let headers: Operations.SetPlatformInferenceDefaultEligibility.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.SetPlatformInferenceDefaultEligibility.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceDefaultEligibilityInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.SetPlatformInferenceDefaultEligibility.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// List the active inference routes available to a team
+    ///
+    /// Requires current credential management permission for the team. The selected platform default appears only while a grant is active for that team and default revision.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-routes`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)`.
+    func listGroupInferenceRoutes(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ListGroupInferenceRoutes.id,
+            using: {
+                APIHandler.listGroupInferenceRoutes($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.ListGroupInferenceRoutes.Input.Path = .init(groupId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "groupId",
+                    as: Components.Parameters.GroupId.self
+                ))
+                let headers: Operations.ListGroupInferenceRoutes.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.ListGroupInferenceRoutes.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// List platform-owned inference credentials
+    ///
+    /// Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)`.
+    func listPlatformInferenceCredentials(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ListPlatformInferenceCredentials.id,
+            using: {
+                APIHandler.listPlatformInferenceCredentials($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let query: Operations.ListPlatformInferenceCredentials.Input.Query = .init(
+                    afterId: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "afterId",
+                        as: Swift.String.self
+                    ),
+                    limit: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "limit",
+                        as: Swift.Int.self
+                    )
+                )
+                let headers: Operations.ListPlatformInferenceCredentials.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.ListPlatformInferenceCredentials.Input(
+                    query: query,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Register a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. The route must match the active reviewed registration.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)`.
+    func registerPlatformInferenceCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.RegisterPlatformInferenceCredential.id,
+            using: {
+                APIHandler.registerPlatformInferenceCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.RegisterPlatformInferenceCredential.Input.Path = .init(credentialId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "credentialId",
+                    as: Swift.String.self
+                ))
+                let headers: Operations.RegisterPlatformInferenceCredential.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.RegisterPlatformInferenceCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceCredentialRegistrationInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.RegisterPlatformInferenceCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Activate a new platform credential version
+    ///
+    /// Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)`.
+    func rotatePlatformInferenceCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.RotatePlatformInferenceCredential.id,
+            using: {
+                APIHandler.rotatePlatformInferenceCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.RotatePlatformInferenceCredential.Input.Path = .init(
+                    credentialId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "credentialId",
+                        as: Swift.String.self
+                    ),
+                    versionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "versionId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.RotatePlatformInferenceCredential.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.RotatePlatformInferenceCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceCredentialRotationInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.RotatePlatformInferenceCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Finish activation of a provider-confirmed credential version
+    ///
+    /// Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}/activation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)`.
+    func activateConfirmedPlatformInferenceCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ActivateConfirmedPlatformInferenceCredential.id,
+            using: {
+                APIHandler.activateConfirmedPlatformInferenceCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Path = .init(
+                    credentialId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "credentialId",
+                        as: Swift.String.self
+                    ),
+                    versionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "versionId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceCredentialActivationInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.ActivateConfirmedPlatformInferenceCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Revoke a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Revocation is available after route retirement.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/revocation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)`.
+    func revokePlatformInferenceCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.RevokePlatformInferenceCredential.id,
+            using: {
+                APIHandler.revokePlatformInferenceCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.RevokePlatformInferenceCredential.Input.Path = .init(credentialId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "credentialId",
+                    as: Swift.String.self
+                ))
+                let headers: Operations.RevokePlatformInferenceCredential.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.RevokePlatformInferenceCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceCredentialRevocationInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.RevokePlatformInferenceCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// List the teams assigned to a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials/{credentialId}/assignments`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)`.
+    func listPlatformInferenceCredentialAssignments(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ListPlatformInferenceCredentialAssignments.id,
+            using: {
+                APIHandler.listPlatformInferenceCredentialAssignments($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.ListPlatformInferenceCredentialAssignments.Input.Path = .init(credentialId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "credentialId",
+                    as: Swift.String.self
+                ))
+                let query: Operations.ListPlatformInferenceCredentialAssignments.Input.Query = .init(
+                    afterId: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "afterId",
+                        as: Swift.String.self
+                    ),
+                    limit: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "limit",
+                        as: Swift.Int.self
+                    )
+                )
+                let headers: Operations.ListPlatformInferenceCredentialAssignments.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.ListPlatformInferenceCredentialAssignments.Input(
+                    path: path,
+                    query: query,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Grant or revoke an inference credential assignment
+    ///
+    /// Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/assignments/{assignmentId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)`.
+    func setPlatformInferenceCredentialAssignment(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.SetPlatformInferenceCredentialAssignment.id,
+            using: {
+                APIHandler.setPlatformInferenceCredentialAssignment($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.SetPlatformInferenceCredentialAssignment.Input.Path = .init(
+                    credentialId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "credentialId",
+                        as: Swift.String.self
+                    ),
+                    assignmentId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "assignmentId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.SetPlatformInferenceCredentialAssignment.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.SetPlatformInferenceCredentialAssignment.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.PlatformInferenceCredentialAssignmentInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.SetPlatformInferenceCredentialAssignment.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Create a group-owned inference connection with an initial credential
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. A route ID selects a maintainer-registered endpoint and model policy. The requested purpose does not grant approval. A successful create returns an inactive connection after its initial credential version and audit are committed. A failed create leaves no usable connection. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)`.
+    func createInferenceConnection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CreateInferenceConnection.id,
+            using: {
+                APIHandler.createInferenceConnection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CreateInferenceConnection.Input.Path = .init(groupId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "groupId",
+                    as: Components.Parameters.GroupId.self
+                ))
+                let headers: Operations.CreateInferenceConnection.Input.Headers = .init(
+                    idempotencyKey: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Idempotency-Key",
+                        as: Components.Parameters.InferenceCredentialIdempotencyKey.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.CreateInferenceConnection.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.InferenceConnectionCreateInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.CreateInferenceConnection.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .created(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 201)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Get inference connection metadata
+    ///
+    /// Requires an interactive researcher with current metadata read permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group. Connections outside the authorized group are concealed as not found.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)`.
+    func getInferenceConnection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.GetInferenceConnection.id,
+            using: {
+                APIHandler.getInferenceConnection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.GetInferenceConnection.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.GetInferenceConnection.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.GetInferenceConnection.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Establish an inactive inference connection without a credential
+    ///
+    /// Requires current interactive team credential-management authority. Choose a new connection UUID and send the current route generation, evidence digest, and any required default grant from the team route list. Use credential selection to pin a granted version or credential rotation to install a team-owned key. An exact retry by the same actor returns the original inactive metadata while authority and route eligibility remain current. Other uses of an existing connection ID are refused.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)`.
+    func establishInferenceConnection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.EstablishInferenceConnection.id,
+            using: {
+                APIHandler.establishInferenceConnection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.EstablishInferenceConnection.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.EstablishInferenceConnection.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.EstablishInferenceConnection.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.InferenceConnectionFirstUseInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.EstablishInferenceConnection.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .created(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 201)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Get credential choices for an existing inference connection
+    ///
+    /// Requires current interactive team credential-management authority and an eligible, active route registration. Choices contain only this team's active assignments for that reviewed route. Use the last choice ID as the exclusive cursor for the next page. The selected assignment retains the exact pinned version across rotation and is omitted after revocation. The selection ID is omitted before the first change.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)`.
+    func getInferenceConnectionCredentialSelection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.GetInferenceConnectionCredentialSelection.id,
+            using: {
+                APIHandler.getInferenceConnectionCredentialSelection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.GetInferenceConnectionCredentialSelection.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let query: Operations.GetInferenceConnectionCredentialSelection.Input.Query = .init(
+                    afterId: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "afterId",
+                        as: Swift.String.self
+                    ),
+                    limit: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "limit",
+                        as: Swift.Int.self
+                    )
+                )
+                let headers: Operations.GetInferenceConnectionCredentialSelection.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.GetInferenceConnectionCredentialSelection.Input(
+                    path: path,
+                    query: query,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Select a team-owned or assigned credential for an existing connection
+    ///
+    /// Requires current interactive team credential-management authority. Supply the selection ID last read from the connection when present. Selecting an assignment pins the specified active version. Selecting team-owned requires a configured team credential store for this route. Install or replace a team-owned key through the credential rotation operation.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)`.
+    func selectInferenceConnectionCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.SelectInferenceConnectionCredential.id,
+            using: {
+                APIHandler.selectInferenceConnectionCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.SelectInferenceConnectionCredential.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.SelectInferenceConnectionCredential.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.SelectInferenceConnectionCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.InferenceCredentialSelectionInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.SelectInferenceConnectionCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Install a new credential version
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. New admissions use the newly committed credential version and still require a current approval of the registered policy. Replaying a completed command returns its original credential version and leaves the current version in place. A superseded version cannot authorize further dispatch. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/rotate-credential`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)`.
+    func rotateInferenceConnectionCredential(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.RotateInferenceConnectionCredential.id,
+            using: {
+                APIHandler.rotateInferenceConnectionCredential($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.RotateInferenceConnectionCredential.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.RotateInferenceConnectionCredential.Input.Headers = .init(
+                    idempotencyKey: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Idempotency-Key",
+                        as: Components.Parameters.InferenceCredentialIdempotencyKey.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.RotateInferenceConnectionCredential.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.InferenceCredentialRotationInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.RotateInferenceConnectionCredential.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Disable an inference connection
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. Disabling the group's connection blocks new admissions and checks, including dispatch of previously queued work.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/disable`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)`.
+    func disableInferenceConnection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.DisableInferenceConnection.id,
+            using: {
+                APIHandler.disableInferenceConnection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.DisableInferenceConnection.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.DisableInferenceConnection.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.DisableInferenceConnection.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Approve the reviewed route policy for questionnaire authoring
+    ///
+    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)`.
+    func approveInferenceConnectionPolicy(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.ApproveInferenceConnectionPolicy.id,
+            using: {
+                APIHandler.approveInferenceConnectionPolicy($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.ApproveInferenceConnectionPolicy.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.ApproveInferenceConnectionPolicy.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.ApproveInferenceConnectionPolicy.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.InferencePolicyApprovalInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.ApproveInferenceConnectionPolicy.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .created(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 201)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Revoke an inference connection policy approval
+    ///
+    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)`.
+    func revokeInferenceConnectionPolicyApproval(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.RevokeInferenceConnectionPolicyApproval.id,
+            using: {
+                APIHandler.revokeInferenceConnectionPolicyApproval($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.RevokeInferenceConnectionPolicyApproval.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    ),
+                    approvalId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "approvalId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.RevokeInferenceConnectionPolicyApproval.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.RevokeInferenceConnectionPolicyApproval.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .noContent(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 204)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    return (response, nil)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Run a fixed-input inference connection check
+    ///
+    /// Requires an interactive researcher with current separate check permission for the named group. Draft delegation grants no inference connection authority. The server checks that the group's connection is enabled and resolves its current credential version. The operation accepts no request body or configuration. It uses fixed synthetic input and the maintainer-registered endpoint and model under a check-specific deployment policy. Each admitted check is audited and makes at most one provider attempt, subject to time, token, response size and cost limits. Redirects are refused and there is no provider fallback. Returns 429 when a check budget or rate limit is exhausted. The result reports only the outcome. A successful check grants no authoring approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/check`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)`.
+    func checkInferenceConnection(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CheckInferenceConnection.id,
+            using: {
+                APIHandler.checkInferenceConnection($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CheckInferenceConnection.Input.Path = .init(
+                    groupId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "groupId",
+                        as: Components.Parameters.GroupId.self
+                    ),
+                    connectionId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "connectionId",
+                        as: Components.Parameters.InferenceConnectionId.self
+                    )
+                )
+                let headers: Operations.CheckInferenceConnection.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.CheckInferenceConnection.Input(
+                    path: path,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Generate and review a proposal using an approved inference connection
+    ///
+    /// Requires an interactive researcher with current study edit permission and an approval that covers that researcher on an inference connection owned by the study's group. Immediately before provider dispatch and before saving a candidate, Trove rechecks the researcher's authority and the claimed job, component, draft revision, source, route approval and credential version. Revocation after dispatch prevents the candidate from being saved. Reusing the same job and request ID makes no additional provider request; read the authorized job for any saved candidate.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)`.
+    func createHostedAuthoringCandidate(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.CreateHostedAuthoringCandidate.id,
+            using: {
+                APIHandler.createHostedAuthoringCandidate($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.CreateHostedAuthoringCandidate.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    jobId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "jobId",
+                        as: Swift.String.self
+                    )
+                )
+                let headers: Operations.CreateHostedAuthoringCandidate.Input.Headers = .init(
+                    ifMatch: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Components.Parameters.DraftIfMatch.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.CreateHostedAuthoringCandidate.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.HostedAuthoringCandidateInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.CreateHostedAuthoringCandidate.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    try converter.setHeaderFieldAsURI(
+                        in: &response.headerFields,
+                        name: "Cache-Control",
+                        value: value.headers.cacheControl
+                    )
                     let body: OpenAPIRuntime.HTTPBody
                     switch value.body {
                     case let .applicationProblemJson(value):

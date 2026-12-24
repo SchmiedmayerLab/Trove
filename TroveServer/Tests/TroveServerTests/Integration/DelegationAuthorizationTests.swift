@@ -107,11 +107,11 @@ struct DelegationAuthorizationTests {
             try await expectDelegatedHTTPReadAndEdit(app: app, keys: keys, grant: grant, revision: study.draftRevision)
             let delegated = context(clientAccess: .delegatedDraft, delegationID: grant.id)
             let prepared = try await AuthContext.$current.withValue(delegated) {
-                try await authorization.prepareDraftAccess(operation: .edit)
+                try await authorization.delegation.prepare(.apply, operation: .edit)
             }
             try await app.db.transaction { transaction in
                 let locked = try await repository.lockStudy(id: studyID, on: transaction)
-                let audit = try await authorization.authorizeDraft(prepared, study: locked, on: transaction)
+                let audit = try await authorization.delegation.recheck(prepared, stage: .apply, study: locked, on: transaction)
                 #expect(audit.delegationID == grant.id)
                 #expect(audit.initiator?.subject == owner.subject)
             }
@@ -122,7 +122,7 @@ struct DelegationAuthorizationTests {
             await #expect(throws: ServerError.self) {
                 try await app.db.transaction { transaction in
                     let locked = try await repository.lockStudy(id: studyID, on: transaction)
-                    _ = try await authorization.authorizeDraft(prepared, study: locked, on: transaction)
+                    _ = try await authorization.delegation.recheck(prepared, stage: .apply, study: locked, on: transaction)
                 }
             }
             let repeated = try await AuthContext.$current.withValue(owner) {
@@ -195,10 +195,10 @@ struct DelegationAuthorizationTests {
         let repository = app.grove[StudyRepository.self]
         await #expect(throws: ServerError.self) {
             try await AuthContext.$current.withValue(context) {
-                let access = try await authorization.prepareDraftAccess(operation: .edit)
+                let access = try await authorization.delegation.prepare(.apply, operation: .edit)
                 try await app.db.transaction { transaction in
                     let locked = try await repository.lockStudy(id: study.requireId(), on: transaction)
-                    _ = try await authorization.authorizeDraft(access, study: locked, on: transaction)
+                    _ = try await authorization.delegation.recheck(access, stage: .apply, study: locked, on: transaction)
                     locked.icon = "forbidden-change"
                     try await repository.advanceDraftRevision(locked, on: transaction)
                 }

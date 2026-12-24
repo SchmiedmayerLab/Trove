@@ -22,11 +22,14 @@ interface ComponentPageShellProps {
   };
   onSubmit: () => void;
   layout: (props: { saveButton: ReactNode; children: ReactNode }) => ReactNode;
+  saveButton?: ReactNode;
   /**
    * When true, blocks navigation only if the mutation hasn't started yet.
    * Useful for create pages where success navigates away.
    */
   blockOnlyWhileIdle?: boolean;
+  /** Set by a form that carries edits made during a save over to the saved draft. */
+  editableWhileSaving?: boolean;
   children: ReactNode;
 }
 
@@ -35,15 +38,21 @@ export const ComponentPageShell = ({
   mutation,
   onSubmit,
   layout: Layout,
+  saveButton,
   blockOnlyWhileIdle = false,
+  editableWhileSaving = false,
   children,
 }: ComponentPageShellProps) => {
+  // A successful save resets the form, so input during the save would be lost.
+  const isLocked = mutation.isPending && !editableWhileSaving;
+
   useHotkeys(
     "meta+enter",
     () => {
-      onSubmit();
+      if (!isLocked) onSubmit();
     },
     { enableOnFormTags: ["input", "textarea"] },
+    [isLocked, onSubmit],
   );
 
   const shouldBlock =
@@ -53,17 +62,19 @@ export const ComponentPageShell = ({
   return (
     <Layout
       saveButton={
-        <SaveButton
-          size="sm"
-          className="text-sm"
-          onClick={onSubmit}
-          isPending={mutation.isPending}
-          isSuccess={mutation.isSuccess}
-          isError={mutation.isError}
-        />
+        saveButton ?? (
+          <SaveButton
+            size="sm"
+            className="text-sm"
+            onClick={onSubmit}
+            isPending={mutation.isPending}
+            isSuccess={mutation.isSuccess}
+            isError={mutation.isError}
+          />
+        )
       }
     >
-      <div className="flex max-w-4xl p-6">
+      <div className="flex max-w-4xl p-6" inert={isLocked}>
         <Card>{children}</Card>
       </div>
       <NavigationBlocker shouldBlock={shouldBlock} />

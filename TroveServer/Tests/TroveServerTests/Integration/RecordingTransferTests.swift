@@ -112,8 +112,7 @@ struct RecordingTransferTests {
             } else if reason == "revocation" {
                 _ = try await app.grove[SourceInstallationService.self].revoke(registrationID: fixture.installationID)
             } else {
-                let sql = try #require(app.db as? any SQLDatabase)
-                try await sql.raw("DROP TABLE audit_events").run()
+                try await TestDatabase.rejectAuditInserts(on: app.db)
             }
             await #expect(throws: (any Error).self) {
                 try await service.complete(
@@ -283,8 +282,7 @@ extension RecordingTransferTests {
             await AuthContext.$current.withValue(other) {
                 await #expect(throws: (any Error).self) { try await service.lookup(sourceID: fixture.source.id, transferID: id) }
             }
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await #expect(throws: (any Error).self) { try await service.lookup(sourceID: fixture.source.id, transferID: id) }
             try await Self.expectCounts(transfers: 1, attempts: 1, receipts: 1, on: app)
         }

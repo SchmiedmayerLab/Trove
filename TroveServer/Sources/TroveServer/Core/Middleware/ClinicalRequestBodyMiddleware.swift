@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Foundation
 import HTTPTypes
 import OpenAPIRuntime
 import TroveAPIServer
@@ -27,6 +28,8 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         let limit: Int
         var participantOnly = true
         switch operationID {
+        case Operations.CreateAuthoringJob.id, Operations.CreateAuthoringCandidate.id:
+            return try await next(request, authoringBody(body, operationID: operationID), metadata)
         case Operations.UploadParticipantRecordingTransfer.id:
             return try await next(request, recordingBody(request, body: body), metadata)
         case Operations.StartTaskSession.id: limit = 4096
@@ -46,13 +49,22 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         if participantOnly {
             _ = try AuthContext.checkIsParticipant()
         }
-        return try await next(request, try await collect(body, upTo: limit, participantOnly: participantOnly), metadata)
+        let bytes = try await collect(body, upTo: limit, participantOnly: participantOnly)
+        return try await next(request, HTTPBody(bytes), metadata)
     }
 
-    private func collect(_ body: HTTPBody?, upTo limit: Int, participantOnly: Bool) async throws -> HTTPBody {
+    private func authoringBody(_ body: HTTPBody?, operationID: String) async throws -> HTTPBody {
+        let context = try AuthContext.requireCurrent()
+        guard context.roles.contains(context.researcherRole) else { throw ServerError.forbidden }
+        // Leave room for a base64 document envelope or a proposal with citations and scenarios.
+        let limit = operationID == Operations.CreateAuthoringJob.id ? 352 * 1024 : 2 * 1024 * 1024
+        return HTTPBody(try await collect(body, upTo: limit, participantOnly: false))
+    }
+
+    private func collect(_ body: HTTPBody?, upTo limit: Int, participantOnly: Bool) async throws -> Data {
         guard let body else { throw ServerError.invalidRequestBody }
         do {
-            return HTTPBody(try await BoundedRequestBody.collect(body, upTo: limit))
+            return try await BoundedRequestBody.collect(body, upTo: limit)
         } catch BoundedRequestBody.ReadError.tooLarge {
             throw ServerError(
                 status: .contentTooLarge,

@@ -22,6 +22,7 @@ const EnrollmentRouteComponent = () => {
   const updateStudy = useUpdateStudyMutation();
 
   const handleSubmit = form.handleSubmit((data) => {
+    if (updateStudy.isPending) return;
     updateStudy.mutate(
       {
         path: { studyId: params.study },
@@ -53,7 +54,7 @@ const EnrollmentRouteComponent = () => {
     "meta+enter",
     () => void handleSubmit(),
     { enableOnFormTags: ["input", "textarea"] },
-    [form],
+    [handleSubmit],
   );
 
   const requiresCodes =
@@ -72,7 +73,10 @@ const EnrollmentRouteComponent = () => {
         />
       }
     >
-      <div className="flex max-w-7xl flex-col gap-8 p-6">
+      <div
+        className="flex max-w-7xl flex-col gap-8 p-6"
+        inert={updateStudy.isPending}
+      >
         <EnrollmentForm form={form} onSubmit={handleSubmit} />
         {requiresCodes && <InvitationCodesCard studyId={params.study} />}
       </div>

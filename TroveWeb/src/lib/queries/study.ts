@@ -16,7 +16,7 @@ import {
   postStudiesByStudyIdPublishMutation,
   validateStudyDraftMutation,
 } from "../api/generated/@tanstack/react-query.gen";
-import { createMutationHook } from "./mutationCallbacks";
+import { createMutationHook, draftReads } from "./mutationCallbacks";
 
 // --- Queries ---
 
@@ -45,7 +45,7 @@ export const useCreateStudyMutation = createMutationHook(
 export const useUpdateStudyMutation = createMutationHook(
   patchStudiesByStudyIdMutation,
   "Error saving study",
-  "getStudiesByStudyId",
+  ...draftReads,
   "getGroupsByGroupIdStudies",
 );
 

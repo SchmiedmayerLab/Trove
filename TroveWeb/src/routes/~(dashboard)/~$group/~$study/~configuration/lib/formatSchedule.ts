@@ -95,10 +95,8 @@ export const formatSchedule = ({
 
   const timeDate = new Date();
   timeDate.setHours(hour, minute);
-  const timeString = timeDate.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
+  const timeString = timeDate.toLocaleTimeString(undefined, {
+    timeStyle: "short",
   });
 
   const policyLabel = policyLabels[completionPolicy];

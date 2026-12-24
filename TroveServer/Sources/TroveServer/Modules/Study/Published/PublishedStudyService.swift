@@ -23,10 +23,10 @@ final class PublishedStudyService: Module, @unchecked Sendable {
 
     /// A validation ID is the publication identity; exact retries never create a second archive or revision.
     func publish(studyId: UUID, validationID: UUID, expectedRevision: UUID) async throws -> PublishedStudy {
-        let access = try await authorizationService.prepareDraftAccess(operation: .publish)
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .publish)
         let (published, created) = try await repository.database.transaction { transaction -> (PublishedStudy, Bool) in
             let study = try await self.studyRepository.lockStudy(id: studyId, on: transaction)
-            let context = try await self.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             guard let candidate = try await StudyPublicationCandidate.find(validationID, on: transaction),
                   candidate.studyID == studyId, candidate.groupID == study.$group.id else {
                 throw ServerError.notFound("Study validation not found")
