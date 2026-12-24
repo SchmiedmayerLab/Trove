@@ -48,7 +48,8 @@ TROVE_UI_TEST_RESULT=/absolute/path/to/Bilingual.xcresult bash TroveiOS/scripts/
 
 Serve the validator image built as described in the
 [validator README](../TroveInfrastructure/validator/README.md#build) on a loopback
-port. Keycloak needs JDK 21. The stack uses the loopback ports 8080, 8180 and 9000.
+port. Keycloak needs JDK 21. The stack uses the loopback ports 8080, 8180 and 9000, and
+`scripts/start-ui-test-validator.sh` uses 18080.
 
 ## Health Data
 

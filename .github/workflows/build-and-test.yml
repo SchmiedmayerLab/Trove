@@ -94,7 +94,9 @@ jobs:
               - "TroveServer/**"
               - "scripts/native-line-coverage.py"
               - "TroveInfrastructure/docker/keycloak/realm.json"
+              - "TroveInfrastructure/validator/fetch.py"
               - "TroveInfrastructure/validator/manifest.json"
+              - "TroveInfrastructure/validator/prepare.py"
               - ".github/workflows/build-and-test.yml"
             infrastructure:
               - "TroveInfrastructure/**"
@@ -253,6 +255,8 @@ jobs:
           echo "KEYCLOAK_HOME=$installation_root/keycloak-$KEYCLOAK_VERSION" >> "$GITHUB_ENV"
       - name: Start the native test stack
         run: |
+          # The CLI check needs an unreachable validator, and this job starts its own validator on this port later.
+          python3 TroveiOS/scripts/check-ui-test-ports.py 18080
           chmod +x TroveiOS/scripts/start-ui-test-stack.sh
           TroveiOS/scripts/start-ui-test-stack.sh
       - name: Exercise the native CLI against the macOS test stack
@@ -264,7 +268,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/validator-artifacts
           key: fhir-validator-artifacts-v1-${{ hashFiles('TroveInfrastructure/validator/manifest.json') }}
-      # The CLI check above expects an unreachable validator, so the validator starts after it.
       - name: Start the pinned validator
         run: |
           set -euo pipefail
@@ -323,6 +326,7 @@ jobs:
             | jq --exit-status '
                 .result == "Passed" and .totalTestCount == 3 and .passedTests == 3
                 and .failedTests == 0 and .skippedTests == 0 and .expectedFailures == 0'
+          bash scripts/verify-ui-test-german.sh Trove-iOS-UI-Tests.xcresult
       - name: Verify the consent receipts and retained PDFs
         run: |
           dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"

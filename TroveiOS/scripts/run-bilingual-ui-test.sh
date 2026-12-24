@@ -89,5 +89,6 @@ xcrun xcresulttool get test-results summary --path "$TROVE_UI_TEST_RESULT" \
     | jq --exit-status '
         .result == "Passed" and .totalTestCount == 1 and .passedTests == 1
         and .failedTests == 0 and .skippedTests == 0 and .expectedFailures == 0'
+bash TroveiOS/scripts/verify-ui-test-german.sh "$TROVE_UI_TEST_RESULT"
 KEYCLOAK_DEV_PASSWORD="$password" TROVE_UI_CONSENT_RESULT_DIR="$RUNNER_TEMP/consent" \
     bash TroveiOS/scripts/verify-ui-test-consent.sh
