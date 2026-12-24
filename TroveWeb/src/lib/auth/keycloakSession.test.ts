@@ -1087,6 +1087,84 @@ describe("Keycloak logout with browser exports", () => {
     expect(redirect).toHaveBeenCalledOnce();
   });
 
+  it("reopens an expired session on request after a failed renewal", async () => {
+    const { binding, keycloak, onUser, onExpired, requests } = setup();
+    binding.synchronize();
+    const unavailable = Object.assign(new Error("Keycloak unavailable"), {
+      response: new Response(null, { status: 503 }),
+    });
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    vi.mocked(keycloak.updateToken).mockRejectedValueOnce(unavailable);
+    keycloak.onTokenExpired?.();
+    await vi.waitFor(() => expect(onExpired).toHaveBeenCalledOnce());
+
+    vi.mocked(keycloak.updateToken).mockRejectedValueOnce(unavailable);
+    await expect(binding.reconnect()).rejects.toBe(unavailable);
+    expect(onUser).toHaveBeenLastCalledWith(null);
+
+    vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+      keycloak.token = "renewed-on-request";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      keycloak.onAuthRefreshSuccess?.();
+      return Promise.resolve(true);
+    });
+    await binding.reconnect();
+    expect(onUser).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "Jane Researcher" }),
+    );
+    await client.get({ url: "/fixture", throwOnError: true });
+    expect(requests[0]?.headers.get("Authorization")).toBe(
+      "Bearer renewed-on-request",
+    );
+  });
+
+  it("reports a reconnect whose renewed token still counts as expired", async () => {
+    const { binding, keycloak, onUser, onExpired } = setup();
+    binding.synchronize();
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    vi.mocked(keycloak.updateToken)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(true);
+    keycloak.onTokenExpired?.();
+    await vi.waitFor(() => expect(onExpired).toHaveBeenCalledOnce());
+
+    await expect(binding.reconnect()).rejects.toThrow("already expired");
+    expect(onUser).toHaveBeenLastCalledWith(null);
+  });
+
+  it("bounds the wait for a reconnect and accepts a later renewal", async () => {
+    vi.useFakeTimers();
+    try {
+      const { binding, keycloak, onUser, onExpired } = setup();
+      binding.synchronize();
+      const held = deferred<boolean>();
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      vi.mocked(keycloak.updateToken)
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockReturnValueOnce(held.promise);
+      keycloak.onTokenExpired?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onExpired).toHaveBeenCalledOnce();
+
+      const timedOut = expect(binding.reconnect()).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await timedOut;
+      expect(onUser).toHaveBeenLastCalledWith(null);
+
+      keycloak.token = "fresh-same-session";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      held.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onUser).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: "Jane Researcher" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not send an expired token and can retry after the session refreshes", async () => {
     const { binding, keycloak, onEnded } = setup();
     binding.synchronize();

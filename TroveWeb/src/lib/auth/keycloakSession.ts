@@ -328,6 +328,29 @@ const createLifetime = (keycloak: SessionKeycloak) => {
     return renewal;
   };
 
+  /** Reopens an expired session on request, also after a failed renewal or sign-out. */
+  const reconnect = async (view: AbortSignal) => {
+    view.throwIfAborted();
+    requireCurrent();
+    allowAutomaticRecovery = true;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timeout = setTimeout(
+        () =>
+          reject(new DOMException("Reconnecting timed out.", "TimeoutError")),
+        renewalTimeoutMs,
+      );
+    });
+    try {
+      // A renewal that finishes after the bound still reopens the session.
+      const token = await Promise.race([refresh(), timedOut]);
+      // A wrong device clock lets a new token look expired.
+      if (!token) throw new Error("The renewed session has already expired.");
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+
   const handlers = {
     onAuthSuccess: () => synchronize(),
     onAuthError: () => {
@@ -376,6 +399,7 @@ const createLifetime = (keycloak: SessionKeycloak) => {
       },
       closeAndLogout: (startLogout: () => Promise<void>) =>
         closeAndLogout(startLogout, currentView.signal),
+      reconnect: () => reconnect(currentView.signal),
       dispose: () => {
         if (currentView.signal.aborted) return;
         currentView.abort();

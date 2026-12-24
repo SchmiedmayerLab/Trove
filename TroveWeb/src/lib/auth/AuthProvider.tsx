@@ -39,14 +39,24 @@ type AuthState =
   | { status: "loading" | "ended" | "expired" | "failed" }
   | { status: "ready"; user: AuthUser | null };
 
+const failureMessage = {
+  close: "Unable to close your session. Please try again.",
+  reconnect:
+    "Unable to renew your session. Check your connection and this device's clock, then try again.",
+  timeout: "The request timed out. Try again or reload the page.",
+};
+
+const isTimeout = (error: unknown) =>
+  error instanceof DOMException && error.name === "TimeoutError";
+
 const signInURL = () =>
   `${window.location.origin}${import.meta.env.BASE_URL}sign-in`;
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [state, setState] = useState<AuthState>({ status: "loading" });
-  const [closeFailure, setCloseFailure] = useState<"failed" | "timeout">();
-  const [closing, setClosing] = useState(false);
-  const closePendingRef = useRef(false);
+  const [failure, setFailure] = useState<"close" | "reconnect" | "timeout">();
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
   const sessionRef = useRef<ReturnType<typeof bindKeycloakSession> | null>(
     null,
   );
@@ -61,7 +71,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       clearCache: () => queryClient.clear(),
       onUser: (current) => {
         user = current;
-        if (current) expired = false;
+        if (current) {
+          expired = false;
+          setFailure(undefined);
+        }
         if (mounted && initialized && !ended && !expired)
           setState({ status: "ready", user });
       },
@@ -102,10 +115,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const logout = useCallback(async () => {
     const lifecycle = sessionRef.current;
-    if (!lifecycle || closePendingRef.current) return;
-    closePendingRef.current = true;
-    setClosing(true);
-    setCloseFailure(undefined);
+    if (!lifecycle || pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    setFailure(undefined);
     const signal = apiSessionSignal();
     const attempt = { redirectStarted: false };
     try {
@@ -120,20 +133,33 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       if (sessionRef.current !== lifecycle) return;
       if (attempt.redirectStarted) setState({ status: "failed" });
       else {
-        setCloseFailure(
-          error instanceof DOMException && error.name === "TimeoutError" ?
-            "timeout"
-          : "failed",
-        );
+        setFailure(isTimeout(error) ? "timeout" : "close");
         if (!signal.aborted)
           toast.error(
             "Unable to close your session. Please try signing out again.",
           );
       }
     } finally {
-      closePendingRef.current = false;
+      pendingRef.current = false;
       // A rebound effect retains both the pending ref and the button state.
-      setClosing(false);
+      setPending(false);
+    }
+  }, []);
+
+  const reconnect = useCallback(async () => {
+    const lifecycle = sessionRef.current;
+    if (!lifecycle || pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    setFailure(undefined);
+    try {
+      await lifecycle.reconnect();
+    } catch (error) {
+      if (sessionRef.current === lifecycle)
+        setFailure(isTimeout(error) ? "timeout" : "reconnect");
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
     }
   }, []);
 
@@ -150,19 +176,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return (
       <div className="flex-center size-full flex-col gap-4">
         <p>Your session expired.</p>
-        {closeFailure && (
-          <p role="alert">
-            {closeFailure === "timeout" ?
-              "Sign-out timed out. Retry sign-out or reload to reconnect."
-            : "Unable to close your session. Please try again."}
-          </p>
-        )}
-        <button type="button" onClick={logout} disabled={closing}>
+        {failure && <p role="alert">{failureMessage[failure]}</p>}
+        <button type="button" onClick={reconnect} disabled={pending}>
+          Reconnect
+        </button>
+        <button type="button" onClick={logout} disabled={pending}>
           Retry sign out
         </button>
-        {closeFailure === "timeout" && (
+        {failure === "timeout" && (
           <button type="button" onClick={() => window.location.reload()}>
-            Reload to reconnect
+            Reload page
           </button>
         )}
       </div>

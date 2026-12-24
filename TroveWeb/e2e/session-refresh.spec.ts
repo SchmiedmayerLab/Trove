@@ -208,6 +208,22 @@ test.describe("session renewal", () => {
     ).toHaveCount(0);
   });
 
+  test("reconnects an expired session after HTTP 503 without signing in again", async ({
+    page,
+  }) => {
+    const dashboardURL = page.url();
+    await rejectRefresh(page, 503, "temporarily_unavailable");
+    await page.clock.fastForward("25:00:00");
+    await expect(page.getByText("Your session expired.")).toBeVisible();
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await reconnect.click();
+    await expect(page.getByText("Unable to renew your session.")).toBeVisible();
+    await page.unroute(tokenEndpoint);
+    await reconnect.click();
+    await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
+    await expect(page).toHaveURL(dashboardURL);
+  });
+
   test("hides the expired dashboard after HTTP 503 and retries session closure", async ({
     page,
   }) => {
