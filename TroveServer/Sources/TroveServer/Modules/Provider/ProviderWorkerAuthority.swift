@@ -50,6 +50,8 @@ struct ProviderWorkerAuthority: Sendable {
         let current: [ProviderDemand]
     }
 
+    static let leaseDuration: TimeInterval = 300
+
     let participantID: UUID
     let connectionID: UUID
     let registrationID: UUID
@@ -59,6 +61,19 @@ struct ProviderWorkerAuthority: Sendable {
     let checkpointGeneration: Int64
     let leaseID: UUID
     let worker: ProviderWorkerIdentity
+
+    /// Extends the lease while a page is validated, which can take longer than one lease. A lost lease stays lost.
+    func renewLease(on database: any Database) async throws {
+        let now = Date()
+        let renewed = try await ProviderSQL.sql(database)
+            .raw("""
+                UPDATE provider_checkpoints SET lease_until = \(bind: now.addingTimeInterval(Self.leaseDuration))
+                WHERE id = \(bind: checkpointID) AND generation = \(bind: checkpointGeneration) AND lease_id = \(bind: leaseID)
+                    AND lease_until > \(bind: now) RETURNING id
+                """)
+            .first()
+        guard renewed != nil else { throw ProviderFailure.fenced }
+    }
 
     func lock(on database: any Database, now: Date = Date()) async throws -> Authorized {
         try await ProviderSQL.lockParticipant(participantID, on: database)

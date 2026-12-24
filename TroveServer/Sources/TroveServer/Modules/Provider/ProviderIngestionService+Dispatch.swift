@@ -148,7 +148,7 @@ extension ProviderIngestionService {
         try await ProviderSQL.sql(transaction)
             .raw("""
                 UPDATE provider_checkpoints SET generation = \(bind: generation), lease_id = \(bind: id),
-                    lease_until = \(bind: max(now, Date()).addingTimeInterval(300)), acquired_at = \(bind: acquiredAt),
+                    lease_until = \(bind: max(now, Date()).addingTimeInterval(ProviderWorkerAuthority.leaseDuration)), acquired_at = \(bind: acquiredAt),
                     acquisition_facts = \(bind: try ProviderSQL.encode(facts, maximumBytes: 16_384)),
                     \(request) WHERE id = \(bind: checkpoint.id)
                 """)

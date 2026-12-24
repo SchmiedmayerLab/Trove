@@ -131,7 +131,13 @@ struct ProviderIngestionService: Sendable {
         // Complete validation precedes staging. The original page remains unacknowledged on any failure.
         let records = try await unaccepted(page.records, dispatch: dispatch)
         let tokens = Set(dispatch.request.demands.map(\.sourceToken))
+        let clock = ContinuousClock()
+        var renewAfter = clock.now
         for record in records {
+            if clock.now >= renewAfter {
+                try await dispatch.authority.renewLease(on: database)
+                renewAfter = clock.now + .seconds(60)
+            }
             let identity = try await validator.validate(record.bytes)
             let event = try FHIRPointProjection.project(validatedBytes: record.bytes, validatorIdentity: identity)
             guard event.outputs.allSatisfy({ $0.sourceTypeIdentifier.map { tokens.contains($0) } ?? false }) else { throw ProviderFailure.scopeLost }
@@ -229,6 +235,8 @@ struct ProviderIngestionService: Sendable {
 
     private func drain(_ dispatch: Dispatch) async throws {
         let sql = try ProviderSQL.sql(database)
+        let clock = ContinuousClock()
+        var renewAfter = clock.now
         var ordinal = -1
         while let row = try await sql.raw("""
             SELECT id, ordinal, record_bytes, record_digest FROM provider_staged_records
@@ -237,6 +245,10 @@ struct ProviderIngestionService: Sendable {
             """)
             .first() {
             try Task.checkCancellation()
+            if clock.now >= renewAfter {
+                try await dispatch.authority.renewLease(on: database)
+                renewAfter = clock.now + .seconds(60)
+            }
             ordinal = try row.decode(column: "ordinal", as: Int.self)
             let id = try row.decode(column: "id", as: UUID.self)
             let bytes = try row.decode(column: "record_bytes", as: Data.self)
