@@ -9,6 +9,7 @@ from copy import deepcopy
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, mock_open, patch
@@ -58,6 +59,22 @@ def live_plugins(generation, name):
     if generation:
         plugins[0]["parameters"]["serverName"] = f"{name}-{generation}"
     return plugins
+
+
+class Clock:
+    """Time that passes only while setup waits. Each wait first applies the next change to the cluster."""
+
+    def __init__(self, *changes):
+        self.now, self.changes, self.waits = 0, list(changes), []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.waits.append(seconds)
+        if self.changes:
+            self.changes.pop(0)()
 
 
 class RuntimeTests(unittest.TestCase):
@@ -615,8 +632,7 @@ class RuntimeTests(unittest.TestCase):
                                (live["source"]["kustomize"], {"patches": [{"patch": "other"}]}),
                                (live, {"ignoreDifferences": [{"kind": "Application", "jsonPointers": ["/spec"]}]}),
                                (live, {"project": "default"}), (live["syncPolicy"], {"syncOptions": []}),
-                               (live["syncPolicy"], {"retry": {"limit": 1}}),
-                               (self.fake.root, {"operation": {"sync": {}}})):
+                               (live["syncPolicy"], {"retry": {"limit": 1}})):
             with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Stop, "applied specification differs"):
                 self.observe("candidate-staging", "verify")
         # A pause and a deployment change these fields after the apply.
@@ -1355,6 +1371,231 @@ class RuntimeTests(unittest.TestCase):
             self.authorize("retained-restored")
             with self.assertRaisesRegex(setup.Stop, "another archive generation"):
                 runtime.activation(self.operator, self.config, False)
+
+    def wait(self, stage, *changes, phase="verify"):
+        """Run setup's runtime check with the real observer process interface and return its clock, output and refusal."""
+        clock = self.operator.clock = Clock(*changes)
+
+        def process(args, **_):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
+                code = runtime.main(args[2:])
+            return subprocess.CompletedProcess(args, code, out.getvalue().encode(), error.getvalue().encode())
+
+        def run(*args, **kwargs):
+            if args[0] == "git":
+                return b"tracked"
+            if args[:2] == (sys.executable, str(setup.RUNTIME_CHECK)):
+                with patch("subprocess.run", side_effect=process):
+                    return setup.Commands.run(self.commands, *args)
+            return self.run_read(*args, **kwargs)
+
+        refusal = None
+        with patch.object(self.commands, "run", side_effect=run), patch.object(setup, "Environment", return_value=self.e), \
+             patch.object(runtime, "Observations", return_value=self.commands), \
+             patch.object(setup, "Setup", return_value=self.operator), redirect_stdout(io.StringIO()) as out:
+            try:
+                self.operator.runtime_check(stage, self.config, phase=phase)
+            except setup.Stop as error:
+                refusal = str(error)
+        return clock, out.getvalue(), refusal
+
+    def test_an_apply_waits_until_the_candidate_has_reconciled(self):
+        self.staged()
+        root, _, infrastructure, _ = self.objects["applications"]
+        final = deepcopy(infrastructure["status"]["sync"])
+        root["operation"] = {"sync": {}}
+        root["status"]["sync"]["comparedTo"] = {"source": {**root["spec"]["source"], "targetRevision": "b" * 40}}
+        infrastructure["status"] = {}
+        clock, output, refusal = self.wait(
+            "candidate-staging",
+            lambda: root.pop("operation"),
+            lambda: root["status"]["sync"].pop("comparedTo"),
+            lambda: infrastructure.update(status={"sync": {"status": "OutOfSync", "revision": "b" * 40}}),
+            lambda: infrastructure.update(status={"sync": final}))
+        self.assertIsNone(refusal)
+        self.assertEqual(clock.waits, [setup.SETTLE_INTERVAL] * 4)
+        self.assertEqual(output.count("Waiting for candidate-staging"), 4)
+        self.assertIn("infrastructure", output)
+
+    def scheduled_publication(self, **status):
+        """A Job of the publisher's schedule and its Pod, as they appear while the consumers run."""
+        job = item("trove-certificate-publisher-29968650", spec={"template": {"spec": deepcopy(self.publisher)}}, status=status)
+        job["metadata"]["uid"] = JOB_UID
+        running = self.objects["pods"]
+        pod = self.live_publisher(job)
+        pod["status"] = {"phase": "Succeeded" if status.get("succeeded") else "Failed" if status.get("failed") else "Running"}
+        self.objects.update(jobs=[job], pods=[*running, pod])
+        return job, pod
+
+    def test_a_public_site_settles_after_its_rollout(self):
+        self.ready_runtime()
+        job, pod = self.scheduled_publication(active=1)
+        application = self.objects["applications"][1]
+        application["status"]["health"]["status"] = "Progressing"
+        service, = self.objects["services"]
+        address = service.pop("status")
+        deployments = self.objects["deployments"]
+        rollout = deployments[0].pop("status")
+        replicaset = self.objects["replicasets"][0]
+        ready = replicaset.pop("status")
+        certificate, = self.objects["certificates"]
+        issued = certificate.pop("status")
+        node = self.objects["nodes"][0]["status"]["conditions"][0]
+        node["status"] = "False"
+        self.objects["deployments"] = []
+        lost = [True]
+
+        def finish():
+            job["status"] = {"succeeded": 1}
+            pod["status"]["phase"] = "Succeeded"
+
+        def lose_connection(path):
+            if lost:
+                lost.pop()
+                raise setup.Settling("kubectl --kubeconfig failed (exit 1).")
+
+        self.operator.publisher_account = Mock(side_effect=lose_connection)
+        clock, output, refusal = self.wait(
+            "cluster",
+            lambda: application["status"]["health"].update(status="Healthy"),
+            lambda: None,
+            finish,
+            lambda: self.objects.update(deployments=deployments),
+            lambda: service.update(status={"loadBalancer": {}}),
+            lambda: service.update(status=address),
+            lambda: deployments[0].update(status=rollout),
+            lambda: replicaset.update(status=ready),
+            lambda: node.update(status="True"),
+            lambda: certificate.update(status=issued))
+        self.assertIsNone(refusal, output)
+        reasons = [line.partition(" s: ")[2] for line in output.splitlines()]
+        for reason, expected in zip(reasons, (
+                "The Application apps has not reconciled: Synced, Progressing, no operation.", "kubectl --kubeconfig failed",
+                "A certificate publication is running.", "Gateway or consumers are missing.", "The load balancer of the gateway has no address.",
+                "The load balancer of the gateway has no address.", "The rollout of trove-server is not complete.",
+                "Expected one active ReplicaSet of trove-server|ReplicaSet or Pod ownership of trove-server", "Node one is not ready",
+                "Private issuance is not ready."), strict=True):
+            self.assertRegex(reason, expected)
+
+    def test_an_internal_site_settles_when_keycloak_exists(self):
+        self.internal_runtime()
+        deployments = self.objects["deployments"]
+        self.objects["deployments"] = [item for item in deployments if item["metadata"]["name"] != "keycloak"]
+        clock, _, refusal = self.wait("cluster", lambda: self.objects.update(deployments=deployments))
+        self.assertIsNone(refusal)
+        self.assertEqual(len(clock.waits), 1)
+
+    def test_a_final_refusal_ends_the_wait_at_once(self):
+        self.ready_runtime()
+        root, _, infrastructure, _ = self.objects["applications"]
+        server = self.objects["deployments"][0]["spec"]["template"]["spec"]["containers"][0]
+        container = self.objects["pods"][0]["status"]["containerStatuses"][0]
+        cases = (
+            (infrastructure["status"]["sync"], {"revision": "b" * 40}, "infrastructure synchronized another revision"),
+            (infrastructure["spec"]["source"]["kustomize"], {"images": ["other"]}, "publisher image differs"),
+            (server, {"image": "other"}, "Deployment trove-server differs"),
+            (container, {"imageID": fixtures.DIGEST}, "runtime image evidence"),
+            (root["spec"]["source"], {"targetRevision": "b" * 40}, "immutable|differ|candidate"),
+            (self.fake.certificate_tags, {"ClusterUID": JOB_UID}, "registration|Registration"),
+            (self.fake.values, {"recovery_policy": {"mode": "disposable", "window_days": None}}, "recovery policy differs"),
+            (self.fake.values, {"runtime_enabled": False}, "lifecycle"),
+            (self.fake.__dict__, {"certificate_version": "f" * 32}, "Certificate version changed"),
+            (self.objects["clusters"][0]["status"], {"systemID": "9" * 19}, "is not the database"))
+        for values, change, message in cases:
+            with self.subTest(change=change), patch.dict(values, change):
+                clock, _, refusal = self.wait("cluster")
+                self.assertRegex(refusal or "", message)
+                self.assertEqual(clock.waits, [])
+            # The same refusal that only shows after a wait ends it as well.
+            with self.subTest(change=change, waited=True), patch.dict(values), patch.dict(infrastructure["status"]["health"], status="Progressing"):
+                def reach():
+                    infrastructure["status"]["health"]["status"] = "Healthy"
+                    values.update(change)
+
+                clock, _, refusal = self.wait("cluster", reach)
+                self.assertRegex(refusal or "", message)
+                self.assertEqual(len(clock.waits), 1)
+        with patch.object(self.operator, "verify_certificate", side_effect=setup.Stop("The certificate differs.")):
+            clock, _, refusal = self.wait("cluster")
+        self.assertEqual((refusal, clock.waits), ("The certificate differs.", []))
+        with patch.object(self.operator, "cluster_uid", side_effect=[fixtures.CLUSTER_UID] * 2 + [JOB_UID] * 9):
+            clock, _, refusal = self.wait("cluster")
+        self.assertRegex(refusal, "Cluster changed|another target")
+        self.assertEqual(clock.waits, [])
+
+    def test_the_wait_has_a_limit_and_reports_the_last_reason(self):
+        self.staged()
+        sync = self.objects["applications"][2]["status"]["sync"]
+        sync["status"] = "OutOfSync"
+        clock, output, refusal = self.wait("candidate-staging")
+        self.assertEqual(clock.now, setup.SETTLE_LIMIT)
+        self.assertEqual(output.count("Waiting for"), setup.SETTLE_LIMIT // setup.SETTLE_INTERVAL)
+        for text in ("20 minutes", "Last reason: The Application infrastructure has not reconciled: OutOfSync", "The change is applied"):
+            self.assertIn(text, refusal)
+        # The rerun is an ordinary stage once the cluster has settled, and refuses before that without a wait.
+        clock, _, refusal = self.wait("candidate-staging", phase="prepare")
+        self.assertEqual(clock.waits, [])
+        self.assertIn("infrastructure has not reconciled", refusal)
+        sync["status"] = "Synced"
+        for phase in ("prepare", "verify"):
+            clock, _, refusal = self.wait("candidate-staging", phase=phase)
+            self.assertEqual((refusal, clock.waits), (None, []))
+
+    def test_a_running_publisher_job_is_awaited_and_a_failed_one_is_named(self):
+        self.ready_runtime()
+        self.scheduled_publication(succeeded=1)
+        self.assertIsNone(self.wait("cluster", phase="prepare")[2])
+        job, pod = self.objects["jobs"][0], self.objects["pods"][-1]
+        cron = self.objects["cronjobs"][0]
+
+        def finish():
+            job["status"] = {"succeeded": 1}
+            pod["status"]["phase"] = "Succeeded"
+            cron.pop("status", None)
+
+        for phase, limit in (("prepare", setup.PUBLISHER_LIMIT), ("verify", setup.SETTLE_LIMIT)):
+            for change in (lambda: job.update(status={"active": 1}), lambda: job.update(status={}),
+                           lambda: pod["status"].update(phase="Pending"), lambda: cron.update(status={"active": [{}]})):
+                change()
+                clock, output, refusal = self.wait("cluster", finish, phase=phase)
+                self.assertEqual((refusal, len(clock.waits)), (None, 1))
+                self.assertIn("publication is running", output)
+            job["status"] = {"active": 1}
+            clock, _, refusal = self.wait("cluster", phase=phase)
+            self.assertEqual(clock.now, limit)
+            self.assertIn("publication is running", refusal)
+            failed = {"failed": 1, "conditions": [{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]}
+            for job_status, pod_phase in ((failed, "Failed"), ({"conditions": failed["conditions"]}, "Succeeded"), ({"active": 1}, "Failed")):
+                job["status"], pod["status"]["phase"] = job_status, pod_phase
+                # A later run of the schedule does not hide the failure.
+                with self.subTest(phase=phase, job=job_status), patch.dict(cron, status={"active": [{}]}):
+                    clock, _, refusal = self.wait("cluster", phase=phase)
+                    self.assertIn("Job trove-certificate-publisher-29968650 failed", refusal)
+                    self.assertEqual(clock.waits, [])
+            finish()
+
+    def test_an_unanswered_registry_is_asked_again(self):
+        self.ready_runtime()
+        read = self.requests.side_effect
+        self.requests.side_effect = runtime.urllib.error.URLError("timed out")
+        clock, output, refusal = self.wait("cluster", lambda: setattr(self.requests, "side_effect", read))
+        self.assertEqual((refusal, len(clock.waits)), (None, 1))
+        self.assertIn("registry did not answer", output)
+
+    def test_only_messages_of_the_observer_are_shown(self):
+        for code, diagnostic, shown in ((1, b"A refusal.\n", "A refusal."), (1, b"Traceback\nsecret marker", None), (1, b"", None),
+                                        (2, b"secret marker", None)):
+            failure = setup.CommandFailed("python3 observer failed.", code, diagnostic)
+            with self.subTest(diagnostic=diagnostic), patch.object(self.commands, "run", side_effect=[b"tracked", failure]), \
+                 self.assertRaises(setup.Stop) as refusal:
+                self.operator.runtime_check("cluster", self.config, phase="verify")
+            self.assertEqual(str(refusal.exception), shown or "python3 observer failed.")
+        for tool, kind in (("kubectl", setup.Settling), ("python3", setup.CommandFailed), ("aws", setup.CommandFailed)):
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, b"", b"secret marker")), \
+                 self.assertRaises(setup.Stop) as refusal:
+                setup.Commands.run(self.commands, tool, "get")
+            self.assertIs(type(refusal.exception), kind)
+            self.assertNotIn("marker", str(refusal.exception))
 
     def test_cli_redacts_raw_error(self):
         with patch.object(setup, "Environment", side_effect=ValueError("raw marker")), \

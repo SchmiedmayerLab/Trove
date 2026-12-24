@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import urllib.error
 import urllib.parse
 
 sys.dont_write_bytecode = True
@@ -18,7 +19,7 @@ import deploy_function
 import runtime_images
 import setup_aws_environment as setup
 import verify_aws_runtime_plan
-from setup_aws_environment import Stop, matches, read_object, require, set_aws_revision, write_aws_secrets
+from setup_aws_environment import Publishing, Settling, Stop, matches, read_object, require, set_aws_revision, write_aws_secrets
 
 UID = setup.UID
 VERSION = r"[a-zA-Z0-9-]{32,64}"
@@ -77,6 +78,16 @@ class Observations(setup.Commands):
         require(metadata["VersionId"] == identity["version"] and metadata["ETag"] == identity["etag"],
                 "The downloaded state differs from its latest immutable identity.")
         return read_object(text[:end])
+
+
+def settled(condition, message):
+    """Require a state that Argo CD, a controller or AWS still reaches by itself after an apply.
+
+    Everything else uses require and ends the wait at once. When a state could be either, it belongs here: the wait
+    repeats the whole observation and has a limit, so it can delay a refusal but never turn it into a success.
+    """
+    if not condition:
+        raise Settling(message)
 
 
 def resource(state, kind, name, index=None):
@@ -254,8 +265,9 @@ def inventory(operator, path, api, kind, plural, namespace="trove", *, explicit_
         name = metadata["name"]
         require(item.get("kind", None if explicit_types else kind) == kind and
                 item.get("apiVersion", None if explicit_types else api) == api and setup.text_value(name)
-                and metadata.get("namespace") == namespace and name not in result and matches(metadata["uid"], UID)
-                and not metadata.get("deletionTimestamp"), f"Invalid, duplicate or terminating {kind}.")
+                and metadata.get("namespace") == namespace and name not in result and matches(metadata["uid"], UID),
+                f"Invalid or duplicate {kind}.")
+        settled(not metadata.get("deletionTimestamp"), f"The {kind} {name} is terminating.")
         result[name] = item
     return result
 
@@ -385,10 +397,10 @@ def applications(operator, state, apps, stage, phase):
     patches = source["kustomize"]["patches"]
     # The provider removes the UID and every other server-side field from the object it stores, so the state can only
     # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
-    require(not root.get("operation")
-            and all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
+    require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
             "Live root identity or applied specification differs.")
+    settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected_source = setup.configured_root_source(e.revision)
     if staged:
@@ -400,7 +412,7 @@ def applications(operator, state, apps, stage, phase):
     require(setup.root_source(root) == expected_source, "Unexpected root source or revision.")
     overlay = e.data["site"]["overlay"]
     if staged:
-        require({"infrastructure", "apps", "traefik"} <= apps.keys(), "Missing candidate Applications.")
+        settled({"infrastructure", "apps", "traefik"} <= apps.keys(), "Missing candidate Applications.")
     for name, suffix in (("root-aws", "argocd-apps/aws"), ("infrastructure", "infrastructure/" + overlay),
                          ("apps", "apps/" + (overlay if ready else "closed"))):
         if name not in apps:
@@ -414,14 +426,18 @@ def applications(operator, state, apps, stage, phase):
                 and src["path"] == "TroveInfrastructure/" + suffix and src["repoURL"] == set_aws_revision.REPOSITORY,
                 "Unexpected Application source, project or destination.")
         if staged:
-            sync = app["status"]["sync"]
+            # The status describes the source in comparedTo until Argo CD compares the new one. The root comes first:
+            # the specs of its children are current only after it has synchronized.
+            status = app.get("status", {})
+            sync, health = status.get("sync", {}), status.get("health", {}).get("status")
             compared = sync.get("comparedTo", {}).get("source")
-            require(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
-                    "Argo CD compared a different source.")
-            require(not app.get("operation") and sync["status"] == "Synced" and
-                    src["targetRevision"] == sync["revision"] == e.revision and
-                    (not ready or app["status"]["health"]["status"] == "Healthy"),
-                    "Candidate Applications have not reconciled.")
+            settled(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
+                    f"Argo CD has not compared the current source of the Application {name}.")
+            settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
+                    f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
+                    f"{'operation running' if app.get('operation') else 'no operation'}.")
+            require(src["targetRevision"] == sync["revision"] == e.revision,
+                    f"The Application {name} synchronized another revision.")
         if name == "infrastructure":
             components = src["kustomize"]["components"]
             require(setup.text_list(components) and "../components/certificate-publication" in components and
@@ -506,11 +522,12 @@ def node_platforms(get, selected):
             meta, status = node["metadata"], node["status"]
             labels, info = meta["labels"], status["nodeInfo"]
             arch = info["architecture"]
-            require(meta["name"] == name and matches(meta["uid"], UID) and not meta.get("deletionTimestamp")
-                    and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"]
+            settled([c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"],
+                    f"The assigned Node {name} is not ready.")
+            require(meta["name"] == name and matches(meta["uid"], UID)
                     and info["operatingSystem"] == labels["kubernetes.io/os"] == "linux"
                     and arch == labels["kubernetes.io/arch"] and arch in runtime_images.ARCHES,
-                    "Assigned Node is not ready or has inconsistent platform evidence.")
+                    "Assigned Node has inconsistent platform evidence.")
             result[name] = (meta["uid"], arch)
     require(len({uid for uid, _ in result.values()}) == len(result), "Ambiguous Node identity.")
     return result
@@ -532,6 +549,8 @@ def verify_images(e, selected, nodes):
                 require(source == e.revision, "Runtime source differs from the reviewed candidate.")
         if first:
             publication_record(e, first[0], architectures, blobs)
+    except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+        raise Settling("The image registry did not answer.") from error
     except (deploy_function.Refused, OSError, LookupError, TypeError, ValueError, AttributeError,
             argparse.ArgumentTypeError, RecursionError) as error:
         raise Stop("Missing or invalid runtime image evidence.") from error
@@ -545,21 +564,22 @@ def current_replicaset(deployment, replicasets, pods, selected):
     uids = {rs["metadata"]["uid"] for rs in owned}
     children = {name for name, pod in pods.items() if any(
         ref["uid"] in uids for ref in pod["metadata"].get("ownerReferences", []))}
-    require(len(active) == 1, "Expected one active consumer ReplicaSet.")
+    settled(len(active) == 1, f"Expected one active ReplicaSet of {meta['name']}.")
     rs = active[0]
-    identity, spec, status = rs["metadata"], rs["spec"], rs["status"]
+    identity, spec, status = rs["metadata"], rs["spec"], rs.get("status", {})
     labels = spec["selector"]["matchLabels"]
-    require(not deployment["spec"].get("paused") and not deployment["status"].get("unavailableReplicas")
+    # The lists are read one after another, so a Pod or ReplicaSet of the previous rollout can still appear here.
+    settled(not deployment["spec"].get("paused") and not deployment["status"].get("unavailableReplicas")
             and matches(meta["annotations"][revision], r"[1-9][0-9]*")
             and identity["annotations"][revision] == meta["annotations"][revision]
             and setup.encode(spec["template"]["spec"]) == setup.encode(deployment["spec"]["template"]["spec"])
-            and status["observedGeneration"] == identity["generation"]
-            and spec["replicas"] == status["replicas"] == status["readyReplicas"] == len(selected)
+            and status.get("observedGeneration") == identity["generation"]
+            and spec["replicas"] == status.get("replicas") == status.get("readyReplicas") == len(selected)
             and children == {pod["metadata"]["name"] for pod in selected}
             and not spec["selector"].get("matchExpressions") and labels
             and all(owner(pod, "ReplicaSet", identity["name"], identity["uid"])
                     and labels.items() <= pod["metadata"]["labels"].items() for pod in selected),
-            "Consumer ReplicaSet or Pod ownership differs from the rollout.")
+            f"ReplicaSet or Pod ownership of {meta['name']} differs from the rollout.")
     return rs
 
 
@@ -569,36 +589,43 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
     ingress = get("networking.k8s.io/v1", "Ingress", "ingresses")
     require(not ingress, "Unexpected Kubernetes ingress.")
     if gate == "internal":
-        require(not routes and "traefik" not in deployments and "keycloak" in deployments and
+        require(not routes and "traefik" not in deployments and
                 all(service["spec"]["type"] == "ClusterIP" and not service["spec"].get("externalIPs") for service in services.values()),
-                "A public route remains, or Keycloak is missing.")
+                "A public route remains.")
+        settled({"keycloak", "trove-server"} <= deployments.keys(), "Keycloak or the server is missing.")
         require(deployments["trove-server"]["spec"]["replicas"] == 0 and crons["trove-artifact-cleanup"]["spec"]["suspend"] is True,
                 "The server or the artifact cleanup runs before the databases are verified.")
         return {}, {}
     if gate == "ready":
         host = f"Host(`{e.data['hostname']}`)"
-        require(set(routes) == {"auth-ingress", "trove-ingress", "http-redirect"} and
-                all(routes[name]["spec"]["tls"]["secretName"] == SERVING and
+        expected_routes = {"auth-ingress", "trove-ingress", "http-redirect"}
+        require(routes.keys() <= expected_routes, "Unexpected gateway route.")
+        settled(routes.keys() == expected_routes and "traefik" in services and
+                {*runtime_images.TARGETS, "traefik", "keycloak"} <= deployments.keys(), "Gateway or consumers are missing.")
+        require(all(routes[name]["spec"]["tls"]["secretName"] == SERVING and
                     [rule["match"] for rule in routes[name]["spec"]["routes"]] == expected
                     for name, expected in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
                                            ("trove-ingress", [host, host + " && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"]))) and
-                services["traefik"]["spec"]["type"] == "LoadBalancer"
-                and services["traefik"]["status"]["loadBalancer"]["ingress"], "Gateway is not ready.")
+                services["traefik"]["spec"]["type"] == "LoadBalancer", "Gateway differs from the authorized routes.")
+        settled(services["traefik"].get("status", {}).get("loadBalancer", {}).get("ingress"),
+                "The load balancer of the gateway has no address.")
         replicasets = get("apps/v1", "ReplicaSet", "replicasets")
         workloads, controllers = {}, {}
         for name, targets in {**runtime_images.TARGETS, "traefik": {}, "keycloak": {}}.items():
             deployment = deployments[name]
-            status, spec = deployment["status"], deployment["spec"]
-            require(type(spec["replicas"]) is int and status["observedGeneration"] == deployment["metadata"]["generation"] and
-                    status["updatedReplicas"] == status["availableReplicas"] == status["readyReplicas"] ==
-                    status["replicas"] == spec["replicas"] > 0 and
+            status, spec = deployment.get("status", {}), deployment["spec"]
+            require(type(spec["replicas"]) is int and spec["replicas"] > 0 and
                     all([c["image"] for c in spec["template"]["spec"]["containers"] if c["name"] == container]
-                        == [image(e, component)] for container, component in targets.items()), "Consumer rollout differs.")
+                        == [image(e, component)] for container, component in targets.items()), f"The Deployment {name} differs.")
+            settled(status.get("observedGeneration") == deployment["metadata"]["generation"] and
+                    all(status.get(key) == spec["replicas"] for key in
+                        ("updatedReplicas", "availableReplicas", "readyReplicas", "replicas")),
+                    f"The rollout of {name} is not complete.")
             require(not spec["selector"].get("matchExpressions"), "Unsupported consumer selector.")
             labels = spec["selector"]["matchLabels"]
             selected = [pod for pod in pods.values() if labels and all(
                 pod["metadata"].get("labels", {}).get(key) == val for key, val in labels.items())]
-            require(len(selected) == spec["replicas"], "Missing or lingering consumer Pods.")
+            settled(len(selected) == spec["replicas"], f"Missing or lingering Pods of {name}.")
             if targets:
                 rs = current_replicaset(deployment, replicasets, pods, selected)
                 controllers[name] = (deployment, rs)
@@ -613,9 +640,10 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
                     require([c["image"] for c in spec["template"]["spec"]["initContainers"] if c["name"] == container]
                             == [image(e, component)], "Consumer trust image differs.")
             for pod in selected:
-                require(pod["status"]["phase"] == "Running" and
-                    [c["status"] for c in pod["status"]["conditions"] if c["type"] == "Ready"] == ["True"] and
-                    all([c["image"] for c in pod["spec"]["containers"] if c["name"] == container]
+                settled(pod["status"]["phase"] == "Running" and
+                        [c["status"] for c in pod["status"].get("conditions", []) if c["type"] == "Ready"] == ["True"],
+                        f"A Pod of {name} is not ready.")
+                require(all([c["image"] for c in pod["spec"]["containers"] if c["name"] == container]
                         == [image(e, component)] for container, component in targets.items()),
                     "Consumer Pods are not running the staged images.")
         return workloads, controllers
@@ -701,6 +729,27 @@ def publisher(e, spec, generation, first_use=False, live=False, *, staged=True, 
             {entry["name"]: entry["value"] for entry in env} == expected, "Publisher differs from the authorized template.")
 
 
+def finished_publications(jobs, pods):
+    """A failed publisher Job stays a refusal until an operator has inspected and removed it. A running one ends by itself."""
+    running = False
+    for name, job in jobs.items():
+        if job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER:
+            status = job.get("status", {})
+            require(not status.get("failed") and not any(c["type"] in ("Failed", "FailureTarget") and c["status"] == "True"
+                    for c in status.get("conditions", [])),
+                    f"The certificate publisher Job {name} failed. Inspect and remove it first.")
+            running |= not status.get("succeeded")
+    for name, pod in pods.items():
+        if pod["spec"].get("serviceAccountName") == PUBLISHER:
+            # The Pod fails shortly before its Job does.
+            job = next((ref["name"] for ref in pod["metadata"].get("ownerReferences", [])), "without a name")
+            require(pod["status"].get("phase") != "Failed",
+                    f"The certificate publisher Job {job} failed in Pod {name}. Inspect and remove it first.")
+            running |= pod["status"].get("phase") != "Succeeded"
+    if running:
+        raise Publishing("A certificate publication is running.")
+
+
 def completed_publication(e, job, pod):
     status = job["status"]
     require(job["metadata"]["uid"] == e.certificate.get("first_use_job_uid")
@@ -737,8 +786,11 @@ def publication_record(e, pod, architectures, blobs):
 def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, role_arn, closed_root=False, first_use_job_uid=None):
     cron = crons.get(PUBLISHER)
     if cron:
-        require(cron["spec"]["suspend"] is not ready and not cron.get("status", {}).get("active"),
-                "Publisher schedule or active publication differs.")
+        require(cron["spec"]["suspend"] is not ready, "Publisher schedule differs.")
+        if ready:
+            finished_publications(jobs, pods)
+        if cron.get("status", {}).get("active"):
+            raise Publishing("A certificate publication is running.")
     if not staged and not cron:
         return
     require(cron, "Missing candidate publisher.")
@@ -758,11 +810,6 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
     if not submitted and stage != "certificate-ready" and stage not in ACTIVATION:
         return
     if ready:
-        require(not any(job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER and
-                        not job.get("status", {}).get("succeeded") for job in jobs.values()) and
-                not any(pod["spec"].get("serviceAccountName") == PUBLISHER and
-                        pod["status"]["phase"] != "Succeeded" for pod in pods.values()),
-                "A certificate publication is unfinished.")
         for pod in pods.values():
             if pod["spec"].get("serviceAccountName") == PUBLISHER:
                 first = e.certificate["source"] == "first-use" and owner(
@@ -857,9 +904,9 @@ def targets(operator, path, store, stage, phase, certificates, issuing, publicat
                     "group": "cert-manager.io", "kind": "ClusterIssuer", "name": "letsencrypt-prod"},
                 "Certificate does not target private issuance.")
         if stage != "certificate-issuance":
-            require(any(c["type"] == "Ready" and c["status"] == "True" and
-                        c["observedGeneration"] == platform["metadata"]["generation"]
-                        for c in platform["status"]["conditions"]), "Private issuance is not ready.")
+            settled(any(c["type"] == "Ready" and c["status"] == "True" and
+                        c.get("observedGeneration") == platform["metadata"]["generation"]
+                        for c in platform.get("status", {}).get("conditions", [])), "Private issuance is not ready.")
     if stage in ("argocd", "cluster-closed", "candidate-staging"):
         if "ActiveGeneration" in tags:
             require(operator.certificate_registration(path) == store, "Registration belongs to another target.")
@@ -928,7 +975,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
                     setup.encode(cluster["spec"].get("plugins")) == setup.encode(setup.archive_generation.plugins(generation, name)),
                     "Existing database archive target differs from the applied generation.")
     if staged:
-        require({"ingressroutes.traefik.io", "certificates.cert-manager.io"} <= crds.keys(),
+        settled({"ingressroutes.traefik.io", "certificates.cert-manager.io"} <= crds.keys(),
                 "Candidate ingress or issuance API is missing.")
     routes = custom("traefik.io/v1alpha1", "IngressRoute", "ingressroutes")
     require(not custom("traefik.io/v1alpha1", "IngressRouteTCP", "ingressroutetcps")
@@ -977,7 +1024,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
                                     "node_uid": node_uid, "node_platform": f"linux/{arch}"}
     targets(operator, path, store, stage, phase, certificates, issuing, publication_identity, legacy=migration)
     if selected:
-        require(node_platforms(get, selected) == nodes and setup.encode(workloads()) == snapshot,
+        settled(node_platforms(get, selected) == nodes and setup.encode(workloads()) == snapshot,
                 "Node, Pod or controller changed during runtime verification.")
     result = {"cluster_uid": uid, "consumer_gate": gate}
     if stage in ACTIVATION and operator.e.data["recovery_policy"]["mode"] == "bounded":
@@ -987,8 +1034,9 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
     if stage != "argocd":
         root = apps.get("root-aws")
         live = operator.live_root(path)
-        require((root is None and live is None) or root and live and
-                all(live["metadata"][key] == root["metadata"][key] for key in ("uid", "resourceVersion")),
+        require((root is None and live is None) or root and live and live["metadata"]["uid"] == root["metadata"]["uid"],
+                "Live root was replaced during inspection.")
+        settled(root is None or live["metadata"]["resourceVersion"] == root["metadata"]["resourceVersion"],
                 "Live root changed during inspection.")
         result["root_uid"] = root["metadata"]["uid"] if root else None
     require(operator.cluster_uid(path) == uid, "Cluster changed during inspection.")
@@ -1091,6 +1139,7 @@ def main(argv=None):
         return 0
     except Stop as error:
         print(str(error), file=sys.stderr)
+        return error.code
     except (OSError, LookupError, TypeError, ValueError, AttributeError, argparse.ArgumentTypeError):
         print("Invalid or unavailable runtime evidence.", file=sys.stderr)
     return 1

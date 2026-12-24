@@ -449,6 +449,11 @@ Deletes, replacements, state moves, imports and unexpected Argo CD source
 changes are refused. The activation marker retains its indexed state and updates only its reviewed inputs. Replan after changed evidence or a failed or successful
 apply.
 
+After an apply, the command repeats its live check for up to 20 minutes until Argo CD, the rollouts, the load balancer
+and the certificate publisher have settled, and prints the current reason. If it ends without `apply-completed`, resolve
+the reported reason, then plan and apply the stage again, which completes it without a second change. A submitted
+first-use Job is not repeated; continue with `certificate-ready`.
+
 Generated credential plans bind exact container ARNs, account and environment
 tags, complete version history and the missing set. Initialization uses an
 idempotent request token and isolated staging label, confirms the current
