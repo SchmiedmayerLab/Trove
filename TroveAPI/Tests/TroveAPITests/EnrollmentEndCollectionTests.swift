@@ -48,7 +48,11 @@ struct EnrollmentEndCollectionTests {
             plan.asOf = end.addingTimeInterval(-1)
             plan.windows[0].start = end.addingTimeInterval(-100)
             plan.windows[0].requirements[0].start = end.addingTimeInterval(-1000)
+            plan.windows[0].consentId = DeliveryFixture.consentID.uuidString.lowercased()
             _ = try await Fixture.retain([plan], in: journal)
+            let queued = try await DeliveryFixture.stage(journal, changes: ["before the end"])
+            let id = try #require(queued.first)
+            let bytes = try await journal.loadAttempt(id).bytes
             await journal.close()
             let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
             let state = try await reopened.collectionState()
@@ -56,6 +60,7 @@ struct EnrollmentEndCollectionTests {
             _ = try await reopened.stage(from: checkpoint, nextCursor: Data([9]), payloads: [])
             let advanced = try await reopened.collectionCheckpoint(for: DeliveryFixture.sourceID, state: state)
             #expect(advanced.cursor == Data([9]))
+            #expect(try await reopened.pendingDeliveryIDs() == queued)
             // The app learns of a closure or withdrawal at its next refresh and stops the enrollment.
             let stopped = try await reopened.stopCollection(for: #require(UUID(uuidString: plan.enrollmentId)))
             await #expect(throws: DeliveryJournalError.staleCheckpoint) {
@@ -64,6 +69,9 @@ struct EnrollmentEndCollectionTests {
             await #expect(throws: ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized) {
                 try await reopened.collectionCheckpoint(for: DeliveryFixture.sourceID, state: stopped)
             }
+            // Only the withdrawal that the server confirmed removes a queued record.
+            #expect(try await reopened.pendingDeliveryIDs() == queued)
+            #expect(try await reopened.loadAttempt(id).bytes == bytes)
             await reopened.close()
         }
     }
@@ -84,9 +92,10 @@ struct EnrollmentEndCollectionTests {
         }
     }
 
-    /// The anchor of the live query passed the time between the enrollments without those samples.
+    /// What was read for the ended enrollment is not known to the later one, and the anchor of the live query passed the
+    /// time between them without those samples. So the later study reads its whole window again.
     @Test
-    func aLaterEnrollmentReadsTheTimeAfterTheEndedOneAgain() async throws {
+    func aLaterEnrollmentReadsItsWholeWindowAgain() async throws {
         try await DeliveryFixture.withJournal(query: Fixture.definition()) { journal, _ in
             let ended = Self.plan(ending: Fixture.date(200))
             let first = try await Fixture.retain([ended], in: journal)
@@ -98,7 +107,7 @@ struct EnrollmentEndCollectionTests {
             let after = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: joined, at: Fixture.date(500))
             let known = Set(before.queries.map(\.checkpoint.queryID))
             let added = after.queries.filter { !known.contains($0.checkpoint.queryID) }.map(\.definition)
-            #expect(added == [try HealthKitQueryDefinition(profile: .heartRate, kind: .historical, start: Fixture.date(200), end: Fixture.date(500))])
+            #expect(added == [try HealthKitQueryDefinition(profile: .heartRate, kind: .historical, start: Fixture.date(100), end: Fixture.date(500))])
         }
     }
 
