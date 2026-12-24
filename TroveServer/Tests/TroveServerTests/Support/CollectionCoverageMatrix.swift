@@ -26,9 +26,9 @@ enum CollectionCoverageMatrix {
         var definition: String {
             switch self {
             case .full: "Trove collects every output the guide admits for the row."
-            case .partial: "Trove collects some of the row's admitted outputs; the owner tracks the rest."
-            case .notCollected: "The guide admits the row and Trove does not collect it; the owner is a Trove issue."
-            case .blocked: "Collection depends on a change outside Trove, which the detail names and the owner issue tracks."
+            case .partial: "Trove collects some of the row's admitted outputs."
+            case .notCollected: "The guide admits the row and Trove does not collect it."
+            case .blocked: "Collection depends on a change outside Trove, which the detail names."
             case .unavailable: "The platform or provider does not offer the source to Trove on supported systems."
             case .intentionallyUnsupported: "The guide refuses the source by design."
             case .notAdmitted: "The guide admits no output for the source; the guide tracks the mapping."
@@ -50,16 +50,10 @@ enum CollectionCoverageMatrix {
         case provider = "Connected providers"
     }
 
+    /// The issue that covers an uncollected row. The page describes the present coverage and leaves it out.
     enum Owner: Equatable, Sendable {
         case trove(Int)
         case grove(Int)
-
-        var markdown: String {
-            switch self {
-            case .trove(let number): "[Trove #\(number)](https://github.com/SchmiedmayerLab/Trove/issues/\(number))"
-            case .grove(let number): "[Grove #\(number)](https://github.com/SchmiedmayerLab/Grove/issues/\(number))"
-            }
-        }
     }
 
     struct Row: Sendable {

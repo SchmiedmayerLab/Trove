@@ -140,8 +140,8 @@ extension CollectionCoverageMatrix {
             "- **Known losses:** \(facts.losses)",
             "- **Evidence:** " + facts.evidence.map { "`\($0)`" }.joined(separator: ", ") + ".",
             "",
-            "| Source | Coverage | Collected outputs | Owner | Detail |",
-            "| --- | --- | --- | --- | --- |"
+            "| Source | Coverage | Collected outputs | Detail |",
+            "| --- | --- | --- | --- |"
         ]
         return header + rows.map { row in
             let outputs = row.collected.map { "`\($0.split(separator: "/").last.map(String.init) ?? $0)`" }
@@ -149,7 +149,6 @@ extension CollectionCoverageMatrix {
                 row.family == .provider ? row.source : "`\(row.source)`",
                 row.coverage.rawValue,
                 outputs.joined(separator: ", "),
-                row.owner?.markdown ?? "",
                 row.detail ?? ""
             ]
             return "| " + cells.map(cell).joined(separator: " | ") + " |"
