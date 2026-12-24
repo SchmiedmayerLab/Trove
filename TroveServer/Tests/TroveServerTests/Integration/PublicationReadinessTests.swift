@@ -197,15 +197,14 @@ struct PublicationReadinessTests {
         }
     }
 
-    @Test
-    func replacingAnApprovalAfterValidationPreventsPublication() async throws {
+    @Test(arguments: [false, true])
+    func revokingAnApprovalAfterValidationPreventsPublication(replaced: Bool) async throws {
         let storage = PublicationStorage()
         try await Self.withApp(storageProvider: storage) { app, token in
             let (study, component) = try await Self.bilingualStudy(app: app, token: token)
             let detail = try await Self.questionnaire(study, component, app: app, token: token)
-            let created = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
-            try #require(created.status == .created)
-            let approval = try created.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self)
+            let approval = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
+                .content.decode(Components.Schemas.QuestionnaireLanguageApproval.self)
             let report = try await Self.validate(study, app: app, token: token)
             let candidate = try #require(report.candidate)
             let evidence = try await StudyPublicationCandidateTests.storedCandidate(candidate, app: app)
@@ -219,9 +218,11 @@ struct PublicationReadinessTests {
             )
             #expect(revoked.status == .ok)
             #expect(try revoked.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self).revokedAt != nil)
-            let replacement = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
-            try #require(replacement.status == .created)
-            try #require(try replacement.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self).id != approval.id)
+            if replaced {
+                let replacement = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
+                try #require(replacement.status == .created)
+                try #require(try replacement.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self).id != approval.id)
+            }
             let unchanged = try await Self.questionnaire(study, component, app: app, token: token)
             try #require(unchanged.sha256 == detail.sha256)
             try #require(evidence.draftRevision == UUID(uuidString: report.draftRevision))
