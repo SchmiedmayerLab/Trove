@@ -108,7 +108,8 @@ class World:
                     for name in self.clusters} | {f"{name}-{TARGET}": ["00000002.history.gz", segment(2, 6)] for name in self.clusters}
         self.histories = {name: {"timeline": 2, "segment_size": SEGMENT, "history": history((1, "0/6000000"))} for name in self.clusters}
         self.jobs = {recover.DATABASE_OPERATOR: {"status": complete(), "spec": {"template": {
-            "metadata": {"labels": {"app": recover.DATABASE_OPERATOR, "controller-uid": "x"}}, "spec": {
+            "metadata": {"labels": {"app": recover.DATABASE_OPERATOR, "controller-uid": "x"},
+                         "annotations": {"eks.amazonaws.com/skip-containers": "initialize-schema,grants"}}, "spec": {
                 "initContainers": [{"name": "initialize-schema", "command": ["./TroveServer", "migrate"], "env": []}],
                 "containers": [{"name": "grants"}]}}}}}
         self.job_fails = False
@@ -819,6 +820,14 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(len(self.world.events), events)
         self.world.row = SOURCE
         self.unchanged("reconcile", fails="lost its reconciled generation")
+
+    def test_the_jobs_of_a_restore_get_the_role_credentials_only_where_they_are_used(self):
+        world = World()
+        with patch.object(recover, "get", world.get):
+            pods = [recover.operator_template(), recover.reconcile_template()]
+        for pod, containers in zip(pods, ("initialize-schema,grants", "reconcile")):
+            self.assertEqual(pod["metadata"], {"labels": {"app": recover.DATABASE_OPERATOR},
+                                               "annotations": {"eks.amazonaws.com/skip-containers": containers}})
 
     def test_reconcile_comes_after_the_restore_and_the_sign_in_reset(self):
         self.step("close", "--cluster", "both")

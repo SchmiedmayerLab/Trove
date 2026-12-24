@@ -943,7 +943,9 @@ def operator_template() -> dict:
     require(source is not None and condition(source, "Complete"), f"The Job {DATABASE_OPERATOR} has not completed.")
     template = copy.deepcopy(source["spec"]["template"])
     labels = template.get("metadata", {}).get("labels", {})
-    template["metadata"] = {"labels": {key: value for key, value in labels.items() if key == "app"}}
+    # The annotations keep the role's credentials from the containers that do not use them.
+    template["metadata"] = {"labels": {key: value for key, value in labels.items() if key == "app"},
+                            "annotations": template.get("metadata", {}).get("annotations") or {}}
     return template
 
 
@@ -954,6 +956,7 @@ def reconcile_template() -> dict:
     containers = [container for container in spec.pop("initContainers", []) if container["name"] == "initialize-schema"]
     require(len(containers) == 1, "The database operator Job has no schema container.")
     containers[0].update(name="reconcile", command=["./TroveServer", "restore", "reconcile"])
+    template["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"] = "reconcile"
     containers[0]["env"].append({"name": VARIABLE, "valueFrom": {"configMapKeyRef": {"name": CONFIG, "key": VARIABLE}}})
     spec["containers"] = containers
     return template
