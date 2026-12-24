@@ -15,11 +15,11 @@ struct RecordingDownloadBody: AsyncSequence, Sendable {
     typealias Element = HTTPBody.ByteChunk
 
     struct AsyncIterator: AsyncIteratorProtocol, Sendable {
-        var reader: RecordingFile.ChunkReader
+        var chunks: RecordingFile.Chunks.AsyncIterator
 
         @concurrent
         mutating func next() async throws -> Element? {
-            try reader.readNextChunk().map { ArraySlice($0) }
+            try await chunks.next().map { ArraySlice($0) }
         }
     }
 
@@ -27,5 +27,5 @@ struct RecordingDownloadBody: AsyncSequence, Sendable {
 
     var body: HTTPBody { HTTPBody(self, length: .known(Int64(file.byteCount)), iterationBehavior: .single) }
 
-    func makeAsyncIterator() -> AsyncIterator { .init(reader: file.makeChunkReader()) }
+    func makeAsyncIterator() -> AsyncIterator { .init(chunks: file.chunks.makeAsyncIterator()) }
 }

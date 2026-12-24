@@ -41,7 +41,7 @@ struct ElectrocardiogramAcquisitionTests {
         voltages: [HKElectrocardiogram.VoltageMeasurement],
         reads: Reads,
         in journal: EventDeliveryJournal,
-        symptoms: [HKCategorySample]? = [], // swiftlint:disable:this discouraged_optional_collection
+        symptoms: HealthKitFHIRExporter.Record.ElectrocardiogramSymptoms = [],
         deleted: [UUID] = []
     ) async throws -> HealthKitAcquisition.Page {
         let acquisition = try HealthKitAcquisition(journal: journal, scope: DeliveryFixture.scope) {}
@@ -121,7 +121,7 @@ struct ElectrocardiogramAcquisitionTests {
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, _ in
             _ = try await Fixture.retain([Self.plan()], in: journal)
             let recording = try ElectrocardiogramFixture.make(start: Fixture.date(110), end: Fixture.date(140), symptoms: true)
-            let page = try await Self.collect(recording.ecg, voltages: recording.voltages, reads: Reads(), in: journal, symptoms: nil)
+            let page = try await Self.collect(recording.ecg, voltages: recording.voltages, reads: Reads(), in: journal, symptoms: .unreadable)
             #expect(page.eventIDs.count == 1)
             let eventID = try #require(page.eventIDs.first)
             let attempt = try #require(try await journal.prepareAttempt(eventID))
@@ -131,7 +131,7 @@ struct ElectrocardiogramAcquisitionTests {
             let member = try #require(members.first)
             #expect(member.reference == nil && member.identifier == nil && member.type == nil)
             let reason = try #require(member.extension?.first)
-            #expect(member.extension?.count == 1 && reason.url == Canonicals.dataAbsentReason)
+            #expect(member.extension?.count == 1 && reason.url.value?.url.absoluteString == "http://hl7.org/fhir/StructureDefinition/data-absent-reason")
             guard case .code(let code)? = reason.value else {
                 Issue.record("The member states its data-absent reason as a code")
                 return
@@ -149,10 +149,14 @@ struct ElectrocardiogramAcquisitionTests {
             start: Fixture.date(110),
             end: Fixture.date(140)
         )
-        #expect(HealthKitAcquisition.readableSymptoms([], status: .present) == nil)
-        #expect(HealthKitAcquisition.readableSymptoms([symptom], status: .present) == [symptom])
-        #expect(HealthKitAcquisition.readableSymptoms([], status: .none)?.isEmpty == true)
-        #expect(HealthKitAcquisition.readableSymptoms([], status: .notSet)?.isEmpty == true)
+        guard case .unreadable = HealthKitAcquisition.readableSymptoms([], status: .present),
+              case .samples(let present) = HealthKitAcquisition.readableSymptoms([symptom], status: .present),
+              case .samples(let none) = HealthKitAcquisition.readableSymptoms([], status: .none),
+              case .samples(let notSet) = HealthKitAcquisition.readableSymptoms([], status: .notSet) else {
+            Issue.record("Only a present status without samples is unreadable")
+            return
+        }
+        #expect(present == [symptom] && none.isEmpty && notSet.isEmpty)
     }
 
     @Test

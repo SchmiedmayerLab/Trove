@@ -8,7 +8,7 @@ import ModelsR4
 /// Retains the guide's typed source facts without treating them as clinical values or references.
 /// Full validation establishes datatype constraints; this boundary excludes unhandled nested graph edges.
 enum FHIRHealthKitMetadataBoundary {
-    static var url: String { Canonicals.healthKitSourceMetadata.value?.url.absoluteString ?? "" }
+    static let url = Canonicals.root + "/core/StructureDefinition/metadata"
 
     static func accepts(_ value: Extension, resourceType: String) throws -> Bool {
         guard value.url.value?.url.absoluteString == url else {

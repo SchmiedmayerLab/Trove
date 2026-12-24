@@ -39,7 +39,7 @@
             },
             "format" : {
               "code" : "beat-interval-series",
-              "system" : "https://grovealliance.org/fhir/sensor/CodeSystem/grove-recording-format"
+              "system" : "https://grovealliance.org/fhir/mobile/CodeSystem/grove-payload-format"
             }
           }
         ],
@@ -161,7 +161,7 @@
           "coding" : [
             {
               "code" : "beat-interval-series",
-              "system" : "https://grovealliance.org/fhir/sensor/CodeSystem/grove-recording-format"
+              "system" : "https://grovealliance.org/fhir/mobile/CodeSystem/grove-payload-format"
             }
           ]
         }

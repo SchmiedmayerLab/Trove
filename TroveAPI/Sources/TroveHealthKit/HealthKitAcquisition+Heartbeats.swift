@@ -9,6 +9,25 @@ import GroveHealthKitFHIR
 import HealthKit
 
 
+/// The beats of one series, read from HealthKit only when the recording writer requests the next one.
+private struct HeartbeatSequence: AsyncSequence, Sendable {
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var beats: HKHeartbeatSeriesQueryDescriptor.Results.AsyncIterator
+
+        mutating func next() async throws -> HealthKitFHIRExporter.Record.Heartbeat? {
+            try await beats.next().map { .init(timeSinceSeriesStart: $0.timeIntervalSinceStart, precededByGap: $0.precededByGap) }
+        }
+    }
+
+    let series: HKHeartbeatSeriesSample
+    let healthStore: HKHealthStore
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(beats: HKHeartbeatSeriesQueryDescriptor(series).results(for: healthStore).makeAsyncIterator())
+    }
+}
+
+
 extension HealthKitAcquisition {
     /// One complete series per page. Grove pulls the SDK sequence into a bounded immutable file;
     /// no beat array or CSV buffer accumulates in the client. Consent is checked before invoking the reader.
@@ -21,12 +40,9 @@ extension HealthKitAcquisition {
             deletedIDs: changes.deleted.map(\.uuid),
             nextAnchor: anchor,
             readHeartbeatSeries: { series in
-                let beats = HKHeartbeatSeriesQueryDescriptor(series).results(for: healthKit.healthStore).map { beat in
-                    HealthKitFHIRExporter.Record.Heartbeat(timeSinceSeriesStart: beat.timeIntervalSinceStart, precededByGap: beat.precededByGap)
-                }
-                return try await HealthKitRecordingFile.heartbeatSeries(
+                try await HealthKitRecordingFile.heartbeatSeries(
                     series,
-                    beats: beats,
+                    beats: HeartbeatSequence(series: series, healthStore: healthKit.healthStore),
                     relativePath: "recordings/\(series.uuid.uuidString.lowercased()).csv",
                     maximumByteCount: maximumRecordingBytes
                 )

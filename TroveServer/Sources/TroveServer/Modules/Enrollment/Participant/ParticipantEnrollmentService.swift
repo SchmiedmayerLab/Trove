@@ -29,7 +29,7 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
         }
 
         let environment = StudyDefinition.ParticipationCriterion.EvaluationEnvironment(
-            age: Calendar.current.dateComponents([.year], from: participant.dateOfBirth, to: Date()).year,
+            age: participant.age(at: Date()),
             region: Locale.Region(participant.region),
             language: Locale.Language(identifier: participant.language),
             enabledCustomKeys: []

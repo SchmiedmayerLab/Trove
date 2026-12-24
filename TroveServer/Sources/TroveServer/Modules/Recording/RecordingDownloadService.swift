@@ -46,12 +46,12 @@ final class RecordingDownloadService: Module, Sendable {
         }
         do {
             let body = try await storage.downloadBody(key: attachment.reference.key, maximumBytes: content.storedByteCount)
-            let stored = try await RecordingFile.stage(chunks: body, maximumByteCount: Int64(content.storedByteCount))
+            let stored = try await RecordingFile.stage(chunks: body, maximumByteCount: content.storedByteCount)
             let storedHashes = try Self.hashes(stored)
             guard stored.byteCount == content.storedByteCount, storedHashes.sha256 == content.storedSHA256 else {
                 throw FHIRValidationClient.invalid
             }
-            let source = try content.encoding == .identity ? stored : stored.zstandardDecompressed(byteCount: content.sourceByteCount)
+            let source = try content.encoding == .identity ? stored : stored.zstandardDecompressed(decompressedByteCount: content.sourceByteCount)
             let sourceHashes = try content.encoding == .identity ? storedHashes : Self.hashes(source)
             guard source.byteCount == content.sourceByteCount, sourceHashes.sha256 == content.sourceSHA256,
                   sourceHashes.sha1 == attachment.content.attachmentSHA1 else { throw FHIRValidationClient.invalid }

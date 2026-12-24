@@ -33,10 +33,11 @@ extension HealthKitAcquisition {
         throw AcquisitionError.unsupportedDelta
         #else
         if stream.timeBasis == .cdaSourceDocumentPeriod {
-            let page = try await healthKit.healthStore.queryCDADocumentEnvelopes(anchor: previous, limit: 1, predicate: predicate)
-            return Delta(added: page.added, deletedIDs: page.deleted.map(\.uuid), nextAnchor: page.nextAnchor, readDocument: { envelope in
+            var anchor = previous
+            let page = try await healthKit.queryCDADocuments(timeRange: .ever, anchor: &anchor, limit: 1, predicate: predicate)
+            return Delta(added: page.added, deletedIDs: page.deleted.map(\.uuid), nextAnchor: anchor, readDocument: { envelope in
                 guard let envelope = envelope as? HKCDADocumentSample else { throw AcquisitionError.unsupportedDelta }
-                let document = try await healthKit.healthStore.requestCDADocument(envelope)
+                let document = try await healthKit.readCDADocument(envelope)
                 return try await HealthKitRecordingFile.cdaDocument(
                     document, relativePath: "documents/\(document.uuid.uuidString.lowercased()).xml", maximumByteCount: maximumRecordingBytes
                 )
@@ -47,7 +48,7 @@ extension HealthKitAcquisition {
         return Delta(added: changes.added, deletedIDs: changes.deleted.map(\.uuid), nextAnchor: anchor, readDocument: { sample in
             guard let sample = sample as? HKClinicalRecord else { throw AcquisitionError.unsupportedDelta }
             return try await HealthKitRecordingFile.clinicalRecord(
-                sample, relativePath: "documents/\(sample.uuid.uuidString.lowercased()).json", maximumByteCount: maximumRecordingBytes
+                sample, from: healthKit.healthStore, relativePath: "documents/\(sample.uuid.uuidString.lowercased()).json", maximumByteCount: maximumRecordingBytes
             )
         })
         #endif

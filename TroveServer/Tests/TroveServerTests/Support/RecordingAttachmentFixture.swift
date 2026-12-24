@@ -78,7 +78,7 @@ struct RecordingAttachmentFixture: Sendable {
     }
 
     static func compress(_ bytes: Data) throws -> Data {
-        var compressor = try Zstd.StreamCompressor(sourceByteCount: Int64(bytes.count), maximumOutputByteCount: Int64(bytes.count + 1024))
+        var compressor = try Zstd.StreamCompressor(sourceByteCount: bytes.count, maximumCompressedByteCount: bytes.count + 1024)
         var result = Data()
         try compressor.write(bytes) { result.append($0) }
         try compressor.finish { result.append($0) }

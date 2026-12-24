@@ -58,7 +58,9 @@ struct ProviderSharedIdentityTests {
                 instant: date.addingTimeInterval(60),
                 sourceTimeZone: .gmt
             )
-            return try #require(OuraFHIR.convert(.vo2Max(id: "same-global-native-id", timestamp: date, value: 45), context: context).record)
+            return try #require(ProviderFHIRConverter.convert(
+                .vo2Max(id: "same-global-native-id", timestamp: ProviderTimestamp("2027-01-15T08:00:00Z"), value: 45), context: context
+            ).record)
         }
     }
 

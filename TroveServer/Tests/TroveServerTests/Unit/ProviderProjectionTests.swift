@@ -44,7 +44,7 @@ struct ProviderProjectionTests {
             date: Date(timeIntervalSince1970: 1_700_000_000),
             measures: [.init(type: 9, value: 805, unit: -1), .init(type: 10, value: 12025, unit: -2)]
         )
-        let results = try WithingsFHIR.convert(measurement, context: context)
+        let results = try ProviderFHIRConverter.convert(measurement, context: context)
         let record = try #require(results.first?.record)
         let event = try FHIRPointProjection.project(validatedBytes: record.json, validatorIdentity: "synthetic-admission")
         let output = try #require(event.outputs.first)
@@ -78,7 +78,7 @@ struct ProviderProjectionTests {
     @Test
     func sourceMarkersCannotBeMixedOrInventedFromCallerMetadata() throws {
         let context = try Self.context()
-        let results = try WithingsFHIR.convert(.init(
+        let results = try ProviderFHIRConverter.convert(.init(
             id: "5678", date: Date(timeIntervalSince1970: 1_700_000_000), measures: [.init(type: 1, value: 72000, unit: -3)]
         ), context: context)
         let record = try #require(results.first?.record)
