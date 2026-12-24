@@ -1148,6 +1148,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/StudyParticipantStatusPage'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
