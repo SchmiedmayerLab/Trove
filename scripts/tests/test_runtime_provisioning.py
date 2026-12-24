@@ -133,7 +133,7 @@ esac
                 grants.setdefault(table, set()).add(" ".join(granted.split()))
         self.assertEqual(grants, {
             "integration_credentials": {
-                "SELECT", "INSERT (id, owner_group_id, adapter, target, target_revision, operation, label, creation_audit_id)",
+                "SELECT", "INSERT (id, adapter, target, target_revision, operation, label, creation_audit_id)",
                 "UPDATE (revocation_audit_id)",
             },
             "integration_credential_versions": {

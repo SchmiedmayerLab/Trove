@@ -130,7 +130,7 @@ GRANT INSERT (default_revision, group_id, sequence, eligible, audit_id) ON publi
 GRANT SELECT ON public.inference_route_registrations, public.inference_connection_check_attempts TO :"runtime_name";
 GRANT SELECT ON public.integration_credentials, public.integration_credential_versions, public.integration_credential_assignments
     TO :"runtime_name";
-GRANT INSERT (id, owner_group_id, adapter, target, target_revision, operation, label, creation_audit_id)
+GRANT INSERT (id, adapter, target, target_revision, operation, label, creation_audit_id)
     ON public.integration_credentials TO :"runtime_name";
 GRANT UPDATE (revocation_audit_id) ON public.integration_credentials TO :"runtime_name";
 GRANT INSERT (id, credential_id, secret_resource, state, key_id, credential_mac) ON public.integration_credential_versions TO :"runtime_name";
