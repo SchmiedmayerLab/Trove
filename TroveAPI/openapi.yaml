@@ -568,6 +568,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/StudyExportBrowserGrant'}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -604,6 +606,8 @@ paths:
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
         default:
           $ref: '#/components/responses/OperationFailure'
 
