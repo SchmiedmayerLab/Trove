@@ -38,6 +38,51 @@ REVOKE ALL ON SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
+-- A table-level revoke leaves column grants untouched. Reset this login's explicit column ACLs
+-- on protected authoring relations.
+SELECT format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I', a.attname, n.nspname, c.relname, :'runtime_name')
+FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
+    AND c.relname IN (
+        'authoring_jobs', 'inference_connections', 'inference_connection_approvals',
+        'inference_credential_versions', 'inference_credential_commands', 'inference_route_registrations',
+        'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
+        'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
+        'integration_credential_versions', 'integration_credential_assignments')
+    AND EXISTS (
+        SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
+        WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
+    )
+\gexec
+REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
+REVOKE ALL (id, study_id, owner_key, delegation_id, request_id, base_revision, format, source_digest, source_bytes,
+    work_until, status, passages, candidate, applied_revision, attempt, lease_until, revoked_at)
+    ON public.authoring_jobs FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.inference_connections, public.inference_connection_approvals, public.inference_credential_versions FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.trove_guard_inference_connection(),
+    public.trove_guard_inference_approval(), public.trove_guard_inference_credential(),
+    public.trove_preserve_inference_history() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.inference_credential_commands FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.trove_guard_inference_credential_command() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.inference_platform_default FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_inference_platform_default() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.inference_platform_default_eligibility FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_inference_default_eligibility() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.inference_route_registrations, public.inference_connection_check_attempts FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_inference_route_registration(), public.trove_require_inference_approval_registration(),
+    public.trove_guard_inference_connection_check() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.integration_credentials, public.integration_credential_versions, public.integration_credential_assignments
+    FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_integration_credentials(),
+    public.trove_guard_integration_credential_versions(), public.trove_guard_integration_credential_assignments()
+    FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON public.hosted_authoring_attempts, public.hosted_authoring_allowance_limits FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.trove_lock_hosted_authoring_allowance(), public.trove_guard_inference_ledger()
+    FROM PUBLIC, :"runtime_name";
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.groups, public.studies, public.components, public.component_schedules,
     public.participants, public.invitation_codes, public.enrollments, public.stored_artifacts
@@ -53,6 +98,9 @@ GRANT UPDATE (invalidated_version, invalidated_at, assigned_version, projection)
 GRANT SELECT, INSERT, DELETE ON public.task_sync_cursors TO :"runtime_name";
 GRANT SELECT, INSERT ON public.native_collection_reconciliations TO :"runtime_name";
 GRANT UPDATE (instruction, completed_at) ON public.native_collection_reconciliations TO :"runtime_name";
+GRANT SELECT, INSERT ON public.authoring_jobs TO :"runtime_name";
+GRANT UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until, revoked_at)
+    ON public.authoring_jobs TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_delegations, public.study_publication_candidates TO :"runtime_name";
 GRANT UPDATE (revoked_at) ON public.study_delegations TO :"runtime_name";
 GRANT SELECT, INSERT ON public.source_bindings TO :"runtime_name";
@@ -61,6 +109,46 @@ GRANT UPDATE (revoked_at) ON public.source_installations TO :"runtime_name";
 GRANT UPDATE (revoked_at) ON public.source_bindings TO :"runtime_name";
 GRANT SELECT, INSERT ON public.source_identity_keys, public.source_identity_key_envelopes TO :"runtime_name";
 GRANT SELECT, INSERT ON public.audit_events TO :"runtime_name";
+GRANT SELECT ON public.inference_connections, public.inference_connection_approvals TO :"runtime_name";
+GRANT INSERT (id, group_id, label, route_id, default_revision, default_grant_sequence)
+    ON public.inference_connections TO :"runtime_name";
+GRANT INSERT (id, connection_id, route_generation, route_revision, purpose, evidence_sha256, valid_from, valid_until, principal_scope)
+    ON public.inference_connection_approvals TO :"runtime_name";
+GRANT UPDATE (disabled_at, platform_assignment_id, platform_version_id, credential_selection_audit_id) ON public.inference_connections TO :"runtime_name";
+GRANT UPDATE (revoked_at) ON public.inference_connection_approvals TO :"runtime_name";
+GRANT SELECT ON public.inference_credential_versions TO :"runtime_name";
+GRANT INSERT (id, connection_id, secret_resource, aws_secret_arn, state, created_at) ON public.inference_credential_versions TO :"runtime_name";
+GRANT UPDATE (state, secret_version, aws_secret_version, aws_secret_arn, last_four, activation_audit_id) ON public.inference_credential_versions TO :"runtime_name";
+GRANT SELECT ON public.inference_credential_commands TO :"runtime_name";
+GRANT INSERT (id, group_id, connection_id, operation, target_id, actor_issuer, actor_subject, request_id, revision_id, credential_selection_audit_id, key_id, credential_mac)
+    ON public.inference_credential_commands TO :"runtime_name";
+GRANT UPDATE (receipt) ON public.inference_credential_commands TO :"runtime_name";
+GRANT SELECT ON public.inference_platform_default TO :"runtime_name";
+GRANT UPDATE (revision, route_id, route_generation, audit_id) ON public.inference_platform_default TO :"runtime_name";
+GRANT SELECT ON public.inference_platform_default_eligibility TO :"runtime_name";
+GRANT INSERT (default_revision, group_id, sequence, eligible, audit_id) ON public.inference_platform_default_eligibility TO :"runtime_name";
+GRANT SELECT ON public.inference_route_registrations, public.inference_connection_check_attempts TO :"runtime_name";
+GRANT SELECT ON public.integration_credentials, public.integration_credential_versions, public.integration_credential_assignments
+    TO :"runtime_name";
+GRANT INSERT (id, owner_group_id, adapter, target, target_revision, operation, label, creation_audit_id)
+    ON public.integration_credentials TO :"runtime_name";
+GRANT UPDATE (revocation_audit_id) ON public.integration_credentials TO :"runtime_name";
+GRANT INSERT (id, credential_id, secret_resource, state, key_id, credential_mac) ON public.integration_credential_versions TO :"runtime_name";
+GRANT UPDATE (state, secret_version, secret_arn, activation_audit_id, retirement_audit_id)
+    ON public.integration_credential_versions TO :"runtime_name";
+GRANT INSERT (id, credential_id, group_id, grant_audit_id) ON public.integration_credential_assignments TO :"runtime_name";
+GRANT UPDATE (revocation_audit_id) ON public.integration_credential_assignments TO :"runtime_name";
+GRANT INSERT (audit_id, credential_id, platform_assignment_id, platform_version_id, credential_selection_audit_id,
+    route_id, route_generation, route_revision, evidence_sha256,
+    upstream_allowance_id, reserved_at, reserved_input, reserved_output, settlement_digest)
+    ON public.inference_connection_check_attempts TO :"runtime_name";
+GRANT UPDATE (settled_at, result, measured_input, measured_output, settlement_digest) ON public.inference_connection_check_attempts TO :"runtime_name";
+GRANT SELECT ON public.hosted_authoring_attempts, public.hosted_authoring_allowance_limits TO :"runtime_name";
+GRANT INSERT (audit_id, job_id, request_id, component_id, source_digest, passages_digest, questionnaire_digest,
+    previous_review_digest, approval_id, credential_id, platform_assignment_id, platform_version_id, credential_selection_audit_id,
+    route_id, route_generation, allowance_id, reserved_at, reserved_input, reserved_output, settlement_digest)
+    ON public.hosted_authoring_attempts TO :"runtime_name";
+GRANT UPDATE (settled_at, outcome, measured_input, measured_output, settlement_digest) ON public.hosted_authoring_attempts TO :"runtime_name";
 GRANT SELECT, INSERT ON public.clinical_events, public.clinical_event_representations, public.clinical_event_nodes,
     public.clinical_point_facts, public.study_data_grants, public.clinical_source_records,
     public.clinical_record_events, public.clinical_output_bindings, public.clinical_record_retractions,

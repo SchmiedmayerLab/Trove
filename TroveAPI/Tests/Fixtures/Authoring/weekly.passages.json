@@ -1,0 +1,14 @@
+[
+  {
+    "location": "word/document.xml#p1",
+    "text": "Weekly café check-in / Wöchentliche Café-Abfrage"
+  },
+  {
+    "location": "word/document.xml#p2",
+    "text": "Did you visit a café this week? / Waren Sie diese Woche in einem Café?"
+  },
+  {
+    "location": "word/document.xml#p3",
+    "text": "If yes: What did you drink? Coffee or Tea / Wenn ja: Was haben Sie getrunken? Kaffee oder Tee"
+  }
+]

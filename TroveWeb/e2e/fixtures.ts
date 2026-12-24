@@ -8,13 +8,56 @@
 
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { expect, test as base, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+} from "@playwright/test";
 
 const OUTPUT_DIRECTORY = ".nyc_output";
 
 interface Fixtures {
   researcherPage: Page;
 }
+
+const terminalAuthMessages = [
+  "Unable to connect to the authentication service.",
+  "Your session ended or its permissions changed.",
+  "Your session expired.",
+];
+
+const waitForAuthTransition = async (page: Page, ready: Locator) => {
+  const failures = terminalAuthMessages.map((message) =>
+    page.getByText(message, { exact: true }),
+  );
+  await failures
+    .reduce((either, failure) => either.or(failure), ready)
+    .first()
+    .waitFor({ state: "visible" });
+  for (const [index, failure] of failures.entries()) {
+    if (await failure.isVisible()) {
+      throw new Error(terminalAuthMessages[index]);
+    }
+  }
+  await expect(ready).toBeVisible();
+};
+
+export const isPKCECodeExchange = (request: Request) => {
+  if (
+    request.method() !== "POST" ||
+    !new URL(request.url()).pathname.endsWith("/protocol/openid-connect/token")
+  )
+    return false;
+  const fields = new URLSearchParams(request.postData() ?? "");
+  return (
+    fields.get("grant_type") === "authorization_code" &&
+    Boolean(fields.get("code")) &&
+    Boolean(fields.get("code_verifier"))
+  );
+};
 
 export const signInResearcher = async (page: Page) => {
   const password = process.env.KEYCLOAK_DEV_PASSWORD;
@@ -26,7 +69,9 @@ export const signInResearcher = async (page: Page) => {
 
   await page.goto("/");
   const applicationOrigin = new URL(page.url()).origin;
-  await page.getByRole("button", { name: "Sign into the dashboard" }).click();
+  const signIn = page.getByRole("button", { name: "Sign into the dashboard" });
+  await waitForAuthTransition(page, signIn);
+  await signIn.click();
   const username = process.env.KEYCLOAK_DEV_USER ?? "leland@example.com";
   const usernameField = page.locator("#username");
   const passwordField = page.locator("#password");
@@ -52,13 +97,47 @@ export const signInResearcher = async (page: Page) => {
       });
     throw new Error("Keycloak fields did not retain the test input.");
   }
-  await page.locator("#kc-login").click();
-  await page.waitForURL((url) => url.origin === applicationOrigin);
+
+  const info = test.info();
+  const recordStatus =
+    process.env.CI && info.project.name === "firefox" && info.retry === 0;
+  let codeStatus: number | undefined;
+  const onResponse = (response: Response) => {
+    if (isPKCECodeExchange(response.request()))
+      codeStatus ??= response.status();
+  };
+  if (recordStatus) page.on("response", onResponse);
+  try {
+    await page.locator("#kc-login").click();
+    await page.waitForURL((url) => url.origin === applicationOrigin);
+    await waitForAuthTransition(
+      page,
+      page.getByRole("button", { name: "User menu" }),
+    );
+  } catch (error) {
+    if (recordStatus) {
+      const path = info.outputPath("keycloak-code-exchange.json");
+      await writeFile(
+        path,
+        JSON.stringify({
+          endpoint: "token",
+          status: codeStatus ?? "no-response",
+        }),
+      );
+      await info.attach("keycloak-code-exchange", {
+        path,
+        contentType: "application/json",
+      });
+    }
+    throw error;
+  } finally {
+    if (recordStatus) page.off("response", onResponse);
+  }
 };
 
 export const openNewStudyDialog = async (page: Page) => {
   const firstStudyButton = page.getByRole("button", { name: "Create study" });
-  const studySelector = page.locator("[data-element='header-selector']").nth(1);
+  const studySelector = page.getByTestId("study-selector");
   await expect(firstStudyButton.or(studySelector)).toBeVisible();
   if (await firstStudyButton.isVisible()) {
     await firstStudyButton.click();

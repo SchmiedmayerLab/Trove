@@ -17,7 +17,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
         RAISE EXCEPTION 'The authoritative database requires operator-installed TimescaleDB';
     END IF;
-    IF (SELECT count(*) FROM _fluent_migrations) <> 26
+    IF (SELECT count(*) FROM _fluent_migrations) <> 33
        OR (SELECT count(DISTINCT name) FROM _fluent_migrations WHERE name IN (
         'TroveServer.CreateGroups', 'TroveServer.CreateStudy', 'TroveServer.CreateComponents',
         'TroveServer.CreateComponentSchedules', 'TroveServer.CreateStoredArtifacts',
@@ -31,8 +31,14 @@ BEGIN
         'TroveServer.CreateProviderRegistrations', 'TroveServer.CreateProviderConnections',
         'TroveServer.CreateStudyDelegations', 'TroveServer.CreateStudyPublicationCandidates',
         'TroveServer.AddPublicationReadiness', 'TroveServer.CreateQuestionnaireLanguageApprovals',
-        'TroveServer.CreateTaskOccurrences', 'TroveServer.CreateStudyExports'
-    )) <> 26 THEN
+        'TroveServer.CreateTaskOccurrences', 'TroveServer.CreateStudyExports',
+        'TroveServer.CreateAuthoringJobs',
+        'TroveServer.CreateInferenceConnections', 'TroveServer.CreateInferencePlatformDefault',
+        'TroveServer.CreateInferenceDefaultEligibility',
+        'TroveServer.CreateInferenceCredentialCommands', 'TroveServer.CreateHostedAuthoringAttempts',
+        'TroveServer.CreateIntegrationCredentials'
+    )) <> 33 THEN
+
         RAISE EXCEPTION 'The database schema is incomplete';
     END IF;
     IF to_regclass('public.fhir_resources') IS NOT NULL

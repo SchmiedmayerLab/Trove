@@ -161,6 +161,22 @@ case "${1:-}" in
         shift
         python3 -B scripts/check-vulnerabilities.py "$@"
         ;;
+    authoring-worker)
+        require_tool docker
+        if [[ -z "${2:-}" || -n "${3:-}" ]]; then
+            echo "Expected the image tag to build and test." >&2
+            exit 2
+        fi
+        docker build --tag "$2" TroveInfrastructure/authoring
+        # The tests run beside the image's production files with the Compose service's limits.
+        docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user 999:999 --pids-limit 16 --memory 512m --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            --mount "type=bind,src=$repository_root/TroveInfrastructure/authoring/test_worker.py,dst=/worker/test_worker.py,readonly" \
+            --mount "type=bind,src=$repository_root/TroveAPI/Tests/Fixtures/Authoring,dst=/fixtures,readonly" \
+            --env TROVE_AUTHORING_FIXTURES=/fixtures --workdir /worker --entrypoint /usr/bin/python3 "$2" \
+            -B -m unittest -v test_worker
+        ;;
     validator-pin)
         require_tool gh
         require_tool python3
@@ -184,7 +200,7 @@ case "${1:-}" in
         python3 -B -m unittest discover -s TroveInfrastructure/validator -p 'test_*.py' -v
         ;;
     *)
-        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|validator-pin}" >&2
+        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|authoring-worker <image-tag>|validator-pin}" >&2
         exit 2
         ;;
 esac

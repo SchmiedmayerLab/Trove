@@ -74,7 +74,7 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae
 # binary's dynamic libraries, certificate roots and time-zone data.
 # Refresh the base digest for security fixes: apk upgrade preserves its exact world pins.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata \
+    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata "so:libcurl.so.4" \
     && addgroup -S -g 999 vapor \
     && adduser -S -D -H -u 999 -G vapor -h /app vapor \
     && mkdir -p /var/lib/trove/source-identity \

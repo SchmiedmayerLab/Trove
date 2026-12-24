@@ -228,7 +228,7 @@ extension ConsentAdoptionIntegrationTests {
             try await Self.publish(context, revision: 2, on: app)
             let review = try await Self.presentation(context, on: app, token: token, revision: 2)
             if failure == "audit" {
-                try await app.db.schema("audit_events").delete()
+                try await TestDatabase.rejectAuditInserts(on: app.db)
             }
             _ = try await Submission(presentation: review).send(
                 on: app, context: context, token: token, expecting: failure == "audit" ? .internalServerError : .conflict

@@ -1,0 +1,99 @@
+{
+  "componentId": "00000000-0000-4000-8000-000000000001",
+  "instrument": {
+    "administrationLanguages": ["en-US", "de"],
+    "name": "Weekly café check-in",
+    "data": {
+      "questionnaire": "{\n  \"resourceType\" : \"Questionnaire\",\n  \"id\": \"bilingual-de\",\n  \"meta\": {\n    \"profile\": [\"https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire\"]\n  },\n  \"language\": \"en-US\",\n  \"extension\": [\n    {\n      \"url\": \"http://hl7.org/fhir/StructureDefinition/artifact-versionAlgorithm\",\n      \"valueCoding\": {\"system\": \"http://hl7.org/fhir/version-algorithm\", \"code\": \"semver\"}\n    }\n  ],\n  \"url\": \"https://questionnaires.trove.test/fhir/Questionnaire/bilingual-de\",\n  \"version\": \"1.0.0\",\n  \"name\": \"BilingualDe\",\n  \"title\": \"Weekly caf\\u00e9 check-in\",\n  \"_title\": {\n    \"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"Wöchentliche Café-Abfrage\"}]}]\n  },\n  \"status\": \"active\",\n  \"subjectType\": [\"Patient\"],\n  \"item\": [\n    {\n      \"linkId\": \"visited\",\n      \"prefix\": \"Q1.\",\n      \"_prefix\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"F1.\"}]}]},\n      \"text\": \"Did you visit a caf\\u00e9 this week?\",\n      \"_text\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"Waren Sie diese Woche in einem Café?\"}]}]},\n      \"type\": \"boolean\",\n      \"required\": true\n    },\n    {\n      \"linkId\": \"drink\",\n      \"prefix\": \"Q2.\",\n      \"_prefix\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"F2.\"}]}]},\n      \"text\": \"What did you drink?\",\n      \"_text\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"Was haben Sie getrunken?\"}]}]},\n      \"type\": \"choice\",\n      \"enableWhen\": [{\"question\": \"visited\", \"operator\": \"=\", \"answerBoolean\": true}],\n      \"answerOption\": [\n        {\n          \"valueCoding\": {\n            \"system\": \"urn:oid:2.25.249846150839427180313926152102489201273\",\n            \"code\": \"coffee\",\n            \"display\": \"Coffee\",\n            \"_display\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"Kaffee\"}]}]}\n          }\n        },\n        {\n          \"valueCoding\": {\n            \"system\": \"urn:oid:2.25.249846150839427180313926152102489201273\",\n            \"code\": \"tea\",\n            \"display\": \"Tea\",\n            \"_display\": {\"extension\": [{\"url\": \"http://hl7.org/fhir/StructureDefinition/translation\", \"extension\": [{\"url\": \"lang\", \"valueCode\": \"de\"}, {\"url\": \"content\", \"valueString\": \"Tee\"}]}]}\n          }\n        }\n      ]\n    }\n  ]\n}\n"
+    }
+  },
+  "citations": [
+    {
+      "linkId": "visited",
+      "location": "word/document.xml#p2",
+      "language": "en-US",
+      "quote": "Did you visit a café this week?"
+    },
+    {
+      "linkId": "visited",
+      "location": "word/document.xml#p2",
+      "language": "de",
+      "quote": "Waren Sie diese Woche in einem Café?"
+    },
+    {
+      "linkId": "drink",
+      "location": "word/document.xml#p3",
+      "language": "en-US",
+      "quote": "What did you drink?"
+    },
+    {
+      "linkId": "drink",
+      "location": "word/document.xml#p3",
+      "language": "de",
+      "quote": "Was haben Sie getrunken?"
+    },
+    {
+      "linkId": "drink",
+      "option": "coffee",
+      "location": "word/document.xml#p3",
+      "language": "en-US",
+      "quote": "Coffee"
+    },
+    {
+      "linkId": "drink",
+      "option": "coffee",
+      "location": "word/document.xml#p3",
+      "language": "de",
+      "quote": "Kaffee"
+    },
+    {
+      "linkId": "drink",
+      "option": "tea",
+      "location": "word/document.xml#p3",
+      "language": "en-US",
+      "quote": "Tea"
+    },
+    {
+      "linkId": "drink",
+      "option": "tea",
+      "location": "word/document.xml#p3",
+      "language": "de",
+      "quote": "Tee"
+    }
+  ],
+  "unresolved": [],
+  "scenarios": [
+    {
+      "name": "English skip",
+      "response": "{\"resourceType\":\"QuestionnaireResponse\",\"meta\":{\"profile\":[\"https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response\"]},\"language\":\"en-US\",\"questionnaire\":\"https://questionnaires.trove.test/fhir/Questionnaire/bilingual-de|1.0.0\",\"status\":\"completed\",\"authored\":\"2026-08-19T12:00:00-07:00\",\"subject\":{\"reference\":\"Patient/synthetic\"},\"identifier\":{\"system\":\"https://responses.trove.test/id\",\"value\":\"synthetic-en-US\"},\"extension\":[{\"url\":\"http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode\",\"valueCodeableConcept\":{\"coding\":[{\"system\":\"http://terminology.hl7.org/CodeSystem/v3-ParticipationMode\",\"code\":\"ELECTRONIC\"}]}}],\"item\":[{\"linkId\":\"visited\",\"answer\":[{\"valueBoolean\":false}]}]}",
+      "expected": [
+        {
+          "path": "Questionnaire.item[0]",
+          "instance": [],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[1]",
+          "instance": [],
+          "state": "disabled"
+        }
+      ]
+    },
+    {
+      "name": "German follow-up",
+      "response": "{\"resourceType\":\"QuestionnaireResponse\",\"meta\":{\"profile\":[\"https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response\"]},\"language\":\"de\",\"questionnaire\":\"https://questionnaires.trove.test/fhir/Questionnaire/bilingual-de|1.0.0\",\"status\":\"completed\",\"authored\":\"2026-08-19T12:00:00-07:00\",\"subject\":{\"reference\":\"Patient/synthetic\"},\"identifier\":{\"system\":\"https://responses.trove.test/id\",\"value\":\"synthetic-de\"},\"extension\":[{\"url\":\"http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode\",\"valueCodeableConcept\":{\"coding\":[{\"system\":\"http://terminology.hl7.org/CodeSystem/v3-ParticipationMode\",\"code\":\"ELECTRONIC\"}]}}],\"item\":[{\"linkId\":\"visited\",\"answer\":[{\"valueBoolean\":true}]},{\"linkId\":\"drink\",\"answer\":[{\"valueCoding\":{\"system\":\"urn:oid:2.25.249846150839427180313926152102489201273\",\"code\":\"coffee\",\"display\":\"Coffee\"}}]}]}",
+      "expected": [
+        {
+          "path": "Questionnaire.item[0]",
+          "instance": [],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[1]",
+          "instance": [],
+          "state": "enabled"
+        }
+      ]
+    }
+  ]
+}

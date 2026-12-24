@@ -383,7 +383,7 @@ export const ConsentEditor = ({ value, onChange, onBlur }: Props) => {
       {error && (
         <p
           role="alert"
-          className="text-destructive border-destructive/20 bg-destructive/5 rounded-lg border p-3 text-sm"
+          className="text-text-critical border-destructive/20 bg-destructive/5 rounded-lg border p-3 text-sm"
         >
           {error}
         </p>

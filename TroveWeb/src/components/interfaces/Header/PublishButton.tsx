@@ -35,7 +35,7 @@ import {
   useValidateStudyMutation,
 } from "@/lib/queries/study";
 import { readinessDestination } from "@/lib/readinessDestination";
-import { itemLinkId, linkIdRange } from "@/lib/validationDiagnostics";
+import { questionnaireFindingEvent } from "@/lib/validationDiagnostics";
 import { FeaturedIconContainer } from "../../ui/FeaturedIconContainer";
 import { PublicationFindings } from "./PublicationFindings";
 
@@ -227,17 +227,17 @@ const PublicationDialog = ({
                   });
                 requestAnimationFrame(() => {
                   const element = document.getElementById(hash);
-                  const editor =
+                  if (
                     hash === "questionnaire-resource" &&
-                    element?.querySelector("textarea");
-                  if (!editor) {
-                    element?.focus();
+                    element?.dispatchEvent(
+                      new CustomEvent(questionnaireFindingEvent, {
+                        cancelable: true,
+                        detail: finding.path,
+                      }),
+                    ) === false
+                  )
                     return;
-                  }
-                  editor.focus();
-                  const link = itemLinkId(editor.value, finding.path);
-                  const range = link && linkIdRange(editor.value, link);
-                  if (range) editor.setSelectionRange(...range);
+                  element?.focus();
                 });
               };
               return {

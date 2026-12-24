@@ -26,6 +26,7 @@ struct TokenPolicyIntegrationTests {
         var roles = [TestApp.researcherRole]
         var groups = ["/Test Group/admin"]
         var azp: String? = "trove-web"
+        var sid: String? = UUID().uuidString
 
         // Signing invalid test claims is intentional; the server performs validation.
         func verify(using algorithm: some JWTAlgorithm) async throws {}
@@ -105,6 +106,22 @@ struct TokenPolicyIntegrationTests {
     func malformedAudienceThrowsInsteadOfTrapping(json: String) {
         #expect(throws: (any Error).self) {
             try JSONDecoder().decode(KeycloakAudience.self, from: Data(json.utf8))
+        }
+    }
+
+    @Test
+    func dashboardTokenRequiresASession() async throws {
+        var claims = TokenClaims()
+        claims.sid = nil
+        let keys = JWTKeyCollection()
+        await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256)
+        let token = try await keys.sign(claims, kid: "test-key")
+        try await TestApp.withApp(token: .none) { app, _ in
+            try await app.test(.GET, "\(apiBasePath)/groups", beforeRequest: { request in
+                request.bearerAuth(token)
+            }) { response in
+                #expect(response.status == .unauthorized)
+            }
         }
     }
 

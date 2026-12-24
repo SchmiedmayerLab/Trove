@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+volumes:
+  authoring-socket:
+
+services:
+  server:
+    volumes:
+      - authoring-socket:/run/trove-authoring:ro
+    depends_on:
+      authoring-worker:
+        condition: service_healthy
+  authoring-worker:
+    image: ${AUTHORING_WORKER_IMAGE:-trove-authoring-worker:local}
+    build:
+      context: ../authoring
+    user: "999:999"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 16
+    mem_limit: 512m
+    cpus: 1
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - authoring-socket:/run/trove-authoring
+    healthcheck:
+      test: [CMD, /usr/bin/test, -S, /run/trove-authoring/worker.sock]
+      interval: 5s
+      timeout: 2s
+      retries: 4

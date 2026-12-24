@@ -179,8 +179,7 @@ struct StudyRetentionTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.DELETE, "\(apiBasePath)/studies/\(studyID)", beforeRequest: { request in
                 request.bearerAuth(token)
                 request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")

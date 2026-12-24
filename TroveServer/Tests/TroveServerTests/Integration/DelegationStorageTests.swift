@@ -24,9 +24,8 @@ struct DelegationStorageTests {
             let owner = context(subject: "owner", admin: true)
             let service = app.grove[DelegationService.self]
             let grant = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
-            let sql = try #require(app.db as? any SQLDatabase)
             // This database belongs solely to this test. Break the mandatory sink, not its checks.
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await #expect(throws: (any Error).self) {
                 try await AuthContext.$current.withValue(owner) {
                     if revoking {

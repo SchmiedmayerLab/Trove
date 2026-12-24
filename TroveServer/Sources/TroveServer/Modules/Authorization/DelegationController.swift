@@ -63,6 +63,15 @@ extension Components.Schemas.StudyDelegation {
             studyId: grant.studyID.uuidString,
             clientId: grant.clientID,
             preset: preset,
+            operations: grant.preset.orderedPermissions.compactMap { permission in
+                switch permission {
+                case .inspect: .inspect
+                case .edit: .edit
+                case .validate: .validate
+                // No preset includes publication (see `DelegationPreset.permissions`).
+                case .publish: nil
+                }
+            },
             createdAt: grant.createdAt,
             expiresAt: grant.expiresAt,
             revokedAt: grant.revokedAt

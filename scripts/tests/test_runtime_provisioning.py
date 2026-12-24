@@ -109,6 +109,42 @@ esac
                 privileges.add(" ".join(granted.split()))
         self.assertEqual(privileges, {"SELECT, INSERT", "UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject)"})
 
+    def test_authoring_runtime_accepts_only_lifecycle_updates(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        privileges = set()
+        for granted, relations in re.findall(
+            r'^GRANT\s+([^;]+?)\s+ON\s+([^;]+?)\s+TO\s+:"runtime_name";', source, re.MULTILINE
+        ):
+            if re.search(r"public\.authoring_jobs\b", relations):
+                privileges.add(" ".join(granted.split()))
+        self.assertEqual(privileges, {
+            "SELECT, INSERT",
+            "UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until, revoked_at)",
+        })
+        self.assertIn('REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";', source)
+
+    def test_shared_integration_credential_grants_are_column_scoped(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        grants = {}
+        for granted, relations in re.findall(
+            r'^GRANT\s+([^;]+?)\s+ON\s+([^;]+?)\s+TO\s+:"runtime_name";', source, re.MULTILINE
+        ):
+            for table in re.findall(r"public\.(integration_[a-z_]+)\b", relations):
+                grants.setdefault(table, set()).add(" ".join(granted.split()))
+        self.assertEqual(grants, {
+            "integration_credentials": {
+                "SELECT", "INSERT (id, owner_group_id, adapter, target, target_revision, operation, label, creation_audit_id)",
+                "UPDATE (revocation_audit_id)",
+            },
+            "integration_credential_versions": {
+                "SELECT", "INSERT (id, credential_id, secret_resource, state, key_id, credential_mac)",
+                "UPDATE (state, secret_version, secret_arn, activation_audit_id, retirement_audit_id)",
+            },
+            "integration_credential_assignments": {
+                "SELECT", "INSERT (id, credential_id, group_id, grant_audit_id)", "UPDATE (revocation_audit_id)",
+            },
+        })
+
     def test_provider_grants_cover_every_provider_table_without_deletion(self):
         sources = ROOT / "TroveServer/Sources/TroveServer"
         schemas = [*sources.glob("Migrations/Postgres/*Provider*.swift"), sources / "Modules/Provider/ProviderWorkerSchema.swift"]

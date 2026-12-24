@@ -138,9 +138,8 @@ struct ConsentSafetyIntegrationTests {
         try await TestApp.withApp(token: .participant(subject: Self.subject)) { app, token in
             let enrollment = try await Self.fixture(on: app)
             let id = try enrollment.requireId()
-            let sql = try #require(app.db as? any SQLDatabase)
             let presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: id.uuidString, token: token)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.POST, "\(apiBasePath)/participant/enrollments/\(id)/consents", beforeRequest: { request in
                 request.bearerAuth(token)
                 try request.encodeMultipartConsentBody(

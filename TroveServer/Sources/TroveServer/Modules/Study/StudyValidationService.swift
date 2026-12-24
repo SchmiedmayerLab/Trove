@@ -52,6 +52,16 @@ final class StudyValidationService: Module, @unchecked Sendable {
         self.validator = validator
     }
 
+    private static func requirePublicationState(
+        _ study: Study, groupID: UUID, draftRevision: UUID, publicationRevision: Int, on transaction: any Database
+    ) async throws {
+        try study.requireDraftRevision(draftRevision)
+        guard study.$group.id == groupID,
+              try await Self.nextPublicationRevision(studyID: study.requireId(), on: transaction) == publicationRevision else {
+            throw ServerError.conflict("Publication state changed during validation; validate again")
+        }
+    }
+
     func validate(studyID: UUID, expectedRevision: UUID) async throws -> Report {
         let capture = try await capture(studyID: studyID, expectedRevision: expectedRevision)
         let study = capture.study
@@ -104,7 +114,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
     /// Validates one questionnaire component's stored resource without staging or recording anything.
     func validateComponent(studyID: UUID, componentID: UUID) async throws -> (draftRevision: UUID, result: QuestionnaireValidationService.Result) {
         let (draftRevision, content) = try await studyService.readQuestionnaire(
-            studyID: studyID, componentID: componentID, operation: .validate, purpose: "validation"
+            studyID: studyID, componentID: componentID, operation: .validate, purpose: "validation", stage: .execution
         )
         let result = try await QuestionnaireValidationService(validator: validator)
             .validate(bytes: Data(content.questionnaire.utf8), evaluationInstant: Date())
@@ -113,7 +123,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
     }
 
     private func authorizeReport(studyID: UUID, revision: UUID) async throws {
-        try await studyService.readDraft(id: studyID, operation: .validate) { current, _ in
+        try await studyService.readDraft(id: studyID, operation: .validate, disclosingRevision: revision) { current, _ in
             try current.requireDraftRevision(revision)
         }
     }
@@ -136,13 +146,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
         let expiresAt = evidence.compactMap { $0.validation.validUntil }.reduce(createdAt.addingTimeInterval(3600), min)
         try Task.checkCancellation()
         guard expiresAt > Date() else { throw ServerError.conflict("Questionnaire eligibility expired during validation") }
-        let artifact = try await ArtifactStore(database: repository.database, storage: storageService).stage(
-            publication.bundle,
-            purpose: .publication,
-            ownerID: studyID,
-            scope: .init(studyID: studyID, groupID: study.$group.id),
-            now: createdAt
-        )
+        let artifact = try await stageArchive(publication.bundle, for: study, publicationRevision: publicationRevision, at: createdAt)
         let candidate = StudyPublicationCandidate(
             studyID: studyID,
             groupID: study.$group.id,
@@ -177,11 +181,36 @@ final class StudyValidationService: Module, @unchecked Sendable {
         return try await persist(candidate)
     }
 
+    private func stageArchive(
+        _ bundle: Data, for study: Study, publicationRevision: Int, at createdAt: Date
+    ) async throws -> ArtifactReference {
+        let studyID = try study.requireId()
+        let groupID = study.$group.id
+        let draftRevision = study.draftRevision
+        let scope = StudyArtifactScope(studyID: studyID, groupID: groupID)
+        let store = ArtifactStore(database: repository.database, storage: storageService)
+        guard try AuthContext.requireCurrent().clientAccess == .delegatedDraft else {
+            return try await store.stage(bundle, purpose: .publication, ownerID: studyID, scope: scope, now: createdAt)
+        }
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .validate)
+        let reference = try await repository.database.transaction { transaction in
+            let current = try await self.repository.lockStudy(id: studyID, on: transaction)
+            _ = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: current, on: transaction)
+            try await Self.requirePublicationState(
+                current, groupID: groupID, draftRevision: draftRevision, publicationRevision: publicationRevision, on: transaction
+            )
+            return try await ArtifactStore(database: transaction, storage: store.storage)
+                .reserveStudyArtifact(bundle, purpose: .publication, scope: scope, now: createdAt)
+        }
+        try await store.uploadReservedStudyArtifact(bundle, reference: reference)
+        return reference
+    }
+
     private func capture(studyID: UUID, expectedRevision: UUID) async throws -> Capture {
-        let access = try await authorizationService.prepareDraftAccess(operation: .validate)
+        let access = try await authorizationService.delegation.prepare(.execution, operation: .validate)
         return try await repository.database.transaction { transaction in
             let locked = try await self.repository.lockStudy(id: studyID, on: transaction)
-            let context = try await self.authorizationService.authorizeDraft(access, study: locked, on: transaction)
+            let context = try await self.authorizationService.delegation.recheck(access, stage: .execution, study: locked, on: transaction)
             try locked.requireDraftRevision(expectedRevision)
             guard let snapshot = try await self.repository.loadWithComponentsAndSchedules(id: studyID, on: transaction) else {
                 throw ServerError.notFound("Study draft not found")
@@ -225,16 +254,18 @@ final class StudyValidationService: Module, @unchecked Sendable {
     }
 
     private func persist(_ candidate: StudyPublicationCandidate) async throws -> StudyPublicationCandidate {
-        // A remote validation may take longer than the authorization freshness window.
-        let access = try await authorizationService.prepareDraftAccess(operation: .validate)
+        // The upload runs outside the reservation transaction, so obtain fresh authority before persisting the candidate.
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .validate)
         return try await repository.database.transaction { transaction in
             let current = try await self.repository.lockStudy(id: candidate.studyID, on: transaction)
-            let context = try await self.authorizationService.authorizeDraft(access, study: current, on: transaction)
-            try current.requireDraftRevision(candidate.draftRevision)
-            guard current.$group.id == candidate.groupID,
-                  try await Self.nextPublicationRevision(studyID: candidate.studyID, on: transaction) == candidate.publicationRevision else {
-                throw ServerError.conflict("Publication state changed during validation; validate again")
-            }
+            let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: current, on: transaction)
+            try await Self.requirePublicationState(
+                current,
+                groupID: candidate.groupID,
+                draftRevision: candidate.draftRevision,
+                publicationRevision: candidate.publicationRevision,
+                on: transaction
+            )
             try candidate.requireCurrentEvidence(validatorIdentity: self.validator.expectedIdentity, now: Date())
             try await Self.requireApprovals(candidate.snapshot.instruments, on: transaction)
             try await candidate.create(on: transaction)

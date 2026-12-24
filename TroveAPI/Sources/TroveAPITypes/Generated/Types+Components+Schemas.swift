@@ -1279,6 +1279,14 @@ extension Components {
             case study_export_disclosure = "study.export.disclosure"
             case study_data_disclosure = "study.data.disclosure"
             case study_recording_disclosure = "study.recording.disclosure"
+            case authoring_job_created = "authoring.job.created"
+            case authoring_job_extraction = "authoring.job.extraction"
+            case authoring_job_candidate = "authoring.job.candidate"
+            case authoring_job_applied = "authoring.job.applied"
+            case authoring_job_completed = "authoring.job.completed"
+            case authoring_job_cancelled = "authoring.job.cancelled"
+            case authoring_job_revoked = "authoring.job.revoked"
+            case authoring_job_disclosure = "authoring.job.disclosure"
         }
         /// - Remark: Generated from `#/components/schemas/StudyPublicationInput`.
         public struct StudyPublicationInput: Codable, Hashable, Sendable {
@@ -3071,7 +3079,7 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/state`.
             public var state: Components.Schemas.QuestionnaireScenarioItemState.StatePayload
-            /// `unconditional`: no condition and every enclosing item enabled. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/reason`.
@@ -3081,11 +3089,12 @@ extension Components {
                 case conditionsNotMet = "conditionsNotMet"
                 case ancestorDisabled = "ancestorDisabled"
                 case ancestorNotEvaluated = "ancestorNotEvaluated"
+                case parentUnanswered = "parentUnanswered"
                 case conditionNotEvaluated = "conditionNotEvaluated"
                 case expressionNotEvaluated = "expressionNotEvaluated"
                 case dependencyCycle = "dependencyCycle"
             }
-            /// `unconditional`: no condition and every enclosing item enabled. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/reason`.
@@ -3099,7 +3108,7 @@ extension Components {
             ///   - linkId:
             ///   - instance: The repeat context, one entry for each enclosing repeating group or question.
             ///   - state:
-            ///   - reason: `unconditional`: no condition and every enclosing item enabled. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            ///   - reason: `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///   - conditions:
             public init(
                 path: Swift.String,
@@ -3296,6 +3305,9 @@ extension Components {
                 ])
             }
         }
+        /// inspectStudy reads the study draft and its components. editStudyDraft additionally edits and validates the draft. No preset publishes, reads participant data, exports, manages credentials or delegates further.
+        ///
+        ///
         /// - Remark: Generated from `#/components/schemas/StudyDelegationPreset`.
         @frozen public enum StudyDelegationPreset: String, Codable, Hashable, Sendable, CaseIterable {
             case inspectStudy = "inspectStudy"
@@ -3360,6 +3372,10 @@ extension Components {
             public var clientId: Swift.String
             /// - Remark: Generated from `#/components/schemas/StudyDelegation/preset`.
             public var preset: Components.Schemas.StudyDelegationPreset
+            /// The operations the preset allows, in a fixed order.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyDelegation/operations`.
+            public var operations: [Components.Schemas.StudyDelegationOperation]
             /// - Remark: Generated from `#/components/schemas/StudyDelegation/createdAt`.
             public var createdAt: Foundation.Date
             /// - Remark: Generated from `#/components/schemas/StudyDelegation/expiresAt`.
@@ -3373,6 +3389,7 @@ extension Components {
             ///   - studyId:
             ///   - clientId:
             ///   - preset:
+            ///   - operations: The operations the preset allows, in a fixed order.
             ///   - createdAt:
             ///   - expiresAt:
             ///   - revokedAt:
@@ -3381,6 +3398,7 @@ extension Components {
                 studyId: Swift.String,
                 clientId: Swift.String,
                 preset: Components.Schemas.StudyDelegationPreset,
+                operations: [Components.Schemas.StudyDelegationOperation],
                 createdAt: Foundation.Date,
                 expiresAt: Foundation.Date,
                 revokedAt: Foundation.Date? = nil
@@ -3389,6 +3407,7 @@ extension Components {
                 self.studyId = studyId
                 self.clientId = clientId
                 self.preset = preset
+                self.operations = operations
                 self.createdAt = createdAt
                 self.expiresAt = expiresAt
                 self.revokedAt = revokedAt
@@ -3398,6 +3417,7 @@ extension Components {
                 case studyId
                 case clientId
                 case preset
+                case operations
                 case createdAt
                 case expiresAt
                 case revokedAt
@@ -3420,6 +3440,10 @@ extension Components {
                     Components.Schemas.StudyDelegationPreset.self,
                     forKey: .preset
                 )
+                self.operations = try container.decode(
+                    [Components.Schemas.StudyDelegationOperation].self,
+                    forKey: .operations
+                )
                 self.createdAt = try container.decode(
                     Foundation.Date.self,
                     forKey: .createdAt
@@ -3437,6 +3461,7 @@ extension Components {
                     "studyId",
                     "clientId",
                     "preset",
+                    "operations",
                     "createdAt",
                     "expiresAt",
                     "revokedAt"
@@ -9449,6 +9474,10 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/QuestionnaireComponentResponse/languageApprovals`.
             public var languageApprovals: [Components.Schemas.QuestionnaireLanguageApproval]
+            /// On GET, the study draft revision read with this questionnaire and its approvals. On PUT, the revision committed by this edit.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireComponentResponse/draftRevision`.
+            public var draftRevision: Swift.String?
             /// Creates a new `QuestionnaireComponentResponse`.
             ///
             /// - Parameters:
@@ -9460,6 +9489,7 @@ extension Components {
             ///   - sha256: SHA-256 of the stored resource, which an approval names.
             ///   - administrationLanguages:
             ///   - languageApprovals: Approvals in force for the stored resource.
+            ///   - draftRevision: On GET, the study draft revision read with this questionnaire and its approvals. On PUT, the revision committed by this edit.
             public init(
                 id: Swift.String,
                 name: Swift.String,
@@ -9468,7 +9498,8 @@ extension Components {
                 translationLanguages: [Swift.String],
                 sha256: Swift.String,
                 administrationLanguages: Components.Schemas.AdministrationLanguages,
-                languageApprovals: [Components.Schemas.QuestionnaireLanguageApproval]
+                languageApprovals: [Components.Schemas.QuestionnaireLanguageApproval],
+                draftRevision: Swift.String? = nil
             ) {
                 self.id = id
                 self.name = name
@@ -9478,6 +9509,7 @@ extension Components {
                 self.sha256 = sha256
                 self.administrationLanguages = administrationLanguages
                 self.languageApprovals = languageApprovals
+                self.draftRevision = draftRevision
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -9488,6 +9520,7 @@ extension Components {
                 case sha256
                 case administrationLanguages
                 case languageApprovals
+                case draftRevision
             }
         }
         /// Defines how the start date of an export session is determined. This represents a strategy rather than a concrete date.
@@ -10424,6 +10457,2331 @@ extension Components {
                 case language
                 case phoneNumber
             }
+        }
+        /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute`.
+        public struct GroupInferenceRoute: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute/routeId`.
+            public var routeId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute/model`.
+            public var model: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceRoute/defaultGrant`.
+            public var defaultGrant: Components.Schemas.InferenceDefaultGrant?
+            /// Creates a new `GroupInferenceRoute`.
+            ///
+            /// - Parameters:
+            ///   - routeId:
+            ///   - model:
+            ///   - routeGeneration:
+            ///   - evidenceSHA256:
+            ///   - defaultGrant:
+            public init(
+                routeId: Swift.String,
+                model: Swift.String,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                evidenceSHA256: Swift.String,
+                defaultGrant: Components.Schemas.InferenceDefaultGrant? = nil
+            ) {
+                self.routeId = routeId
+                self.model = model
+                self.routeGeneration = routeGeneration
+                self.evidenceSHA256 = evidenceSHA256
+                self.defaultGrant = defaultGrant
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeId
+                case model
+                case routeGeneration
+                case evidenceSHA256
+                case defaultGrant
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.model = try container.decode(
+                    Swift.String.self,
+                    forKey: .model
+                )
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                self.defaultGrant = try container.decodeIfPresent(
+                    Components.Schemas.InferenceDefaultGrant.self,
+                    forKey: .defaultGrant
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeId",
+                    "model",
+                    "routeGeneration",
+                    "evidenceSHA256",
+                    "defaultGrant"
+                ])
+            }
+        }
+        /// The current team grant for the selected platform default. The server checks the team, default revision, and grant sequence.
+        ///
+        /// - Remark: Generated from `#/components/schemas/InferenceDefaultGrant`.
+        public struct InferenceDefaultGrant: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceDefaultGrant/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceDefaultGrant/defaultRevision`.
+            public var defaultRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceDefaultGrant/grantSequence`.
+            public var grantSequence: Components.Schemas.InferenceDefaultGrantSequence
+            /// Creates a new `InferenceDefaultGrant`.
+            ///
+            /// - Parameters:
+            ///   - groupId:
+            ///   - defaultRevision:
+            ///   - grantSequence:
+            public init(
+                groupId: Swift.String,
+                defaultRevision: Swift.String,
+                grantSequence: Components.Schemas.InferenceDefaultGrantSequence
+            ) {
+                self.groupId = groupId
+                self.defaultRevision = defaultRevision
+                self.grantSequence = grantSequence
+            }
+            public enum CodingKeys: String, CodingKey {
+                case groupId
+                case defaultRevision
+                case grantSequence
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.groupId = try container.decode(
+                    Swift.String.self,
+                    forKey: .groupId
+                )
+                self.defaultRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .defaultRevision
+                )
+                self.grantSequence = try container.decode(
+                    Components.Schemas.InferenceDefaultGrantSequence.self,
+                    forKey: .grantSequence
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "groupId",
+                    "defaultRevision",
+                    "grantSequence"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes`.
+        public struct PlatformInferenceRoutes: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/defaultSettings`.
+            public var defaultSettings: Components.Schemas.PlatformInferenceDefault
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload`.
+            public struct RoutesPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/routeId`.
+                public var routeId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/routeGeneration`.
+                public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/routeRevision`.
+                public var routeRevision: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/evidenceSHA256`.
+                public var evidenceSHA256: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/model`.
+                public var model: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/RoutesPayload/active`.
+                public var active: Swift.Bool
+                /// Creates a new `RoutesPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - routeId:
+                ///   - routeGeneration:
+                ///   - routeRevision:
+                ///   - evidenceSHA256:
+                ///   - model:
+                ///   - active:
+                public init(
+                    routeId: Swift.String,
+                    routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                    routeRevision: Swift.String,
+                    evidenceSHA256: Swift.String,
+                    model: Swift.String,
+                    active: Swift.Bool
+                ) {
+                    self.routeId = routeId
+                    self.routeGeneration = routeGeneration
+                    self.routeRevision = routeRevision
+                    self.evidenceSHA256 = evidenceSHA256
+                    self.model = model
+                    self.active = active
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case routeId
+                    case routeGeneration
+                    case routeRevision
+                    case evidenceSHA256
+                    case model
+                    case active
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.routeId = try container.decode(
+                        Swift.String.self,
+                        forKey: .routeId
+                    )
+                    self.routeGeneration = try container.decode(
+                        Components.Schemas.InferenceRouteGeneration.self,
+                        forKey: .routeGeneration
+                    )
+                    self.routeRevision = try container.decode(
+                        Swift.String.self,
+                        forKey: .routeRevision
+                    )
+                    self.evidenceSHA256 = try container.decode(
+                        Swift.String.self,
+                        forKey: .evidenceSHA256
+                    )
+                    self.model = try container.decode(
+                        Swift.String.self,
+                        forKey: .model
+                    )
+                    self.active = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .active
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "routeId",
+                        "routeGeneration",
+                        "routeRevision",
+                        "evidenceSHA256",
+                        "model",
+                        "active"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/routes`.
+            public typealias RoutesPayload = [Components.Schemas.PlatformInferenceRoutes.RoutesPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/routes`.
+            public var routes: Components.Schemas.PlatformInferenceRoutes.RoutesPayload
+            /// Creates a new `PlatformInferenceRoutes`.
+            ///
+            /// - Parameters:
+            ///   - defaultSettings:
+            ///   - routes:
+            public init(
+                defaultSettings: Components.Schemas.PlatformInferenceDefault,
+                routes: Components.Schemas.PlatformInferenceRoutes.RoutesPayload
+            ) {
+                self.defaultSettings = defaultSettings
+                self.routes = routes
+            }
+            public enum CodingKeys: String, CodingKey {
+                case defaultSettings
+                case routes
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.defaultSettings = try container.decode(
+                    Components.Schemas.PlatformInferenceDefault.self,
+                    forKey: .defaultSettings
+                )
+                self.routes = try container.decode(
+                    Components.Schemas.PlatformInferenceRoutes.RoutesPayload.self,
+                    forKey: .routes
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "defaultSettings",
+                    "routes"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceRouteSelection`.
+        public struct PlatformInferenceRouteSelection: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRouteSelection/routeId`.
+            public var routeId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceRouteSelection/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// Creates a new `PlatformInferenceRouteSelection`.
+            ///
+            /// - Parameters:
+            ///   - routeId:
+            ///   - routeGeneration:
+            public init(
+                routeId: Swift.String,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration
+            ) {
+                self.routeId = routeId
+                self.routeGeneration = routeGeneration
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeId
+                case routeGeneration
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeId",
+                    "routeGeneration"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialRoute`.
+        public struct InferenceCredentialRoute: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialRoute/routeId`.
+            public var routeId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialRoute/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialRoute/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// Creates a new `InferenceCredentialRoute`.
+            ///
+            /// - Parameters:
+            ///   - routeId:
+            ///   - routeGeneration:
+            ///   - evidenceSHA256:
+            public init(
+                routeId: Swift.String,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                evidenceSHA256: Swift.String
+            ) {
+                self.routeId = routeId
+                self.routeGeneration = routeGeneration
+                self.evidenceSHA256 = evidenceSHA256
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeId
+                case routeGeneration
+                case evidenceSHA256
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeId",
+                    "routeGeneration",
+                    "evidenceSHA256"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRevocationInput`.
+        public struct PlatformInferenceCredentialRevocationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRevocationInput/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// The active version shown at confirmation. Omission asserts there is no active version.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRevocationInput/expectedActiveVersionId`.
+            public var expectedActiveVersionId: Swift.String?
+            /// The pending version shown at confirmation. Omission asserts there is no pending version.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRevocationInput/expectedPendingVersionId`.
+            public var expectedPendingVersionId: Swift.String?
+            /// Creates a new `PlatformInferenceCredentialRevocationInput`.
+            ///
+            /// - Parameters:
+            ///   - route:
+            ///   - expectedActiveVersionId: The active version shown at confirmation. Omission asserts there is no active version.
+            ///   - expectedPendingVersionId: The pending version shown at confirmation. Omission asserts there is no pending version.
+            public init(
+                route: Components.Schemas.InferenceCredentialRoute,
+                expectedActiveVersionId: Swift.String? = nil,
+                expectedPendingVersionId: Swift.String? = nil
+            ) {
+                self.route = route
+                self.expectedActiveVersionId = expectedActiveVersionId
+                self.expectedPendingVersionId = expectedPendingVersionId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case route
+                case expectedActiveVersionId
+                case expectedPendingVersionId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.expectedActiveVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .expectedActiveVersionId
+                )
+                self.expectedPendingVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .expectedPendingVersionId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "route",
+                    "expectedActiveVersionId",
+                    "expectedPendingVersionId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata`.
+        public struct PlatformInferenceCredentialMetadata: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/label`.
+            public var label: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/activeVersionId`.
+            public var activeVersionId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/pendingVersionId`.
+            public var pendingVersionId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialMetadata/revoked`.
+            public var revoked: Swift.Bool
+            /// Creates a new `PlatformInferenceCredentialMetadata`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - label:
+            ///   - route:
+            ///   - activeVersionId:
+            ///   - pendingVersionId:
+            ///   - revoked:
+            public init(
+                id: Swift.String,
+                label: Swift.String,
+                route: Components.Schemas.InferenceCredentialRoute,
+                activeVersionId: Swift.String? = nil,
+                pendingVersionId: Swift.String? = nil,
+                revoked: Swift.Bool
+            ) {
+                self.id = id
+                self.label = label
+                self.route = route
+                self.activeVersionId = activeVersionId
+                self.pendingVersionId = pendingVersionId
+                self.revoked = revoked
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case label
+                case route
+                case activeVersionId
+                case pendingVersionId
+                case revoked
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.activeVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .activeVersionId
+                )
+                self.pendingVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .pendingVersionId
+                )
+                self.revoked = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .revoked
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "label",
+                    "route",
+                    "activeVersionId",
+                    "pendingVersionId",
+                    "revoked"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRegistrationInput`.
+        public struct PlatformInferenceCredentialRegistrationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRegistrationInput/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRegistrationInput/label`.
+            public var label: Swift.String
+            /// Creates a new `PlatformInferenceCredentialRegistrationInput`.
+            ///
+            /// - Parameters:
+            ///   - route:
+            ///   - label:
+            public init(
+                route: Components.Schemas.InferenceCredentialRoute,
+                label: Swift.String
+            ) {
+                self.route = route
+                self.label = label
+            }
+            public enum CodingKeys: String, CodingKey {
+                case route
+                case label
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "route",
+                    "label"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialActivationInput`.
+        public struct PlatformInferenceCredentialActivationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialActivationInput/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialActivationInput/expectedVersionId`.
+            public var expectedVersionId: Swift.String?
+            /// Creates a new `PlatformInferenceCredentialActivationInput`.
+            ///
+            /// - Parameters:
+            ///   - route:
+            ///   - expectedVersionId:
+            public init(
+                route: Components.Schemas.InferenceCredentialRoute,
+                expectedVersionId: Swift.String? = nil
+            ) {
+                self.route = route
+                self.expectedVersionId = expectedVersionId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case route
+                case expectedVersionId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.expectedVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .expectedVersionId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "route",
+                    "expectedVersionId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRotationInput`.
+        public struct PlatformInferenceCredentialRotationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRotationInput/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRotationInput/expectedVersionId`.
+            public var expectedVersionId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRotationInput/credential`.
+            public var credential: Components.Schemas.InferenceCredentialInput
+            /// Creates a new `PlatformInferenceCredentialRotationInput`.
+            ///
+            /// - Parameters:
+            ///   - route:
+            ///   - expectedVersionId:
+            ///   - credential:
+            public init(
+                route: Components.Schemas.InferenceCredentialRoute,
+                expectedVersionId: Swift.String? = nil,
+                credential: Components.Schemas.InferenceCredentialInput
+            ) {
+                self.route = route
+                self.expectedVersionId = expectedVersionId
+                self.credential = credential
+            }
+            public enum CodingKeys: String, CodingKey {
+                case route
+                case expectedVersionId
+                case credential
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.expectedVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .expectedVersionId
+                )
+                self.credential = try container.decode(
+                    Components.Schemas.InferenceCredentialInput.self,
+                    forKey: .credential
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "route",
+                    "expectedVersionId",
+                    "credential"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentInput`.
+        public struct PlatformInferenceCredentialAssignmentInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentInput/route`.
+            public var route: Components.Schemas.InferenceCredentialRoute
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentInput/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentInput/active`.
+            public var active: Swift.Bool
+            /// Creates a new `PlatformInferenceCredentialAssignmentInput`.
+            ///
+            /// - Parameters:
+            ///   - route:
+            ///   - groupId:
+            ///   - active:
+            public init(
+                route: Components.Schemas.InferenceCredentialRoute,
+                groupId: Swift.String,
+                active: Swift.Bool
+            ) {
+                self.route = route
+                self.groupId = groupId
+                self.active = active
+            }
+            public enum CodingKeys: String, CodingKey {
+                case route
+                case groupId
+                case active
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.route = try container.decode(
+                    Components.Schemas.InferenceCredentialRoute.self,
+                    forKey: .route
+                )
+                self.groupId = try container.decode(
+                    Swift.String.self,
+                    forKey: .groupId
+                )
+                self.active = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .active
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "route",
+                    "groupId",
+                    "active"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentMetadata`.
+        public struct PlatformInferenceCredentialAssignmentMetadata: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentMetadata/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialAssignmentMetadata/groupId`.
+            public var groupId: Swift.String
+            /// Creates a new `PlatformInferenceCredentialAssignmentMetadata`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - groupId:
+            public init(
+                id: Swift.String,
+                groupId: Swift.String
+            ) {
+                self.id = id
+                self.groupId = groupId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case groupId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.groupId = try container.decode(
+                    Swift.String.self,
+                    forKey: .groupId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "groupId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefault`.
+        public struct PlatformInferenceDefault: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefault/revision`.
+            public var revision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefault/selection`.
+            public var selection: Components.Schemas.PlatformInferenceRouteSelection?
+            /// Creates a new `PlatformInferenceDefault`.
+            ///
+            /// - Parameters:
+            ///   - revision:
+            ///   - selection:
+            public init(
+                revision: Swift.String,
+                selection: Components.Schemas.PlatformInferenceRouteSelection? = nil
+            ) {
+                self.revision = revision
+                self.selection = selection
+            }
+            public enum CodingKeys: String, CodingKey {
+                case revision
+                case selection
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.revision = try container.decode(
+                    Swift.String.self,
+                    forKey: .revision
+                )
+                self.selection = try container.decodeIfPresent(
+                    Components.Schemas.PlatformInferenceRouteSelection.self,
+                    forKey: .selection
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "revision",
+                    "selection"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultRouteInput`.
+        public struct PlatformInferenceDefaultRouteInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultRouteInput/expectedRevision`.
+            public var expectedRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultRouteInput/selection`.
+            public var selection: Components.Schemas.PlatformInferenceRouteSelection
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultRouteInput/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// Creates a new `PlatformInferenceDefaultRouteInput`.
+            ///
+            /// - Parameters:
+            ///   - expectedRevision:
+            ///   - selection:
+            ///   - evidenceSHA256:
+            public init(
+                expectedRevision: Swift.String,
+                selection: Components.Schemas.PlatformInferenceRouteSelection,
+                evidenceSHA256: Swift.String
+            ) {
+                self.expectedRevision = expectedRevision
+                self.selection = selection
+                self.evidenceSHA256 = evidenceSHA256
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expectedRevision
+                case selection
+                case evidenceSHA256
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expectedRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .expectedRevision
+                )
+                self.selection = try container.decode(
+                    Components.Schemas.PlatformInferenceRouteSelection.self,
+                    forKey: .selection
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expectedRevision",
+                    "selection",
+                    "evidenceSHA256"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeamPage`.
+        public struct PlatformInferenceDefaultTeamPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeamPage/defaultRevision`.
+            public var defaultRevision: Swift.String
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeamPage/nextAfterGroupId`.
+            public var nextAfterGroupId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeamPage/teams`.
+            public var teams: [Components.Schemas.PlatformInferenceDefaultTeam]
+            /// Creates a new `PlatformInferenceDefaultTeamPage`.
+            ///
+            /// - Parameters:
+            ///   - defaultRevision:
+            ///   - nextAfterGroupId: Exclusive cursor for the next page. Omitted on the last page.
+            ///   - teams:
+            public init(
+                defaultRevision: Swift.String,
+                nextAfterGroupId: Swift.String? = nil,
+                teams: [Components.Schemas.PlatformInferenceDefaultTeam]
+            ) {
+                self.defaultRevision = defaultRevision
+                self.nextAfterGroupId = nextAfterGroupId
+                self.teams = teams
+            }
+            public enum CodingKeys: String, CodingKey {
+                case defaultRevision
+                case nextAfterGroupId
+                case teams
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.defaultRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .defaultRevision
+                )
+                self.nextAfterGroupId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .nextAfterGroupId
+                )
+                self.teams = try container.decode(
+                    [Components.Schemas.PlatformInferenceDefaultTeam].self,
+                    forKey: .teams
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "defaultRevision",
+                    "nextAfterGroupId",
+                    "teams"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam`.
+        public struct PlatformInferenceDefaultTeam: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam/name`.
+            public var name: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam/grantSequence`.
+            public var grantSequence: Components.Schemas.InferenceDefaultGrantSequence
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam/eligible`.
+            public var eligible: Swift.Bool
+            /// Creates a new `PlatformInferenceDefaultTeam`.
+            ///
+            /// - Parameters:
+            ///   - groupId:
+            ///   - name:
+            ///   - grantSequence:
+            ///   - eligible:
+            public init(
+                groupId: Swift.String,
+                name: Swift.String,
+                grantSequence: Components.Schemas.InferenceDefaultGrantSequence,
+                eligible: Swift.Bool
+            ) {
+                self.groupId = groupId
+                self.name = name
+                self.grantSequence = grantSequence
+                self.eligible = eligible
+            }
+            public enum CodingKeys: String, CodingKey {
+                case groupId
+                case name
+                case grantSequence
+                case eligible
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.groupId = try container.decode(
+                    Swift.String.self,
+                    forKey: .groupId
+                )
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.grantSequence = try container.decode(
+                    Components.Schemas.InferenceDefaultGrantSequence.self,
+                    forKey: .grantSequence
+                )
+                self.eligible = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .eligible
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "groupId",
+                    "name",
+                    "grantSequence",
+                    "eligible"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibilityInput`.
+        public struct PlatformInferenceDefaultEligibilityInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibilityInput/expectedRevision`.
+            public var expectedRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibilityInput/expectedGrantSequence`.
+            public var expectedGrantSequence: Components.Schemas.InferenceDefaultGrantSequence
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibilityInput/eligible`.
+            public var eligible: Swift.Bool
+            /// Creates a new `PlatformInferenceDefaultEligibilityInput`.
+            ///
+            /// - Parameters:
+            ///   - expectedRevision:
+            ///   - expectedGrantSequence:
+            ///   - eligible:
+            public init(
+                expectedRevision: Swift.String,
+                expectedGrantSequence: Components.Schemas.InferenceDefaultGrantSequence,
+                eligible: Swift.Bool
+            ) {
+                self.expectedRevision = expectedRevision
+                self.expectedGrantSequence = expectedGrantSequence
+                self.eligible = eligible
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expectedRevision
+                case expectedGrantSequence
+                case eligible
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expectedRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .expectedRevision
+                )
+                self.expectedGrantSequence = try container.decode(
+                    Components.Schemas.InferenceDefaultGrantSequence.self,
+                    forKey: .expectedGrantSequence
+                )
+                self.eligible = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .eligible
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expectedRevision",
+                    "expectedGrantSequence",
+                    "eligible"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibility`.
+        public struct PlatformInferenceDefaultEligibility: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibility/defaultRevision`.
+            public var defaultRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibility/grantSequence`.
+            public var grantSequence: Components.Schemas.InferenceDefaultGrantSequence
+            /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibility/eligible`.
+            public var eligible: Swift.Bool
+            /// Creates a new `PlatformInferenceDefaultEligibility`.
+            ///
+            /// - Parameters:
+            ///   - defaultRevision:
+            ///   - grantSequence:
+            ///   - eligible:
+            public init(
+                defaultRevision: Swift.String,
+                grantSequence: Components.Schemas.InferenceDefaultGrantSequence,
+                eligible: Swift.Bool
+            ) {
+                self.defaultRevision = defaultRevision
+                self.grantSequence = grantSequence
+                self.eligible = eligible
+            }
+            public enum CodingKeys: String, CodingKey {
+                case defaultRevision
+                case grantSequence
+                case eligible
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.defaultRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .defaultRevision
+                )
+                self.grantSequence = try container.decode(
+                    Components.Schemas.InferenceDefaultGrantSequence.self,
+                    forKey: .grantSequence
+                )
+                self.eligible = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .eligible
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "defaultRevision",
+                    "grantSequence",
+                    "eligible"
+                ])
+            }
+        }
+        /// Nonnegative signed 64-bit grant sequence as canonical decimal text. Zero means no change has been recorded.
+        ///
+        /// - Remark: Generated from `#/components/schemas/InferenceDefaultGrantSequence`.
+        public typealias InferenceDefaultGrantSequence = Swift.String
+        /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput`.
+        public struct InferenceConnectionCreateInput: Codable, Hashable, Sendable {
+            /// Identifier of a maintainer-registered route.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/routeId`.
+            public var routeId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/defaultGrant`.
+            public var defaultGrant: Components.Schemas.InferenceDefaultGrant?
+            /// Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/label`.
+            public var label: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/credential`.
+            public var credential: Components.Schemas.InferenceCredentialInput
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/requestedPurpose`.
+            @frozen public enum RequestedPurposePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case questionnaireAuthoring = "questionnaire-authoring"
+            }
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCreateInput/requestedPurpose`.
+            public var requestedPurpose: Components.Schemas.InferenceConnectionCreateInput.RequestedPurposePayload
+            /// Creates a new `InferenceConnectionCreateInput`.
+            ///
+            /// - Parameters:
+            ///   - routeId: Identifier of a maintainer-registered route.
+            ///   - defaultGrant:
+            ///   - label: Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+            ///   - credential:
+            ///   - requestedPurpose:
+            public init(
+                routeId: Swift.String,
+                defaultGrant: Components.Schemas.InferenceDefaultGrant? = nil,
+                label: Swift.String,
+                credential: Components.Schemas.InferenceCredentialInput,
+                requestedPurpose: Components.Schemas.InferenceConnectionCreateInput.RequestedPurposePayload
+            ) {
+                self.routeId = routeId
+                self.defaultGrant = defaultGrant
+                self.label = label
+                self.credential = credential
+                self.requestedPurpose = requestedPurpose
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeId
+                case defaultGrant
+                case label
+                case credential
+                case requestedPurpose
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.defaultGrant = try container.decodeIfPresent(
+                    Components.Schemas.InferenceDefaultGrant.self,
+                    forKey: .defaultGrant
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                self.credential = try container.decode(
+                    Components.Schemas.InferenceCredentialInput.self,
+                    forKey: .credential
+                )
+                self.requestedPurpose = try container.decode(
+                    Components.Schemas.InferenceConnectionCreateInput.RequestedPurposePayload.self,
+                    forKey: .requestedPurpose
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeId",
+                    "defaultGrant",
+                    "label",
+                    "credential",
+                    "requestedPurpose"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput`.
+        public struct InferenceConnectionFirstUseInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput/routeId`.
+            public var routeId: Swift.String
+            /// Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput/label`.
+            public var label: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionFirstUseInput/defaultGrant`.
+            public var defaultGrant: Components.Schemas.InferenceDefaultGrant?
+            /// Creates a new `InferenceConnectionFirstUseInput`.
+            ///
+            /// - Parameters:
+            ///   - routeId:
+            ///   - label: Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+            ///   - routeGeneration:
+            ///   - evidenceSHA256:
+            ///   - defaultGrant:
+            public init(
+                routeId: Swift.String,
+                label: Swift.String,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                evidenceSHA256: Swift.String,
+                defaultGrant: Components.Schemas.InferenceDefaultGrant? = nil
+            ) {
+                self.routeId = routeId
+                self.label = label
+                self.routeGeneration = routeGeneration
+                self.evidenceSHA256 = evidenceSHA256
+                self.defaultGrant = defaultGrant
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeId
+                case label
+                case routeGeneration
+                case evidenceSHA256
+                case defaultGrant
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                self.defaultGrant = try container.decodeIfPresent(
+                    Components.Schemas.InferenceDefaultGrant.self,
+                    forKey: .defaultGrant
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeId",
+                    "label",
+                    "routeGeneration",
+                    "evidenceSHA256",
+                    "defaultGrant"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialRotationInput`.
+        public struct InferenceCredentialRotationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialRotationInput/credential`.
+            public var credential: Components.Schemas.InferenceCredentialInput
+            /// Creates a new `InferenceCredentialRotationInput`.
+            ///
+            /// - Parameters:
+            ///   - credential:
+            public init(credential: Components.Schemas.InferenceCredentialInput) {
+                self.credential = credential
+            }
+            public enum CodingKeys: String, CodingKey {
+                case credential
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.credential = try container.decode(
+                    Components.Schemas.InferenceCredentialInput.self,
+                    forKey: .credential
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "credential"
+                ])
+            }
+        }
+        /// The exact credential contains 1 to 4096 printable non-space ASCII bytes.
+        ///
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialInput`.
+        public typealias InferenceCredentialInput = Swift.String
+        /// Exact positive route generation as canonical decimal text.
+        ///
+        /// - Remark: Generated from `#/components/schemas/InferenceRouteGeneration`.
+        public typealias InferenceRouteGeneration = Swift.String
+        /// - Remark: Generated from `#/components/schemas/GroupInferenceCredentialAssignment`.
+        public struct GroupInferenceCredentialAssignment: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceCredentialAssignment/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceCredentialAssignment/versionId`.
+            public var versionId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupInferenceCredentialAssignment/label`.
+            public var label: Swift.String
+            /// Creates a new `GroupInferenceCredentialAssignment`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - versionId:
+            ///   - label:
+            public init(
+                id: Swift.String,
+                versionId: Swift.String,
+                label: Swift.String
+            ) {
+                self.id = id
+                self.versionId = versionId
+                self.label = label
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case versionId
+                case label
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.versionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .versionId
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "versionId",
+                    "label"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection`.
+        public struct InferenceCredentialSelection: Codable, Hashable, Sendable {
+            /// The reviewed route has a configured store for team-owned keys.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection/supportsTeamOwnedCredential`.
+            public var supportsTeamOwnedCredential: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection/credentialSelectionId`.
+            public var credentialSelectionId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection/selectedAssignment`.
+            public var selectedAssignment: Components.Schemas.GroupInferenceCredentialAssignment?
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection/choices`.
+            public var choices: [Components.Schemas.GroupInferenceCredentialAssignment]
+            /// Creates a new `InferenceCredentialSelection`.
+            ///
+            /// - Parameters:
+            ///   - supportsTeamOwnedCredential: The reviewed route has a configured store for team-owned keys.
+            ///   - credentialSelectionId:
+            ///   - selectedAssignment:
+            ///   - choices:
+            public init(
+                supportsTeamOwnedCredential: Swift.Bool,
+                credentialSelectionId: Swift.String? = nil,
+                selectedAssignment: Components.Schemas.GroupInferenceCredentialAssignment? = nil,
+                choices: [Components.Schemas.GroupInferenceCredentialAssignment]
+            ) {
+                self.supportsTeamOwnedCredential = supportsTeamOwnedCredential
+                self.credentialSelectionId = credentialSelectionId
+                self.selectedAssignment = selectedAssignment
+                self.choices = choices
+            }
+            public enum CodingKeys: String, CodingKey {
+                case supportsTeamOwnedCredential
+                case credentialSelectionId
+                case selectedAssignment
+                case choices
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.supportsTeamOwnedCredential = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .supportsTeamOwnedCredential
+                )
+                self.credentialSelectionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .credentialSelectionId
+                )
+                self.selectedAssignment = try container.decodeIfPresent(
+                    Components.Schemas.GroupInferenceCredentialAssignment.self,
+                    forKey: .selectedAssignment
+                )
+                self.choices = try container.decode(
+                    [Components.Schemas.GroupInferenceCredentialAssignment].self,
+                    forKey: .choices
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "supportsTeamOwnedCredential",
+                    "credentialSelectionId",
+                    "selectedAssignment",
+                    "choices"
+                ])
+            }
+        }
+        /// Supply both platform IDs to select an assignment. Omit both to select team-owned.
+        ///
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionInput`.
+        public struct InferenceCredentialSelectionInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionInput/expectedSelectionId`.
+            public var expectedSelectionId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionInput/platformAssignmentId`.
+            public var platformAssignmentId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionInput/platformVersionId`.
+            public var platformVersionId: Swift.String?
+            /// Creates a new `InferenceCredentialSelectionInput`.
+            ///
+            /// - Parameters:
+            ///   - expectedSelectionId:
+            ///   - platformAssignmentId:
+            ///   - platformVersionId:
+            public init(
+                expectedSelectionId: Swift.String? = nil,
+                platformAssignmentId: Swift.String? = nil,
+                platformVersionId: Swift.String? = nil
+            ) {
+                self.expectedSelectionId = expectedSelectionId
+                self.platformAssignmentId = platformAssignmentId
+                self.platformVersionId = platformVersionId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case expectedSelectionId
+                case platformAssignmentId
+                case platformVersionId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.expectedSelectionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .expectedSelectionId
+                )
+                self.platformAssignmentId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .platformAssignmentId
+                )
+                self.platformVersionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .platformVersionId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "expectedSelectionId",
+                    "platformAssignmentId",
+                    "platformVersionId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionEpoch`.
+        public struct InferenceCredentialSelectionEpoch: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelectionEpoch/credentialSelectionId`.
+            public var credentialSelectionId: Swift.String?
+            /// Creates a new `InferenceCredentialSelectionEpoch`.
+            ///
+            /// - Parameters:
+            ///   - credentialSelectionId:
+            public init(credentialSelectionId: Swift.String? = nil) {
+                self.credentialSelectionId = credentialSelectionId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case credentialSelectionId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.credentialSelectionId = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .credentialSelectionId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "credentialSelectionId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata`.
+        public struct InferenceConnectionMetadata: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/connectionId`.
+            public var connectionId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/routeId`.
+            public var routeId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/label`.
+            public var label: Swift.String
+            /// Active means a credential and a current policy approval are in place. Admission still checks the principal.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case inactive = "inactive"
+                case active = "active"
+                case disabled = "disabled"
+            }
+            /// Active means a credential and a current policy approval are in place. Admission still checks the principal.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/status`.
+            public var status: Components.Schemas.InferenceConnectionMetadata.StatusPayload
+            /// Trove's local credential revision ID. Included in a successful create or rotation receipt.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/credentialVersion`.
+            public var credentialVersion: Swift.String?
+            /// Omitted for credentials shorter than eight bytes or when no credential version is present.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/last4`.
+            public var last4: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration?
+            /// Current maintainer-registered route revision, if the route is available.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/routeRevision`.
+            public var routeRevision: Swift.String?
+            /// Digest of the evidence for the current registered route revision.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String?
+            /// Unexpired, unrevoked approval, if present. Its recorded revision and digest determine applicability.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata/approval`.
+            public var approval: Components.Schemas.InferencePolicyApproval?
+            /// Creates a new `InferenceConnectionMetadata`.
+            ///
+            /// - Parameters:
+            ///   - connectionId:
+            ///   - routeId:
+            ///   - label:
+            ///   - status: Active means a credential and a current policy approval are in place. Admission still checks the principal.
+            ///   - credentialVersion: Trove's local credential revision ID. Included in a successful create or rotation receipt.
+            ///   - last4: Omitted for credentials shorter than eight bytes or when no credential version is present.
+            ///   - routeGeneration:
+            ///   - routeRevision: Current maintainer-registered route revision, if the route is available.
+            ///   - evidenceSHA256: Digest of the evidence for the current registered route revision.
+            ///   - approval: Unexpired, unrevoked approval, if present. Its recorded revision and digest determine applicability.
+            public init(
+                connectionId: Swift.String,
+                routeId: Swift.String,
+                label: Swift.String,
+                status: Components.Schemas.InferenceConnectionMetadata.StatusPayload,
+                credentialVersion: Swift.String? = nil,
+                last4: Swift.String? = nil,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration? = nil,
+                routeRevision: Swift.String? = nil,
+                evidenceSHA256: Swift.String? = nil,
+                approval: Components.Schemas.InferencePolicyApproval? = nil
+            ) {
+                self.connectionId = connectionId
+                self.routeId = routeId
+                self.label = label
+                self.status = status
+                self.credentialVersion = credentialVersion
+                self.last4 = last4
+                self.routeGeneration = routeGeneration
+                self.routeRevision = routeRevision
+                self.evidenceSHA256 = evidenceSHA256
+                self.approval = approval
+            }
+            public enum CodingKeys: String, CodingKey {
+                case connectionId
+                case routeId
+                case label
+                case status
+                case credentialVersion
+                case last4
+                case routeGeneration
+                case routeRevision
+                case evidenceSHA256
+                case approval
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.connectionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .connectionId
+                )
+                self.routeId = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeId
+                )
+                self.label = try container.decode(
+                    Swift.String.self,
+                    forKey: .label
+                )
+                self.status = try container.decode(
+                    Components.Schemas.InferenceConnectionMetadata.StatusPayload.self,
+                    forKey: .status
+                )
+                self.credentialVersion = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .credentialVersion
+                )
+                self.last4 = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .last4
+                )
+                self.routeGeneration = try container.decodeIfPresent(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.routeRevision = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .routeRevision
+                )
+                self.evidenceSHA256 = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                self.approval = try container.decodeIfPresent(
+                    Components.Schemas.InferencePolicyApproval.self,
+                    forKey: .approval
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "connectionId",
+                    "routeId",
+                    "label",
+                    "status",
+                    "credentialVersion",
+                    "last4",
+                    "routeGeneration",
+                    "routeRevision",
+                    "evidenceSHA256",
+                    "approval"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt`.
+        public struct InferenceCredentialWriteReceipt: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt/value1`.
+            public var value1: Components.Schemas.InferenceConnectionMetadata
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt/value2`.
+            public struct Value2Payload: Codable, Hashable, Sendable {
+                /// Trove's exact local credential revision committed by this command.
+                ///
+                /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt/value2/credentialVersion`.
+                public var credentialVersion: Swift.String
+                /// Creates a new `Value2Payload`.
+                ///
+                /// - Parameters:
+                ///   - credentialVersion: Trove's exact local credential revision committed by this command.
+                public init(credentialVersion: Swift.String) {
+                    self.credentialVersion = credentialVersion
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case credentialVersion
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt/value2`.
+            public var value2: Components.Schemas.InferenceCredentialWriteReceipt.Value2Payload
+            /// Creates a new `InferenceCredentialWriteReceipt`.
+            ///
+            /// - Parameters:
+            ///   - value1:
+            ///   - value2:
+            public init(
+                value1: Components.Schemas.InferenceConnectionMetadata,
+                value2: Components.Schemas.InferenceCredentialWriteReceipt.Value2Payload
+            ) {
+                self.value1 = value1
+                self.value2 = value2
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                self.value1 = try .init(from: decoder)
+                self.value2 = try .init(from: decoder)
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                try self.value1.encode(to: encoder)
+                try self.value2.encode(to: encoder)
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput`.
+        public struct InferencePolicyApprovalInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// The registered route revision the approver reviewed.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput/routeRevision`.
+            public var routeRevision: Swift.String
+            /// The registered evidence digest the approver reviewed.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// Exclusive expiry, which must be after the server's approval time.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput/validUntil`.
+            public var validUntil: Foundation.Date
+            /// Exact issuer and subject pairs. The server compares UTF-8 bytes without normalization. The server's JSON encoding of the allowlist is limited to 16,384 bytes.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApprovalInput/allowedPrincipals`.
+            public var allowedPrincipals: [Components.Schemas.InferenceApprovalPrincipal]
+            /// Creates a new `InferencePolicyApprovalInput`.
+            ///
+            /// - Parameters:
+            ///   - routeGeneration:
+            ///   - routeRevision: The registered route revision the approver reviewed.
+            ///   - evidenceSHA256: The registered evidence digest the approver reviewed.
+            ///   - validUntil: Exclusive expiry, which must be after the server's approval time.
+            ///   - allowedPrincipals: Exact issuer and subject pairs. The server compares UTF-8 bytes without normalization. The server's JSON encoding of the allowlist is limited to 16,384 bytes.
+            public init(
+                routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                routeRevision: Swift.String,
+                evidenceSHA256: Swift.String,
+                validUntil: Foundation.Date,
+                allowedPrincipals: [Components.Schemas.InferenceApprovalPrincipal]
+            ) {
+                self.routeGeneration = routeGeneration
+                self.routeRevision = routeRevision
+                self.evidenceSHA256 = evidenceSHA256
+                self.validUntil = validUntil
+                self.allowedPrincipals = allowedPrincipals
+            }
+            public enum CodingKeys: String, CodingKey {
+                case routeGeneration
+                case routeRevision
+                case evidenceSHA256
+                case validUntil
+                case allowedPrincipals
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.routeRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeRevision
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                self.validUntil = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .validUntil
+                )
+                self.allowedPrincipals = try container.decode(
+                    [Components.Schemas.InferenceApprovalPrincipal].self,
+                    forKey: .allowedPrincipals
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "routeGeneration",
+                    "routeRevision",
+                    "evidenceSHA256",
+                    "validUntil",
+                    "allowedPrincipals"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceApprovalPrincipal`.
+        public struct InferenceApprovalPrincipal: Codable, Hashable, Sendable {
+            /// Exact verified token issuer, up to 2,048 UTF-8 bytes.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceApprovalPrincipal/issuer`.
+            public var issuer: Swift.String
+            /// Exact verified token subject within that issuer, up to 255 UTF-8 bytes.
+            ///
+            /// - Remark: Generated from `#/components/schemas/InferenceApprovalPrincipal/subject`.
+            public var subject: Swift.String
+            /// Creates a new `InferenceApprovalPrincipal`.
+            ///
+            /// - Parameters:
+            ///   - issuer: Exact verified token issuer, up to 2,048 UTF-8 bytes.
+            ///   - subject: Exact verified token subject within that issuer, up to 255 UTF-8 bytes.
+            public init(
+                issuer: Swift.String,
+                subject: Swift.String
+            ) {
+                self.issuer = issuer
+                self.subject = subject
+            }
+            public enum CodingKeys: String, CodingKey {
+                case issuer
+                case subject
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.issuer = try container.decode(
+                    Swift.String.self,
+                    forKey: .issuer
+                )
+                self.subject = try container.decode(
+                    Swift.String.self,
+                    forKey: .subject
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "issuer",
+                    "subject"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval`.
+        public struct InferencePolicyApproval: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/approvalId`.
+            public var approvalId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/purpose`.
+            @frozen public enum PurposePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case questionnaireAuthoring = "questionnaire-authoring"
+            }
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/purpose`.
+            public var purpose: Components.Schemas.InferencePolicyApproval.PurposePayload
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/routeGeneration`.
+            public var routeGeneration: Components.Schemas.InferenceRouteGeneration
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/routeRevision`.
+            public var routeRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/evidenceSHA256`.
+            public var evidenceSHA256: Swift.String
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/validFrom`.
+            public var validFrom: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/InferencePolicyApproval/validUntil`.
+            public var validUntil: Foundation.Date
+            /// Creates a new `InferencePolicyApproval`.
+            ///
+            /// - Parameters:
+            ///   - approvalId:
+            ///   - purpose:
+            ///   - routeGeneration:
+            ///   - routeRevision:
+            ///   - evidenceSHA256:
+            ///   - validFrom:
+            ///   - validUntil:
+            public init(
+                approvalId: Swift.String,
+                purpose: Components.Schemas.InferencePolicyApproval.PurposePayload,
+                routeGeneration: Components.Schemas.InferenceRouteGeneration,
+                routeRevision: Swift.String,
+                evidenceSHA256: Swift.String,
+                validFrom: Foundation.Date,
+                validUntil: Foundation.Date
+            ) {
+                self.approvalId = approvalId
+                self.purpose = purpose
+                self.routeGeneration = routeGeneration
+                self.routeRevision = routeRevision
+                self.evidenceSHA256 = evidenceSHA256
+                self.validFrom = validFrom
+                self.validUntil = validUntil
+            }
+            public enum CodingKeys: String, CodingKey {
+                case approvalId
+                case purpose
+                case routeGeneration
+                case routeRevision
+                case evidenceSHA256
+                case validFrom
+                case validUntil
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.approvalId = try container.decode(
+                    Swift.String.self,
+                    forKey: .approvalId
+                )
+                self.purpose = try container.decode(
+                    Components.Schemas.InferencePolicyApproval.PurposePayload.self,
+                    forKey: .purpose
+                )
+                self.routeGeneration = try container.decode(
+                    Components.Schemas.InferenceRouteGeneration.self,
+                    forKey: .routeGeneration
+                )
+                self.routeRevision = try container.decode(
+                    Swift.String.self,
+                    forKey: .routeRevision
+                )
+                self.evidenceSHA256 = try container.decode(
+                    Swift.String.self,
+                    forKey: .evidenceSHA256
+                )
+                self.validFrom = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .validFrom
+                )
+                self.validUntil = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .validUntil
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "approvalId",
+                    "purpose",
+                    "routeGeneration",
+                    "routeRevision",
+                    "evidenceSHA256",
+                    "validFrom",
+                    "validUntil"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/InferenceConnectionCheckResult`.
+        public struct InferenceConnectionCheckResult: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCheckResult/outcome`.
+            @frozen public enum OutcomePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case passed = "passed"
+                case failed = "failed"
+            }
+            /// - Remark: Generated from `#/components/schemas/InferenceConnectionCheckResult/outcome`.
+            public var outcome: Components.Schemas.InferenceConnectionCheckResult.OutcomePayload
+            /// Creates a new `InferenceConnectionCheckResult`.
+            ///
+            /// - Parameters:
+            ///   - outcome:
+            public init(outcome: Components.Schemas.InferenceConnectionCheckResult.OutcomePayload) {
+                self.outcome = outcome
+            }
+            public enum CodingKeys: String, CodingKey {
+                case outcome
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.outcome = try container.decode(
+                    Components.Schemas.InferenceConnectionCheckResult.OutcomePayload.self,
+                    forKey: .outcome
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "outcome"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/HostedAuthoringCandidateInput`.
+        public struct HostedAuthoringCandidateInput: Codable, Hashable, Sendable {
+            /// Stable request identifier for this job and generation attempt.
+            ///
+            /// - Remark: Generated from `#/components/schemas/HostedAuthoringCandidateInput/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HostedAuthoringCandidateInput/connectionId`.
+            public var connectionId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/HostedAuthoringCandidateInput/componentId`.
+            public var componentId: Swift.String
+            /// Creates a new `HostedAuthoringCandidateInput`.
+            ///
+            /// - Parameters:
+            ///   - requestId: Stable request identifier for this job and generation attempt.
+            ///   - connectionId:
+            ///   - componentId:
+            public init(
+                requestId: Swift.String,
+                connectionId: Swift.String,
+                componentId: Swift.String
+            ) {
+                self.requestId = requestId
+                self.connectionId = connectionId
+                self.componentId = componentId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case requestId
+                case connectionId
+                case componentId
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.requestId = try container.decode(
+                    Swift.String.self,
+                    forKey: .requestId
+                )
+                self.connectionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .connectionId
+                )
+                self.componentId = try container.decode(
+                    Swift.String.self,
+                    forKey: .componentId
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "requestId",
+                    "connectionId",
+                    "componentId"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringFormat`.
+        @frozen public enum AuthoringFormat: String, Codable, Hashable, Sendable, CaseIterable {
+            case text = "text"
+            case docx = "docx"
+            case pdf = "pdf"
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringSourceInput`.
+        public struct AuthoringSourceInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringSourceInput/requestId`.
+            public var requestId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringSourceInput/format`.
+            public var format: Components.Schemas.AuthoringFormat
+            /// Base64 of at most 256 KiB of source bytes.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringSourceInput/sourceBase64`.
+            public var sourceBase64: Swift.String
+            /// Creates a new `AuthoringSourceInput`.
+            ///
+            /// - Parameters:
+            ///   - requestId:
+            ///   - format:
+            ///   - sourceBase64: Base64 of at most 256 KiB of source bytes.
+            public init(
+                requestId: Swift.String,
+                format: Components.Schemas.AuthoringFormat,
+                sourceBase64: Swift.String
+            ) {
+                self.requestId = requestId
+                self.format = format
+                self.sourceBase64 = sourceBase64
+            }
+            public enum CodingKeys: String, CodingKey {
+                case requestId
+                case format
+                case sourceBase64
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.requestId = try container.decode(
+                    Swift.String.self,
+                    forKey: .requestId
+                )
+                self.format = try container.decode(
+                    Components.Schemas.AuthoringFormat.self,
+                    forKey: .format
+                )
+                self.sourceBase64 = try container.decode(
+                    Swift.String.self,
+                    forKey: .sourceBase64
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "requestId",
+                    "format",
+                    "sourceBase64"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringPassage`.
+        public struct AuthoringPassage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringPassage/location`.
+            public var location: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringPassage/text`.
+            public var text: Swift.String
+            /// Creates a new `AuthoringPassage`.
+            ///
+            /// - Parameters:
+            ///   - location:
+            ///   - text:
+            public init(
+                location: Swift.String,
+                text: Swift.String
+            ) {
+                self.location = location
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case location
+                case text
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringBehavior`.
+        public struct AuthoringBehavior: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringBehavior/path`.
+            public var path: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringBehavior/instance`.
+            public var instance: [Components.Schemas.QuestionnaireScenarioInstance]
+            /// - Remark: Generated from `#/components/schemas/AuthoringBehavior/state`.
+            @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case enabled = "enabled"
+                case disabled = "disabled"
+            }
+            /// - Remark: Generated from `#/components/schemas/AuthoringBehavior/state`.
+            public var state: Components.Schemas.AuthoringBehavior.StatePayload
+            /// Creates a new `AuthoringBehavior`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - instance:
+            ///   - state:
+            public init(
+                path: Swift.String,
+                instance: [Components.Schemas.QuestionnaireScenarioInstance],
+                state: Components.Schemas.AuthoringBehavior.StatePayload
+            ) {
+                self.path = path
+                self.instance = instance
+                self.state = state
+            }
+            public enum CodingKeys: String, CodingKey {
+                case path
+                case instance
+                case state
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringScenario`.
+        public struct AuthoringScenario: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringScenario/name`.
+            public var name: Swift.String
+            /// Exact synthetic FHIR QuestionnaireResponse JSON.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringScenario/response`.
+            public var response: Swift.String
+            /// Expected states of all evaluated item instances in document order.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringScenario/expected`.
+            public var expected: [Components.Schemas.AuthoringBehavior]
+            /// Creates a new `AuthoringScenario`.
+            ///
+            /// - Parameters:
+            ///   - name:
+            ///   - response: Exact synthetic FHIR QuestionnaireResponse JSON.
+            ///   - expected: Expected states of all evaluated item instances in document order.
+            public init(
+                name: Swift.String,
+                response: Swift.String,
+                expected: [Components.Schemas.AuthoringBehavior]
+            ) {
+                self.name = name
+                self.response = response
+                self.expected = expected
+            }
+            public enum CodingKeys: String, CodingKey {
+                case name
+                case response
+                case expected
+            }
+        }
+        /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput`.
+        public struct AuthoringCandidateInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/componentId`.
+            public var componentId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/instrument`.
+            public var instrument: Components.Schemas.QuestionnaireComponentInput
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload`.
+            public struct CitationsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/linkId`.
+                public var linkId: Swift.String
+                /// Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
+                ///
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/option`.
+                public var option: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/language`.
+                public var language: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/location`.
+                public var location: Swift.String
+                /// The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                ///
+                ///
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/quote`.
+                public var quote: Swift.String
+                /// Creates a new `CitationsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - linkId:
+                ///   - option: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
+                ///   - language:
+                ///   - location:
+                ///   - quote: The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                public init(
+                    linkId: Swift.String,
+                    option: Swift.String? = nil,
+                    language: Swift.String,
+                    location: Swift.String,
+                    quote: Swift.String
+                ) {
+                    self.linkId = linkId
+                    self.option = option
+                    self.language = language
+                    self.location = location
+                    self.quote = quote
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case linkId
+                    case option
+                    case language
+                    case location
+                    case quote
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/citations`.
+            public typealias CitationsPayload = [Components.Schemas.AuthoringCandidateInput.CitationsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/citations`.
+            public var citations: Components.Schemas.AuthoringCandidateInput.CitationsPayload
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/unresolved`.
+            public var unresolved: [Swift.String]
+            /// Synthetic FHIR QuestionnaireResponse documents for paired validation.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/scenarios`.
+            public var scenarios: [Components.Schemas.AuthoringScenario]
+            /// Creates a new `AuthoringCandidateInput`.
+            ///
+            /// - Parameters:
+            ///   - componentId:
+            ///   - instrument:
+            ///   - citations:
+            ///   - unresolved:
+            ///   - scenarios: Synthetic FHIR QuestionnaireResponse documents for paired validation.
+            public init(
+                componentId: Swift.String,
+                instrument: Components.Schemas.QuestionnaireComponentInput,
+                citations: Components.Schemas.AuthoringCandidateInput.CitationsPayload,
+                unresolved: [Swift.String],
+                scenarios: [Components.Schemas.AuthoringScenario]
+            ) {
+                self.componentId = componentId
+                self.instrument = instrument
+                self.citations = citations
+                self.unresolved = unresolved
+                self.scenarios = scenarios
+            }
+            public enum CodingKeys: String, CodingKey {
+                case componentId
+                case instrument
+                case citations
+                case unresolved
+                case scenarios
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringCandidate`.
+        public struct AuthoringCandidate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/proposal`.
+            public var proposal: Components.Schemas.AuthoringCandidateInput
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/questionnaireDigest`.
+            public var questionnaireDigest: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/evaluator`.
+            public var evaluator: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/validatorIdentity`.
+            public var validatorIdentity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/diagnostics`.
+            public var diagnostics: [Components.Schemas.ValidationDiagnostic]
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/validation`.
+            public var validation: Components.Schemas.ValidationStatus
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload`.
+            public struct EvidencePayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload/responseDigest`.
+                public var responseDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload/diagnostics`.
+                public var diagnostics: [Components.Schemas.ValidationDiagnostic]
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload/behaviorMatched`.
+                public var behaviorMatched: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload/status`.
+                public var status: Components.Schemas.ValidationStatus
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/EvidencePayload/validatorIdentity`.
+                public var validatorIdentity: Swift.String?
+                /// Creates a new `EvidencePayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - responseDigest:
+                ///   - diagnostics:
+                ///   - behaviorMatched:
+                ///   - status:
+                ///   - validatorIdentity:
+                public init(
+                    responseDigest: Swift.String,
+                    diagnostics: [Components.Schemas.ValidationDiagnostic],
+                    behaviorMatched: Swift.Bool,
+                    status: Components.Schemas.ValidationStatus,
+                    validatorIdentity: Swift.String? = nil
+                ) {
+                    self.responseDigest = responseDigest
+                    self.diagnostics = diagnostics
+                    self.behaviorMatched = behaviorMatched
+                    self.status = status
+                    self.validatorIdentity = validatorIdentity
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case responseDigest
+                    case diagnostics
+                    case behaviorMatched
+                    case status
+                    case validatorIdentity
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/evidence`.
+            public typealias EvidencePayload = [Components.Schemas.AuthoringCandidate.EvidencePayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/AuthoringCandidate/evidence`.
+            public var evidence: Components.Schemas.AuthoringCandidate.EvidencePayload
+            /// Creates a new `AuthoringCandidate`.
+            ///
+            /// - Parameters:
+            ///   - proposal:
+            ///   - questionnaireDigest:
+            ///   - expiresAt:
+            ///   - evaluator:
+            ///   - validatorIdentity:
+            ///   - diagnostics:
+            ///   - validation:
+            ///   - evidence:
+            public init(
+                proposal: Components.Schemas.AuthoringCandidateInput,
+                questionnaireDigest: Swift.String,
+                expiresAt: Foundation.Date,
+                evaluator: Swift.String,
+                validatorIdentity: Swift.String? = nil,
+                diagnostics: [Components.Schemas.ValidationDiagnostic],
+                validation: Components.Schemas.ValidationStatus,
+                evidence: Components.Schemas.AuthoringCandidate.EvidencePayload
+            ) {
+                self.proposal = proposal
+                self.questionnaireDigest = questionnaireDigest
+                self.expiresAt = expiresAt
+                self.evaluator = evaluator
+                self.validatorIdentity = validatorIdentity
+                self.diagnostics = diagnostics
+                self.validation = validation
+                self.evidence = evidence
+            }
+            public enum CodingKeys: String, CodingKey {
+                case proposal
+                case questionnaireDigest
+                case expiresAt
+                case evaluator
+                case validatorIdentity
+                case diagnostics
+                case validation
+                case evidence
+            }
+        }
+        /// `cancelled`, `expired` and `revoked` jobs no longer hold the document, its passages or a candidate. A job expires 24 hours after creation unless its candidate was applied. A job created under a delegation becomes `revoked` when the delegation is revoked before its candidate was applied.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/AuthoringState`.
+        @frozen public enum AuthoringState: String, Codable, Hashable, Sendable, CaseIterable {
+            case queued = "queued"
+            case extracting = "extracting"
+            case extracted = "extracted"
+            case unsupported = "unsupported"
+            case cancelled = "cancelled"
+            case expired = "expired"
+            case revoked = "revoked"
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringJob`.
+        public struct AuthoringJob: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/studyId`.
+            public var studyId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/baseRevision`.
+            public var baseRevision: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/format`.
+            public var format: Components.Schemas.AuthoringFormat
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/sourceDigest`.
+            public var sourceDigest: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/status`.
+            public var status: Components.Schemas.AuthoringState
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/passages`.
+            public var passages: [Components.Schemas.AuthoringPassage]?
+            /// Fingerprint of the extractor and its installed runtime dependencies that produced the retained passages.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/extractorIdentity`.
+            public var extractorIdentity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/candidate`.
+            public var candidate: Components.Schemas.AuthoringCandidate?
+            /// Server-computed SHA-256 of the stored review bytes. Present whenever candidate is present.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/reviewSHA256`.
+            public var reviewSHA256: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/AuthoringJob/appliedRevision`.
+            public var appliedRevision: Swift.String?
+            /// Creates a new `AuthoringJob`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - studyId:
+            ///   - baseRevision:
+            ///   - format:
+            ///   - sourceDigest:
+            ///   - status:
+            ///   - passages:
+            ///   - extractorIdentity: Fingerprint of the extractor and its installed runtime dependencies that produced the retained passages.
+            ///   - candidate:
+            ///   - reviewSHA256: Server-computed SHA-256 of the stored review bytes. Present whenever candidate is present.
+            ///   - appliedRevision:
+            public init(
+                id: Swift.String,
+                studyId: Swift.String,
+                baseRevision: Swift.String,
+                format: Components.Schemas.AuthoringFormat,
+                sourceDigest: Swift.String,
+                status: Components.Schemas.AuthoringState,
+                passages: [Components.Schemas.AuthoringPassage]? = nil,
+                extractorIdentity: Swift.String? = nil,
+                candidate: Components.Schemas.AuthoringCandidate? = nil,
+                reviewSHA256: Swift.String? = nil,
+                appliedRevision: Swift.String? = nil
+            ) {
+                self.id = id
+                self.studyId = studyId
+                self.baseRevision = baseRevision
+                self.format = format
+                self.sourceDigest = sourceDigest
+                self.status = status
+                self.passages = passages
+                self.extractorIdentity = extractorIdentity
+                self.candidate = candidate
+                self.reviewSHA256 = reviewSHA256
+                self.appliedRevision = appliedRevision
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case studyId
+                case baseRevision
+                case format
+                case sourceDigest
+                case status
+                case passages
+                case extractorIdentity
+                case candidate
+                case reviewSHA256
+                case appliedRevision
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/AuthoringJobRevocation`.
+        public struct AuthoringJobRevocation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/AuthoringJobRevocation/id`.
+            public var id: Swift.String
+            /// Always `revoked`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringJobRevocation/status`.
+            public var status: Components.Schemas.AuthoringState
+            /// The revoked delegation the job ran under.
+            ///
+            /// - Remark: Generated from `#/components/schemas/AuthoringJobRevocation/delegationId`.
+            public var delegationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/AuthoringJobRevocation/revokedAt`.
+            public var revokedAt: Foundation.Date
+            /// Creates a new `AuthoringJobRevocation`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - status: Always `revoked`.
+            ///   - delegationId: The revoked delegation the job ran under.
+            ///   - revokedAt:
+            public init(
+                id: Swift.String,
+                status: Components.Schemas.AuthoringState,
+                delegationId: Swift.String,
+                revokedAt: Foundation.Date
+            ) {
+                self.id = id
+                self.status = status
+                self.delegationId = delegationId
+                self.revokedAt = revokedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case status
+                case delegationId
+                case revokedAt
+            }
+        }
+        /// inspect reads the draft and its components, edit changes them and validate runs draft and questionnaire validation.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyDelegationOperation`.
+        @frozen public enum StudyDelegationOperation: String, Codable, Hashable, Sendable, CaseIterable {
+            case inspect = "inspect"
+            case edit = "edit"
+            case validate = "validate"
         }
     }
 }

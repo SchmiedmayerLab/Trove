@@ -6,8 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
-import type { Page } from "@playwright/test";
+import type { Page, Response } from "@playwright/test";
 import {
+  zQuestionnaireComponentResponse,
   zStudyDraftValidation,
   zStudyResponse,
   zStudyPatchInput,
@@ -158,7 +159,7 @@ test.describe("study authoring", () => {
     );
     await page.getByRole("button", { name: "Save", exact: true }).click();
     expect((await saved).status()).toBe(200);
-    await page.reload();
+    await page.reload({ waitUntil: "commit" });
     await expect(
       page.getByRole("spinbutton", { name: "Minimum age" }),
     ).toHaveValue("21");
@@ -428,6 +429,429 @@ test.describe("study authoring", () => {
     }
   });
 
+  test("keeps questionnaire saves, uploads and conflicts bound to the editing snapshot", async ({
+    researcherPage: page,
+  }, testInfo) => {
+    test.slow();
+    const name = `Questionnaire revisions ${Date.now()}-${testInfo.project.name}`;
+    await openNewStudyDialog(page);
+    await page.getByLabel("Study title").fill(name);
+    await page.getByRole("button", { name: "Create study" }).click();
+    await expect(page).toHaveURL(/\/configuration$/);
+    await page.getByRole("link", { name: "Components", exact: true }).click();
+    await chooseComponentType(page, "Questionnaire");
+
+    const componentName = (tab: Page) =>
+      tab.getByRole("textbox", { name: /^Name An internal identifier\b/ });
+    const raw = page.getByRole("textbox", {
+      name: /^FHIR questionnaire JSON\b/,
+    });
+    const english = page.getByRole("checkbox", { name: "en-US", exact: true });
+    const save = (tab: Page) =>
+      tab.getByRole("button", { name: "Save", exact: true });
+    const componentEndpoint = "**/components/questionnaire/*";
+    const questionnaireResponse = (method: string) => (response: Response) =>
+      response.request().method() === method &&
+      /\/components\/questionnaire\/[^/]+$/.test(response.url());
+    const questionnairePut = questionnaireResponse("PUT");
+    const questionnaireGet = questionnaireResponse("GET");
+
+    await componentName(page).fill(name);
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
+    await raw.fill(questionnaire);
+    await save(page).click();
+    const componentLink = page.getByRole("link", { name, exact: true });
+    await expect(componentLink).toBeVisible();
+    const loaded = page.waitForResponse(questionnaireGet);
+    await componentLink.click();
+    const original = zQuestionnaireComponentResponse.parse(
+      await (await loaded).json(),
+    );
+    expect(original.draftRevision).toBeDefined();
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
+    await expect(english).toBeChecked();
+
+    // A held File.text() can complete after raw edits, another upload or a page restore.
+    await page.evaluate(() => {
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- the wrapper calls it with the original file
+      const read = File.prototype.text;
+      File.prototype.text = function () {
+        if (!this.name.startsWith("held-")) return read.call(this);
+        return new Promise<string>((resolve) => {
+          window.addEventListener(
+            this.name,
+            (event) => resolve((event as CustomEvent<string>).detail),
+            { once: true },
+          );
+        });
+      };
+    });
+    const upload = (name: string, text: string) =>
+      page
+        .locator('input[type="file"][accept*="application/fhir+json"]')
+        .setInputFiles({
+          name,
+          mimeType: "application/json",
+          buffer: Buffer.from(text),
+        });
+    const finishUpload = (name: string, text: string) =>
+      page.evaluate(
+        async ({ name, text }) => {
+          window.dispatchEvent(new CustomEvent(name, { detail: text }));
+          // Allow the file handler and its React update to finish.
+          await new Promise(requestAnimationFrame);
+        },
+        { name, text },
+      );
+    const restorePage = () =>
+      page.evaluate(() => {
+        window.dispatchEvent(
+          new PageTransitionEvent("pagehide", { persisted: true }),
+        );
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: true }),
+        );
+      });
+    const uploaded = questionnaire + "\n\n";
+    await upload("held-edit.json", uploaded);
+    await raw.fill(questionnaire + " ");
+    await finishUpload("held-edit.json", uploaded);
+    await expect(raw).toHaveValue(questionnaire + " ");
+
+    await upload("held-older.json", "{");
+    await upload("newer.json", uploaded);
+    await expect(raw).toHaveValue(uploaded);
+    await finishUpload("held-older.json", "{");
+    await expect(
+      page.getByText("Invalid JSON file.", { exact: false }),
+    ).toHaveCount(0);
+
+    await upload("held-restored.json", questionnaire);
+    await restorePage();
+    await finishUpload("held-restored.json", questionnaire);
+    await expect(raw).toHaveValue(uploaded);
+    await raw.fill(questionnaire);
+
+    // PUT and the first post-commit GET can describe different approval states
+    // even with the same revision and exact resource bytes.
+    let approvedWrite:
+      ReturnType<typeof zQuestionnaireComponentResponse.parse> | undefined;
+    let releaseApprovalRead!: () => void;
+    const holdApprovalRead = new Promise<void>((resolve) => {
+      releaseApprovalRead = resolve;
+    });
+    let approvalReadStarted!: () => void;
+    const approvalRead = new Promise<void>((resolve) => {
+      approvalReadStarted = resolve;
+    });
+    let approvalReads = 0;
+    await page.route(componentEndpoint, async (route) => {
+      const response = await route.fetch();
+      if (route.request().method() === "PUT" && response.ok()) {
+        const data = zQuestionnaireComponentResponse.parse(
+          await response.json(),
+        );
+        approvedWrite = {
+          ...data,
+          languageApprovals: [
+            {
+              id: "41fb8aea-302b-4657-9cb2-100000000001",
+              componentId: data.id,
+              sha256: data.sha256,
+              language: "en-US",
+              approvedAt: "2026-10-01T00:00:00Z",
+            },
+          ],
+        };
+        return route.fulfill({ response, json: approvedWrite });
+      }
+      if (
+        route.request().method() === "GET" &&
+        approvedWrite &&
+        response.ok()
+      ) {
+        if (++approvalReads === 1) {
+          approvalReadStarted();
+          await holdApprovalRead;
+        }
+        await route
+          .fulfill({
+            response,
+            json: {
+              ...approvedWrite,
+              languageApprovals: approvedWrite.languageApprovals.map(
+                (approval) => ({
+                  ...approval,
+                  revokedAt: "2026-10-02T00:00:00Z",
+                }),
+              ),
+            },
+          })
+          .catch(() => undefined); // The first request can be canceled on pagehide.
+        return;
+      }
+      return route.fulfill({ response });
+    });
+    await componentName(page).fill("Clean acknowledgement");
+    const cleanPut = page.waitForResponse(questionnairePut);
+    await save(page).click();
+    const cleanResponse = await cleanPut;
+    expect(cleanResponse.status()).toBe(200);
+    expect((await cleanResponse.request().allHeaders())["if-match"]).toBe(
+      `"${original.draftRevision}"`,
+    );
+    const cleanBaseline = zQuestionnaireComponentResponse.parse(
+      await cleanResponse.json(),
+    );
+    const saved = page.getByRole("button", { name: "Saved", exact: true });
+    try {
+      await approvalRead;
+      await expect(saved).toBeDisabled();
+      await componentName(page).fill("Edited during refresh");
+      await expect(save(page)).toBeEnabled();
+      const resumedRead = page.waitForResponse(questionnaireGet);
+      await restorePage();
+      expect((await resumedRead).status()).toBe(200);
+      expect(approvalReads).toBeGreaterThanOrEqual(2);
+    } finally {
+      releaseApprovalRead();
+    }
+    await expect(save(page)).toBeEnabled();
+    await expect(componentName(page)).toHaveValue("Edited during refresh");
+    await expect(
+      page.getByText("en-US: Approved", { exact: true }),
+    ).toBeVisible();
+    await componentName(page).fill("Clean acknowledgement");
+    await expect(saved).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "Saved", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("en-US: Awaiting approval", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("en-US: Approved", { exact: true }),
+    ).toHaveCount(0);
+    await page.unroute(componentEndpoint);
+
+    for (const [edit, revert] of [
+      [
+        () => componentName(page).fill("Dirty name"),
+        () => componentName(page).fill("Clean acknowledgement"),
+      ],
+      [() => raw.fill(questionnaire + " "), () => raw.fill(questionnaire)],
+      [() => english.uncheck(), () => english.check()],
+    ]) {
+      await edit();
+      await expect(save(page)).toBeEnabled();
+      await expect(
+        page.getByRole("button", { name: "Saved", exact: true }),
+      ).toHaveCount(0);
+      await revert();
+      await expect(saved).toBeDisabled();
+    }
+
+    const submitted = questionnaire.replace(
+      "Daily wellbeing",
+      "Submitted wording",
+    );
+    const unsaved =
+      questionnaire.replace("Daily wellbeing", "Later wording") + "\n ";
+    await componentName(page).fill("Submitted name");
+    await raw.fill(submitted);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const putStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let releaseRefresh!: () => void;
+    const holdRefresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let refreshStarted!: () => void;
+    const refreshing = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    let writeCommitted = false;
+    const holdAfterPut: Parameters<Page["route"]>[1] = async (route) => {
+      if (route.request().method() === "PUT") {
+        started();
+        await hold;
+        const response = await route.fetch();
+        writeCommitted = response.ok();
+        return route.fulfill({ response });
+      }
+      if (route.request().method() === "GET" && writeCommitted) {
+        refreshStarted();
+        await holdRefresh;
+        // The page transition may have canceled this request.
+        await route.continue().catch(() => undefined);
+        return;
+      }
+      await route.continue();
+    };
+    await page.route(componentEndpoint, holdAfterPut);
+    const firstSave = page.waitForResponse(questionnairePut);
+    try {
+      await save(page).click();
+      await putStarted;
+      await componentName(page).fill("Later name");
+      await raw.fill(unsaved);
+      await english.uncheck();
+    } finally {
+      release();
+    }
+    const committedResponse = await firstSave;
+    expect(committedResponse.status()).toBe(200);
+    try {
+      await refreshing;
+      await expect(save(page)).toBeEnabled();
+      await restorePage();
+    } finally {
+      releaseRefresh();
+      await page.unroute(componentEndpoint, holdAfterPut);
+    }
+    expect((await committedResponse.request().allHeaders())["if-match"]).toBe(
+      `"${cleanBaseline.draftRevision}"`,
+    );
+    expect(committedResponse.request().postDataJSON()).toEqual({
+      name: "Submitted name",
+      data: { questionnaire: submitted },
+      administrationLanguages: ["en-US"],
+    });
+    const committed = zQuestionnaireComponentResponse.parse(
+      await committedResponse.json(),
+    );
+    expect(committed.draftRevision).toBeDefined();
+    expect(committed.draftRevision).not.toBe(cleanBaseline.draftRevision);
+    await expect(save(page)).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: "Saved", exact: true }),
+    ).toHaveCount(0);
+    await expect(componentName(page)).toHaveValue("Later name");
+    await expect(raw).toHaveValue(unsaved);
+    await expect(english).not.toBeChecked();
+    await expect(
+      page.getByText("Save your edits before changing approvals."),
+    ).toBeVisible();
+
+    await page.route(componentEndpoint, async (route) => {
+      if (route.request().method() === "PUT") {
+        return route.fulfill({ status: 500, json: { title: "Save failed" } });
+      }
+      await route.continue();
+    });
+    const failedRetry = page.waitForResponse(questionnairePut);
+    await save(page).click();
+    const failed = await failedRetry;
+    expect(failed.status()).toBe(500);
+    expect((await failed.request().allHeaders())["if-match"]).toBe(
+      `"${committed.draftRevision}"`,
+    );
+    const error = page.getByRole("button", { name: "Error", exact: true });
+    await expect(error).toBeEnabled();
+    await expect(saved).toHaveCount(0);
+    await expect(componentName(page)).toHaveValue("Later name");
+    await expect(raw).toHaveValue(unsaved);
+    await page.unroute(componentEndpoint);
+
+    const other = await page.context().newPage();
+    try {
+      await other.goto(page.url());
+      await expect(componentName(other)).toHaveValue("Submitted name");
+      await componentName(other).fill("Competing name");
+      const competing = other.waitForResponse(questionnairePut);
+      await save(other).click();
+      const competingResponse = await competing;
+      expect(competingResponse.status()).toBe(200);
+      const competingDraft = zQuestionnaireComponentResponse.parse(
+        await competingResponse.json(),
+      );
+      await page.bringToFront();
+      await page.evaluate(() => {
+        // eslint-disable-next-line @typescript-eslint/unbound-method -- the wrapper calls it with the original response
+        const read = Response.prototype.text;
+        Response.prototype.text = function () {
+          if (
+            this.status !== 412 ||
+            !this.url.includes("/components/questionnaire/")
+          )
+            return read.call(this);
+          document.body.dataset.questionnaireConflictBody = "suspended";
+          return new Promise<string>((_resolve, reject) => {
+            window.addEventListener(
+              "pagehide",
+              () => reject(new DOMException("Body canceled", "AbortError")),
+              { once: true },
+            );
+          });
+        };
+      });
+      const rejected = page.waitForResponse(questionnairePut);
+      await page.getByRole("button", { name: /^(Error|Save)$/ }).click();
+      const stale = await rejected;
+      expect(stale.status()).toBe(412);
+      expect((await stale.request().allHeaders())["if-match"]).toBe(
+        `"${committed.draftRevision}"`,
+      );
+      expect(stale.request().postDataJSON()).toEqual({
+        name: "Later name",
+        data: { questionnaire: unsaved },
+        administrationLanguages: [],
+      });
+      await expect(page.locator("body")).toHaveAttribute(
+        "data-questionnaire-conflict-body",
+        "suspended",
+      );
+      await restorePage();
+      await expect(
+        page.getByText("The study draft has changed", { exact: true }),
+      ).toBeVisible();
+      await expect(componentName(page)).toHaveValue("Later name");
+      await expect(raw).toHaveValue(unsaved);
+      await expect(english).not.toBeChecked();
+      await expect(
+        page.getByRole("button", { name: "Validate saved questionnaire" }),
+      ).toBeDisabled();
+
+      await expect(
+        page.getByRole("button", { name: /^(Error|Save)$/ }),
+      ).toBeDisabled();
+      // Returning the visible fields to their baseline must not let a
+      // background read replace the conflicted snapshot.
+      const competingRead = page.waitForResponse(questionnaireGet);
+      await componentName(page).fill("Submitted name");
+      await raw.fill(submitted);
+      await english.check();
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      );
+      expect((await competingRead).status()).toBe(200);
+      await expect(componentName(page)).toHaveValue("Submitted name");
+      await expect(
+        page.getByRole("button", { name: /^(Error|Save)$/ }),
+      ).toBeDisabled();
+
+      await page.reload();
+      await expect(componentName(page)).toHaveValue("Competing name");
+      await expect(save(page)).toBeDisabled();
+      await componentName(page).fill("Reviewed after reload");
+      const afterReload = page.waitForResponse(questionnairePut);
+      await save(page).click();
+      const accepted = await afterReload;
+      expect(accepted.status()).toBe(200);
+      expect((await accepted.request().allHeaders())["if-match"]).toBe(
+        `"${competingDraft.draftRevision}"`,
+      );
+      await expect(saved).toBeDisabled();
+    } finally {
+      await other.close();
+    }
+  });
+
   test("creates, schedules, and publishes a complete study", async ({
     researcherPage: page,
   }, testInfo) => {
@@ -473,28 +897,67 @@ test.describe("study authoring", () => {
       .click();
     await page.getByRole("button", { name: "Add schedule" }).click();
     const scheduleDialog = page.getByRole("dialog", { name: "Schedule" });
-    await scheduleDialog.getByLabel("Enable notifications").check();
-    await scheduleDialog.getByLabel("Remind at a set time").check();
-    const reminderTime = scheduleDialog.getByRole("combobox", {
-      name: "Reminder time",
+    const addSchedule = scheduleDialog.getByRole("button", {
+      name: "Add schedule",
     });
-    await reminderTime.click();
-    await page.getByRole("option", { name: /^08:00\b/ }).click();
-    await expect(page.getByRole("listbox")).toHaveCount(0);
-    await expect(reminderTime).toHaveText("08:00");
+    // Clearing one segment of a native time field leaves an incomplete time;
+    // typing the segment again restores it.
+    const status = (text: string) =>
+      scheduleDialog.getByRole("status").filter({ hasText: text });
+    const statusRegions = scheduleDialog.getByRole("status");
+    const scheduleTime = scheduleDialog.getByLabel("Schedule time");
+    await scheduleTime.fill("07:45");
+    // The status regions exist before any message, so screen readers announce it.
+    await expect(statusRegions).toHaveText([""]);
+    await scheduleTime.blur();
+    await scheduleTime.focus();
+    await scheduleTime.press("Backspace");
+    await expect(scheduleTime).toHaveValue("");
+    await expect(scheduleTime).toHaveAttribute("aria-invalid", "true");
+    await expect(scheduleTime).toHaveAccessibleDescription(
+      "Enter a complete schedule time.",
+    );
+    await expect(status("Enter a complete schedule time.")).toBeVisible();
+    await expect(addSchedule).toBeDisabled();
+    await scheduleTime.pressSequentially("06");
+    await expect(scheduleTime).toHaveValue("06:45");
+    await expect(scheduleTime).toHaveAttribute("aria-invalid", "false");
+    await expect(scheduleTime).toHaveAccessibleDescription("");
+    await expect(statusRegions).toHaveText([""]);
+    await expect(addSchedule).toBeEnabled();
+    await scheduleDialog.getByLabel("Enable notifications").check();
+    await expect(statusRegions).toHaveText(["", ""]);
+    await scheduleDialog.getByLabel("Remind at a set time").check();
+    const reminderTime = scheduleDialog.getByLabel("Reminder time");
+    await reminderTime.fill("09:15");
+    await reminderTime.blur();
+    await reminderTime.focus();
+    await reminderTime.press("Backspace");
+    await expect(reminderTime).toHaveValue("");
+    await expect(reminderTime).toHaveAttribute("aria-invalid", "true");
+    await expect(reminderTime).toHaveAccessibleDescription(
+      "Enter a complete reminder time.",
+    );
+    await expect(status("Enter a complete reminder time.")).toBeVisible();
+    await expect(addSchedule).toBeDisabled();
+    await reminderTime.pressSequentially("08");
+    await expect(reminderTime).toHaveValue("08:15");
+    await expect(reminderTime).toHaveAttribute("aria-invalid", "false");
+    await expect(reminderTime).toHaveAccessibleDescription("");
+    await expect(statusRegions).toHaveText(["", ""]);
+    await expect(addSchedule).toBeEnabled();
     const scheduleResponse = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
         /\/components\/[^/]+\/schedules$/.test(response.url()),
     );
-    await scheduleDialog
-      .getByRole("button", { name: "Add schedule" })
-      .press("Enter");
+    await addSchedule.click();
     const createdSchedule = await scheduleResponse;
     expect(createdSchedule.status()).toBe(201);
     expect(await createdSchedule.json()).toMatchObject({
+      scheduleDefinition: { pattern: { time: { hour: 6, minute: 45 } } },
       notification: true,
-      reminderTime: { hour: 8 },
+      reminderTime: { hour: 8, minute: 15 },
     });
     await expect(
       page.getByText("Schedule created", { exact: true }),
@@ -505,9 +968,29 @@ test.describe("study authoring", () => {
     await page
       .getByRole("textbox", { name: /^Name\b/ })
       .fill(questionnaireName);
-    await page
-      .getByRole("textbox", { name: /^FHIR questionnaire JSON\b/ })
-      .fill(questionnaire);
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
+    const exactJson = page.getByRole("textbox", {
+      name: /^FHIR questionnaire JSON\b/,
+    });
+    await exactJson.fill(questionnaire);
+    await page.getByRole("tab", { name: "Items", exact: true }).click();
+    const items = page.getByRole("tabpanel", { name: "Items", exact: true });
+    await items
+      .getByRole("treeitem", { name: /How are you feeling today/ })
+      .click();
+    await items
+      .getByRole("textbox", { name: "Question", exact: true })
+      .fill("How are you feeling this morning?");
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
+    const editedQuestionnaire = await exactJson.inputValue();
+    expect(JSON.parse(editedQuestionnaire)).toEqual(
+      JSON.parse(
+        questionnaire.replace(
+          "How are you feeling today?",
+          "How are you feeling this morning?",
+        ),
+      ),
+    );
     await page.getByRole("button", { name: "Save" }).click();
     await expect(
       page.getByRole("link", { name: questionnaireName, exact: true }),
@@ -592,6 +1075,7 @@ test.describe("study authoring", () => {
     await page
       .getByRole("textbox", { name: /^Name\b/ })
       .fill(questionnaireName);
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
     await page
       .getByRole("textbox", { name: /^FHIR questionnaire JSON\b/ })
       .fill(questionnaire.replace('"status":"active"', '"status":"draft"'));

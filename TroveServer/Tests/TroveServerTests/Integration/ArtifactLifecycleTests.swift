@@ -8,7 +8,6 @@
 
 import Fluent
 import Foundation
-import SQLKit
 import Testing
 @testable import TroveServer
 
@@ -166,8 +165,7 @@ struct ArtifactLifecycleTests {
         try await TestApp.withApp(storageProvider: provider) { app, _ in
             let store = ArtifactStore(database: app.db, storage: app.grove[ObjectStorageService.self])
             let reference = try await store.stage(Self.bytes, purpose: .consent, ownerID: Self.owner, scope: Self.scope)
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await #expect(throws: (any Error).self) { try await store.cleanup(now: Date().addingTimeInterval(7200)) }
             #expect(try await StoredArtifact.find(reference.id, on: app.db)?.state == .ready)
             #expect(await provider.deleted.isEmpty)

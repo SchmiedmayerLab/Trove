@@ -162,6 +162,8 @@ struct AuditScopeTests {
 extension AuditScopeTests {
     private static func scope(of kind: AuditEvent.Scope.Kind) -> AuditEvent.Scope {
         switch kind {
+        case .group: .group(groupID: UUID())
+        case .platform: .platform
         case .study: .study(studyID: UUID(), groupID: UUID())
         case .participantSource: .participantSource(participantID: UUID(), sourceBindingID: UUID())
         case .providerRegistration: .providerRegistration(registrationID: UUID())

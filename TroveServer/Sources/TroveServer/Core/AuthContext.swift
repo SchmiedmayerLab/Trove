@@ -38,8 +38,12 @@ struct AuthContext: Sendable {
     let clientAccess: KeycloakClientPolicy.Access
     let delegationID: UUID?
     let tokenExpiresAt: Date?
+    let sessionID: String?
     /// Capture once at the trusted boundary and carry explicitly across database callbacks.
     let auditContext: AuditEvent.Context
+
+    /// Original paths for authorization that requires byte-exact group identity.
+    private let groupPaths: [String]
 
     /// Parsed JWT group paths (e.g., "/Schmiedmayer Lab/admin") as a membership map.
     let groupMemberships: [String: GroupRole]
@@ -62,18 +66,21 @@ struct AuthContext: Sendable {
         executingClientID: String? = nil,
         clientAccess: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
-        tokenExpiresAt: Date? = nil
+        tokenExpiresAt: Date? = nil,
+        sessionID: String? = nil
     ) {
         self.issuer = issuer
         self.subject = subject
         self.email = email
         self.roles = roles
+        self.groupPaths = groups
         self.researcherRole = researcherRole
         self.participantRole = participantRole
         self.executingClientID = executingClientID
         self.clientAccess = clientAccess
         self.delegationID = delegationID
         self.tokenExpiresAt = tokenExpiresAt
+        self.sessionID = sessionID
         self.auditContext = .init(
             actor: .init(issuer: issuer, subject: subject),
             executingClientID: executingClientID,
@@ -153,6 +160,23 @@ struct AuthContext: Sendable {
             throw ServerError.missingToken
         }
         return context
+    }
+
+    func hasExactGroupRole(_ role: GroupRole, groupName: String) -> Bool {
+        hasExactGroupPath(groupName: groupName, suffix: GroupRole.admin.rawValue)
+            || (role == .researcher && hasExactGroupPath(groupName: groupName, suffix: role.rawValue))
+    }
+
+    func isExactPrincipalInvestigator(groupName: String) -> Bool {
+        hasExactGroupPath(groupName: groupName, suffix: "principal-investigator")
+    }
+
+    private func hasExactGroupPath(groupName: String, suffix: String) -> Bool {
+        guard !groupName.isEmpty, !groupName.utf8.contains(UInt8(ascii: "/")) else {
+            return false
+        }
+        let expected = "/\(groupName)/\(suffix)"
+        return groupPaths.contains { $0.utf8.elementsEqual(expected.utf8) }
     }
 
     /// Database callbacks use the captured verified actor, not request-local task storage.

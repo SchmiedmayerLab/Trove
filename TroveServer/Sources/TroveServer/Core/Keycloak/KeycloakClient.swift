@@ -15,7 +15,6 @@ import Vapor
 struct KeycloakGroup: Decodable, Sendable {
     let id: UUID
     let name: String
-    let subGroups: [KeycloakGroup]
 }
 
 enum KeycloakError: Error, CustomStringConvertible {
@@ -36,6 +35,10 @@ enum KeycloakError: Error, CustomStringConvertible {
 }
 
 struct KeycloakClient: Sendable {
+    private enum AuthorityFailure: Error {
+        case invalidLocalIdentity
+    }
+
     private struct TokenResponse: Decodable {
         let access_token: String // swiftlint:disable:this identifier_name
     }
@@ -46,16 +49,11 @@ struct KeycloakClient: Sendable {
     private let authorityDocument: @Sendable (String, String?, Data?) async throws -> Data
 
     var authorityProvider: GrantorAuthorityProvider {
-        .init { actor in
-            do {
-                return try await fetchAuthority(for: actor)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // No response body, identity details or credentials escape this boundary.
-                throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
-            }
-        }
+        makeAuthorityProvider(includeGroups: true)
+    }
+
+    var platformAuthorityProvider: GrantorAuthorityProvider {
+        makeAuthorityProvider(includeGroups: false)
     }
 
     init(application: Application, config: KeycloakConfiguration) throws {
@@ -99,7 +97,7 @@ struct KeycloakClient: Sendable {
     func fetchGroups() async throws -> [KeycloakGroup] {
         let token = try await fetchAccessToken()
 
-        let response = try await client.get(URI(string: "\(config.url)/admin/realms/\(config.realm)/groups")) { req in
+        let response = try await client.get(URI(string: "\(config.url)/admin/realms/\(config.realm)/groups?populateHierarchy=false&subGroupsCount=false")) { req in
             req.headers.bearerAuthorization = .init(token: token)
         }
 
@@ -116,7 +114,7 @@ struct KeycloakClient: Sendable {
     }
 
     /// Read-through authority for this operation, never claims cached from token issuance.
-    func fetchAuthority(for actor: AuditActor) async throws -> GrantorAuthority {
+    func fetchAuthority(for actor: AuditActor, includeGroups: Bool = true) async throws -> GrantorAuthority {
         struct User: Decodable {
             let id: String
             let enabled: Bool
@@ -124,12 +122,62 @@ struct KeycloakClient: Sendable {
         struct Role: Decodable {
             let name: String
         }
-        struct Membership: Decodable {
-            let path: String
+        guard actor.issuer.utf8.elementsEqual(config.issuer.utf8),
+              !actor.subject.isEmpty, actor.subject.utf8.count <= 255 else {
+            throw AuthorityFailure.invalidLocalIdentity
         }
-        guard actor.issuer == config.issuer, !actor.subject.isEmpty, actor.subject.utf8.count <= 255 else {
-            throw ServerError.forbidden
+        let token = try await authorityToken()
+        let base = "\(config.url)/admin/realms/\(Self.encodeSegment(config.realm))/users/\(Self.encodeSegment(actor.subject))"
+        let user: User
+        do {
+            user = try JSONDecoder().decode(User.self, from: await authorityDocument(base, token, nil))
+        } catch KeycloakError.failedToFetchAuthority(statusCode: 404) {
+            // Only a 404 from the direct user lookup establishes that this subject is missing.
+            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [], groups: [])
         }
+        guard user.id.utf8.elementsEqual(actor.subject.utf8) else { throw ServerError.forbidden }
+        guard user.enabled else {
+            return .init(issuer: config.issuer, subject: user.id, enabled: false, roles: [], groups: [])
+        }
+        let roles = try JSONDecoder().decode([Role].self, from: await authorityDocument("\(base)/role-mappings/realm/composite", token, nil))
+            .map(\.name)
+        guard includeGroups else {
+            return .init(issuer: config.issuer, subject: user.id, enabled: true, roles: roles, groups: [])
+        }
+        var groups: [GrantorAuthority.GroupMembership] = []
+        // An explicit bound prevents a malformed upstream from extending authorization indefinitely.
+        // Exceeding it fails closed rather than using a truncated set of memberships.
+        for page in 0..<10 {
+            try Task.checkCancellation()
+            let url = "\(base)/groups?first=\(page * 100)&max=100&briefRepresentation=true"
+            let memberships = try JSONDecoder().decode([GrantorAuthority.GroupMembership].self, from: await authorityDocument(url, token, nil))
+            guard memberships.count <= 100 else { throw ServerError.forbidden }
+            groups.append(contentsOf: memberships)
+            if memberships.count < 100 {
+                return .init(issuer: config.issuer, subject: user.id, enabled: true, roles: roles, groupMemberships: groups)
+            }
+        }
+        throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Group membership response exceeded its limit")
+    }
+
+    private func makeAuthorityProvider(includeGroups: Bool) -> GrantorAuthorityProvider {
+        .init { actor in
+            do {
+                return try await fetchAuthority(for: actor, includeGroups: includeGroups)
+            } catch AuthorityFailure.invalidLocalIdentity {
+                throw ServerError.forbidden
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let denial as ServerError where !includeGroups && denial.status == .forbidden {
+                throw ServerError.forbidden
+            } catch {
+                // No response body, identity details or credentials escape this boundary.
+                throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+            }
+        }
+    }
+
+    private func authorityToken() async throws -> String {
         let form = ["grant_type": "client_credentials", "client_id": config.clientId, "client_secret": config.clientSecret]
             .sorted(by: { $0.key < $1.key })
             .map { "\(Self.encodeSegment($0.key))=\(Self.encodeSegment($0.value))" }
@@ -137,28 +185,7 @@ struct KeycloakClient: Sendable {
         let tokenBody = try await authorityDocument(
             "\(config.url)/realms/\(Self.encodeSegment(config.realm))/protocol/openid-connect/token", nil, Data(form.utf8)
         )
-        let token = try JSONDecoder().decode(TokenResponse.self, from: tokenBody).access_token
-        let base = "\(config.url)/admin/realms/\(Self.encodeSegment(config.realm))/users/\(Self.encodeSegment(actor.subject))"
-        let user = try JSONDecoder().decode(User.self, from: await authorityDocument(base, token, nil))
-        guard user.id == actor.subject else { throw ServerError.forbidden }
-        guard user.enabled else {
-            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [], groups: [])
-        }
-        let roles = try JSONDecoder().decode([Role].self, from: await authorityDocument("\(base)/role-mappings/realm/composite", token, nil))
-        var groups: [String] = []
-        // An explicit bound prevents a malformed upstream from extending authorization indefinitely.
-        // Exceeding it fails closed rather than using a truncated set of memberships.
-        for page in 0..<10 {
-            try Task.checkCancellation()
-            let url = "\(base)/groups?first=\(page * 100)&max=100&briefRepresentation=true"
-            let memberships = try JSONDecoder().decode([Membership].self, from: await authorityDocument(url, token, nil))
-            guard memberships.count <= 100 else { throw ServerError.forbidden }
-            groups.append(contentsOf: memberships.map(\.path))
-            if memberships.count < 100 {
-                return .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: roles.map(\.name), groups: groups)
-            }
-        }
-        throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Group membership response exceeded its limit")
+        return try JSONDecoder().decode(TokenResponse.self, from: tokenBody).access_token
     }
 
     private func fetchAccessToken() async throws -> String {

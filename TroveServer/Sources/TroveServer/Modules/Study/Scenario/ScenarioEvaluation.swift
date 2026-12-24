@@ -115,6 +115,9 @@ struct ScenarioEvaluation {
     }
 
     /// The state of the instance; an enclosing item is evaluated first.
+    ///
+    /// The participant app shows an item beneath a question only once the question has an answer, so until then the item is disabled.
+    /// The question's help text is shown with the question, whatever its own conditions say, so it has the question's state.
     mutating func state(of occurrence: Int) -> ItemState {
         if let state = states[occurrence] {
             return state
@@ -122,12 +125,14 @@ struct ScenarioEvaluation {
         let entry = form.occurrences[occurrence]
         let item = structure.items[entry.item]
         let parent = entry.parent.map { state(of: $0).state } ?? .enabled
+        let parentUnanswered = !item.isQuestionHelp && (entry.parent.map { isUnansweredQuestion($0) } ?? false)
         let conditions = item.cyclic
             ? item.conditions.map { Self.notEvaluated($0) }
             : item.conditions.map { evaluate($0, for: occurrence) }
-        let (own, ownReason) = ownTruth(of: item, conditions: conditions)
+        let (own, ownReason) = item.isQuestionHelp ? (.met, .unconditional) : ownTruth(of: item, conditions: conditions)
         let (resolved, reason): (ItemState.StatePayload, ItemState.ReasonPayload) = switch (parent, own) {
         case (.disabled, _): (.disabled, .ancestorDisabled)
+        case _ where parentUnanswered: (.disabled, .parentUnanswered)
         case (_, .notMet): (.disabled, .conditionsNotMet)
         case (_, .unknown): (.notEvaluated, ownReason)
         case (.notEvaluated, .met): (.notEvaluated, .ancestorNotEvaluated)
@@ -138,6 +143,11 @@ struct ScenarioEvaluation {
         )
         states[occurrence] = result
         return result
+    }
+
+    private func isUnansweredQuestion(_ occurrence: Int) -> Bool {
+        let entry = form.occurrences[occurrence]
+        return !structure.items[entry.item].isGroup && entry.answers.isEmpty
     }
 
     private func ownTruth(of item: QuestionnaireStructure.Item, conditions: [ConditionResult]) -> (Truth, ItemState.ReasonPayload) {
@@ -178,8 +188,6 @@ struct ScenarioEvaluation {
         switch sourceState {
         case .disabled:
             outcome = Self.test(operation, expected: expected, answers: [])
-        case _ where structure.items[target].calculated:
-            outcome = .unknown
         case .enabled:
             outcome = Self.test(operation, expected: expected, answers: answers.map(\.value))
         case .notEvaluated:

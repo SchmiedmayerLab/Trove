@@ -25,14 +25,20 @@ struct CreateAuditEvents: AsyncMigration {
             guard let sql = transaction as? any SQLDatabase else {
                 throw AuditError.unsupportedDatabase
             }
-            try await createTable(on: transaction)
+            let isPostgres = transaction is any PostgresDatabase
+            try await createTable(on: sql, isPostgres: isPostgres)
             try await sql.raw("CREATE INDEX audit_events_study_time ON audit_events (study_id, group_id, occurred_at, id)").run()
             try await sql.raw("""
                 CREATE INDEX audit_events_participant_source_time
                 ON audit_events (participant_id, source_binding_id, occurred_at, id)
                 """)
                 .run()
-            if transaction is any PostgresDatabase {
+            try await sql.raw("""
+                CREATE UNIQUE INDEX audit_events_platform_default_revision ON audit_events (lower(CAST(target_id AS TEXT)))
+                WHERE action = 'inference.platform.default.changed'
+                """)
+                .run()
+            if isPostgres {
                 try await preparePostgresGuards(on: sql)
             } else {
                 try await prepareSQLiteGuards(on: sql)
@@ -40,46 +46,65 @@ struct CreateAuditEvents: AsyncMigration {
         }
     }
 
-    private func createTable(on database: any Database) async throws {
-        try await database.schema("audit_events")
-                .id()
-                .field("occurred_at", .datetime, .required)
-                .field("actor_issuer", .string, .required)
-                .field("actor_subject", .string, .required)
-                .field("initiator_issuer", .string)
-                .field("initiator_subject", .string)
-                .field("executing_client_id", .string)
-                .field("delegation_id", .uuid)
-                .field("action", .string, .required)
-                .field("scope_kind", .string, .required)
-                .field("study_id", .uuid)
-                .field("group_id", .uuid)
-                .field("participant_id", .uuid)
-                .field("source_binding_id", .uuid)
-                .field("provider_registration_id", .uuid)
-                .field("target_id", .uuid, .required)
-                .field("target_version", .string)
-                .field("outcome", .string, .required)
-                .field("correlation_id", .uuid, .required)
-                .field("application_revision", .string)
-                .constraint(check("""
-                    (scope_kind = 'study' AND study_id IS NOT NULL
-                        AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL)
-                    OR (scope_kind = 'participant_source' AND study_id IS NULL AND group_id IS NULL
-                        AND participant_id IS NOT NULL AND source_binding_id IS NOT NULL AND provider_registration_id IS NULL)
-                    OR (scope_kind = 'provider_registration' AND study_id IS NULL AND group_id IS NULL
-                        AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NOT NULL)
-                    OR (scope_kind = 'participant_provider' AND study_id IS NULL AND group_id IS NULL
-                        AND participant_id IS NOT NULL AND source_binding_id IS NULL AND provider_registration_id IS NOT NULL)
-                    """, name: "audit_events_scope"))
-                .constraint(check(actionScopeConstraint(), name: "audit_events_action_scope"))
-                .create()
+    private func createTable(on sql: any SQLDatabase, isPostgres: Bool) async throws {
+        let timestamp: SQLQueryString = isPostgres ? "TIMESTAMPTZ" : "REAL"
+        // SQLite insert conflicts must be covered by the no-replacement trigger.
+        let tableStorage: SQLQueryString = isPostgres ? "" : "WITHOUT ROWID"
+        try await sql.raw("""
+            CREATE TABLE audit_events (
+                id UUID PRIMARY KEY,
+                occurred_at \(timestamp) NOT NULL,
+                actor_issuer TEXT NOT NULL,
+                actor_subject TEXT NOT NULL,
+                initiator_issuer TEXT,
+                initiator_subject TEXT,
+                executing_client_id TEXT,
+                delegation_id UUID,
+                action TEXT NOT NULL,
+                scope_kind TEXT NOT NULL,
+                study_id UUID,
+                group_id UUID,
+                participant_id UUID,
+                source_binding_id UUID,
+                provider_registration_id UUID,
+                target_id UUID NOT NULL,
+                target_version TEXT,
+                inference_dispatch TEXT CHECK (inference_dispatch IS NULL OR (
+                    action IN ('authoring.job.disclosure', 'inference.connection.check.intent')
+                    AND length(inference_dispatch) BETWEEN 1 AND 4096)),
+                outcome TEXT NOT NULL,
+                correlation_id UUID NOT NULL,
+                application_revision TEXT,
+                CONSTRAINT audit_events_scope CHECK (\(unsafeRaw: scopeConstraint())),
+                CONSTRAINT audit_events_action_scope CHECK (\(unsafeRaw: actionScopeConstraint()))
+            ) \(tableStorage)
+            """)
+            .run()
+    }
+
+    /// Each scope kind admits only the identifiers that belong to it.
+    private func scopeConstraint() -> String {
+        """
+        (scope_kind = 'study' AND study_id IS NOT NULL
+            AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL)
+        OR (scope_kind = 'platform' AND outcome = 'succeeded' AND study_id IS NULL AND group_id IS NULL
+            AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL
+            AND delegation_id IS NULL AND initiator_issuer IS NULL AND initiator_subject IS NULL)
+        OR (scope_kind = 'group' AND outcome = 'succeeded' AND study_id IS NULL AND group_id IS NOT NULL
+            AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL)
+        OR (scope_kind = 'participant_source' AND study_id IS NULL AND group_id IS NULL
+            AND participant_id IS NOT NULL AND source_binding_id IS NOT NULL AND provider_registration_id IS NULL)
+        OR (scope_kind = 'provider_registration' AND study_id IS NULL AND group_id IS NULL
+            AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NOT NULL)
+        OR (scope_kind = 'participant_provider' AND study_id IS NULL AND group_id IS NULL
+            AND participant_id IS NOT NULL AND source_binding_id IS NULL AND provider_registration_id IS NOT NULL)
+        """
     }
 
     /// Canonical fresh schema and application share one closed action catalog.
     /// Values are compile-time enum constants, never request-provided SQL fragments.
     private func actionScopeConstraint() -> String {
-        let scopes: [AuditEvent.Scope.Kind] = [.study, .participantSource, .providerRegistration, .participantProvider]
+        let scopes: [AuditEvent.Scope.Kind] = [.study, .group, .platform, .participantSource, .providerRegistration, .participantProvider]
         return scopes.map { scope in
             let actions = AuditEvent.Action.allCases.filter { $0.scopeKind == scope }
                 .map { "'\($0.rawValue)'" }
@@ -126,6 +151,29 @@ struct CreateAuditEvents: AsyncMigration {
     }
 
     private func prepareSQLiteGuards(on sql: any SQLDatabase) async throws {
+        // SQLite can replace a row without firing its delete trigger.
+        try await sql.raw("""
+            CREATE TRIGGER audit_events_no_replace BEFORE INSERT ON audit_events
+            WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'Audit history is append-only'); END
+            """)
+            .run()
+        let selectionAction = AuditEvent.Action.inferenceCredentialSelectionChanged.rawValue
+        // SQLite binds Swift UUIDs as uppercase text, and audit ID comparisons use binary collation.
+        let uuidPattern = [8, 4, 4, 4, 12].map { String(repeating: "[0-9A-F]", count: $0) }.joined(separator: "-")
+        try await sql.raw("""
+            CREATE UNIQUE INDEX audit_events_inference_selection_id ON audit_events (lower(CAST(id AS TEXT)))
+            WHERE action = \(literal: selectionAction)
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE TRIGGER audit_events_inference_selection_uuid BEFORE INSERT ON audit_events
+            WHEN NEW.action = \(literal: selectionAction) AND (
+                typeof(NEW.id) <> 'text' OR length(CAST(NEW.id AS BLOB)) <> 36 OR NEW.id NOT GLOB \(literal: uuidPattern)
+            )
+            BEGIN SELECT RAISE(ABORT, 'Inference credential selection requires a canonical UUID audit ID'); END
+            """)
+            .run()
         try await sql.raw("""
             CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
             BEGIN SELECT RAISE(ABORT, 'Audit history is append-only'); END
@@ -136,9 +184,23 @@ struct CreateAuditEvents: AsyncMigration {
             BEGIN SELECT RAISE(ABORT, 'Audit history is append-only'); END
             """)
             .run()
-    }
-
-    private func check(_ expression: String, name: String) -> DatabaseSchema.Constraint {
-        .custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw(expression)), name: SQLIdentifier(name)))
+        // SQLite can replace a row without running its delete trigger.
+        try await sql.raw("""
+            CREATE TRIGGER audit_events_no_replacement BEFORE INSERT ON audit_events
+            WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id)
+                OR (NEW.action = 'inference.platform.default.changed' AND EXISTS (
+                    SELECT 1 FROM audit_events WHERE action = 'inference.platform.default.changed'
+                        AND lower(CAST(target_id AS TEXT)) = lower(CAST(NEW.target_id AS TEXT))
+                ))
+                OR EXISTS (
+                    SELECT 1 FROM audit_events WHERE action = \(literal: selectionAction)
+                        AND lower(CAST(id AS TEXT)) = lower(CAST(NEW.id AS TEXT))
+                )
+                OR (NEW.action = \(literal: selectionAction) AND EXISTS (
+                    SELECT 1 FROM audit_events WHERE lower(CAST(id AS TEXT)) = lower(CAST(NEW.id AS TEXT))
+                ))
+            BEGIN SELECT RAISE(ABORT, 'Audit history is append-only'); END
+            """)
+            .run()
     }
 }

@@ -6,12 +6,17 @@
 // SPDX-License-Identifier: MIT
 //
 
-import { expect, test } from "./fixtures";
+import { expect, isPKCECodeExchange, signInResearcher, test } from "./fixtures";
 
 test.describe("sign in", () => {
   test("signs out through Keycloak and protects the previous dashboard URL", async ({
+    browserName,
     researcherPage: page,
   }) => {
+    if (browserName === "firefox" && process.env.COVERAGE === "true") {
+      // The coverage server loads the dashboard modules on each cold navigation.
+      test.setTimeout(60_000);
+    }
     await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
     const dashboardURL = page.url();
     const logout = page.waitForRequest(
@@ -42,6 +47,36 @@ test.describe("sign in", () => {
     );
     await page.getByRole("button", { name: "Sign into the dashboard" }).click();
     await expect(page.locator("#username")).toBeVisible();
+  });
+
+  test("fails researcher setup at the visible auth error when code exchange fails", async ({
+    page,
+  }) => {
+    let formSubmitted = false;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname.endsWith("/login-actions/authenticate")
+      )
+        formSubmitted = true;
+    });
+    let exchanges = 0;
+    await page.route("**/protocol/openid-connect/token", (route) => {
+      if (!formSubmitted || !isPKCECodeExchange(route.request()))
+        return route.fallback();
+      exchanges += 1;
+      return route.fulfill({ status: 503, json: {} });
+    });
+    const message = "Unable to connect to the authentication service.";
+    await expect(signInResearcher(page)).rejects.toThrow(message);
+    expect(exchanges).toBe(1);
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Continue to sign in" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "User menu" })).toHaveCount(
+      0,
+    );
   });
 
   test("keeps the dashboard closed if logout navigation is canceled", async ({

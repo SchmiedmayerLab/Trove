@@ -78,7 +78,7 @@ export const StudySelector = () => {
 
   return (
     <>
-      <HeaderSelector selectedItem={{ title }}>
+      <HeaderSelector selectedItem={{ title }} testId="study-selector">
         <HeaderSelectorMenuLabel>Studies</HeaderSelectorMenuLabel>
         {studies.map((study) => (
           <HeaderSelectorMenuItem

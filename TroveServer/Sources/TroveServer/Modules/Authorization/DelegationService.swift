@@ -29,10 +29,10 @@ final class DelegationService: Module, @unchecked Sendable {
         guard expiresAt > now, expiresAt.timeIntervalSince(now) <= 86_400 else {
             throw ServerError.badRequest("Delegation expiry must be within the next 24 hours")
         }
-        let access = try await authorizationService.prepareDraftAccess(operation: .edit)
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .edit)
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
-            let audit = try await self.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: studyID,
@@ -55,10 +55,10 @@ final class DelegationService: Module, @unchecked Sendable {
 
     func list(studyID: UUID, before: UUID? = nil, limit: Int = 50) async throws -> DelegationPage {
         let context = try AuthContext.checkIsResearcher()
-        let access = try await authorizationService.prepareDraftAccess(operation: .inspect)
+        let access = try await authorizationService.delegation.prepare(.disclosure, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
-            let audit = try await self.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let audit = try await self.authorizationService.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
             let group = try await study.$group.get(on: transaction)
             let owner = context.groupMemberships[group.name] == .admin ? nil : context.auditContext.actor
             let page = try await DelegationRepository.list(studyID: studyID, owner: owner, before: before, limit: limit, on: transaction)
@@ -74,10 +74,10 @@ final class DelegationService: Module, @unchecked Sendable {
 
     func revoke(studyID: UUID, delegationID: UUID) async throws -> DelegationGrant {
         let context = try AuthContext.checkIsResearcher()
-        let access = try await authorizationService.prepareDraftAccess(operation: .edit)
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .edit)
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
-            let audit = try await self.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let group = try await study.$group.get(on: transaction)
             guard let grant = try await DelegationRepository.find(id: delegationID, studyID: studyID, on: transaction),
                   context.groupMemberships[group.name] == .admin
@@ -95,6 +95,8 @@ final class DelegationService: Module, @unchecked Sendable {
                 return grant
             }
             let revoked = try await DelegationRepository.revoke(grant, at: Date(), on: transaction)
+            guard let revokedAt = revoked.revokedAt else { throw ServerError.forbidden }
+            try await StudyService.revokeAuthoringJobs(delegationID: grant.id, study: study, at: revokedAt, audit: audit, on: transaction)
             try await AuditRepository.recordMutation(.init(
                 context: audit,
                 action: .delegationRevoked,

@@ -1,6 +1,6 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-1",
-  "description": "SDC and FHIRPath expressions are preserved, reported and not evaluated: an enableWhenExpression leaves the item and its descendants not evaluated, a calculated answer leaves conditions on it not evaluated, and no edge is drawn for an expression.",
+  "evaluator": "trove-questionnaire-scenarios-2",
+  "description": "SDC and FHIRPath expressions are preserved, reported and not evaluated: an enableWhenExpression leaves the item and its descendants not evaluated, a condition on a calculated question reads the answer the response carries, and no edge is drawn for an expression.",
   "questionnaire": {
     "resourceType": "Questionnaire",
     "url": "https://example.org/fhir/Questionnaire/scenario-expressions",
@@ -105,8 +105,8 @@
         "items": [
           { "path": "Questionnaire.item[0]", "state": "enabled", "reason": "unconditional" },
           {
-            "path": "Questionnaire.item[1]", "state": "notEvaluated", "reason": "conditionNotEvaluated",
-            "conditions": [{ "outcome": "notEvaluated", "answers": [{ "valueInteger": 12 }] }]
+            "path": "Questionnaire.item[1]", "state": "enabled", "reason": "conditionsMet",
+            "conditions": [{ "outcome": "met", "answers": [{ "valueInteger": 12 }] }]
           },
           { "path": "Questionnaire.item[2]", "state": "notEvaluated", "reason": "expressionNotEvaluated" },
           { "path": "Questionnaire.item[2].item[0]", "state": "notEvaluated", "reason": "ancestorNotEvaluated" },

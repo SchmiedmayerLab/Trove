@@ -178,13 +178,27 @@ extension Controller {
             throw ServerError.jsonBodyRequired
         }
 
+        let authoringReview: (jobID: UUID, sha256: String)?
+        switch (input.headers.troveAuthoringJobID, input.headers.troveAuthoringReviewSHA256) {
+        case (nil, nil):
+            authoringReview = nil
+        case let (jobID?, sha256?):
+            guard sha256.utf8.count == 64, sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw ServerError.badRequest("Authoring review requires a lowercase SHA-256 digest")
+            }
+            authoringReview = (try jobID.requireId(), sha256)
+        default:
+            throw ServerError.badRequest("Trove-Authoring-Job-ID and Trove-Authoring-Review-SHA256 must be provided together")
+        }
+
         let component = try await componentService.replaceQuestionnaire(
             studyID: studyId,
             id: componentId,
             expectedRevision: DraftRevision.parse(ifMatch: input.headers.ifMatch),
             name: schema.name,
             content: schema.data,
-            administrationLanguages: schema.administrationLanguages
+            administrationLanguages: schema.administrationLanguages,
+            authoringReview: authoringReview
         )
 
         return .ok(.init(body: .json(try .init(component))))

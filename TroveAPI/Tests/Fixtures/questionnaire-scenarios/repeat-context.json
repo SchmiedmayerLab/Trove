@@ -1,6 +1,6 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-1",
-  "description": "A condition reads the nearest occurrence of its question by the FHIR R4 rule: the ancestor axis, then the preceding axis, then the following axis. A question before the gated item in a repeating group is read in the same instance; a question after it is read in the previous instance, except in the first; items under a question's answers read the whole question; a question inside a repeating group read from outside it, or one after the gated item inside the group, is reported as a cross-instance reference.",
+  "evaluator": "trove-questionnaire-scenarios-2",
+  "description": "A condition reads the nearest occurrence of its question by the FHIR R4 rule: the ancestor axis, then the preceding axis, then the following axis. A question before the gated item in a repeating group is read in the same instance; a question after it is read in the previous instance, except in the first; items under a question's answers read the whole question and are disabled while it has no answer, except its help text; a question inside a repeating group read from outside it, or one after the gated item inside the group, is reported as a cross-instance reference.",
   "questionnaire": {
     "resourceType": "Questionnaire",
     "url": "https://example.org/fhir/Questionnaire/scenario-repeats",
@@ -28,7 +28,14 @@
         "linkId": "allergy", "type": "boolean", "repeats": true, "text": "Allergy",
         "item": [
           { "linkId": "severe", "type": "boolean", "text": "Severe" },
-          { "linkId": "reaction", "type": "string", "text": "Reaction", "enableWhen": [{ "question": "severe", "operator": "=", "answerBoolean": true }] }
+          { "linkId": "reaction", "type": "string", "text": "Reaction", "enableWhen": [{ "question": "severe", "operator": "=", "answerBoolean": true }] },
+          {
+            "linkId": "allergy-help", "type": "display", "text": "Include food and medicine",
+            "extension": [{
+              "url": "http://hl7.org/fhir/StructureDefinition/questionnaire-itemControl",
+              "valueCodeableConcept": { "coding": [{ "system": "http://hl7.org/fhir/questionnaire-item-control", "code": "help" }] }
+            }]
+          }
         ]
       },
       {
@@ -135,11 +142,13 @@
             "path": "Questionnaire.item[5].item[1]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "enabled", "reason": "conditionsMet",
             "conditions": [{ "outcome": "met", "answers": [{ "valueBoolean": true }], "questionInstance": [{ "path": "Questionnaire.item[5]", "index": 0 }] }]
           },
+          { "path": "Questionnaire.item[5].item[2]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "enabled", "reason": "unconditional" },
           { "path": "Questionnaire.item[5].item[0]", "instance": [{ "path": "Questionnaire.item[5]", "index": 1 }], "state": "enabled" },
           {
             "path": "Questionnaire.item[5].item[1]", "instance": [{ "path": "Questionnaire.item[5]", "index": 1 }], "state": "disabled", "reason": "conditionsNotMet",
             "conditions": [{ "outcome": "notMet", "answers": [{ "valueBoolean": false }], "questionInstance": [{ "path": "Questionnaire.item[5]", "index": 1 }] }]
           },
+          { "path": "Questionnaire.item[5].item[2]", "instance": [{ "path": "Questionnaire.item[5]", "index": 1 }], "state": "enabled", "reason": "unconditional" },
           { "path": "Questionnaire.item[6]", "instance": [{ "path": "Questionnaire.item[6]", "index": 0 }], "state": "enabled" },
           {
             "path": "Questionnaire.item[6].item[0]", "instance": [{ "path": "Questionnaire.item[6]", "index": 0 }], "state": "enabled", "reason": "conditionsMet",
@@ -196,8 +205,9 @@
           { "path": "Questionnaire.item[3]", "state": "enabled", "reason": "conditionsMet" },
           { "path": "Questionnaire.item[4]", "state": "enabled" },
           { "path": "Questionnaire.item[5]", "instance": [], "state": "enabled" },
-          { "path": "Questionnaire.item[5].item[0]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "enabled" },
-          { "path": "Questionnaire.item[5].item[1]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "disabled", "reason": "conditionsNotMet" },
+          { "path": "Questionnaire.item[5].item[0]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "disabled", "reason": "parentUnanswered" },
+          { "path": "Questionnaire.item[5].item[1]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "disabled", "reason": "parentUnanswered" },
+          { "path": "Questionnaire.item[5].item[2]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "enabled", "reason": "unconditional" },
           { "path": "Questionnaire.item[6]", "instance": [{ "path": "Questionnaire.item[6]", "index": 0 }], "state": "enabled" },
           { "path": "Questionnaire.item[6].item[0]", "instance": [{ "path": "Questionnaire.item[6]", "index": 0 }], "state": "disabled", "reason": "conditionsNotMet" },
           { "path": "Questionnaire.item[6].item[1]", "instance": [{ "path": "Questionnaire.item[6]", "index": 0 }], "state": "enabled" }

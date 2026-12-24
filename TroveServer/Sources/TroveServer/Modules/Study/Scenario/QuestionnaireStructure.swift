@@ -25,11 +25,11 @@ struct QuestionnaireStructure: Sendable {
         var conditions: [Condition] = []
         /// The item uses an SDC `enableWhenExpression`, which is not evaluated.
         var enableExpression = false
-        /// The item's answers come from an SDC `calculatedExpression`, which is not evaluated.
-        var calculated = false
         /// The condition list or its combination rule is malformed.
         var invalidEnablement = false
         var cyclic = false
+        /// Help text of the enclosing question, which the participant app shows with the question instead of as an item of its own.
+        var isQuestionHelp = false
 
         var isGroup: Bool {
             type == "group"
@@ -171,13 +171,11 @@ struct QuestionnaireStructure: Sendable {
                 found.append(Self.missingSystem(at: "\(item.path).answerOption[\(position)].valueCoding"))
             }
         }
-        for element in object["extension"]?.array ?? [] where element["valueExpression"] != nil {
-            switch element["url"]?.string {
-            case Self.enableWhenExpressionURL: items[index].enableExpression = true
-            case Self.calculatedExpressionURL: items[index].calculated = true
-            default: break
-            }
+        items[index].enableExpression = (object["extension"]?.array ?? []).contains {
+            $0["valueExpression"] != nil && $0["url"]?.string == Self.enableWhenExpressionURL
         }
+        items[index].isQuestionHelp = item.type == "display" && (item.parent.map { items[$0].isAnswerable } ?? false)
+            && Self.isHelpControl(object)
         Self.scanExpressions(in: .object(object.filter { $0.key != "item" }), path: item.path, into: &found)
         found += readConditions(of: index)
         return found
@@ -187,7 +185,13 @@ struct QuestionnaireStructure: Sendable {
 
 extension QuestionnaireStructure {
     static let enableWhenExpressionURL = "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression"
-    static let calculatedExpressionURL = "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-calculatedExpression"
+    private static let itemControlURL = "http://hl7.org/fhir/StructureDefinition/questionnaire-itemControl"
+
+    /// Whether the item's control is `help` or `help-button`, read from the first control and its first coding as Grove does.
+    private static func isHelpControl(_ item: [String: ScenarioJSON]) -> Bool {
+        let control = (item["extension"]?.array ?? []).first { $0["url"]?.string == itemControlURL }
+        return ["help", "help-button"].contains(control?["valueCodeableConcept"]?["coding"]?.array?.first?["code"]?.string)
+    }
 
     /// A coding without a system equals only another coding without one, which conditions rarely intend.
     static func missingSystem(at path: String) -> ValidationDiagnostic {
