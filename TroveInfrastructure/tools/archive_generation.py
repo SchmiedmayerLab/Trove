@@ -21,11 +21,12 @@ def names(generation):
 
 
 def plugins(generation, database):
+    """The plugins of a live Cluster, where the CRD adds `enabled` to the manifest's entry."""
     name = names(generation)[database]
     parameters = {"barmanObjectName": "trove-backup"}
     if generation is not None:
         parameters["serverName"] = name
-    return [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": parameters}]
+    return [{"name": "barman-cloud.cloudnative-pg.io", "enabled": True, "isWALArchiver": True, "parameters": parameters}]
 
 
 def validate(generation, policy):

@@ -273,10 +273,12 @@ def barman_evidence(operator, path, infrastructure):
             "Expected the applied protected recovery environment.")
     generation = archive_generation_binding(e, outputs)
     bucket = verify_aws_runtime_plan.applied_backup_bucket(infrastructure, outputs, e.name)
+    # As the API server returns it, with the defaults of the plugin's CRD.
     expected = {
         "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
                           "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
-        "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+        "instanceSidecarConfiguration": {"logLevel": "info", "retentionPolicyIntervalSeconds": 1800,
+                                         "resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
                                                        "limits": {"cpu": "500m", "memory": "512Mi"}}},
     }
 

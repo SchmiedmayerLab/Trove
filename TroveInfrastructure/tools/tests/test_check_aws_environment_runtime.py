@@ -47,6 +47,12 @@ def stored_object(live):
         "spec": {**deepcopy(live["spec"]), "source": {"chart": None, **deepcopy(live["spec"]["source"]), "kustomize": kustomize}}}}
 
 
+def live_plugins(generation, name):
+    """The plugins of a live Cluster. The CRD of CloudNativePG adds `enabled`."""
+    parameters = {"barmanObjectName": "trove-backup"} | ({"serverName": f"{name}-{generation}"} if generation else {})
+    return [{"enabled": True, "isWALArchiver": True, "name": "barman-cloud.cloudnative-pg.io", "parameters": parameters}]
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.files, self.archiving, self.archiving_queries = {}, {}, []
@@ -438,11 +444,12 @@ class RuntimeTests(unittest.TestCase):
         store = item("trove-backup", kind="ObjectStore", apiVersion="barmancloud.cnpg.io/v1", spec={
             "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
                               "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
-            "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+            # The CRD of the Barman Cloud plugin adds the first two.
+            "instanceSidecarConfiguration": {"logLevel": "info", "retentionPolicyIntervalSeconds": 1800, "resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
                                                            "limits": {"cpu": "500m", "memory": "512Mi"}}}})
         self.objects["objectstores"] = [store]
         generation = self.e.data["site"]["archive_generation"]
-        clusters = self.objects["clusters"] = [item(name, spec={"plugins": setup.archive_generation.plugins(generation, name)})
+        clusters = self.objects["clusters"] = [item(name, spec={"plugins": live_plugins(generation, name)})
                                                for name in ("trove-db", "keycloak-db")]
         plugin = clusters[0]["spec"]["plugins"][0]
         accounts = self.objects["serviceaccounts"] = {}
@@ -469,7 +476,7 @@ class RuntimeTests(unittest.TestCase):
                  "resources": self.infrastructure_resources}
         for cluster in clusters:
             name = cluster["metadata"]["name"]
-            cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, name)
+            cluster["spec"]["plugins"] = live_plugins(generation, name)
         digest = runtime.barman_evidence(self.operator, self.config, state)
         self.assertRegex(digest, "^[a-f0-9]{64}$")
         for cluster in clusters:
@@ -541,7 +548,8 @@ class RuntimeTests(unittest.TestCase):
                 (store["spec"]["configuration"], {"s3Credentials": {"inheritFromIAMRole": 1}}),
                 (store["spec"]["configuration"], {"endpointURL": "other"}),
                 (clusters[0]["spec"], {"backup": {"retentionPolicy": "1d"}}),
-                (plugin, {"isWALArchiver": False}), (plugin["parameters"], {"barmanObjectName": "other"})):
+                (store["spec"]["instanceSidecarConfiguration"], {"retentionPolicyIntervalSeconds": 60}),
+                (plugin, {"enabled": False}), (plugin, {"isWALArchiver": False}), (plugin["parameters"], {"barmanObjectName": "other"})):
             with self.subTest(change=change), patch.dict(target, change), self.assertRaises(setup.Stop):
                 observe()
         changed = deepcopy(store)
@@ -1131,7 +1139,7 @@ class RuntimeTests(unittest.TestCase):
         self.retained_custody()
         _, _, clusters, _ = self.barman_fixture()
         for cluster in clusters:
-            cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, cluster["metadata"]["name"])
+            cluster["spec"]["plugins"] = live_plugins(generation, cluster["metadata"]["name"])
         self.objects["customresourcedefinitions"].extend(item(name, None) for name in
             ("clusters.postgresql.cnpg.io", "objectstores.barmancloud.cnpg.io"))
         self.e.data["site"]["archive_generation"] = self.fake.values["archive_generation"] = generation
@@ -1148,7 +1156,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(self.fake.values, archive_generation="22345678-1234-4234-8234-123456789abc"), \
              self.assertRaisesRegex(setup.Stop, "archive generation"):
             self.observe("deployment", "verify")
-        with patch.dict(clusters[1]["spec"], plugins=setup.archive_generation.plugins(None, "keycloak-db")), \
+        with patch.dict(clusters[1]["spec"], plugins=live_plugins(None, "keycloak-db")), \
              self.assertRaisesRegex(setup.Stop, "archive target"):
             self.observe("deployment", "verify")
 
