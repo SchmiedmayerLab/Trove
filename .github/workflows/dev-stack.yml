@@ -141,11 +141,15 @@ jobs:
         env:
           TARGET_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
-          docker run --rm --network host -v "$PWD:/source:ro" -w /source \
+          mkdir "$RUNNER_TEMP/publications"
+          # The container stays up, so the built CLI also reads the browser's publications below.
+          docker run --rm --detach --name trove-cli --network host -v "$PWD:/source:ro" -w /source \
             -e AUTHORING_EXTRACTOR_SHA256 -e TARGET_ARCHITECTURE \
             -v "$RUNNER_TEMP/validator-context/assets:/validator-assets:ro" \
+            -v "$RUNNER_TEMP/publications:/publications:ro" \
             swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4 \
-            bash -euc '
+            sleep infinity
+          docker exec trove-cli bash -euc '
               apt-get update && apt-get install --yes --no-install-recommends curl jq uuid-runtime python3 pkg-config libsqlite3-dev
               cp -R TroveAPI /tmp/TroveAPI
               swift build --package-path /tmp/TroveAPI --build-system native --force-resolved-versions --product trove
@@ -187,7 +191,17 @@ jobs:
         env:
           KEYCLOAK_DEV_PASSWORD: password123
           TROVE_E2E_IMAGE: "true"
+          TROVE_E2E_PUBLICATIONS: ${{ runner.temp }}/publications
         run: npm run test:e2e
+      - name: Compare the published studies after a server restart
+        working-directory: TroveInfrastructure/docker
+        run: |
+          docker compose restart server
+          ./smoke-test.sh
+          docker exec trove-cli bash -euc '
+            trove="$(swift build --package-path /tmp/TroveAPI --build-system native --show-bin-path)/trove"
+            python3 scripts/check-cli.py "$trove" --publications /publications
+          '
       - name: Package the tested image artifacts
         env:
           TARGET_ARCHITECTURE: ${{ matrix.architecture }}

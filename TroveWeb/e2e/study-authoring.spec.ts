@@ -6,8 +6,12 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { Page, Response } from "@playwright/test";
 import {
+  zPublishedStudyResponse,
   zQuestionnaireComponentResponse,
   zStudyDraftValidation,
   zStudyResponse,
@@ -1083,6 +1087,125 @@ test.describe("study authoring", () => {
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Publish v2" })).toHaveCount(
       0,
+    );
+  });
+
+  test("publishes a questionnaire edited in both languages", async ({
+    researcherPage: page,
+  }, testInfo) => {
+    test.slow();
+    const name = `Bilingual ${Date.now()}-${testInfo.project.name}`;
+    const consent =
+      '<toggle id="agree" expected-value="true">I agree to take part.</toggle>';
+    const imported = readFileSync(
+      resolve(
+        import.meta.dirname,
+        "../../TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json",
+      ),
+      "utf8",
+    );
+    const save = async (method: string) => {
+      const response = page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === method &&
+          candidate.url().includes("/api/v0/studies/"),
+      );
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      expect((await response).ok()).toBe(true);
+      return response;
+    };
+
+    await openNewStudyDialog(page);
+    await page.getByLabel("Study title").fill(name);
+    await page.getByRole("button", { name: "Create study" }).click();
+    await page.getByTestId("edit-general").click();
+    await completeReadiness(page);
+    await page.getByRole("link", { name: "Consent", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: /^Consent title/ })
+      .fill("Synthetic consent");
+    await page.getByRole("button", { name: "Markdown", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Consent Markdown", exact: true })
+      .fill(consent);
+    await save("PATCH");
+
+    await page.getByRole("link", { name: "Components", exact: true }).click();
+    await chooseComponentType(page, "Questionnaire");
+    await page.getByRole("textbox", { name: /^Name\b/ }).fill(name);
+    await page.getByRole("tab", { name: "JSON", exact: true }).click();
+    await page
+      .locator('input[type="file"][accept*="application/fhir+json"]')
+      .setInputFiles({
+        name: "bilingual-de.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(imported),
+      });
+    await page.getByRole("checkbox", { name: "de", exact: true }).check();
+    await save("POST");
+    await page.getByRole("link", { name, exact: true }).click();
+
+    await page.getByRole("treeitem", { name: /What did you drink\?/ }).click();
+    await page
+      .getByRole("textbox", { name: "Question", exact: true })
+      .fill("What did you drink today?");
+    await page.getByLabel("Editing language").selectOption("de");
+    await page
+      .getByRole("textbox", { name: "drink Text in de" })
+      .fill("Was haben Sie heute getrunken?");
+    const edited = zQuestionnaireComponentResponse.parse(
+      await (await save("PUT")).json(),
+    );
+    const { questionnaire: published } = edited.data;
+    expect(JSON.parse(published)).toEqual(
+      JSON.parse(
+        imported
+          .replace('"What did you drink?"', '"What did you drink today?"')
+          .replace(
+            '"Was haben Sie getrunken?"',
+            '"Was haben Sie heute getrunken?"',
+          ),
+      ),
+    );
+    expect(edited.administrationLanguages).toEqual(["en-US", "de"]);
+
+    for (const language of ["American English (en-US)", "German (de)"]) {
+      await page
+        .getByRole("button", { name: `Approve ${language}`, exact: true })
+        .click();
+      await expect(
+        page.getByText(`${language}: Approved`, { exact: true }),
+      ).toBeVisible();
+    }
+    const candidate = await reviewPublicationCandidate(page);
+    const response = page.waitForResponse(
+      (accepted) =>
+        accepted.request().method() === "POST" &&
+        /\/api\/v0\/studies\/[^/]+\/publish$/.test(accepted.url()),
+    );
+    await page.getByRole("button", { name: "Publish v1" }).click();
+    expect((await response).status()).toBe(201);
+    const publication = zPublishedStudyResponse.parse(
+      await (await response).json(),
+    );
+    expect(publication.id).toBe(candidate.id);
+    expect(publication.instruments).toMatchObject([
+      { componentId: edited.id, sha256: edited.sha256 },
+    ]);
+
+    // scripts/check-cli.py compares these values after the server has restarted.
+    const directory = process.env.TROVE_E2E_PUBLICATIONS;
+    if (!directory) return;
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, `${testInfo.project.name}.json`),
+      JSON.stringify({
+        publication: (await (await response).json()) as unknown,
+        draftRevision: candidate.draftRevision,
+        bundleSha256: candidate.bundleSha256,
+        questionnaire: published,
+        consent,
+      }),
     );
   });
 
