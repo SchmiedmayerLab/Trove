@@ -10,6 +10,7 @@ import functools
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import archive_generation  # noqa: E402
 import recover_aws_environment as recover  # noqa: E402
 from test_archive_generation import archive_site  # noqa: E402
+from test_deployment import ROOT, render  # noqa: E402
 import verify_aws_runtime_plan  # noqa: E402
 
 ACCOUNT = "111122223333"
@@ -1591,6 +1593,61 @@ class RecoverTests(unittest.TestCase):
             "delete trove-db-side", "delete claim trove-db-side-1", "delete vol-0abc", "delete volume pv-trove-db-side-1"])
         self.assertEqual(set(self.world.clusters), set(archive_generation.DATABASES))
         self.assertIn("No side cluster", self.step("side-restore", "--remove"))
+
+
+
+class KeycloakSignInTests(unittest.TestCase):
+    """Run the script of the Keycloak pod with the settings of the AWS overlay and a stand-in for kcadm.sh."""
+
+    KCADM = """#!/bin/sh
+config=
+for argument; do [ "$config" = next ] && config=$argument; [ "$argument" = --config ] && config=next; done
+hosts=${KC_OPTS#-Djdk.net.hosts.file=}
+{ printf '%s\\n' "$*"; cat "$hosts"; } >>"$CALLS"
+if [ "$1 $2" = "config credentials" ]; then
+  echo "Logging into the server as user $KC_BOOTSTRAP_ADMIN_USERNAME of realm master" >&2
+  [ "$KC_CLI_PASSWORD" = "$EXPECTED" ] || { echo "Invalid user credentials [invalid_grant]" >&2; exit 1; }
+  echo token >"$config"
+else
+  cat "$config"
+fi
+"""
+
+    def run_script(self, expected="synthetic-password"):
+        keycloak = next(document for document in render(ROOT / "infrastructure/aws")
+                        if (document["kind"], document["metadata"]["name"]) == ("Deployment", "keycloak"))
+        container, = keycloak["spec"]["template"]["spec"]["containers"]
+        environment = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+        self.assertEqual((environment["KC_HTTP_ENABLED"], container["ports"]), ("false", [{"name": "https", "containerPort": 8443}]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tmp").mkdir()
+            (root / "kcadm.sh").write_text(self.KCADM)
+            (root / "kcadm.sh").chmod(0o700)
+            script = recover.KCADM.replace("/opt/keycloak/bin/kcadm.sh", str(root / "kcadm.sh"))
+            self.assertNotEqual(script, recover.KCADM)
+            result = subprocess.run(["sh", "-c", script + 'kc get "realms/$1"', "sh", "trove"], capture_output=True, text=True, env={
+                **environment, "PATH": os.environ["PATH"], "TMPDIR": str(root / "tmp"), "CALLS": str(root / "calls"), "EXPECTED": expected,
+                "KC_BOOTSTRAP_ADMIN_USERNAME": "synthetic-admin", "KC_BOOTSTRAP_ADMIN_PASSWORD": "synthetic-password"})
+            self.assertEqual(list((root / "tmp").iterdir()), [])
+            return environment["KC_HOSTNAME"], result, (root / "calls").read_text().splitlines()
+
+    def test_the_sign_in_reaches_the_https_listener_under_the_public_hostname(self):
+        public, result, calls = self.run_script()
+        host = public.removeprefix("https://").removesuffix("/auth")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "token\n", ""))
+        self.assertEqual(calls[1::2], [f"127.0.0.1 {host}"] * 2)
+        self.assertTrue(calls[0].startswith(
+            f"config credentials --server https://{host}:8443/auth --realm master --user synthetic-admin --config "), calls[0])
+        self.assertTrue(calls[2].startswith("get realms/trove --config "), calls[2])
+        self.assertNotIn("synthetic-password", "".join(calls))
+
+    def test_a_refused_sign_in_reports_the_reason_without_the_credentials(self):
+        public, result, calls = self.run_script(expected="another")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr, f"The sign-in to Keycloak at {public.replace('/auth', ':8443/auth')} failed: "
+                                        "Invalid user credentials [invalid_grant]\n")
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
