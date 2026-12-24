@@ -114,7 +114,7 @@ struct SavedCollectionSection: View {
 
     private func title(for enrollment: Trove.Enrollment) -> String {
         let study = studies.state.value?.first { $0.studyId.lowercased() == enrollment.studyId.lowercased() }
-        return study?.metadata.title[.currentOrDefault] ?? enrollment.studyId
+        return study?.metadata.title[.currentOrDefault] ?? String(localized: "Study")
     }
 
     private func performWithdrawal(_ selection: Withdrawal) {
