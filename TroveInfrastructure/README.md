@@ -430,6 +430,8 @@ The settings, the password and what a deployment needs from its institution are 
 
 ### Local Kubernetes
 
+Dev bootstrap configures the kind nodes to pull Docker Hub images by digest from `mirror.gcr.io`, with Docker Hub as the fallback.
+
 #### Existing Kind Clusters
 
 The kind configuration binds the Kubernetes API and both ingress ports to `127.0.0.1`.
@@ -441,8 +443,6 @@ It requires both ingress mappings and refuses to bootstrap if any API or ingress
 The refusal preserves the cluster and its data.
 Back up any local data you need before running `make dev-down` from `TroveInfrastructure`, which removes the cluster and its cluster-local data.
 Then run `make dev` to create a fresh cluster with the current configuration.
-
-Bootstrap also configures the nodes to pull Docker Hub images by digest from `mirror.gcr.io`, with Docker Hub as the fallback.
 
 #### Exact-Revision Local Stack
 

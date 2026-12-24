@@ -95,6 +95,8 @@ elif tool == "git":
         print(f"{revision}\trefs/heads/fixture")
 elif tool == "docker" and args[0] == "exec":
     assert args[:4] == ["exec", "--interactive", "trove-control-plane", "sh"], args
+    if mode == "exec-fails":
+        sys.exit(21)
 elif tool == "docker":
     nodes = ["trove-control-plane", "trove-worker"] if mode == "other-node" else ["trove-control-plane"]
     assert args == ["inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", *nodes], args
@@ -208,6 +210,14 @@ class KindMakeTests(unittest.TestCase):
             ["kubectl", "config"], ["kind", "get"], ["docker", "inspect"], ["docker", "exec"], ["helm", "repo"],
         ])
         self.assertIn(["kubectl", "apply", "-f", "-"], calls)
+
+    def test_bootstrap_stops_without_a_traceback_when_a_node_cannot_be_configured(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, calls = self.run_dev(Path(directory).resolve(), "exec-fails")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Failed: ", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(any(call[0] == "helm" for call in calls), calls)
 
     def test_dev_bootstrap_refuses_helm_target_overrides_before_install(self):
         for override, value in {
