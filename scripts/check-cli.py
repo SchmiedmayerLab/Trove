@@ -15,7 +15,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import pty
 from secrets import token_bytes, token_urlsafe
 import subprocess
 import sys
@@ -51,6 +53,20 @@ def run(binary, args, *, credential=b"", expected=0, error=None):
     elif result.stderr:
         raise SystemExit("Unexpected CLI diagnostics")
     return result.stdout
+
+
+def check_terminal_download(binary, args):
+    """The archive's bytes must never reach a terminal."""
+    controller, terminal = pty.openpty()
+    try:
+        result = subprocess.run(
+            [binary, *args], stdin=subprocess.DEVNULL, stdout=terminal, stderr=subprocess.PIPE, timeout=150, check=False
+        )
+    finally:
+        os.close(terminal)
+        os.close(controller)
+    if result.returncode != 64 or json.loads(result.stderr) != {"error": {"code": "terminal_output"}}:
+        raise SystemExit("export download: expected a refusal to write to a terminal")
 
 
 def request(http, url, *, token=None, method="GET", body=None, headers=None, expected=200):
@@ -303,6 +319,7 @@ def main():
     run(args.binary, ["study", "audit", study, "--limit", "101", *connect],
         expected=64, error={"code": "invalid_arguments"})
     run(args.binary, ["study", "get", study, *connect], expected=64, error={"code": "invalid_credential"})
+    check_terminal_download(args.binary, ["export", "download", study, "--study", study, *connect])
     if not args.stack:
         return
 
