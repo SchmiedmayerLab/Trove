@@ -188,7 +188,7 @@ case "${1:-}" in
         require_tool shellcheck
         require_tool python3
         actionlint
-        shellcheck scripts/check TroveiOS/scripts/start-ui-test-stack.sh TroveiOS/scripts/seed-ui-test.sh TroveiOS/scripts/verify-ui-test-consent.sh
+        shellcheck scripts/check TroveiOS/scripts/start-ui-test-stack.sh TroveiOS/scripts/start-ui-test-validator.sh TroveiOS/scripts/seed-ui-test.sh TroveiOS/scripts/verify-ui-test-consent.sh
         shellcheck TroveiOS/scripts/capture-documentation.sh TroveiOS/scripts/run-bilingual-ui-test.sh
         shellcheck TroveInfrastructure/docker/verify-fhir-ingestion.sh TroveInfrastructure/docker/verify-timescale.sh
         shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh

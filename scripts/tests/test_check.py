@@ -226,7 +226,8 @@ class VerificationInputTests(unittest.TestCase):
         for dependency in (
             "TroveiOS/**", "TroveAPI/**", "TroveServer/**",
             "TroveInfrastructure/docker/keycloak/realm.json",
-            "TroveInfrastructure/validator/manifest.json",
+            "TroveInfrastructure/validator/fetch.py", "TroveInfrastructure/validator/manifest.json",
+            "TroveInfrastructure/validator/prepare.py",
         ):
             self.assertIn(f'"{dependency}"', match.group(1))
         self.assertIn("if: needs.changes.outputs.ios_ui == 'true'", workflow)
@@ -244,6 +245,22 @@ class VerificationInputTests(unittest.TestCase):
         self.assertLess(ui_job.index("git diff --exit-code"), ui_job.index("name: Install the native test stack"))
         self.assertIn("-resolvePackageDependencies", ui_job)
         self.assertIn("xcodebuild test", ui_job)
+
+    def test_real_stack_ui_runs_the_bilingual_journey_with_the_pinned_validator(self):
+        workflow = (ROOT / ".github/workflows/build-and-test.yml").read_text()
+        ui_job = workflow.split("  ios-ui:\n", 1)[1].split("\n  web:\n", 1)[0]
+        self.assertIn("TROVE_UI_TEST_BILINGUAL: '1'", ui_job)
+        self.assertIn('TEST_RUNNER_TROVE_UI_TEST_BILINGUAL="$TROVE_UI_TEST_BILINGUAL" xcodebuild test', ui_job)
+        self.assertIn("FHIR_VALIDATOR_URL: http://127.0.0.1:18080/validate", ui_job)
+        # The CLI check covers an unreachable validator; publishing the seeded Questionnaire needs the running one.
+        self.assertIn("bash scripts/verify-ui-test-german.sh Trove-iOS-UI-Tests.xcresult", ui_job)
+        start = ui_job.split("name: Start the native test stack\n", 1)[1]
+        self.assertLess(start.index("check-ui-test-ports.py 18080"), start.index("start-ui-test-stack.sh"))
+        steps = [ui_job.index(f"name: {name}") for name in (
+            "Exercise the native CLI against the macOS test stack", "Start the pinned validator",
+            "Seed the UI-test study and participant", "Run the real-stack UI tests",
+        )]
+        self.assertEqual(steps, sorted(steps))
 
     def test_native_coverage_is_required_and_does_not_use_function_summary_conversion(self):
         workflow = (ROOT / ".github/workflows/build-and-test.yml").read_text()
@@ -264,6 +281,9 @@ class VerificationInputTests(unittest.TestCase):
         self.assertIn("--http-management-host=127.0.0.1", launcher)
         self.assertIn("--hostname 127.0.0.1", launcher)
         self.assertNotIn("0.0.0.0", launcher)
+        validator = (ROOT / "TroveiOS/scripts/start-ui-test-validator.sh").read_text()
+        self.assertIn('worker.Server(("127.0.0.1", 18080)', validator)
+        self.assertNotIn("0.0.0.0", validator)
 
     def test_manifest_pipelines_use_fail_closed_shell(self):
         workflow = (ROOT / ".github/workflows/infrastructure.yml").read_text()

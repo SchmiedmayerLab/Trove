@@ -25,12 +25,11 @@ simulator with iOS 27.2, after [`scripts/check-xcode.sh`](../scripts/check-xcode
 ## Native UI Test Boundary
 
 The real-stack UI scenario exercises sign-in, enrollment, revised consent, device
-setup, withdrawal and participant state after relaunch. By default its synthetic
-study has no Questionnaires. The native launcher binds publication receipts to the
-checked-in validator manifest, but deliberately leaves the validator endpoint
-unconfigured. Adding a Questionnaire therefore requires a real pinned worker; it must
-fail closed without one. This scenario does not establish FHIR validation or clinical
-event admission. The separate validator and receiver checks cover those paths.
+setup, withdrawal and participant state after relaunch. The native launcher binds
+publication receipts to the checked-in validator manifest. Without
+`TROVE_UI_TEST_BILINGUAL=1`, the synthetic study has no Questionnaires and the server
+has no validator endpoint, so publishing a Questionnaire fails closed. The scenario
+does not establish FHIR validation; the separate validator and receiver checks cover it.
 
 With `TROVE_UI_TEST_BILINGUAL=1`, the launcher passes the pinned validator to the
 server and the seed adds the bilingual Questionnaire with English and German
