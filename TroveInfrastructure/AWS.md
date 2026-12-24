@@ -449,6 +449,13 @@ Deletes, replacements, state moves, imports and unexpected Argo CD source
 changes are refused. The activation marker retains its indexed state and updates only its reviewed inputs. Replan after changed evidence or a failed or successful
 apply.
 
+After an apply, the command repeats its live check for up to 20 minutes until Argo CD, the rollouts, the load balancer
+and the certificate publisher have settled, and prints the current reason. If it ends without `apply-completed`, resolve
+the reported reason, then plan and apply the stage again, which completes it without a second change. A submitted
+first-use Job is not repeated; continue with `certificate-ready`. The wait fits into the one-hour session that each plan
+and apply obtains. With the private API setting, an interactive `run` keeps its connection open in one further session
+for all stages; when a long run outlasts it, end the run and resume with `run --from-stage STAGE`.
+
 Generated credential plans bind exact container ARNs, account and environment
 tags, complete version history and the missing set. Initialization uses an
 idempotent request token and isolated staging label, confirms the current
@@ -563,7 +570,8 @@ source revision. The operator needs read access to Nodes and ReplicaSets through
 the existing cluster session.
 
 The observer checks every selected server, extractor, web and validator container
-and the completed trust initializer against the manifest or config for its Node.
+and the completed trust initializer against the pinned index, or the manifest or
+config for its Node.
 It checks the completed first-use publisher on Linux/amd64 against the same
 evidence and the independent platform record. A publisher reporting a config
 digest also requires the reviewed `server_runtime_manifest`. If a selected Pod,

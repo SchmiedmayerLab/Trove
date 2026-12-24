@@ -50,6 +50,7 @@ from cryptography.x509.verification import Store
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
 from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
+import runtime_images
 
 
 NAME = "tls-certificate"
@@ -178,7 +179,7 @@ class Bootstrap:
             require(len(descriptors) == 1 and re.fullmatch(SHA, descriptors[0]["digest"]),
                     "Publication record has no unique Linux/amd64 runtime manifest.")
             manifest_digest = descriptors[0]["digest"]
-            self.runtime_digests = {manifest_digest}
+            config_digest = None
             if a.server_runtime_manifest:
                 raw = a.server_runtime_manifest.read_bytes()
                 require("sha256:" + hashlib.sha256(raw).hexdigest() == manifest_digest,
@@ -186,10 +187,11 @@ class Bootstrap:
                 manifest = json.loads(raw, object_pairs_hook=unique_fields)
                 require(manifest["schemaVersion"] == 2 and re.fullmatch(SHA, manifest["config"]["digest"]),
                         "Runtime manifest has no verified image configuration.")
-                self.runtime_digests.add(manifest["config"]["digest"])
+                config_digest = manifest["config"]["digest"]
+            self.image_identities = runtime_images.image_identities(SERVER_REPOSITORY, server["digest"], manifest_digest, config_digest)
             self.site.update(first_use_job=a.first_use_job, first_use_job_uid=a.first_use_job_uid, server_image=a.server_image)
             self.site.update(candidate_sha256=a.candidate_sha256, server_platform_record_sha256=a.server_platform_record_sha256,
-                             server_platform=a.server_platform, server_runtime_digests=sorted(self.runtime_digests))
+                             server_platform=a.server_platform, server_runtime_digests=sorted(filter(None, (manifest_digest, config_digest))))
         else:
             require(not a.server_runtime_manifest, "Runtime manifest requires first-use publication evidence.")
         if a.first_use:
@@ -579,13 +581,11 @@ class Bootstrap:
                     and node["status"]["nodeInfo"]["architecture"] == "amd64", "Publisher ran on an unexpected platform.")
             status = pod["status"]
             containers = status["containerStatuses"]
-            image_id = containers[0]["imageID"] if len(containers) == 1 else ""
-            image_digest = image_id.rsplit("@", 1)[-1].removeprefix("containerd://").removeprefix("docker://")
+            image_digest = self.image_identities.get(containers[0]["imageID"]) if len(containers) == 1 else None
             require(status["phase"] == "Succeeded" and len(containers) == 1
                     and containers[0]["name"] == "publish-certificate"
                     and containers[0].get("restartCount") == 0 and not containers[0].get("lastState")
-                    and image_digest in self.runtime_digests
-                    and ("@" not in image_id or image_id.rsplit("@", 1)[0].removeprefix("docker-pullable://") == SERVER_REPOSITORY)
+                    and image_digest
                     and containers[0]["state"]["terminated"]["exitCode"] == 0
                     and re.fullmatch(UID, pod["metadata"]["uid"])
                     and not pod["metadata"].get("deletionTimestamp")

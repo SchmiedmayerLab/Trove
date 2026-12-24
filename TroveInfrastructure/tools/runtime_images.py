@@ -106,6 +106,18 @@ def runtime_identity(runtime, blobs, arch):
     return digest, config
 
 
+def image_identities(repository, index, manifest, config=None):
+    """The imageID values that a container of the pinned image reports, each with the digest that it names.
+
+    containerd names the reference that the Pod pins, which is the index. Its verified bytes name the runtime of the
+    Node's platform. Other runtimes name that manifest or its configuration.
+    """
+    identities = {prefix + value: value for value in (manifest, config) if value for prefix in ("", "docker://", "containerd://")}
+    identities.update({f"{repository}@{manifest}": manifest, f"docker-pullable://{repository}@{manifest}": manifest,
+                       f"{repository}@{index}": index})
+    return identities
+
+
 def verify_container(pod, name, repository, image, runtime, *, first_use, init=False):
     spec, = [c for c in pod["spec"]["initContainers" if init else "containers"] if c["name"] == name]
     status, = [c for c in pod["status"]["initContainerStatuses" if init else "containerStatuses"] if c["name"] == name]
@@ -119,10 +131,7 @@ def verify_container(pod, name, repository, image, runtime, *, first_use, init=F
     else:
         require(pod["status"]["phase"] == "Running" and status["ready"] is True
                 and set(state) == {"running"} and isinstance(state["running"], dict), f"{name} is not running.")
-    digest, config = runtime
-    identities = {prefix + value for value in (digest, config) for prefix in ("", "docker://", "containerd://")}
-    identities.update((f"{repository}@{digest}", f"docker-pullable://{repository}@{digest}"))
-    require(status["imageID"] in identities, f"{name} imageID differs from the selected runtime.")
+    require(status["imageID"] in image_identities(repository, image["digest"], *runtime), f"{name} imageID differs from the selected runtime.")
 
 
 def verify_runtime_images(candidate_bytes, candidate_sha256, blobs, pods, node_architectures, *, first_use=False):

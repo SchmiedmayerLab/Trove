@@ -340,7 +340,7 @@ class BootstrapTests(unittest.TestCase):
         self.pods = [{"metadata": {"uid": POD_UID, "resourceVersion": "1", "ownerReferences": [
             {"uid": JOB_UID, "kind": "Job", "name": JOB_NAME, "controller": True}]}, "spec": template,
             "status": {"phase": "Succeeded", "containerStatuses": [
-                {"name": "publish-certificate", "imageID": tool.SERVER_REPOSITORY + "@" + RUNTIME_DIGEST, "restartCount": 0,
+                {"name": "publish-certificate", "imageID": IMAGE, "restartCount": 0,
                  "state": {"terminated": {"exitCode": 0}}}]}}]
         pin = [version if item == V1 else item for item in self.pin_base]
         return version, pin + ["--first-use-job", JOB_NAME, "--first-use-job-uid", JOB_UID, "--server-image", IMAGE,
@@ -425,7 +425,8 @@ class BootstrapTests(unittest.TestCase):
     def test_runtime_digest_must_match_the_verified_selected_platform(self):
         pin = self.first_use_publication()
         status = self.pods[0]["status"]["containerStatuses"][0]
-        for image_id in (IMAGE, tool.SERVER_REPOSITORY + "@sha256:" + "f" * 64,
+        for image_id in (IMAGE.split("@")[1], "containerd://" + IMAGE, IMAGE.replace("@", ":latest@"),
+                         "another.example.org/server@" + IMAGE.split("@")[1], tool.SERVER_REPOSITORY + "@sha256:" + "f" * 64,
                          tool.SERVER_REPOSITORY + "@" + CONFIG_DIGEST,
                          "another.example.org/server@" + RUNTIME_DIGEST):
             with self.subTest(image_id=image_id), patch.dict(status, {"imageID": image_id}):
@@ -438,6 +439,9 @@ class BootstrapTests(unittest.TestCase):
             self.call(pin, refused=True)
         with patch.dict(self.records, {"runtime": RUNTIME_MANIFEST + b" "}):
             self.call(pin + ["--server-runtime-manifest", "runtime"], refused=True)
+        with patch.dict(status, {"imageID": tool.SERVER_REPOSITORY + "@" + RUNTIME_DIGEST}):
+            self.assertEqual(self.call(pin)["publication"]["pod_image_digest"], RUNTIME_DIGEST)
+        self.assertEqual(self.call(pin)["publication"]["pod_image_digest"], IMAGE.split("@")[1])
         status["imageID"] = "containerd://" + CONFIG_DIGEST
         ready = self.apply(pin + ["--server-runtime-manifest", "runtime"])
         self.assertEqual(ready["publication"]["pod_image_digest"], CONFIG_DIGEST)
