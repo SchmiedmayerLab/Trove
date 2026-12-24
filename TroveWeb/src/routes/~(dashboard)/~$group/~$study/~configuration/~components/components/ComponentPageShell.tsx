@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { Card } from "@/components/ui/Card";
+import { SavingFieldset } from "@/components/ui/SavingFieldset";
 
 interface ComponentPageShellProps {
   form: { formState: { isDirty: boolean } };
@@ -74,9 +75,9 @@ export const ComponentPageShell = ({
         )
       }
     >
-      <div className="flex max-w-4xl p-6" inert={isLocked}>
+      <SavingFieldset className="flex max-w-4xl p-6" isSaving={isLocked}>
         <Card>{children}</Card>
-      </div>
+      </SavingFieldset>
       <NavigationBlocker shouldBlock={shouldBlock} />
     </Layout>
   );

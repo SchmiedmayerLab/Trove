@@ -11,6 +11,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { Card } from "@/components/ui/Card";
+import { SavingFieldset } from "@/components/ui/SavingFieldset";
 import type { ConsentContent } from "@/lib/api/generated/types.gen";
 import { useLocale } from "@/lib/locale";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
@@ -71,11 +72,14 @@ const ConsentRouteComponent = () => {
         />
       }
     >
-      <div className="flex max-w-7xl gap-8 p-6" inert={updateStudy.isPending}>
+      <SavingFieldset
+        className="flex max-w-7xl gap-8 p-6"
+        isSaving={updateStudy.isPending}
+      >
         <Card className="flex-1">
           <ConsentForm form={form} locale={locale} onSubmit={handleSubmit} />
         </Card>
-      </div>
+      </SavingFieldset>
       <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </ConsentLayout>
   );

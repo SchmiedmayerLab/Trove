@@ -22,9 +22,10 @@ import {
   ListOrdered,
   Minus,
 } from "lucide-react";
-import { useEffect, useRef, type ComponentProps } from "react";
+import { use, useEffect, useRef, type ComponentProps } from "react";
 import { Markdown } from "tiptap-markdown";
 import { cn } from "@/utils/cn";
+import { IsSavingContext } from "@/utils/isSaving";
 
 interface ToggleProps extends Omit<
   ComponentProps<typeof Button>,
@@ -73,6 +74,7 @@ export const MarkdownEditor = ({
   className,
   ...props
 }: MarkdownEditorProps) => {
+  const isEditable = !use(IsSavingContext) && !readOnly;
   const currentValueRef = useRef(value ?? "");
   const editor = useEditor({
     extensions: [
@@ -82,7 +84,7 @@ export const MarkdownEditor = ({
       Markdown.configure({ html: false }),
     ],
     content: value,
-    editable: !readOnly,
+    editable: isEditable,
     onUpdate: ({ editor }) => {
       const storage = editor.storage as MarkdownStorage;
       const markdown = storage.markdown.getMarkdown();
@@ -117,8 +119,8 @@ export const MarkdownEditor = ({
   }, [value, editor]);
 
   useEffect(() => {
-    editor.setEditable(!readOnly, false);
-  }, [editor, readOnly]);
+    editor.setEditable(isEditable, false);
+  }, [editor, isEditable]);
 
   return (
     <div
