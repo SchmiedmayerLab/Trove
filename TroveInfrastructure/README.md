@@ -442,6 +442,8 @@ The refusal preserves the cluster and its data.
 Back up any local data you need before running `make dev-down` from `TroveInfrastructure`, which removes the cluster and its cluster-local data.
 Then run `make dev` to create a fresh cluster with the current configuration.
 
+Bootstrap also configures the nodes to pull Docker Hub images by digest from `mirror.gcr.io`, with Docker Hub as the fallback.
+
 #### Exact-Revision Local Stack
 
 From a clean repository checkout of a commit Argo CD can fetch, run this sequence from the repository root with Docker, kind and Helm available.

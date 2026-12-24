@@ -93,6 +93,8 @@ elif tool == "git":
     elif args != ["status", "--porcelain"]:
         assert args == ["ls-remote", "--heads", "origin", "fixture"], args
         print(f"{revision}\trefs/heads/fixture")
+elif tool == "docker" and args[0] == "exec":
+    assert args[:4] == ["exec", "--interactive", "trove-control-plane", "sh"], args
 elif tool == "docker":
     nodes = ["trove-control-plane", "trove-worker"] if mode == "other-node" else ["trove-control-plane"]
     assert args == ["inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", *nodes], args
@@ -202,8 +204,8 @@ class KindMakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result, calls = self.run_dev(Path(directory).resolve(), "loopback")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual([call[:2] for call in calls[2:6]], [
-            ["kubectl", "config"], ["kind", "get"], ["docker", "inspect"], ["helm", "repo"],
+        self.assertEqual([call[:2] for call in calls[2:7]], [
+            ["kubectl", "config"], ["kind", "get"], ["docker", "inspect"], ["docker", "exec"], ["helm", "repo"],
         ])
         self.assertIn(["kubectl", "apply", "-f", "-"], calls)
 
@@ -248,7 +250,7 @@ class KindMakeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Refusing dev bootstrap", result.stderr)
                 self.assertIn(reason, result.stderr)
-                self.assertFalse(any(call[0] == "helm" for call in calls), calls)
+                self.assertFalse(any(call[0] == "helm" or call[:2] == ["docker", "exec"] for call in calls), calls)
                 self.assertEqual(
                     [call[1:] for call in calls if call[0] == "kubectl"],
                     [] if mode == "other-provider" else [["config", "view", "--minify", "-o", "json"]],

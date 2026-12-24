@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,7 @@ class SetupRevisionTests(unittest.TestCase):
             branch = stack.enter_context(patch.object(setup, "get_current_branch"))
             remote = stack.enter_context(patch.object(setup, "branch_exists_on_remote"))
             verify_kind = stack.enter_context(patch.object(setup, "verify_kind_bindings"))
+            mirror = stack.enter_context(patch.object(setup, "configure_docker_hub_mirror"))
             stack.enter_context(patch.object(setup, "step_install_argocd"))
             stack.enter_context(patch.object(setup, "step_configure_repository"))
             apply = stack.enter_context(patch.object(setup, "step_apply_root_application"))
@@ -84,7 +86,21 @@ class SetupRevisionTests(unittest.TestCase):
         branch.assert_not_called()
         remote.assert_not_called()
         verify_kind.assert_called_once_with()
+        mirror.assert_called_once_with(verify_kind.return_value)
         apply.assert_called_once_with("dev", REVISION)
+
+    def test_every_node_falls_back_from_the_mirror_to_docker_hub(self):
+        with patch.object(setup.subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            setup.configure_docker_hub_mirror(["trove-control-plane", "trove-worker"])
+        self.assertEqual([call.args[0][:4] for call in run.call_args_list], [
+            ["docker", "exec", "--interactive", node] for node in ("trove-control-plane", "trove-worker")])
+        for call in run.call_args_list:
+            self.assertTrue(call.args[0][-1].endswith("cat > /etc/containerd/certs.d/docker.io/hosts.toml"))
+            # The mirror serves digests only; tags are resolved by Docker Hub.
+            self.assertEqual(tomllib.loads(call.kwargs["input"]), {
+                "server": "https://registry-1.docker.io",
+                "host": {"https://mirror.gcr.io": {"capabilities": ["pull"]}},
+            })
 
     def test_root_and_child_sources_share_the_exact_revision(self):
         with patch.object(setup, "kubectl") as kubectl, \
