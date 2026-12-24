@@ -3244,6 +3244,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -3292,6 +3294,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 

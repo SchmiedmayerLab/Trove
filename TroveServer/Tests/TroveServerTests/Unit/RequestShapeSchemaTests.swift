@@ -16,16 +16,17 @@ import TroveAPITypes
 /// properties of its schema in `openapi.yaml`, so a schema change without a shape update fails here instead of refusing
 /// valid requests.
 struct RequestShapeSchemaTests {
+    private static let contractURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("TroveAPI/openapi.yaml")
+
     /// The key path of every mapping entry in `openapi.yaml`; scalars, sequences and prose are not represented.
     private static let contract: Set<[String]> = {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("TroveAPI/openapi.yaml")
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let text = (try? String(contentsOf: contractURL, encoding: .utf8)) ?? ""
         var paths: Set<[String]> = []
         var stack: [(indent: Int, key: String)] = []
         for line in text.split(separator: "\n") {
@@ -76,5 +77,35 @@ struct RequestShapeSchemaTests {
         #expect(ConsentContent.members == (try Self.properties("ConsentContent")))
         #expect(StudyDetailContent.members == (try Self.properties("StudyDetailContent")))
         #expect(StudyDetailData.members == (try Self.properties("StudyDetailData")))
+    }
+}
+
+
+extension RequestShapeSchemaTests {
+    /// The server bounds every request body, so every operation with one declares the refusal.
+    @Test
+    func operationsWithARequestBodyDeclareTheSizeRefusal() throws {
+        let operations = Self.contract.filter { $0.count == 4 && $0.first == "paths" && $0.last == "requestBody" }.map { Array($0.dropLast()) }
+        try #require(operations.count > 40)
+        let undeclared = operations.filter { operation in
+            !["413", "default"].contains { Self.contract.contains(operation + ["responses", $0]) }
+        }
+        #expect(undeclared.isEmpty)
+    }
+
+    /// Each of these operations loads the consent timeline of an enrollment and waits for a recorded consent time.
+    @Test(arguments: [
+        "getParticipantTasks", "startTaskSession", "completeParticipantTask", "failParticipantTask",
+        "getStudyParticipantStatus", "getStudyRecording", "getStudyData",
+        "createStudyExport", "getStudyExport", "executeStudyExport", "getStudyExportPage", "downloadStudyExport",
+        "createStudyExportBrowserDownload", "redeemStudyExportBrowserDownload"
+    ])
+    func operationsThatWaitForAConsentTimeDeclareTheRetryResponse(operation: String) throws {
+        let text = try String(contentsOf: Self.contractURL, encoding: .utf8)
+        let start = try #require(text.range(of: "      operationId: \(operation)\n"))
+        let rest = text[start.upperBound...]
+        let declaration = rest[..<(rest.range(of: "      operationId: ")?.lowerBound ?? rest.endIndex)]
+        let response = "        '503':\n          $ref: '#/components/responses/RecordedTimeNotReached'\n"
+        #expect(declaration.contains(response))
     }
 }
