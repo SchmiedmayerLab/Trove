@@ -267,6 +267,7 @@ extension TroveAPIModule {
         try validateSession(session)
         switch response {
         case .ok(let result): return try result.body.json
+        case .serviceUnavailable: throw ParticipantTasksError.rejected(status: 503)
         case .default(let status, _): throw ParticipantTasksError.rejected(status: status)
         }
     }
