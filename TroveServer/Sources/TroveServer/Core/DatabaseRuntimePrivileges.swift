@@ -128,7 +128,8 @@ enum DatabaseRuntimePrivileges {
                             'questionnaire_language_approvals', 'task_occurrences') AND EXISTS (
                             SELECT 1 FROM pg_catalog.pg_attribute column_info
                             WHERE column_info.attrelid = p.oid AND column_info.attnum > 0 AND NOT column_info.attisdropped
-                                AND column_info.attname <> ALL (CASE p.relname
+                                AND pg_catalog.has_column_privilege(r.oid, p.oid, column_info.attnum, 'UPDATE')
+                                <> (NOT cleanup AND column_info.attname = ANY (CASE p.relname
                                     WHEN 'enrollments'
                                     THEN ARRAY['current_revision', 'state_version', 'ends_at', 'withdrawn_at',
                                         'updated_at', 'task_closure_base']::name[]
@@ -136,8 +137,7 @@ enum DatabaseRuntimePrivileges {
                                     THEN ARRAY['invalidated_version', 'invalidated_at']::name[]
                                     WHEN 'questionnaire_language_approvals'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
-                                    ELSE ARRAY['revoked_at']::name[] END)
-                                AND pg_catalog.has_column_privilege(r.oid, p.oid, column_info.attnum, 'UPDATE')
+                                    ELSE ARRAY['revoked_at']::name[] END))
                         ))
                         OR (cleanup AND p.relname NOT IN ('audit_events', 'enrollment_consents', 'published_studies',
                             'clinical_recording_attachments', 'task_completions')
@@ -145,7 +145,9 @@ enum DatabaseRuntimePrivileges {
                 )
                 AND (cleanup OR NOT EXISTS (
                     SELECT 1 FROM protected_relations p
-                    WHERE p.relname IN ('collection_omissions', 'collection_omission_reasons', 'collection_omission_targets')
+                    -- The account attribute query below checks its relations in both directions.
+                    WHERE p.relname NOT IN ('_fluent_migrations', 'task_outcome_claims', 'account_attribute_observations',
+                            'account_attribute_disclosures', 'account_attribute_policy')
                         AND (NOT pg_catalog.has_table_privilege(current_user, p.oid, 'SELECT')
                             OR NOT pg_catalog.has_table_privilege(current_user, p.oid, 'INSERT'))
                 ))

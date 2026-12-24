@@ -12,15 +12,6 @@ import Vapor
 
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires an isolated PostgreSQL test database"))
 struct TaskCompletionPrivilegesTests {
-    /// The task grants of `grant-runtime.sql`.
-    private static func grantTasks(_ fixture: DatabaseRuntimePrivilegesTests.RuntimeFixture) async throws {
-        try await fixture.admin.raw(
-            "GRANT SELECT, INSERT ON public.task_sessions, public.task_completions, public.task_failures, public.task_excusals TO \(ident: fixture.role)"
-        )
-            .run()
-        try await DatabaseRuntimePrivilegesTests.grantTaskOccurrences(role: fixture.role, on: fixture.admin)
-    }
-
     private static func writeOutcome(
         _ outcome: TaskHistoryFixture.Outcome, task: TaskHistoryFixture.Task, on database: any Database
     ) async -> Result<Void, any Error> {
@@ -37,7 +28,6 @@ struct TaskCompletionPrivilegesTests {
     @Test
     func productionTaskGrantsAreAccepted() async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
-            try await Self.grantTasks(fixture)
             try await DatabaseRuntimePrivileges.validate(on: fixture.database)
             let sql = try #require(fixture.database as? any SQLDatabase)
             for table in ["task_sessions", "task_completions", "task_failures", "task_excusals"] {
@@ -51,7 +41,6 @@ struct TaskCompletionPrivilegesTests {
     @Test
     func runtimeEnforcesTaskHistoryOnDirectWrites() async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
-            try await Self.grantTasks(fixture)
             try await DatabaseRuntimePrivileges.validate(on: fixture.database)
             try await TaskHistoryFixture.checkDirectWrites(on: fixture.database)
             let sql = try #require(fixture.database as? any SQLDatabase)
@@ -91,7 +80,6 @@ struct TaskCompletionPrivilegesTests {
     @Test
     func competingRuntimeTransactionsCommitOnlyOneTerminalOutcome() async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
-            try await Self.grantTasks(fixture)
             let history = try await TaskHistoryFixture.make(on: fixture.database)
             let task = try await history.insertTask(version: 1)
             async let failure = Self.writeOutcome(.failure, task: task, on: fixture.database)
@@ -118,7 +106,6 @@ struct TaskCompletionPrivilegesTests {
     ])
     func excessiveTaskPrivilegesAreRejected(grant: String) async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
-            try await Self.grantTasks(fixture)
             try await fixture.admin.raw("GRANT \(unsafeRaw: grant) TO \(ident: fixture.role)").run()
             await #expect(throws: (any Error).self) { try await DatabaseRuntimePrivileges.validate(on: fixture.database) }
         }
