@@ -35,6 +35,24 @@ def resource(kind, name, attrs, **extra):
     return {"mode": "managed", "type": kind, "name": name, "instances": [{"attributes": attrs, **extra}]}
 
 
+def stored_object(live):
+    """A live object as kubernetes_manifest keeps it in the raw state: typed, without the server-side fields, and with a
+    null for every field of the schema that is not set."""
+    patches = [{"options": None, "path": None, "target": None, **entry} for entry in live["spec"]["source"]["kustomize"]["patches"]]
+    kustomize = {"images": None, "namePrefix": None, **deepcopy(live["spec"]["source"]["kustomize"]), "patches": patches}
+    metadata = dict.fromkeys(("annotations", "creationTimestamp", "generation", "labels", "managedFields", "resourceVersion", "uid"))
+    return {"type": ["object", {}], "value": {
+        "apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "operation": {"info": None, "sync": {"revision": None}},
+        "metadata": {**metadata, "name": live["metadata"]["name"], "namespace": live["metadata"]["namespace"]},
+        "spec": {**deepcopy(live["spec"]), "source": {"chart": None, **deepcopy(live["spec"]["source"]), "kustomize": kustomize}}}}
+
+
+def live_plugins(generation, name):
+    """The plugins of a live Cluster. The CRD of CloudNativePG adds `enabled`."""
+    parameters = {"barmanObjectName": "trove-backup"} | ({"serverName": f"{name}-{generation}"} if generation else {})
+    return [{"enabled": True, "isWALArchiver": True, "name": "barman-cloud.cloudnative-pg.io", "parameters": parameters}]
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.files, self.archiving, self.archiving_queries = {}, {}, []
@@ -256,7 +274,7 @@ class RuntimeTests(unittest.TestCase):
         marker = {"generation": self.e.certificate["generation"] if issuing else None, "ready": False,
                   "candidate": self.e.certificate_candidate() if issuing else None}
         self.resources.extend([resource("terraform_data", "certificate_activation", {"input": marker, "output": marker}, index_key=0),
-                               resource("kubernetes_manifest", "root", {"object": deepcopy(self.fake.root)})])
+                               resource("kubernetes_manifest", "root", {"object": stored_object(self.fake.root)})])
         env = {"TROVE_ENVIRONMENT": self.e.name, "TROVE_TLS_HOSTNAME": fixtures.HOST,
                "TROVE_TLS_SECRET_ARN": fixtures.CERT_ARN, "TROVE_TLS_ACTIVE_GENERATION": marker["generation"] or "disabled",
                "AWS_REGION": self.e.region}
@@ -426,11 +444,12 @@ class RuntimeTests(unittest.TestCase):
         store = item("trove-backup", kind="ObjectStore", apiVersion="barmancloud.cnpg.io/v1", spec={
             "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
                               "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
-            "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+            # The CRD of the Barman Cloud plugin adds the first two.
+            "instanceSidecarConfiguration": {"logLevel": "info", "retentionPolicyIntervalSeconds": 1800, "resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
                                                            "limits": {"cpu": "500m", "memory": "512Mi"}}}})
         self.objects["objectstores"] = [store]
         generation = self.e.data["site"]["archive_generation"]
-        clusters = self.objects["clusters"] = [item(name, spec={"plugins": setup.archive_generation.plugins(generation, name)})
+        clusters = self.objects["clusters"] = [item(name, spec={"plugins": live_plugins(generation, name)})
                                                for name in ("trove-db", "keycloak-db")]
         plugin = clusters[0]["spec"]["plugins"][0]
         accounts = self.objects["serviceaccounts"] = {}
@@ -457,7 +476,7 @@ class RuntimeTests(unittest.TestCase):
                  "resources": self.infrastructure_resources}
         for cluster in clusters:
             name = cluster["metadata"]["name"]
-            cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, name)
+            cluster["spec"]["plugins"] = live_plugins(generation, name)
         digest = runtime.barman_evidence(self.operator, self.config, state)
         self.assertRegex(digest, "^[a-f0-9]{64}$")
         for cluster in clusters:
@@ -529,7 +548,8 @@ class RuntimeTests(unittest.TestCase):
                 (store["spec"]["configuration"], {"s3Credentials": {"inheritFromIAMRole": 1}}),
                 (store["spec"]["configuration"], {"endpointURL": "other"}),
                 (clusters[0]["spec"], {"backup": {"retentionPolicy": "1d"}}),
-                (plugin, {"isWALArchiver": False}), (plugin["parameters"], {"barmanObjectName": "other"})):
+                (store["spec"]["instanceSidecarConfiguration"], {"retentionPolicyIntervalSeconds": 60}),
+                (plugin, {"enabled": False}), (plugin, {"isWALArchiver": False}), (plugin["parameters"], {"barmanObjectName": "other"})):
             with self.subTest(change=change), patch.dict(target, change), self.assertRaises(setup.Stop):
                 observe()
         changed = deepcopy(store)
@@ -577,6 +597,50 @@ class RuntimeTests(unittest.TestCase):
                 self.observe("candidate-staging")
         with self.assertRaisesRegex(setup.Stop, "immutable candidate"):
             self.observe("candidate-staging", "verify")
+
+    def test_the_saved_root_names_the_live_root_and_its_site_patches(self):
+        self.staged()
+        self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], fixtures.SERVING_UID)
+        saved = runtime.resource({"resources": self.resources}, "kubernetes_manifest", "root")["object"]
+        self.assertIsNone(saved["metadata"]["uid"])
+        for values, change in ((saved["metadata"], {"name": "root-other"}), (saved["metadata"], {"namespace": "trove"}),
+                               (saved["spec"]["source"]["kustomize"], {"patches": [{"patch": "other"}]}),
+                               (saved["spec"]["source"]["kustomize"], {"patches": None}),
+                               (self.fake.root["spec"]["source"]["kustomize"], {"patches": [{"patch": "other"}]}),
+                               (self.fake.root, {"operation": {"sync": {}}})):
+            with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Stop, "applied site patches differ"):
+                self.observe("candidate-staging", "verify")
+        # A root that was created again shows another UID in the evidence, which setup compares.
+        with patch.dict(self.fake.root["metadata"], uid=JOB_UID):
+            self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], JOB_UID)
+
+    def test_a_closed_site_keeps_only_finished_hook_jobs(self):
+        self.staged()
+        jobs, pods = [], []
+        for name, uid in zip(runtime.HOOKS, (JOB_UID, POD_UID)):
+            spec = {"serviceAccountName": name, "containers": [{"name": name, "image": "ghcr.io/schmiedmayerlab/trove-server"}]}
+            job = item(name, spec={"template": {"spec": spec}}, status={"succeeded": 1, "conditions": [
+                {"type": "SuccessCriteriaMet", "status": "True"}, {"type": "Complete", "status": "True"}]})
+            job["metadata"].update(uid=uid, annotations={"argocd.argoproj.io/hook": "Sync"})
+            pod = item(name + "-pod", spec=spec, status={"phase": "Succeeded"})
+            pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Job", "name": name, "uid": uid}]
+            jobs.append(job)
+            pods.append(pod)
+        self.objects.update(jobs=jobs, pods=pods)
+        self.observe("candidate-staging", "verify")
+        for job, pod in zip(jobs, pods):
+            failed = {"failed": 1, "conditions": [{"type": "Failed", "status": "True"}]}
+            with patch.dict(job, status=failed), patch.dict(pod["status"], phase="Failed"):
+                self.observe("candidate-staging", "verify")
+            for values, change, message in (
+                    (job["status"], {"active": 1}, "Job"), (job["status"], {"conditions": []}, "Job"),
+                    (job["status"], {"conditions": [{"type": "Complete", "status": "False"}]}, "Job"),
+                    (job["metadata"], {"annotations": {}}, "Job"), (job["metadata"], {"name": "other"}, "Job"),
+                    (pod["status"], {"phase": "Running"}, "Consumer|consumer Pod"),
+                    (pod["metadata"], {"ownerReferences": []}, "Consumer|consumer Pod")):
+                with self.subTest(job=job["metadata"]["name"], change=change), patch.dict(values, change), \
+                     self.assertRaisesRegex(setup.Stop, message):
+                    self.observe("candidate-staging", "verify")
 
     def test_legacy_disarm_transition_binds_setup_and_observer_to_consumed_receipt(self):
         self.e.certificate.pop("first_use_job")
@@ -1103,7 +1167,7 @@ class RuntimeTests(unittest.TestCase):
         self.retained_custody()
         _, _, clusters, _ = self.barman_fixture()
         for cluster in clusters:
-            cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, cluster["metadata"]["name"])
+            cluster["spec"]["plugins"] = live_plugins(generation, cluster["metadata"]["name"])
         self.objects["customresourcedefinitions"].extend(item(name, None) for name in
             ("clusters.postgresql.cnpg.io", "objectstores.barmancloud.cnpg.io"))
         self.e.data["site"]["archive_generation"] = self.fake.values["archive_generation"] = generation
@@ -1120,7 +1184,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(self.fake.values, archive_generation="22345678-1234-4234-8234-123456789abc"), \
              self.assertRaisesRegex(setup.Stop, "archive generation"):
             self.observe("deployment", "verify")
-        with patch.dict(clusters[1]["spec"], plugins=setup.archive_generation.plugins(None, "keycloak-db")), \
+        with patch.dict(clusters[1]["spec"], plugins=live_plugins(None, "keycloak-db")), \
              self.assertRaisesRegex(setup.Stop, "archive target"):
             self.observe("deployment", "verify")
 

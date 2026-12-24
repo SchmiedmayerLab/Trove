@@ -27,6 +27,8 @@ INACTIVE_IMAGE = set_aws_revision.CANDIDATE["server"][1] + "@sha256:" + "0" * 64
 ACTIVATION = ("cluster", "deployment")
 SERVING = "trove-main-tls-secret"
 ISSUED = "trove-main-tls-issued"
+# The Jobs that the infrastructure and apps Applications run as Argo CD hooks.
+HOOKS = ("keycloak-config-cli", "trove-database-operator")
 
 
 class Observations(setup.Commands):
@@ -273,10 +275,12 @@ def barman_evidence(operator, path, infrastructure):
             "Expected the applied protected recovery environment.")
     generation = archive_generation_binding(e, outputs)
     bucket = verify_aws_runtime_plan.applied_backup_bucket(infrastructure, outputs, e.name)
+    # As the API server returns it, with the defaults of the plugin's CRD.
     expected = {
         "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
                           "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
-        "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+        "instanceSidecarConfiguration": {"logLevel": "info", "retentionPolicyIntervalSeconds": 1800,
+                                         "resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
                                                        "limits": {"cpu": "500m", "memory": "512Mi"}}},
     }
 
@@ -368,7 +372,10 @@ def applications(operator, state, apps, stage, phase):
     spec = root["spec"]
     source = spec["source"]
     patches = source["kustomize"]["patches"]
-    require(not root.get("operation") and saved["object"]["metadata"]["uid"] == root["metadata"]["uid"]
+    # The provider removes the UID and every other server-side field from the object it stores, so the state can only
+    # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
+    require(not root.get("operation")
+            and all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(patches, list) and patches and setup.normalize_source(patches) ==
             setup.normalize_source(saved["object"]["spec"]["source"]["kustomize"]["patches"]),
             "Live root identity or applied site patches differ.")
@@ -623,6 +630,14 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
         backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
         require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
         check_infrastructure(backup_pod)
+    # Argo CD never prunes a hook, so its last Job stays when an open site is closed. A finished Job starts no other Pod.
+    for name in HOOKS:
+        job = jobs.get(name)
+        if job and "argocd.argoproj.io/hook" in job["metadata"].get("annotations", {}) and not job["status"].get("active") and any(
+                c["type"] in ("Complete", "Failed") and c["status"] == "True" for c in job["status"].get("conditions", [])):
+            jobs = {key: other for key, other in jobs.items() if key != name}
+            pods = {key: pod for key, pod in pods.items() if not (
+                owner(pod, "Job", name, job["metadata"]["uid"]) and pod["status"]["phase"] in ("Succeeded", "Failed"))}
     # Closed infrastructure retains the two CloudNativePG clusters and artifact backup.
     for name, job in jobs.items():
         require(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
