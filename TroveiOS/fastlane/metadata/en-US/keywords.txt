@@ -1,1 +1,1 @@
-research,study,health,consent,participant,HealthKit,questionnaire
+research,study,health,consent,participant

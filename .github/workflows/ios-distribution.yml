@@ -70,7 +70,7 @@ jobs:
     name: Dry Run
     if: github.event_name == 'push' || inputs.operation == 'dry-run'
     concurrency:
-      group: ios-distribution-dry-run-${{ github.ref }}
+      group: ios-distribution-dry-run-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: true
     uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
@@ -198,6 +198,7 @@ jobs:
             [ "$OPERATION" != testflight ] || echo "| TestFlight group | $GROUP_VALUE |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The jobs with an environment have no concurrency group. A request that nobody approves would hold it for up to 30 days.
   rehearsal:
     name: Rehearsal
     needs: [plan, gate]
@@ -209,11 +210,13 @@ jobs:
       job_name: Archive and Export
       path: TroveiOS
       # Self-hosted runners also run pull request jobs, so signing uses an ephemeral hosted runner.
+      # No self-hosted runner may carry this label: the certificate is installed before the command below starts.
       runs_on_labels: '["xcode-27"]'
       xcode_version: '27.2'
       environment: testflight
       setup_signing: true
-      # The label alone does not prove a hosted runner. The second test keeps upload credentials out of a rehearsal.
+      # The first test stops the build on a self-hosted runner, but only after the certificate is on it.
+      # The second one keeps upload credentials out of a rehearsal.
       command: >-
         test "$RUNNER_ENVIRONMENT" = github-hosted
         && test -z "$APP_STORE_CONNECT_API_KEY_BASE64$APP_STORE_CONNECT_API_KEY_ID$APP_STORE_CONNECT_ISSUER_ID"
@@ -227,10 +230,6 @@ jobs:
     name: TestFlight
     needs: [plan, gate]
     if: needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'testflight'
-    # Uploads run one after the other.
-    concurrency:
-      group: ios-distribution-upload
-      cancel-in-progress: false
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -257,10 +256,6 @@ jobs:
     name: App Store Listing
     needs: [plan, gate]
     if: needs.gate.outputs.ready == 'true' && startsWith(needs.plan.outputs.release, 'upload-')
-    # Uploads run one after the other.
-    concurrency:
-      group: ios-distribution-upload
-      cancel-in-progress: false
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read

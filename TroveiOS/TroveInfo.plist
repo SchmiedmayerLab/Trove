@@ -42,6 +42,9 @@
 	<string>Trove reads the clinical records you authorize to share with your enrolled research studies.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes.</string>
+	<!-- Required because the HealthKit module contains the write API. The app never requests write access. -->
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Trove does not save data to the Health app.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

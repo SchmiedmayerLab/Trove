@@ -9,7 +9,7 @@
 
 # Runs the disposable local stack with synthetic data for `fastlane screenshots`.
 # `prepare` provides Keycloak, Java and the server once. Every walk enrolls the participant,
-# so `start` and `stop` give each walk a fresh stack.
+# so `start` and `stop` give each walk a new server and a new Keycloak database.
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ if [[ ! "$command" =~ ^(prepare|start|stop)$ ]] || [ ! -d "$work" ]; then
     exit 2
 fi
 cd "$(dirname "$0")/../.."
+# The seed must reach the stack below, never a deployment from the caller's environment.
+unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT
 
 prepare() {
     if [ -z "${KEYCLOAK_HOME:-}" ]; then
@@ -32,6 +34,10 @@ prepare() {
         echo "$checksum  $work/keycloak.tar.gz" | shasum --algorithm 256 --check
         tar --extract --gzip --file "$work/keycloak.tar.gz" --directory "$work"
         KEYCLOAK_HOME="$work/keycloak-$version"
+    else
+        # The stack writes its realm and database into the installation, so it uses a copy.
+        cp -R "$KEYCLOAK_HOME" "$work/keycloak"
+        KEYCLOAK_HOME="$work/keycloak"
     fi
     if [ -z "${JAVA_HOME:-}" ]; then
         if ! brew list --versions openjdk@21 > /dev/null; then
@@ -51,6 +57,8 @@ prepare() {
 start() {
     # shellcheck disable=SC1091  # written by prepare
     . "$work/tools"
+    # prepare placed this installation into the work directory.
+    rm -rf "$KEYCLOAK_HOME/data"
     for _ in {1..60}; do
         ! python3 TroveiOS/scripts/check-ui-test-ports.py 2> /dev/null || break
         sleep 1

@@ -114,16 +114,24 @@ commit and version, with the build number and hostname of a build or the text of
 listing upload. After a build it records the Xcode and fastlane versions, the
 entitlements, the SHA-256 digest of the exported file and Apple's processing result.
 
+The reviewer is the control. The gate saves the reviewer from looking up the checks, but
+someone with write access can create a check run with the name of a required one. Check
+the commit before approving it. Uploads do not wait for each other, and GitHub keeps an
+unanswered request for up to 30 days. Approve the newest request and reject older ones.
+
 Run a rehearsal before the first upload and after a change to signing, entitlements or
 the Xcode version. The app version is `MARKETING_VERSION` in the project. The build
 number is the run number of the workflow, so TestFlight build numbers increase with
-gaps, and repeating a run keeps its number. No operation submits anything for review.
+gaps, and repeating a run keeps its number. Renaming or recreating the workflow file
+restarts the count, and Apple refuses numbers that are lower than an uploaded one. No
+operation submits anything for review.
 
 ### Activation
 
 TestFlight needs these Apple records of the project's developer team:
 
-- the App ID `edu.stanford.trove` with HealthKit, including clinical records;
+- the App ID `edu.stanford.trove` with HealthKit, including clinical records and background
+  delivery;
 - an Apple Distribution certificate and an App Store profile for this App ID;
 - an app record with an internal testing group in App Store Connect;
 - an App Store Connect API key.
@@ -140,6 +148,10 @@ settings.
 Repository variables name the deployment host (`TROVE_APP_HOSTNAME`) and the internal
 group (`TESTFLIGHT_GROUP`). `TESTFLIGHT_ENABLED` is set to `true` last.
 
+Signing jobs select the hosted runner image by its label `xcode-27`. No self-hosted
+runner may carry this label, because the shared workflow installs the certificate before
+the job can check its runner.
+
 ### Failed Uploads
 
 - If the job fails before the upload, fix the cause and start a new run.
@@ -154,7 +166,9 @@ group (`TESTFLIGHT_GROUP`). `TESTFLIGHT_ENABLED` is set to `true` last.
 
 Both need a separate approval and an export without `testFlightInternalTestingOnly`,
 which the archive lane sets so that Apple refuses the build for external testers and the
-App Store.
+App Store. Distributed builds have SensorKit disabled but still contain its usage texts,
+an empty privacy policy URL, its background task identifier and the background mode
+`processing`. Remove or justify them first.
 
 - External testing also needs a beta description, a feedback address, review contact
   details, a demo account and Apple's beta review.
