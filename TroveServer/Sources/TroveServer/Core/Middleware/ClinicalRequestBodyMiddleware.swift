@@ -15,7 +15,7 @@ import TroveAPIServer
 /// Bound ingestion envelopes and scenario requests before generated JSON decoding; authentication runs first.
 struct ClinicalRequestBodyMiddleware: ServerMiddleware {
     static let scenarioBytes = 4 * 1024 * 1024
-    /// Holds the 128 entries a submission may carry with every reason at its longest.
+    /// Holds the 128 entries a submission may carry. The app keeps the reasons of one entry within 22,000 bytes.
     static let omissionBytes = 8 * 1024 * 1024
     private static let participantLimits = [
         Operations.StartTaskSession.id: 4096,
@@ -74,10 +74,9 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         do {
             return try await BoundedRequestBody.collect(body, upTo: limit)
         } catch BoundedRequestBody.ReadError.tooLarge {
+            guard participantOnly else { throw ServerError.requestTooLarge }
             throw ServerError(
-                status: .contentTooLarge,
-                title: "Request Too Large",
-                detail: participantOnly ? "Clinical request exceeds its supported size" : "The request exceeds its supported size"
+                status: .contentTooLarge, title: "Request Too Large", detail: "Clinical request exceeds its supported size"
             )
         } catch is CancellationError {
             throw CancellationError()

@@ -17,6 +17,39 @@ enum BoundedRequestBody {
         case lengthMismatch
     }
 
+    /// Passes chunks on until they exceed the limit, so the reader never holds more than the limit.
+    private struct LimitedChunks: AsyncSequence, Sendable {
+        struct Iterator: AsyncIteratorProtocol {
+            var upstream: HTTPBody.AsyncIterator
+            var remainingBytes: Int
+
+            mutating func next() async throws -> HTTPBody.ByteChunk? {
+                guard let chunk = try await upstream.next() else {
+                    return nil
+                }
+                guard chunk.count <= remainingBytes else { throw ReadError.tooLarge }
+                remainingBytes -= chunk.count
+                return chunk
+            }
+        }
+
+        let body: HTTPBody
+        let maximumBytes: Int
+
+        func makeAsyncIterator() -> Iterator {
+            .init(upstream: body.makeAsyncIterator(), remainingBytes: maximumBytes)
+        }
+    }
+
+    /// Keeps the body streaming: a declared overflow is refused here, any other when its first excess byte arrives.
+    static func limit(_ body: HTTPBody, to maximumBytes: Int) throws -> HTTPBody {
+        precondition(maximumBytes >= 0)
+        if case .known(let length) = body.length, length > maximumBytes { throw ReadError.tooLarge }
+        return HTTPBody(
+            LimitedChunks(body: body, maximumBytes: maximumBytes), length: body.length, iterationBehavior: body.iterationBehavior
+        )
+    }
+
     static func collect(_ body: HTTPBody, upTo maximumBytes: Int) async throws -> Data {
         precondition(maximumBytes >= 0)
         try Task.checkCancellation()

@@ -8,16 +8,18 @@ import OpenAPIRuntime
 import TroveAPIServer
 
 
-/// Bounds the JSON bodies that no earlier middleware has read. The transport streams bodies without a limit, and
+/// Bounds the bodies that no earlier middleware has read. The transport streams bodies without a limit, and
 /// generated decoding collects a JSON body completely before it checks any schema bound.
 struct RequestBodyLimitMiddleware: ServerMiddleware {
     static let limit = 1024 * 1024
+    static let consentPDFBytes = 10_000_000
+    /// A consent submission carries its PDF next to its JSON parts, which generated decoding collects without a limit.
+    static let consentBytes = consentPDFBytes + limit
 
     /// These operations read their stream under their own limits.
     private static let streamed: Set<String> = [
         Operations.UploadParticipantRecordingTransfer.id,
-        Operations.CompleteParticipantTask.id,
-        Operations.PostParticipantEnrollmentsEnrollmentIdConsents.id
+        Operations.CompleteParticipantTask.id
     ]
 
     func intercept(
@@ -32,14 +34,21 @@ struct RequestBodyLimitMiddleware: ServerMiddleware {
             return try await next(request, body, metadata)
         }
         _ = try AuthContext.requireCurrent()
-        let bytes: Data
+        let bounded: HTTPBody
         do {
-            bytes = try await BoundedRequestBody.collect(body, upTo: Self.limit)
+            if operationID == Operations.PostParticipantEnrollmentsEnrollmentIdConsents.id {
+                bounded = try BoundedRequestBody.limit(body, to: Self.consentBytes)
+            } else {
+                bounded = HTTPBody(try await BoundedRequestBody.collect(body, upTo: Self.limit))
+            }
         } catch BoundedRequestBody.ReadError.tooLarge {
-            throw ServerError(status: .contentTooLarge, title: "Request Too Large", detail: "The request exceeds its supported size")
-        } catch BoundedRequestBody.ReadError.lengthMismatch {
+            throw ServerError.requestTooLarge
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
             throw ServerError.invalidRequestBody
         }
-        return try await next(request, HTTPBody(bytes), metadata)
+        return try await next(request, bounded, metadata)
     }
 }

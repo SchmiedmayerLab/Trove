@@ -80,4 +80,48 @@ struct RequestBodyLimitTests {
         )
         #expect(streamed == bytes)
     }
+
+    @Test
+    func consentSubmissionsStreamWithinTheirTotalLimit() async throws {
+        let limit = RequestBodyLimitMiddleware.consentBytes
+        let operation = Operations.PostParticipantEnrollmentsEnrollmentIdConsents.id
+        for declared in [true, false] {
+            let largest = try await Self.received(
+                RequestBodyLimitMiddleware(), body: Self.body(bytes: limit, declared: declared), operationID: operation
+            )
+            #expect(largest == limit)
+        }
+        do {
+            _ = try await Self.received(
+                RequestBodyLimitMiddleware(), body: Self.body(bytes: limit + 1, declared: true), operationID: operation
+            )
+            Issue.record("An oversized consent submission reached its handler")
+        } catch let error as TroveServer.ServerError {
+            #expect(error.status == .contentTooLarge)
+        }
+        do {
+            _ = try await Self.received(
+                RequestBodyLimitMiddleware(), body: Self.body(bytes: limit + 1, declared: false), operationID: operation
+            )
+            Issue.record("An oversized consent submission was read completely")
+        } catch let error as BoundedRequestBody.ReadError {
+            #expect(error == .tooLarge)
+        }
+    }
+
+    @Test
+    func failedReadIsAnInvalidRequest() async throws {
+        struct ConnectionLost: Error {}
+        let stream = AsyncThrowingStream<HTTPBody.ByteChunk, any Error> { $0.finish(throwing: ConnectionLost()) }
+        do {
+            _ = try await Self.received(
+                RequestBodyLimitMiddleware(),
+                body: HTTPBody(stream, length: .unknown, iterationBehavior: .single),
+                operationID: Operations.ObserveAccountAttribute.id
+            )
+            Issue.record("An interrupted body reached its handler")
+        } catch let error as TroveServer.ServerError {
+            #expect(error.status == .badRequest)
+        }
+    }
 }

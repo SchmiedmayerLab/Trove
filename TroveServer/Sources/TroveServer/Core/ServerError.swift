@@ -16,6 +16,9 @@ import TroveAPIServer
 struct ServerError: Error, Sendable {
     static let jsonBodyRequired = badRequest("Request body must be JSON")
     static let invalidRequestBody = badRequest("Invalid request body format")
+    static let requestTooLarge = Self(
+        status: .contentTooLarge, title: "Request Too Large", detail: "The request exceeds its supported size"
+    )
     static let missingToken = unauthorized("Missing Authorization header")
     static let invalidToken = unauthorized("Invalid or expired token")
     static let forbidden = Self(status: .forbidden, title: "Forbidden", detail: "Insufficient permissions")

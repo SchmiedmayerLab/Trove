@@ -13,6 +13,8 @@ import TroveAPIServer
 
 /// The parts of one consent submission; unknown parts are ignored.
 private struct ConsentSubmissionForm {
+    typealias Body = MultipartBody<Operations.PostParticipantEnrollmentsEnrollmentIdConsents.Input.Body.MultipartFormPayload>
+
     var userResponses: UserResponses?
     var pdfData: Data?
     var reviewedRevision: Int?
@@ -20,28 +22,34 @@ private struct ConsentSubmissionForm {
     var presentation: Components.Schemas.ConsentPresentationReference?
     var capabilities: Components.Schemas.ClientCapabilities?
 
-    static func read(_ body: MultipartBody<Operations.PostParticipantEnrollmentsEnrollmentIdConsents.Input.Body.MultipartFormPayload>)
-        async throws -> Self {
-        var form = Self()
+    static func read(_ body: Body) async throws -> Self {
         do {
-            for try await part in body {
-                switch part {
-                case .presentation(let payload): form.presentation = payload.payload.body
-                case .reviewedRevision(let payload): form.reviewedRevision = payload.payload.body
-                case .reviewedBundleSha256(let payload):
-                    form.reviewedBundleDigest = try await String(decoding: Data(collecting: payload.payload.body, upTo: 64), as: UTF8.self)
-                case .consentData(let payload): form.userResponses = UserResponses(payload.payload.body)
-                case .consentPDF(let payload): form.pdfData = try await Data(collecting: payload.payload.body, upTo: 10_000_000)
-                case .clientCapabilities(let payload): form.capabilities = payload.payload.body
-                case .undocumented: break
-                }
-            }
+            return try await parts(of: body)
         } catch is CancellationError {
             throw CancellationError()
+        } catch BoundedRequestBody.ReadError.tooLarge {
+            throw ServerError.requestTooLarge
         } catch {
             // Only request-body consumption is inside this boundary. Storage and
             // domain failures below must retain their server error classification.
             throw ServerError.invalidRequestBody
+        }
+    }
+
+    private static func parts(of body: Body) async throws -> Self {
+        var form = Self()
+        for try await part in body {
+            switch part {
+            case .presentation(let payload): form.presentation = payload.payload.body
+            case .reviewedRevision(let payload): form.reviewedRevision = payload.payload.body
+            case .reviewedBundleSha256(let payload):
+                form.reviewedBundleDigest = try await String(decoding: Data(collecting: payload.payload.body, upTo: 64), as: UTF8.self)
+            case .consentData(let payload): form.userResponses = UserResponses(payload.payload.body)
+            case .consentPDF(let payload):
+                form.pdfData = try await Data(collecting: payload.payload.body, upTo: RequestBodyLimitMiddleware.consentPDFBytes)
+            case .clientCapabilities(let payload): form.capabilities = payload.payload.body
+            case .undocumented: break
+            }
         }
         return form
     }
