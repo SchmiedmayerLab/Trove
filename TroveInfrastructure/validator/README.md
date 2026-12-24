@@ -250,6 +250,20 @@ python3 TroveInfrastructure/validator/smoke.py \
 
 The smoke check tests the CLI with networking disabled, then HTTP through a temporary internal network without publishing a port. It checks valid input, duplicate JSON members, an Observation missing its required status (an official FHIR validation failure), and valid input again on the same engine. It also rejects attempts to access engine administration routes. A separate offline check suspends a real engine to force a validation timeout, verifies an unavailable response, then verifies recovery after timeout and process termination. It removes only its own containers and network, including after failures. The package cache and built image remain available for subsequent verification.
 
+## Exported Study Resources
+
+The server's frozen export tests write their archives to `TROVE_EXPORT_EVIDENCE_DIRECTORY`.
+`validate_exports.py` reads every PlanDefinition, ActivityDefinition and Task from these archives and validates it with the official validator and the pinned packages.
+It requires a Task in each exported status, and a copy of a completed Task whose result reference names no version must be refused.
+
+```sh
+docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL \
+  --security-opt no-new-privileges --memory 4g --tmpfs /tmp:size=2g,mode=1777 \
+  --volume "$PWD/TroveInfrastructure/validator:/checks:ro" \
+  --volume /absolute/path/to/exports:/exports:ro \
+  --entrypoint python3 trove-fhir-validator:local -B /checks/validate_exports.py /exports
+```
+
 ## Backend Process Restart Check
 
 On macOS, run the complete one-event/two-studies checkpoint with a compiled native server, Python 3.12 or later, JDK 21, Docker, and the prepared context above. The Keycloak 26.8.2 archive must match the checksum checked by the script. Cache the script's digest-pinned PostgreSQL/Timescale and SeaweedFS images first; this harness does not build or update dependencies.
