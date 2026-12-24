@@ -68,10 +68,10 @@ enum FHIRComponentProjection {
     private static func retainedHeartRateMotionContext(
         _ component: ObservationComponent, measurement: FHIRMeasurementDefinition
     ) throws -> Bool {
+        let motionContext = FHIRMeasurementCatalog.healthKitHeartRateMotionContextCode
         guard measurement.profile == Profile.groveMobileHeartRate,
               component.code.coding?.contains(where: {
-                  $0.system == Canonicals.healthKitMetadataKey
-                      && $0.code?.value?.string == FHIRMeasurementCatalog.healthKitHeartRateMotionContextCode
+                  $0.system?.value?.url.absoluteString == motionContext.system && $0.code?.value?.string == motionContext.value
               }) == true else {
             return false
         }

@@ -37,9 +37,10 @@ extension SensorKitAcquisition {
         queryID: UUID,
         facts: SensorKitBatchSnapshot
     ) async throws -> Page where Sample.SafeRepresentation: SensorKitTabularSample {
-        guard let token = batch.info.replayToken, let entry = SensorKitCatalog.current.entry(for: sensor) else {
+        guard let entry = SensorKitCatalog.current.entry(for: sensor) else {
             throw AcquisitionError.invalidBatch
         }
+        let token = batch.info.replayToken
         let (_, sourceID) = try await registration(for: localID)
         let state = try await journal.collectionState()
         guard let snapshot = try state.snapshot?.active(), snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: entry.sourceToken) else {

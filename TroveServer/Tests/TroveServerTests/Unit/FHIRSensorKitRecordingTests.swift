@@ -84,7 +84,7 @@ extension FHIRSensorKitRecordingTests {
                 + "1787009400,1787009460,5,,,,,,,Watch\n").utf8)
         case .ambientLightSamples:
             Data("timestamp,lux,placement,chromaticityX,chromaticityY,device\n1787009400,42,front,0.3,0.4,Watch\n".utf8)
-        case .nativeRecording: Data("{\"synthetic\":true}".utf8)
+        case .nativeRecordingJSON: Data("{\"synthetic\":true}".utf8)
         default: throw CocoaError(.featureUnsupported)
         }
     }

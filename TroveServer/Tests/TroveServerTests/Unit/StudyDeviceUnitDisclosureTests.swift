@@ -229,7 +229,7 @@ struct StudyDeviceUnitDisclosureTests {
                 ]
             ]
         }
-        let opaque = try Self.withheld(document(.providerRecording))
+        let opaque = try Self.withheld(document(.providerResponseJSON))
         let attachment = try #require(((opaque["content"] as? [[String: Any]])?.first)?["attachment"] as? [String: Any])
         #expect(attachment["url"] == nil && attachment["data"] == nil)
         #expect(attachment["size"] as? Int == 2 && attachment["hash"] as? String == "AAAA")
@@ -239,7 +239,7 @@ struct StudyDeviceUnitDisclosureTests {
 
     @Test(arguments: RegisteredRecordingFormat.allCases)
     func onlyClosedSampleGrammarsAndClinicalDocumentsAreReleasedUnchanged(format: RegisteredRecordingFormat) {
-        let opaque: Set<RegisteredRecordingFormat> = [.nativeRecording, .providerRecording, .fhirCollectionBundle]
+        let opaque: Set<RegisteredRecordingFormat> = [.nativeRecordingJSON, .providerResponseJSON, .sensorSampleCollectionBundle, .sourceFile]
         #expect(StudyDeviceUnitDisclosure.releasesUnchanged(format) == !opaque.contains(format))
     }
 }

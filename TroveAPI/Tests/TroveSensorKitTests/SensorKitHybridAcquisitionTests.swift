@@ -29,7 +29,7 @@ struct SensorKitHybridAcquisitionTests {
             let eventID = try #require(await journal.pendingDeliveryIDs().first)
             let reference = try #require(await journal.recordingReferences(for: eventID).first)
             let commitment = try #require(await journal.recordingTransfer(for: reference.id)?.commitment)
-            #expect(commitment.declaration.format == RegisteredRecordingFormat.nativeRecording.rawValue)
+            #expect(commitment.declaration.format == RegisteredRecordingFormat.nativeRecordingJSON.rawValue)
             #expect(commitment.declaration.sourceTypeIdentifier == batch.sourceToken)
             #expect(commitment.declaration.targets.map(\.consentId) == [fixture.recordingConsentID.uuidString.lowercased()])
             let attempt = try #require(await journal.prepareAttempt(eventID))

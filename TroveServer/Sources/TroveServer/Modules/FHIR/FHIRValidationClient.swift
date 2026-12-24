@@ -59,8 +59,8 @@ struct FHIRValidationClient: Sendable {
         let omittedDiagnostics: Int?
     }
 
-    static let contractVersion = "0.8.2"
-    static let contractRevision = "8c18d9b8ba36eff3f6003c65cdc9cae74a6d3228"
+    static let contractVersion = "0.9.0"
+    static let contractRevision = "805da4180ac1c42e8d5383a0e74d0f1e91a62a83"
     static let maximumBytes = EventSubmissionLimits.maximumEventBytes
     /// Matches the worker's `MAX_REPLY` and `MAX_DIAGNOSTICS`.
     static let maximumAuthoringReplyBytes = 256 * 1024

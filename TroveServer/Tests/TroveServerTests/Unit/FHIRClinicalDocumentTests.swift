@@ -158,7 +158,7 @@ extension FHIRClinicalDocumentTests {
             let content = try #require(document.content.first), digest = ArtifactStore.digest(payload)
             let code = try #require(content.format?.code?.value?.string)
             let format = try #require(RegisteredRecordingFormat(rawValue: code))
-            let profile = format == .fhirResource ? Profile.healthkitClinicalRecordDocument : Profile.healthkitRecordingDocument
+            let profile = format == .providerIssuedFHIRJSON ? Profile.healthkitClinicalRecordDocument : Profile.healthkitCdaDocument
             let source = try #require(try FHIRSourceTypeEvidence.extract(document.extension ?? []))
             let declaration = try RecordingTransferDeclaration(
                 attachmentPath: #require(content.attachment.url?.value?.url.relativeString),

@@ -61,14 +61,14 @@ struct NativeRecordingVerificationTests {
 extension NativeRecordingVerificationTests {
     private static func declaration(source: Data, stored: Data, compressed: Bool) throws -> RecordingTransferDeclaration {
         let sourceToken = try #require(SensorKitCatalog.current.entries.first {
-            $0.rawFormats.contains(.nativeRecording) && $0.implementedOutput != nil
+            $0.rawFormats.contains(.nativeRecordingJSON) && $0.implementedOutput != nil
         }).sourceToken
         let fullURL = "urn:uuid:73f859eb-b777-4ff7-9dc4-8ef872a5f354"
         return try .init(
             attachmentPath: "recordings/native.json",
             outputFullURL: fullURL,
             profile: SensorKitContract.recordingDocumentProfile,
-            format: .nativeRecording,
+            format: .nativeRecordingJSON,
             effectiveAt: FHIRSensorKitFixture.start,
             effectiveEnd: FHIRSensorKitFixture.end,
             content: .init(
@@ -84,7 +84,7 @@ extension NativeRecordingVerificationTests {
     }
 
     private static func compress(_ bytes: Data) throws -> Data {
-        var compressor = try Zstd.StreamCompressor(sourceByteCount: Int64(bytes.count), maximumOutputByteCount: Int64(bytes.count + 1024))
+        var compressor = try Zstd.StreamCompressor(sourceByteCount: bytes.count, maximumCompressedByteCount: bytes.count + 1024)
         var output = Data()
         try compressor.write(bytes) { output.append($0) }
         try compressor.finish { output.append($0) }

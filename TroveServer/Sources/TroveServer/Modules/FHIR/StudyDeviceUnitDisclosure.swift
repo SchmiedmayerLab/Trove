@@ -104,14 +104,14 @@ enum StudyDeviceUnitDisclosure {
     /// The `device` and `originDevice` columns of tabular formats are strings the producer states (Grove writes the
     /// product type) and are not checked at admission; the photoplethysmogram format has no device column.
     /// Clinical-record documents are the care record, collected under their own consented requirement.
-    /// Native, provider and FHIR collection payloads are opaque to this rule and can carry unit facts.
+    /// Native, provider-response, sensor collection and source-file payloads are opaque to this rule and can carry unit facts.
     static func releasesUnchanged(_ format: RegisteredRecordingFormat) -> Bool {
         switch format {
         case .ambientLightSamples, .ambientPressureSamples, .beatIntervalSeries, .deviceMotionSamples, .headphoneSettingsSamples,
              .heartRateSamples, .locationTrackSamples, .odometerSamples, .pedometerSamples, .photoplethysmogramSamples,
-             .triaxialAccelerationSamples, .triaxialRotationSamples, .wristTemperatureSamples, .clinicalDocument, .fhirResource:
+             .triaxialAccelerationSamples, .triaxialRotationSamples, .wristTemperatureSamples, .cdaDocument, .providerIssuedFHIRJSON:
             true
-        case .nativeRecording, .providerRecording, .fhirCollectionBundle:
+        case .nativeRecordingJSON, .providerResponseJSON, .sensorSampleCollectionBundle, .sourceFile:
             false
         }
     }

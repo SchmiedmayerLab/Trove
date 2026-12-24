@@ -38,7 +38,7 @@ enum FHIRRecordingProjection {
         }
         return value
     }()
-    static let formatSystem = Canonicals.root + "/sensor/CodeSystem/grove-recording-format"
+    static let formatSystem = Canonicals.root + "/mobile/CodeSystem/grove-payload-format"
     static let routeFormat = RegisteredRecordingFormat.locationTrackSamples.rawValue
 
     static func project(
@@ -69,7 +69,7 @@ enum FHIRRecordingProjection {
               let rawFormat = content.format?.code?.value?.string,
               let format = RegisteredRecordingFormat(rawValue: rawFormat),
               let mediaType = content.attachment.contentType?.value?.string,
-              format.registeredContentTypes.contains(mediaType) else { throw FHIRValidationClient.invalid }
+              (try? StudyRecordingMedia(format: format, mediaType: mediaType)) != nil else { throw FHIRValidationClient.invalid }
         switch source.repository {
         case .healthKit: return try healthKitDescriptor(document, source: source, format: format)
         case .sensorKit:
@@ -104,8 +104,8 @@ enum FHIRRecordingProjection {
     ) throws -> Descriptor? {
         let profile: FHIRPrimitive<Canonical>
         switch format {
-        case .fhirResource: profile = Profile.healthkitClinicalRecordDocument
-        case .clinicalDocument: profile = Profile.healthkitRecordingDocument
+        case .providerIssuedFHIRJSON: profile = Profile.healthkitClinicalRecordDocument
+        case .cdaDocument: profile = Profile.healthkitCdaDocument
         default: return nil
         }
         guard document.meta?.profile?.contains(profile) == true, let canonical = profile.value?.url.absoluteString,
@@ -119,7 +119,7 @@ enum FHIRRecordingProjection {
     private static func providerDescriptor(
         _ document: DocumentReference, source: FHIRSourceTypeEvidence, format: RegisteredRecordingFormat
     ) throws -> Descriptor {
-        guard format == .providerRecording, let provider = ConnectedProvider(rawValue: source.repository.rawValue),
+        guard format == .providerResponseJSON, let provider = ConnectedProvider(rawValue: source.repository.rawValue),
               ProviderCapabilities.sources(for: provider.converter).contains(where: {
                   $0.token == source.identifier && $0.conversionSupport == .nativeRecording
               }), let profile = Profile.groveSensorRecordingDocument.value?.url.absoluteString else { throw FHIRValidationClient.invalid }

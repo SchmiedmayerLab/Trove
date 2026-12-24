@@ -41,7 +41,7 @@ enum ProviderReconciliationFixture {
                 instant: instant,
                 sourceTimeZone: try #require(TimeZone(secondsFromGMT: 0))
             )
-            let result = try WithingsFHIR.convert(
+            let result = try ProviderFHIRConverter.convert(
                 .workout(id: "late-session", interval: interval, activity: #require(.init(rawValue: "walking"))), context: context
             )
             let bytes = try #require(result.first?.record?.json)

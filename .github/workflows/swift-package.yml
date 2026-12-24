@@ -59,7 +59,8 @@ jobs:
     name: PostgreSQL, Timescale and Full Validator Tests
     if: inputs.path == 'TroveServer'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # A cold run spent 38 minutes building before the serial real-store suite began.
+    timeout-minutes: 165
     env:
       DATABASE_CONTAINER: trove-test-database-${{ github.run_id }}-${{ github.run_attempt }}
       STORAGE_CONTAINER: trove-test-storage-${{ github.run_id }}-${{ github.run_attempt }}
@@ -178,6 +179,8 @@ jobs:
           echo "Isolated object storage did not become healthy." >&2
           exit 1
       - name: Run the full server suite against PostgreSQL, Timescale, S3 and the pinned validator
+        # Leave time for fixture diagnostics and teardown after this step reaches its limit.
+        timeout-minutes: 145
         shell: bash
         run: |
           set -euo pipefail

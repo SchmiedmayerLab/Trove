@@ -193,7 +193,9 @@ struct SourceIdentityVectorTests {
             )
             let identity = try context.sourceIdentity(provider: .oura, sourceType: vector.sourceType, nativeRecordID: vector.nativeRecordID)
             #expect(Self.identifier(identity.identifier.identifier) == vector.providerRecord)
-            let record = try #require(OuraFHIR.convert(.vo2Max(id: vector.nativeRecordID, timestamp: timestamp, value: 45), context: context).record)
+            let record = try #require(ProviderFHIRConverter.convert(
+                .vo2Max(id: vector.nativeRecordID, timestamp: ProviderTimestamp("2027-01-15T08:00:00Z"), value: 45), context: context
+            ).record)
             #expect(Self.identifier(record.sourceRecord) == vector.providerRecord)
         }
     }

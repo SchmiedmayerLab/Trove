@@ -26,7 +26,7 @@ struct QuantityAcquisitionTests {
         var metadata: [String: Any] = [HKMetadataKeyTimeZone: "UTC", "synthetic-source-note": "preserved"]
         if native == .insulinDelivery { metadata[HKMetadataKeyInsulinDeliveryReason] = HKInsulinDeliveryReason.bolus.rawValue }
         if native == .heartRate {
-            #expect(FHIRMeasurementCatalog.healthKitHeartRateMotionContextCode == HKMetadataKeyHeartRateMotionContext)
+            #expect(FHIRMeasurementCatalog.healthKitHeartRateMotionContextCode.value == HKMetadataKeyHeartRateMotionContext)
             metadata[HKMetadataKeyHeartRateMotionContext] = HKHeartRateMotionContext.sedentary.rawValue
         }
         let sample = HKQuantitySample(

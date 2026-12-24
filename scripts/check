@@ -93,6 +93,10 @@ case "${1:-}" in
             # until full-suite parallel resource limits are verified; individual tests
             # still exercise concurrent transactions and applications.
             test_args+=(--no-parallel)
+        elif [[ "$package" == TroveAPI && "$(uname -s)" == Linux ]]; then
+            # Linux API tests start loopback servers and depend on their readiness deadlines.
+            # Preserve concurrency within each test while scheduling the tests serially.
+            test_args+=(--no-parallel)
         fi
         # SwiftPM owns the real test profile destination. Do not inherit a caller's
         # build-tool destination or rebuild macros during test execution.

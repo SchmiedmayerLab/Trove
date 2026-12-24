@@ -142,8 +142,8 @@ extension SensorKitAcquisition {
         prepare: @Sendable (Sample.SafeRepresentation, SensorKitCatalogEntry, SensorKitSourceRecordID, Int) async throws -> Input
     ) async throws -> Page {
         try await checkSession()
-        guard batch.samples.count <= 128, let replayToken = batch.info.replayToken,
-              let entry = SensorKitCatalog.current.entry(for: sensor) else { throw AcquisitionError.invalidBatch }
+        guard batch.samples.count <= 128, let entry = SensorKitCatalog.current.entry(for: sensor) else { throw AcquisitionError.invalidBatch }
+        let replayToken = batch.info.replayToken
         let limits = await journal.configuredLimits
         let maximumBytes = limits.maximumRecordingBytes
         // Original files share the configured pending-file budget. Compression can retain at most
@@ -164,7 +164,7 @@ extension SensorKitAcquisition {
                 input = try await prepare(sample, entry, sourceID, min(maximumBytes, remainingBytes))
             } catch RecordingFile.FileError.byteLimitExceeded {
                 throw EventDeliveryJournal.JournalError.capacityExceeded
-            } catch RecordingCSVFileWriter.FileWriterError.payloadLimitExceeded {
+            } catch RecordingCSVWriter.WriterError.payloadLimitExceeded {
                 throw EventDeliveryJournal.JournalError.capacityExceeded
             }
             for recording in input.recordings {
@@ -222,7 +222,7 @@ extension SensorKitAcquisition {
             start: period.start,
             end: period.end,
             companionProfiles: Array(profiles.dropFirst()),
-            recordings: [.init(file: recording.file, format: .nativeRecording, relativePath: path)]
+            recordings: [.init(file: recording.file, format: .nativeRecordingJSON, relativePath: path)]
         )
     }
 }

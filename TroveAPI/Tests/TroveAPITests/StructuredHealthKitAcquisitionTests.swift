@@ -175,7 +175,7 @@ struct StructuredHealthKitAcquisitionTests {
             }
             #expect(sensitivity.value?.value?.decimal == 25 && sensitivity.code?.value?.string == "dB")
             let details = try #require(component.extension?.first)
-            #expect(details.url == Canonicals.healthKitAudiogramTestDetails)
+            #expect(details.url.value?.url.absoluteString == Canonicals.root + "/healthkit/StructureDefinition/healthkit-audiogram-sensitivity-test")
             let fields = try #require(details.extension)
             #expect(fields.first { $0.url.value?.url.absoluteString == "masked" }?.value == .boolean(true))
             guard case .quantity(let hertz)? = fields.first(where: { $0.url.value?.url.absoluteString == "frequency" })?.value,

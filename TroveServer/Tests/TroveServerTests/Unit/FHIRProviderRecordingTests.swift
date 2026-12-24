@@ -17,11 +17,25 @@ import Testing
 
 
 struct FHIRProviderRecordingTests {
+    /// Withings states local dates; Oura and Google Health state RFC 3339 timestamps of the same instants.
+    private static func interval(_ source: ProviderNativeRecording.Source) throws -> ProviderNativeRecording.Interval {
+        switch source {
+        case .withingsActivity, .withingsSleep:
+            return .dates(DateInterval(start: FHIRSensorKitFixture.start, end: FHIRSensorKitFixture.end))
+        case .ouraHeartRate, .googleHeartRate:
+            let formatter = ISO8601DateFormatter()
+            return .timestamps(try ProviderInterval(
+                start: ProviderTimestamp(formatter.string(from: FHIRSensorKitFixture.start)),
+                end: ProviderTimestamp(formatter.string(from: FHIRSensorKitFixture.end))
+            ))
+        }
+    }
+
     @Test(arguments: ProviderNativeRecording.Source.allCases)
     func exactExternalRecordingRetainsProviderScope(source: ProviderNativeRecording.Source) async throws {
         let bytes = Data(" {\"samples\":[{\"value\":71.00,\"integer\":12345678901234567890}]}\n".utf8)
         let input = try await recording(source: source, bytes: bytes)
-        let result = try ProviderRecordingFHIR.convert(input, context: context(source))
+        let result = try ProviderFHIRConverter.convert(input, context: context(source))
         let record = try #require(result.record)
         let graph = try ExchangeGraph(validating: record.json, kind: .active)
         let documentEntry = try #require(graph.bundle.entry?.first { $0.resource?.resourceType == "DocumentReference" })
@@ -33,7 +47,7 @@ struct FHIRProviderRecordingTests {
         #expect(output.sourceTypeIdentifier == input.source.rawValue.split(separator: "/", maxSplits: 1).last.map(String.init))
         #expect(output.sourceRepositoryKind?.rawValue == input.source.rawValue.split(separator: "/", maxSplits: 1).first.map(String.init))
         #expect(output.profile == Profile.groveSensorRecordingDocument.value?.url.absoluteString)
-        #expect(output.measurementBounds == (try .init(start: #require(input.interval).start, end: #require(input.interval).end)))
+        #expect(output.measurementBounds == (try .init(start: FHIRSensorKitFixture.start, end: FHIRSensorKitFixture.end)))
         var document = try #require(documentEntry.resource?.get() as? DocumentReference)
         document.context = nil
         #expect(throws: (any Error).self) { try FHIRRecordingProjection.project(document, external: attachment) }
@@ -45,27 +59,27 @@ struct FHIRProviderRecordingTests {
             continuation.yield(bytes.dropFirst(3))
             continuation.finish()
         }
-        let file = try await RecordingFile.stage(chunks: chunks, maximumByteCount: Int64(bytes.count))
+        let file = try await RecordingFile.stage(chunks: chunks, maximumByteCount: bytes.count)
         return try .init(
             id: "synthetic-source-record",
             source: source,
             title: "Synthetic recording",
             file: file,
             attachmentPath: "recordings/provider.json",
-            interval: DateInterval(start: FHIRSensorKitFixture.start, end: FHIRSensorKitFixture.end),
+            interval: Self.interval(source),
             admission: .verifiedSanitizedInput
         )
     }
 
     private func attachment(_ input: ProviderNativeRecording, bytes: Data, fullURL: String) async throws -> ClinicalRecordingAttachment {
-        let interval = try #require(input.interval), digest = ArtifactStore.digest(bytes)
+        let digest = ArtifactStore.digest(bytes)
         let declaration = try RecordingTransferDeclaration(
             attachmentPath: input.attachmentPath,
             outputFullURL: fullURL,
             profile: #require(Profile.groveSensorRecordingDocument.value?.url.absoluteString),
-            format: .providerRecording,
-            effectiveAt: interval.start,
-            effectiveEnd: interval.end,
+            format: .providerResponseJSON,
+            effectiveAt: FHIRSensorKitFixture.start,
+            effectiveEnd: FHIRSensorKitFixture.end,
             content: .init(
                 storedByteCount: bytes.count, storedSHA256: digest, sourceByteCount: bytes.count, sourceSHA256: digest, encoding: .identity
             ),
