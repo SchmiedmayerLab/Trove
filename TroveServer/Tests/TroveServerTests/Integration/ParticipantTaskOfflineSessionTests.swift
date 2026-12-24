@@ -241,8 +241,8 @@ struct ParticipantTaskOfflineSessionTests {
             let english = try #require(LanguageTag(rawValue: "en-US"))
             let german = try #require(LanguageTag(rawValue: "de"))
             let tag = "\"\(task.version)\""
-            // Recorded times are compared with the exact clock value. A microsecond `Date` can lie just below its
-            // decimal value, so a start equal to a fractional clock would not yet have passed. A whole second is exact.
+            // An outcome's recorded time is compared with the exact clock value. A microsecond `Date` can lie just below its
+            // decimal value, so an outcome at a fractional clock would not yet have passed. A whole second is exact.
             let now = TaskClock.now().addingTimeInterval(5).flooredToSecond
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await TaskClock.$now.withValue({ now }) {

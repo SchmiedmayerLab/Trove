@@ -102,9 +102,9 @@ enum TaskResultEvidence {
         try requireWithinCeiling(recorded, at: now, refusal: refusal)
     }
 
-    static func requireReached(_ declaredTime: String, at now: Date, refusal: ServerError = futureOutcome) throws {
+    static func requireReached(_ declaredTime: String, at now: Date) throws {
         guard let recorded = instant(declaredTime) else { throw ServerError.invalidRequestBody }
-        guard recorded.compare(to: now) != .orderedDescending else { throw refusal }
+        guard recorded.compare(to: now) != .orderedDescending else { throw futureOutcome }
     }
 
     static func requireOutsidePauses(_ declaredTime: String, pauses: [Range<Date>], refusal: ServerError) throws {
