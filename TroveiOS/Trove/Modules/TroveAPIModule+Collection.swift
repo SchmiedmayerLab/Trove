@@ -62,7 +62,7 @@ extension TroveAPIModule {
             let scope = EventDeliveryJournal.Scope(
                 backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject
             )
-            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let root = try participantApplicationSupport()
             let stopped = try await HealthDataStorage.stoppedEnrollments(scope: scope, root: root)
             try validateSession(session)
             return Set(stopped.map { $0.uuidString.lowercased() })
@@ -80,7 +80,7 @@ extension TroveAPIModule {
             let scope = EventDeliveryJournal.Scope(
                 backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject
             )
-            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let root = try participantApplicationSupport()
             let snapshot = try await HealthDataStorage.stopCollection(for: id, scope: scope, root: root, fence: fence)
             try validateSession(session)
             return snapshot

@@ -22,29 +22,54 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     @Dependency(Notifications.self) private var notifications
 
     let deliveryJournalGate = JournalGate()
-    private(set) lazy var participantTaskReminders = ParticipantTaskReminders(notifications: notifications)
+    private(set) lazy var participantTaskReminders = reminderOverride ?? ParticipantTaskReminders(notifications: notifications)
     var taskRecoverySession: KeycloakSessionSnapshot?
     var taskRecoveryAttempts: [UUID: Set<String>] = [:]
 
+    private let sessionLifecycle: KeycloakSessionLifecycle?
+    private let applicationSupportOverride: URL?
+    private let reminderOverride: ParticipantTaskReminders?
     private var isConfigured = false
 
     var sessionSnapshot: KeycloakSessionSnapshot? {
-        keycloak.sessionSnapshot
+        if let sessionLifecycle {
+            return sessionLifecycle.snapshot
+        }
+        return keycloak.sessionSnapshot
     }
 
-    init() {}
+    init(
+        sessionLifecycle: KeycloakSessionLifecycle? = nil,
+        applicationSupport: URL? = nil,
+        reminders: ParticipantTaskReminders? = nil
+    ) {
+        self.sessionLifecycle = sessionLifecycle
+        self.applicationSupportOverride = applicationSupport
+        self.reminderOverride = reminders
+    }
+
+    func participantApplicationSupport(create: Bool = true) throws -> URL {
+        if let applicationSupportOverride {
+            return applicationSupportOverride
+        }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: create)
+    }
 
     func configure() {
         isConfigured = true
     }
 
     func validateSession(_ snapshot: KeycloakSessionSnapshot) throws {
-        try keycloak.validateSession(snapshot)
+        if let sessionLifecycle {
+            try sessionLifecycle.validate(snapshot)
+        } else {
+            try keycloak.validateSession(snapshot)
+        }
     }
 
     func requireCollectionFence(for snapshot: KeycloakSessionSnapshot) throws -> ParticipantCollectionRefresh.SessionFence {
         try validateSession(snapshot)
-        return keycloak.collectionFence
+        return sessionLifecycle?.collectionFence ?? keycloak.collectionFence
     }
 
     func requireConsentReauthentication(for session: KeycloakSessionSnapshot) throws {
