@@ -130,6 +130,37 @@ extension AuthoringJobRevocationTests {
     }
 
     @Test
+    func repeatedDelegatedRequestReturnsNothingAfterRevocation() async throws {
+        try await TestApp.withApp(grantorAuthority: AuthoringJobTests.liveAuthority) { app, _ in
+            let study = try await AuthoringJobTests.study(in: app)
+            let studyID = try study.requireId()
+            let service = app.grove[StudyService.self]
+            let grants = app.grove[DelegationService.self]
+            let owner = AuthoringJobTests.researcher("grantor")
+            let (grant, delegated) = try await AuthoringJobTests.delegate(grants, studyID: studyID, owner: owner)
+            let request = Self.input("Synthetic question")
+            let first = try await AuthContext.$current.withValue(delegated) {
+                try await service.createAuthoringJob(studyID: studyID, revision: study.draftRevision, input: request)
+            }
+            let repeated = try await AuthContext.$current.withValue(delegated) {
+                try await service.createAuthoringJob(studyID: studyID, revision: study.draftRevision, input: request)
+            }
+            #expect(repeated.id == first.id)
+
+            _ = try await AuthContext.$current.withValue(owner) { try await grants.revoke(studyID: studyID, delegationID: grant.id) }
+            let audits = try await Self.auditTotal(app)
+            let refusal = await #expect(throws: ServerError.self) {
+                try await AuthContext.$current.withValue(delegated) {
+                    try await service.createAuthoringJob(studyID: studyID, revision: study.draftRevision, input: request)
+                }
+            }
+            #expect(refusal?.status == .forbidden)
+            #expect(try await Self.auditTotal(app) == audits)
+            #expect(try await AuthoringJobRecord.query(on: app.db).count() == 1)
+        }
+    }
+
+    @Test
     func storageRejectsRevocationWithoutADelegationAndMovingAJobToAnother() async throws {
         try await TestApp.withApp(grantorAuthority: AuthoringJobTests.liveAuthority) { app, _ in
             let study = try await AuthoringJobTests.study(in: app)

@@ -230,6 +230,42 @@ extension AuthoringJobTests {
         #expect(versions.sorted() == [base, first, first, second, second].sorted())
     }
 
+    /// The review names what the source left open; it applies only once a review without open questions replaces it.
+    private static func verifyUnresolved(
+        _ proposal: Components.Schemas.AuthoringCandidateInput, jobID: UUID, study: Study, in app: Application
+    ) async throws {
+        let service = app.grove[StudyService.self]
+        let studyID = try study.requireId()
+        var open = proposal
+        open.unresolved = ["The source does not name the recall period."]
+        let reviewed = try await service.createAuthoringCandidate(studyID: studyID, id: jobID, proposal: open)
+        let candidate = try #require(reviewed.candidate)
+        // Without the open question, this review would pass every other apply check.
+        let failing = candidate.evidence.filter { $0.status != .valid || !$0.behaviorMatched }
+        try #require(candidate.validation == .valid && failing.isEmpty)
+        func update(_ sha256: String?) throws -> ReviewedAuthoringUpdate {
+            try .init(
+                jobID: jobID, sha256: #require(sha256), componentID: proposal.componentId.requireId(), instrument: proposal.instrument
+            )
+        }
+        let refused = try update(reviewed.reviewSHA256)
+        do {
+            try await service.editDraft(id: studyID, expectedRevision: study.draftRevision, candidate: refused) { _, _ in
+                Issue.record("A review with an open question reached the draft write")
+            }
+            Issue.record("A review with an open question was applied")
+        } catch let error as ServerError {
+            #expect(error.status == .conflict)
+        }
+        #expect(try await Study.find(studyID, on: app.db)?.draftRevision == study.draftRevision)
+        #expect(try await AuthoringJobRecord.find(jobID, on: app.db)?.appliedRevision == nil)
+
+        let resolved = try await service.createAuthoringCandidate(studyID: studyID, id: jobID, proposal: proposal)
+        let accepted = try update(resolved.reviewSHA256)
+        try await service.editDraft(id: studyID, expectedRevision: study.draftRevision, candidate: accepted) { _, _ in }
+        #expect(try await AuthoringJobRecord.find(jobID, on: app.db)?.appliedRevision != nil)
+    }
+
     private static func verifyEarlierEvaluator(
         _ proposal: Components.Schemas.AuthoringCandidateInput, jobID: UUID, study: Study, in app: Application
     ) async throws {
@@ -327,6 +363,31 @@ extension AuthoringJobTests {
                 let id = try job.id.requireId()
                 _ = try await service.extractAuthoringJob(studyID: studyID, id: id)
                 try await Self.verifyEarlierEvaluator(proposal, jobID: id, study: study, in: app)
+            }
+        }
+    }
+
+    @Test
+    func reviewWithAnOpenQuestionCannotBeApplied() async throws {
+        let extractor = AuthoringExtractor { _, _ in .synthetic(try Self.passages()) }
+        try await TestApp.withApp(
+            validator: QuestionnaireWorkerReply.validator(), grantorAuthority: Self.liveAuthority, authoringExtractor: extractor
+        ) { app, _ in
+            let study = try await Self.study(in: app)
+            let studyID = try study.requireId()
+            let proposal = try Self.weeklyProposal()
+            let component = Component(
+                studyId: studyID, data: .questionnaire(.init(questionnaire: "{}")), name: "Original", id: try proposal.componentId.requireId()
+            )
+            try await component.create(on: app.db)
+            let service = app.grove[StudyService.self]
+            try await AuthContext.$current.withValue(Self.researcher("owner")) {
+                let job = try await service.createAuthoringJob(
+                    studyID: studyID, revision: study.draftRevision, input: .init(requestId: UUID().uuidString, format: .text, sourceBase64: "eA==")
+                )
+                let id = try job.id.requireId()
+                _ = try await service.extractAuthoringJob(studyID: studyID, id: id)
+                try await Self.verifyUnresolved(proposal, jobID: id, study: study, in: app)
             }
         }
     }
