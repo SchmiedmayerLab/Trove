@@ -276,7 +276,7 @@ Coverage states what Trove can collect. A missing sample does not establish refu
 - **Acquisition:** The participant app fetches each accepted sensor with an anchored SensorKit fetch per sensor and device and converts the batches with the Grove SensorKit converter.
 - **Permission:** SensorKit authorization for the sensor, which requires the SensorKit research entitlement.
 - **Custody and export:** The server validates each record, stores it once and grants it to each study whose accepted requirement selects it. Researchers read records through study data pages and frozen exports, and original recordings and documents through recording downloads.
-- **Known losses:** A batch the converter refuses stops the sensor's stream before the batch.
+- **Known losses:** A batch the converter refuses stops the sensor's stream before the batch. Progress is kept per sensor and device type. When SensorKit returns two devices of one type, Trove cannot tell them apart and reads no data from that sensor.
 - **Evidence:** `SensorKitCollectionCapabilityTests`, `SensorKitHybridAcquisitionTests`, `SensorKitRecordingAcquisitionTests`, `SensorKitSliceSelectionTests`, `FHIRSensorKitObservationTests`, `FHIRSensorKitRecordingTests`.
 
 | Source | Coverage | Collected outputs | Detail |

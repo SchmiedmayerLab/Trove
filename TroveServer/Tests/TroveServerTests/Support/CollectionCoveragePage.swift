@@ -44,7 +44,11 @@ extension CollectionCoverageMatrix {
                 device and converts the batches with the Grove SensorKit converter.
                 """,
             permission: "SensorKit authorization for the sensor, which requires the SensorKit research entitlement.",
-            losses: "A batch the converter refuses stops the sensor's stream before the batch.",
+            losses: """
+                A batch the converter refuses stops the sensor's stream before the batch. Progress is kept per sensor \
+                and device type. When SensorKit returns two devices of one type, Trove cannot tell them apart and reads \
+                no data from that sensor.
+                """,
             evidence: [
                 "SensorKitCollectionCapabilityTests", "SensorKitHybridAcquisitionTests", "SensorKitRecordingAcquisitionTests",
                 "SensorKitSliceSelectionTests", "FHIRSensorKitObservationTests", "FHIRSensorKitRecordingTests"
