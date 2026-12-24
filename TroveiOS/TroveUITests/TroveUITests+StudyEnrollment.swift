@@ -11,10 +11,16 @@ import XCTest
 
 
 extension TroveUITests {
+    private static var closedCollectionMessage: String {
+        "The study has closed data collection. Records still needed by other studies can still be sent."
+    }
+
     @MainActor
-    func revealStudyElement(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+    func revealStudyElement(
+        _ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false, swipeLimit: Int = 6
+    ) {
         let studyDetails = app.collectionViews.firstMatch
-        for _ in 0..<6 where !element.isHittable {
+        for _ in 0..<swipeLimit where !element.isHittable {
             if towardTop {
                 studyDetails.swipeDown()
             } else {
@@ -142,11 +148,204 @@ extension TroveUITests {
         study.tap()
     }
 
+    func withdrawalStatus(closed: Bool) -> String {
+        closed ? "Status, Withdrawn and study collection closed" : "Status, Withdrawn"
+    }
+
     @MainActor
-    func verifyRestoredWithdrawal(_ app: XCUIApplication) {
+    func withdrawalConfirmation(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", "Withdraw")).firstMatch
+    }
+
+    /// Exercise the new closure presentation before explicit withdrawal, using the same real-stack journey.
+    @MainActor
+    func verifyConfirmedCollectionClosure(_ app: XCUIApplication, includesSavedTasks: Bool) async throws {
+        if includesSavedTasks {
+            verifySavedTaskAccess(app, closed: false)
+        }
+        verifySavedCollectionBeforeClosure(app)
+        try await StudyRevisionFixture.closeDataCollection(studyTitle: Self.studyTitle)
+
+        // Fresh account-scoped discovery must restore the terminal state after relaunch.
+        reopenStudy(app)
+        let status = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "Status, Study collection closed")
+        ).firstMatch
+        revealStudyElement(status, in: app)
+        XCTAssertTrue(status.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let message = app.staticTexts[Self.closedCollectionMessage]
+        revealStudyElement(message, in: app)
+        XCTAssertTrue(message.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        verifyNoPendingWithdrawal(in: app)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Confirmed Study Collection Closure"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        verifyClosedEnrollmentControls(app)
+        // Reviewing a historical receipt must leave the closed-only state intact.
+        revealStudyElement(status, in: app, towardTop: true, swipeLimit: 12)
+        if !status.isHittable {
+            revealStudyElement(status, in: app, swipeLimit: 12)
+        }
+        XCTAssertTrue(status.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        revealStudyElement(message, in: app)
+        XCTAssertTrue(message.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        verifyNoPendingWithdrawal(in: app)
+
+        verifySavedCollectionAfterClosure(app)
+        // Leave the participant on the enrolled study for the original explicit withdrawal and receipt checks.
+        if includesSavedTasks {
+            verifySavedTaskAccess(app, closed: true)
+        } else {
+            app.tabBars.buttons["Studies"].tap()
+        }
+    }
+
+    /// The enrollment form is lazy. Inspect overlapping viewports from the closure
+    /// message through the consent section to the explicit withdrawal action.
+    @MainActor
+    private func verifyClosedEnrollmentControls(_ app: XCUIApplication) {
+        let form = app.collectionViews.firstMatch
+        let consent = app.buttons["Review Consent"]
+        let withdraw = app.buttons["Withdraw from Study"]
+        let tasks = app.buttons["EnrollmentStudyTasks"]
+        var sawEnabledConsent = false
+        for _ in 0..<16 {
+            XCTAssertFalse(tasks.exists, "Closed enrollment must no longer offer new task work.")
+            verifyNoPendingWithdrawal(in: app)
+            if consent.isHittable && consent.isEnabled { sawEnabledConsent = true }
+            if withdraw.isHittable { break }
+            dragOverlappingViewport(form)
+        }
+        XCTAssertTrue(
+            sawEnabledConsent || (consent.isHittable && consent.isEnabled),
+            "The historical consent control must remain enabled and reachable."
+        )
+        XCTAssertTrue(withdraw.isHittable && withdraw.isEnabled, "Explicit withdrawal must remain available after closure.")
+        XCTAssertFalse(tasks.exists, "Closed enrollment must no longer offer new task work.")
+        verifyNoPendingWithdrawal(in: app)
+        for _ in 0..<16 where !consent.isHittable {
+            dragOverlappingViewport(form, towardTop: true)
+        }
+        verifyHistoricalConsentReceipt(app, review: consent)
+    }
+
+    /// A short, slow drag with a hold avoids skipping a lazily loaded row.
+    @MainActor
+    private func dragOverlappingViewport(_ container: XCUIElement, towardTop: Bool = false) {
+        let start = towardTop ? 0.4 : 0.8
+        let end = towardTop ? 0.8 : 0.4
+        container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: start)).press(
+            forDuration: 0.05,
+            thenDragTo: container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: end)),
+            withVelocity: .slow,
+            thenHoldForDuration: 0.2
+        )
+    }
+
+    @MainActor
+    private func verifyNoPendingWithdrawal(in app: XCUIApplication) {
+        let pending = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Collection has stopped on this device.")
+        ).firstMatch
+        XCTAssertFalse(pending.exists, "Confirmed collection closure must not be presented as a local pending withdrawal.")
+        // Verify the actual confirmation action, distinct from Withdraw from Study.
+        XCTAssertFalse(withdrawalConfirmation(in: app).exists)
+    }
+
+    @MainActor
+    private func savedCollectionRows(in app: XCUIApplication) -> XCUIElementQuery {
+        app.collectionViews.firstMatch.cells.containing(.staticText, identifier: Self.studyTitle)
+    }
+
+    @MainActor
+    private func savedEnrollmentEnd(in row: XCUIElement) -> XCUIElement {
+        row.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Enrollment ends")).firstMatch
+    }
+
+    @MainActor
+    private func verifySavedCollectionBeforeClosure(_ app: XCUIApplication) {
+        app.tabBars.buttons["Health Data"].tap()
+        XCTAssertTrue(app.navigationBars["Health Data"].waitForExistence(timeout: 15))
+        let title = app.staticTexts[Self.studyTitle]
+        revealStudyElement(title, in: app, swipeLimit: 12)
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let rows = savedCollectionRows(in: app)
+        XCTAssertEqual(rows.count, 1)
+        let row = rows.firstMatch
+        let end = savedEnrollmentEnd(in: row)
+        revealStudyElement(end, in: app, swipeLimit: 12)
+        XCTAssertTrue(end.wait(for: \.isHittable, toEqual: true, timeout: 10), "The finite-enrollment fixture must first retain its plan.")
+        let active = row.staticTexts["Using your saved study settings."]
+        revealStudyElement(active, in: app, swipeLimit: 12)
+        XCTAssertTrue(active.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        app.tabBars.buttons["Studies"].tap()
+    }
+
+    @MainActor
+    private func verifySavedCollectionAfterClosure(_ app: XCUIApplication) {
+        app.tabBars.buttons["Health Data"].tap()
+        XCTAssertTrue(app.navigationBars["Health Data"].waitForExistence(timeout: 15))
+        // A sync requests complete collection authority; the ordinary status refresh alone does not replace saved plans.
+        let sync = app.buttons["Sync Available Data"]
+        revealStudyElement(sync, in: app)
+        XCTAssertTrue(sync.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertTrue(sync.isHittable)
+        sync.tap()
+        let title = app.staticTexts[Self.studyTitle]
+        revealStudyElement(title, in: app, swipeLimit: 12)
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        let rows = savedCollectionRows(in: app)
+        let row = rows.firstMatch
+        let message = row.staticTexts[Self.closedCollectionMessage]
+        revealStudyElement(message, in: app, swipeLimit: 12)
+        XCTAssertTrue(message.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        // Anchor the query at the retained study row. The saved-plan row alone renders its finite enrollment end.
+        revealStudyElement(title, in: app, towardTop: true, swipeLimit: 12)
+        XCTAssertTrue(title.isHittable)
+        XCTAssertTrue(
+            savedEnrollmentEnd(in: row).wait(for: \.exists, toEqual: false, timeout: 20),
+            "Complete collection discovery must remove the saved plan while the confirmed closed enrollment stays visible."
+        )
+        XCTAssertEqual(rows.count, 1, "The closed enrollment must have exactly one row.")
+        XCTAssertFalse(app.staticTexts["No saved collection settings on this device."].exists)
+        verifyNoPendingWithdrawal(in: app)
+        revealStudyElement(message, in: app, swipeLimit: 12)
+        XCTAssertTrue(message.isHittable)
+        XCTAssertFalse(savedEnrollmentEnd(in: row).exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Closed Enrollment After Saved Plan Removal"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
+    private func verifySavedTaskAccess(_ app: XCUIApplication, closed: Bool) {
+        app.tabBars.buttons["Study Tasks"].tap()
+        XCTAssertTrue(app.navigationBars["Study Tasks"].waitForExistence(timeout: 15))
+        let study = app.buttons[Self.studyTitle]
+        let reminders = app.buttons["Enable Task Reminders"]
+        if closed {
+            let empty = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No Saved Tasks")).firstMatch
+            XCTAssertTrue(empty.waitForExistence(timeout: 20), "The closed study must disappear from saved task access.")
+            XCTAssertFalse(study.exists)
+            XCTAssertFalse(reminders.exists, "There must be no reminder action for the closed-only saved-task collection.")
+        } else {
+            revealStudyElement(study, in: app)
+            XCTAssertTrue(study.wait(for: \.isHittable, toEqual: true, timeout: 15))
+            XCTAssertTrue(study.isEnabled, "The saved study must allow access to tasks.")
+            revealStudyElement(reminders, in: app)
+            XCTAssertTrue(reminders.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            XCTAssertTrue(reminders.isEnabled, "Participants must be able to enable task reminders.")
+        }
+        app.tabBars.buttons["Studies"].tap()
+    }
+
+    @MainActor
+    func verifyRestoredWithdrawal(_ app: XCUIApplication, closed: Bool = false) {
         reopenStudy(app)
         let withdrawnStatus = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
+            NSPredicate(format: "label CONTAINS %@", withdrawalStatus(closed: closed))
         ).firstMatch
         revealStudyElement(withdrawnStatus, in: app)
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Restart did not restore the server's withdrawn enrollment state.")
@@ -155,16 +354,40 @@ extension TroveUITests {
         XCTAssertTrue(currentRevision.exists)
         let review = app.buttons["Review Consent"]
         revealStudyElement(review, in: app)
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        XCTAssertTrue(
-            app.staticTexts["Consent Recorded"].waitForExistence(timeout: 20),
-            "Restart did not restore the existing consent receipt after withdrawal."
-        )
-        XCTAssertFalse(app.buttons["Submit Consent"].exists, "A historical receipt must not create a new consent submission.")
-        XCTAssertTrue(app.staticTexts["Revision 2"].exists, "Restoration must identify the adopted revision's receipt.")
-        app.buttons["Done"].tap()
+        verifyHistoricalConsentReceipt(app, review: review)
         revealStudyElement(withdrawnStatus, in: app, towardTop: true)
         XCTAssertTrue(withdrawnStatus.exists, "Restoring a receipt must not reactivate enrollment.")
+    }
+
+    @MainActor
+    private func verifyHistoricalConsentReceipt(_ app: XCUIApplication, review: XCUIElement) {
+        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(review.isEnabled, "The historical consent control must remain enabled.")
+        review.tap()
+        let navigation = app.navigationBars["Consent Review"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 20))
+        let confirmation = app.staticTexts["Consent Recorded"]
+        XCTAssertTrue(
+            confirmation.waitForExistence(timeout: 20),
+            "The existing consent receipt must remain available."
+        )
+        XCTAssertTrue(app.staticTexts["Revision 2"].exists, "The receipt must identify the adopted revision.")
+        XCTAssertFalse(app.buttons["Submit Consent"].exists, "A historical receipt must not create a new consent submission.")
+        XCTAssertFalse(app.switches["ConsentForm:agree"].exists, "A historical receipt must not offer an agreement action.")
+        // Consent Review uses a ScrollView, separate from the enrollment form.
+        let receiptScroll = app.scrollViews.containing(.staticText, identifier: "Consent Recorded").firstMatch
+        XCTAssertTrue(receiptScroll.waitForExistence(timeout: 10))
+        for _ in 0..<16 where !confirmation.isHittable {
+            dragOverlappingViewport(receiptScroll)
+        }
+        XCTAssertTrue(
+            confirmation.wait(for: \.isHittable, toEqual: true, timeout: 10),
+            "The historical receipt confirmation must be reachable."
+        )
+        let done = navigation.buttons["Done"]
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 10), "The consent toolbar must remain reachable.")
+        XCTAssertTrue(done.isEnabled)
+        done.tap()
+        XCTAssertTrue(navigation.wait(for: \.exists, toEqual: false, timeout: 10))
     }
 }

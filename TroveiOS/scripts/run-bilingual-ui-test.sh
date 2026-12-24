@@ -11,6 +11,7 @@
 # iPhone 18 Pro simulator with iOS 27.2, then removes the simulator and the stack.
 # Set TROVE_UI_TEST_LARGE_TEXT=1 to run at the largest accessibility text size.
 # Set TROVE_UI_TEST_UNSUPPORTED_REVISION=1 to check an incompatible offer before normal adoption.
+# Set TROVE_UI_TEST_COLLECTION_CLOSURE=1 to close the study before explicit withdrawal.
 
 set -euo pipefail
 
@@ -34,6 +35,7 @@ bash scripts/check-xcode.sh
 xcrun simctl list runtimes --json \
     | jq --exit-status '.runtimes[] | select(.identifier == "com.apple.CoreSimulator.SimRuntime.iOS-27-2" and .isAvailable)' > /dev/null
 export TROVE_UI_TEST_BILINGUAL=1
+export TROVE_UI_TEST_COLLECTION_CLOSURE="${TROVE_UI_TEST_COLLECTION_CLOSURE:-0}"
 RUNNER_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/trove-bilingual-ui.XXXXXXXX")"
 GITHUB_ENV="$RUNNER_TEMP/stack.env"
 export RUNNER_TEMP GITHUB_ENV
@@ -84,6 +86,7 @@ fi
     set -o pipefail
     TEST_RUNNER_TROVE_UI_TEST_BILINGUAL=1 \
         TEST_RUNNER_TROVE_UI_TEST_UNSUPPORTED_REVISION="${TROVE_UI_TEST_UNSUPPORTED_REVISION:-0}" \
+        TEST_RUNNER_TROVE_UI_TEST_COLLECTION_CLOSURE="$TROVE_UI_TEST_COLLECTION_CLOSURE" \
         xcodebuild test \
         -project Trove.xcodeproj \
         -scheme Trove \

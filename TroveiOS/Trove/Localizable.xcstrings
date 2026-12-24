@@ -787,6 +787,96 @@
         }
       },
     "Your enrollment has ended." : {},
+    "Active" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiv"
+          }
+        }
+      }
+    },
+    "Withdrawn" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zurückgezogen"
+          }
+        }
+      }
+    },
+    "Collection stopped" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenerfassung gestoppt"
+          }
+        }
+      }
+    },
+    "Study collection closed" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenerfassung der Studie abgeschlossen"
+          }
+        }
+      }
+    },
+    "Collection has stopped on this device. If you requested withdrawal, reconnect to confirm it with the study." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datenerfassung auf diesem Gerät wurde gestoppt. Wenn Sie Ihre Teilnahme zurückziehen wollten, stellen Sie eine Verbindung her, um den Rückzug bei der Studie zu bestätigen."
+          }
+        }
+      }
+    },
+    "You have withdrawn from this study." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie haben Ihre Teilnahme an dieser Studie zurückgezogen."
+          }
+        }
+      }
+    },
+    "The study has closed data collection. Records still needed by other studies can still be sent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat die Datenerfassung abgeschlossen. Daten, die andere Studien weiterhin benötigen, können noch übermittelt werden."
+          }
+        }
+      }
+    },
+    "Withdrawn and study collection closed" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilnahme zurückgezogen und Datenerfassung der Studie abgeschlossen"
+          }
+        }
+      }
+    },
+    "You have withdrawn from this study and the study has closed data collection. Records still needed by other studies can still be sent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie haben Ihre Teilnahme an dieser Studie zurückgezogen und die Studie hat die Datenerfassung abgeschlossen. Daten, die andere Studien weiterhin benötigen, können noch übermittelt werden."
+          }
+        }
+      }
+    },
     "Enrollment ends" : {},
     "The study did not accept your consent. Review it and submit it again." : {
       "localizations": {
@@ -808,7 +898,16 @@
         }
       }
     },
-    "Ended" : {},
+    "Ended" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beendet"
+          }
+        }
+      }
+    },
     "The consent document is larger than 10 MB and cannot be submitted. Please contact the study team." : {
       "localizations": {
         "de": {
@@ -829,10 +928,28 @@
         }
       }
     },
-    "Enrollment has ended. Previously collected data can still be sent." : {},
+    "Enrollment has ended. Previously collected data can still be sent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihre Studienteilnahme ist beendet. Zuvor erfasste Daten können weiterhin übermittelt werden."
+          }
+        }
+      }
+    },
     "No saved collection settings on this device." : {},
     "Collection has stopped on this device." : {},
-    "Using your saved study settings." : {},
+    "Using your saved study settings." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihre gespeicherten Studieneinstellungen werden verwendet."
+          }
+        }
+      }
+    },
     "Loading saved settings…" : {},
     "Saved collection settings could not be loaded." : {},
     "Saved Collection Settings" : {},

@@ -112,37 +112,46 @@ final class TroveUITests: XCTestCase {
 
         reviewAndSubmitConsent(app)
         verifyHealthDataSetup(app, create: true)
-        if ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1" {
+        let bilingual = ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1"
+        if bilingual {
             try completeGermanTask(app)
         }
         try await reviewAndAdoptRevision(app)
         verifyHealthDataSetup(app, create: false)
+        let closesCollection = ProcessInfo.processInfo.environment["TROVE_UI_TEST_COLLECTION_CLOSURE"] == "1"
+        if closesCollection {
+            try await verifyConfirmedCollectionClosure(app, includesSavedTasks: bilingual)
+        }
 
         let withdraw = app.buttons["Withdraw from Study"]
         revealStudyElement(withdraw, in: app)
         XCTAssertTrue(withdraw.isHittable, "The withdrawal action was not reachable in the study details.")
         withdraw.tap()
-        let confirmWithdrawal = app.buttons["Withdraw"]
+        let confirmWithdrawal = withdrawalConfirmation(in: app)
         XCTAssertTrue(confirmWithdrawal.waitForExistence(timeout: 5), "The withdrawal confirmation was not shown.")
         confirmWithdrawal.tap()
         let withdrawnStatus = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
+            NSPredicate(format: "label CONTAINS %@", withdrawalStatus(closed: closesCollection))
         ).firstMatch
         revealStudyElement(withdrawnStatus, in: app, towardTop: true)
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Withdrawal was not reflected by the server.")
 
-        verifyRestoredWithdrawal(app)
+        verifyRestoredWithdrawal(app, closed: closesCollection)
     }
 
     @MainActor
     private func completeGermanTask(_ app: XCUIApplication) throws {
         let studyTasks = app.buttons["EnrollmentStudyTasks"]
-        if !studyTasks.isHittable { app.swipeUp() }
-        XCTAssertTrue(studyTasks.waitForExistence(timeout: 15), "The active enrollment did not offer study tasks.")
+        revealStudyElement(studyTasks, in: app)
+        XCTAssertTrue(studyTasks.wait(for: \.isHittable, toEqual: true, timeout: 15), "The active enrollment did not offer study tasks.")
+        XCTAssertTrue(studyTasks.isEnabled)
         studyTasks.tap()
 
         let task = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Questionnaire")).firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 20), "The published questionnaire task did not materialize.")
+        revealStudyElement(task, in: app)
+        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10), "The published questionnaire task was not reachable.")
+        XCTAssertTrue(task.isEnabled)
         task.tap()
 
         let start = app.buttons["Start Questionnaire"]

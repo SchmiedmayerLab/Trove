@@ -59,11 +59,8 @@ struct EnrollmentView: View {
         .sheet(item: $consentReview) { request in
             ConsentReviewView(request: request)
         }
-        .task {
-            if case .idle = enrollments.state {
-                await enrollments.refresh()
-            }
-        }
+        .task { await enrollments.refresh() }
+        .refreshable { await enrollments.refresh() }
         .confirmationDialog(
             "Withdraw from this study?",
             isPresented: $isPresentingWithdrawConfirmation,
@@ -127,7 +124,7 @@ struct EnrollmentView: View {
     @ViewBuilder private var enrollmentSection: some View {
         if let enrollment = enrollments.latestEnrollment(forStudy: item.studyId) {
             Section("Enrollment") {
-                LabeledContent("Status", value: statusText(for: enrollment))
+                LabeledContent("Status", value: enrollments.collectionStatus(for: enrollment).label)
                 LabeledContent("Enrolled since", value: enrollment.enrolledAt, format: .dateTime)
                 if let end = enrollment.endsAt {
                     LabeledContent("Enrollment ends", value: end, format: .dateTime)
@@ -135,8 +132,11 @@ struct EnrollmentView: View {
                 if let withdrawnAt = enrollment.withdrawnAt {
                     LabeledContent("Withdrawn on", value: withdrawnAt, format: .dateTime)
                 }
-                if enrollments.isWithdrawalPending(for: enrollment) {
-                    Text("Collection has stopped on this device. Connect and retry withdrawal to confirm it with the study.")
+                if enrollment.studyExecution == .closed {
+                    Text(enrollments.collectionStatus(for: enrollment).collectionMessage)
+                        .foregroundStyle(.secondary)
+                } else if enrollments.isWithdrawalPending(for: enrollment) {
+                    Text(ParticipantCollectionStatus.locallyStopped.collectionMessage)
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("Current revision", value: "\(enrollment.currentRevision)")
@@ -165,7 +165,7 @@ struct EnrollmentView: View {
             ProgressView("Updating Enrollment…")
                 .frame(maxWidth: .infinity)
         } else if let latest = enrollments.latestEnrollment(forStudy: item.studyId), latest.withdrawnAt == nil {
-            if latest.endsAt.map({ $0 <= Date() }) == true {
+            if latest.studyExecution != .closed, latest.endsAt.map({ $0 <= Date() }) == true {
                 Text("Your enrollment has ended.").foregroundStyle(.secondary)
             }
             Button("Withdraw from Study", role: .destructive) {
@@ -302,12 +302,6 @@ extension EnrollmentView {
         item.metadata.participationCriterion.evaluate(evaluationEnvironment)
     }
 
-    private func statusText(for enrollment: Trove.Enrollment) -> String {
-        if enrollment.withdrawnAt != nil {
-            return String(localized: "Withdrawn")
-        }
-        return enrollment.endsAt.map { $0 <= Date() } == true ? String(localized: "Ended") : String(localized: "Active")
-    }
     private func performEnroll() {
         let trimmed = enteredInvitationCode.trimmingCharacters(in: .whitespaces)
         let code: String? = trimmed.isEmpty ? nil : trimmed

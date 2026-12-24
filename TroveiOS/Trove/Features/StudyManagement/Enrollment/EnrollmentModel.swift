@@ -45,9 +45,16 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
         var withdraw: @MainActor (KeycloakSessionSnapshot, String) async throws -> Trove.Enrollment
     }
 
+    private struct PendingStop {
+        let id: UUID
+        let enrollmentID: String
+        let task: Task<Void, any Error>
+    }
+
     @ObservationIgnored @Dependency(TroveAPIModule.self) private var api
     @ObservationIgnored @Dependency(HealthDataModel.self) private var healthData
     @ObservationIgnored private let transport: Transport?
+    @ObservationIgnored private var pendingStop: PendingStop?
 
     private var storedState: LoadingState<[Trove.Enrollment]> = .idle
     private var storedCollectionStops: Set<String> = []
@@ -79,6 +86,8 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
         storedState = .idle
         storedSession = nil
         storedCollectionStops = []
+        pendingStop?.task.cancel()
+        pendingStop = nil
         refreshID = nil
         mutationID = nil
     }
@@ -101,12 +110,13 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
             } else {
                 enrollments = try await api.requireClient(for: session).getParticipantEnrollments(.init()).ok.body.json
             }
-            let stopped: Set<String>
-            if let transport {
-                stopped = try await transport.stoppedEnrollments(session)
-            } else {
-                stopped = try await api.stoppedEnrollments(for: session)
+            // Terminal closure persists independently of presentation ordering. Background acquisition
+            // may still be using the saved plan while a newer enrollment request is in progress.
+            try await stopConfirmedClosures(enrollments, for: session)
+            guard isCurrent(session), refreshID == identifier else {
+                return
             }
+            let stopped = try await stoppedEnrollments(for: session)
             guard isCurrent(session), refreshID == identifier else {
                 return
             }
@@ -114,8 +124,8 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
                 storedState.cancelLoading()
                 return
             }
-            storedCollectionStops = stopped
-            storedState.resolve(with: enrollments)
+            storedCollectionStops.formUnion(stopped)
+            resolveEnrollments(enrollments)
         } catch {
             guard isCurrent(session), refreshID == identifier else {
                 return
@@ -159,13 +169,7 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
 
     private func withdraw(enrollmentId: String, reloadServerState: Bool) async throws {
         try await mutate(requiresLoadedState: !reloadServerState) { session in
-            if let transport = self.transport {
-                try await transport.stopCollection(session, enrollmentId)
-            } else {
-                try await self.healthData.stopCollection(enrollmentId: enrollmentId, for: session)
-            }
-            guard self.isCurrent(session) else { throw CancellationError() }
-            self.storedCollectionStops.insert(enrollmentId.lowercased())
+            try await self.stopCollection(enrollmentId: enrollmentId, for: session)
             if reloadServerState, let completed = try await self.confirmExistingWithdrawal(enrollmentId: enrollmentId, for: session) {
                 return completed
             }
@@ -189,18 +193,53 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
         guard let enrollment = values.first(where: { $0.id.lowercased() == enrollmentId.lowercased() }) else {
             throw EnrollmentModelError.enrollmentStateUnavailable
         }
-        storedState.resolve(with: values)
+        try await stopConfirmedClosures(values, for: session)
+        guard isCurrent(session) else { throw CancellationError() }
+        resolveEnrollments(values)
         return enrollment.withdrawnAt == nil ? nil : enrollment
     }
 
     func isWithdrawalPending(for enrollment: Trove.Enrollment) -> Bool {
-        currentSession != nil && currentSession == storedSession && enrollment.withdrawnAt == nil
-            && storedCollectionStops.contains(enrollment.id.lowercased())
+        enrollment.withdrawnAt == nil && enrollment.studyExecution != .closed
+            && isCollectionStopped(enrollmentId: enrollment.id)
     }
 
     func activeEnrollment(forStudy studyId: String) -> Trove.Enrollment? {
         latestEnrollment(forStudy: studyId).flatMap {
-            $0.withdrawnAt == nil && ($0.endsAt.map { Date() < $0 } ?? true) ? $0 : nil
+            $0.withdrawnAt == nil && $0.studyExecution != .closed && ($0.endsAt.map { Date() < $0 } ?? true) ? $0 : nil
+        }
+    }
+
+    func collectionStatus(for enrollment: Trove.Enrollment, at now: Date = .now) -> ParticipantCollectionStatus {
+        .init(
+            confirmedWithdrawal: enrollment.withdrawnAt != nil,
+            confirmedClosure: enrollment.studyExecution == .closed,
+            locallyStopped: isCollectionStopped(enrollmentId: enrollment.id),
+            endsAt: enrollment.endsAt,
+            now: now
+        )
+    }
+
+    func collectionStatus(for collection: ParticipantCollectionState.Collection, at now: Date = .now) -> ParticipantCollectionStatus {
+        let enrollment = state.value?.first {
+            $0.id.lowercased() == collection.id.lowercased() && $0.studyId.lowercased() == collection.plan.studyId.lowercased()
+        }
+        return .init(
+            confirmedWithdrawal: enrollment?.withdrawnAt != nil,
+            confirmedClosure: enrollment?.studyExecution == .closed || collection.plan.studyExecution == .closed,
+            locallyStopped: collection.isStopped || isCollectionStopped(enrollmentId: collection.id),
+            endsAt: enrollment?.endsAt ?? collection.plan.endsAt,
+            now: now
+        )
+    }
+
+    /// A complete collection refresh removes terminal plans from saved settings. Keep
+    /// confirmed closed enrollments visible in the current account's enrollment list.
+    func closedEnrollments(excluding collections: [ParticipantCollectionState.Collection]) -> [Trove.Enrollment] {
+        (state.value ?? []).filter { enrollment in
+            enrollment.studyExecution == .closed && !collections.contains {
+                $0.id.lowercased() == enrollment.id.lowercased() && $0.plan.studyId.lowercased() == enrollment.studyId.lowercased()
+            }
         }
     }
 
@@ -220,7 +259,7 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
         } else {
             items.append(enrollment)
         }
-        storedState.resolve(with: items)
+        resolveEnrollments(items)
     }
 
     @discardableResult
@@ -269,5 +308,115 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
             storedState.reject(with: error)
             throw error
         }
+    }
+}
+
+
+extension EnrollmentModel {
+    private func stoppedEnrollments(for session: KeycloakSessionSnapshot) async throws -> Set<String> {
+        if let transport {
+            return try await transport.stoppedEnrollments(session)
+        }
+        return try await api.stoppedEnrollments(for: session)
+    }
+
+    /// Restrictive stops share the one HealthDataModel operation. Concurrent callers join an identical
+    /// stop or wait before starting a different one, including explicit withdrawal.
+    private func stopCollection(enrollmentId: String, for session: KeycloakSessionSnapshot, confirmedClosure: Bool = false) async throws {
+        let enrollmentID = enrollmentId.lowercased()
+        while let pending = pendingStop {
+            guard isCurrent(session) else { throw CancellationError() }
+            if pending.enrollmentID == enrollmentID {
+                try await pending.task.value
+                try checkStopSession(session, confirmedClosure: confirmedClosure)
+                return
+            }
+            _ = await pending.task.result
+            try checkStopSession(session, confirmedClosure: confirmedClosure)
+        }
+        try checkStopSession(session, confirmedClosure: confirmedClosure)
+        if confirmedClosure && storedCollectionStops.contains(enrollmentID) {
+            return
+        }
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer {
+                if pendingStop?.id == id { pendingStop = nil }
+            }
+            try Task.checkCancellation()
+            guard isCurrent(session) else { throw CancellationError() }
+            if let transport {
+                try await transport.stopCollection(session, enrollmentId)
+            } else {
+                try await healthData.stopCollection(enrollmentId: enrollmentId, for: session)
+            }
+            guard isCurrent(session) else { throw CancellationError() }
+            storedCollectionStops.insert(enrollmentID)
+        }
+        pendingStop = .init(id: id, enrollmentID: enrollmentID, task: task)
+        try await task.value
+        try checkStopSession(session, confirmedClosure: confirmedClosure)
+    }
+
+    private func checkStopSession(_ session: KeycloakSessionSnapshot, confirmedClosure: Bool) throws {
+        guard isCurrent(session) else { throw CancellationError() }
+        if !confirmedClosure { try Task.checkCancellation() }
+    }
+
+    /// Retain only irreversible facts from a terminal response. A stale response cannot replace the
+    /// latest enrollment metadata or change the newer presentation request's loading/error state.
+    private func retainingClosures(in values: [Trove.Enrollment], from evidence: [Trove.Enrollment]) -> [Trove.Enrollment] {
+        var result = values
+        for closed in evidence where closed.studyExecution == .closed {
+            if let index = result.firstIndex(where: {
+                $0.id.lowercased() == closed.id.lowercased() && $0.studyId.lowercased() == closed.studyId.lowercased()
+            }) {
+                result[index].studyExecution = .closed
+                result[index].withdrawnAt = result[index].withdrawnAt ?? closed.withdrawnAt
+            } else {
+                result.append(closed)
+            }
+        }
+        return result
+    }
+
+    private func resolveEnrollments(_ enrollments: [Trove.Enrollment]) {
+        storedState.resolve(with: retainingClosures(in: enrollments, from: storedState.value ?? []))
+    }
+
+    private func retainConfirmedClosures(_ closures: [Trove.Enrollment]) {
+        let retained = retainingClosures(in: storedState.value ?? [], from: closures)
+        switch storedState {
+        case .loading:
+            storedState = .loading(previous: retained)
+        case .failed(let error, _):
+            storedState = .failed(error: error, previous: retained)
+        case .loaded:
+            storedState.resolve(with: retained)
+        case .idle:
+            storedState = .failed(error: EnrollmentModelError.enrollmentStateUnavailable, previous: retained)
+        }
+    }
+
+    /// This is a local acquisition restriction. Only delivery's exact server proof retires queued records.
+    private func stopConfirmedClosures(_ enrollments: [Trove.Enrollment], for session: KeycloakSessionSnapshot) async throws {
+        guard isCurrent(session) else { throw CancellationError() }
+        let closures = enrollments.filter { $0.studyExecution == .closed }
+        if !closures.isEmpty { retainConfirmedClosures(closures) }
+        // Retry any previously confirmed closure whose local stop failed. A received terminal result
+        // remains authoritative if the presenting view disappears or a later observation is stale.
+        let pending = (storedState.value ?? []).filter {
+            $0.studyExecution == .closed && !storedCollectionStops.contains($0.id.lowercased())
+        }
+        var failure: (any Error)?
+        for enrollment in pending {
+            do {
+                try await stopCollection(enrollmentId: enrollment.id, for: session, confirmedClosure: true)
+            } catch {
+                guard isCurrent(session) else { throw CancellationError() }
+                failure = failure ?? error
+            }
+        }
+        if let failure { throw failure }
     }
 }

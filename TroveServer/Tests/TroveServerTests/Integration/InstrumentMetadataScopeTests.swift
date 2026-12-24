@@ -78,6 +78,52 @@ struct InstrumentMetadataScopeTests {
         }
     }
 
+    private static func verifyDeniedAuthoring(
+        in app: Application, study: Study, componentID: UUID, outsider: String, sourceDigest: String
+    ) async throws {
+        let studyID = try study.requireId()
+        let revision = study.draftRevision
+        let component = "\(apiBasePath)/studies/\(studyID)/components/\(componentID)"
+        let questionnaire = "\(apiBasePath)/studies/\(studyID)/components/questionnaire/\(componentID)"
+        let replacement = Components.Schemas.QuestionnaireComponentInput(
+            name: "Changed by another team", data: .init(questionnaire: Self.questionnaire(id: UUID())), administrationLanguages: ["en-US"]
+        )
+        try await app.test(.PUT, questionnaire, beforeRequest: { request in
+            request.bearerAuth(outsider)
+            request.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+            try request.encodeJSONBody(replacement)
+        }) { response in
+            verifyWithheldMetadata(response.body.string, sourceDigest: sourceDigest)
+            #expect(response.status == .forbidden)
+        }
+        try await app.test(.POST, "\(component)/observation-preview", beforeRequest: { request in
+            request.bearerAuth(outsider)
+            request.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+            try request.encodeJSONBody(Components.Schemas.QuestionnaireObservationPreviewInput(item: []))
+        }) { response in
+            verifyWithheldMetadata(response.body.string, sourceDigest: sourceDigest)
+            #expect(response.status == .forbidden)
+        }
+        try await app.test(.POST, "\(component)/validations", beforeRequest: { $0.bearerAuth(outsider) }) { response in
+            verifyWithheldMetadata(response.body.string, sourceDigest: sourceDigest)
+            #expect(response.status == .forbidden)
+        }
+        let unchanged = try #require(try await Study.find(studyID, on: app.db))
+        #expect(unchanged.draftRevision == revision)
+        let stored = try #require(try await Component.find(componentID, on: app.db))
+        #expect(stored.name == "Licensed")
+        #expect(stored.data == .questionnaire(.init(questionnaire: Self.questionnaire(id: componentID))))
+        #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
+        #expect(try await PublishedStudy.query(on: app.db).count() == 0)
+        #expect(try await TaskCompletionFixture.count("task_completions", on: app) == 0)
+    }
+
+    private static func verifyWithheldMetadata(_ body: String, sourceDigest: String) {
+        for value in [copyright, publisher, derivedFrom, sourceDigest] {
+            #expect(!body.contains(value))
+        }
+    }
+
     @Test
     func licensingAndSourceMetadataStayWithinTheStudyTeam() async throws {
         let app = try await TestApp.makeApplication()
@@ -109,9 +155,9 @@ struct InstrumentMetadataScopeTests {
                 keys: keys, subject: "outsider", roles: [TestApp.researcherRole], groups: ["/Other Group/admin"]
             )
 
-            let created = try await Self.createSourceJob(in: app, studyID: studyID, revision: study.draftRevision, owner: owner)
+            let job = try await Self.createSourceJob(in: app, studyID: studyID, revision: study.draftRevision, owner: owner)
             let instrument = "\(apiBasePath)/studies/\(studyID)/components/questionnaire/\(componentID)"
-            let source = "\(apiBasePath)/studies/\(studyID)/authoring-jobs/\(created.id)"
+            let source = "\(apiBasePath)/studies/\(studyID)/authoring-jobs/\(job.id)"
 
             try await Self.verifyOwnerReads(in: app, owner: owner, instrument: instrument, source: source)
 
@@ -119,9 +165,11 @@ struct InstrumentMetadataScopeTests {
             let outside: [(String, HTTPStatus)] = [
                 (instrument, .forbidden), (source, .forbidden), ("\(apiBasePath)/studies/\(studyID)/components", .forbidden),
                 ("\(apiBasePath)/studies/\(otherStudyID)/components/questionnaire/\(componentID)", .notFound),
-                ("\(apiBasePath)/studies/\(otherStudyID)/authoring-jobs/\(created.id)", .notFound)
+                ("\(apiBasePath)/studies/\(otherStudyID)/authoring-jobs/\(job.id)", .notFound)
             ]
-            try await Self.verifyOutsiderReads(outside, in: app, outsider: outsider, sourceDigest: created.sourceDigest)
+            try await Self.verifyOutsiderReads(outside, in: app, outsider: outsider, sourceDigest: job.sourceDigest)
+            try await Self.verifyDeniedAuthoring(in: app, study: study, componentID: componentID, outsider: outsider, sourceDigest: job.sourceDigest)
+            try await Self.verifyOwnerReads(in: app, owner: owner, instrument: instrument, source: source)
             try await TestDatabase.shutdown(app)
         } catch {
             try? await TestDatabase.shutdown(app)
