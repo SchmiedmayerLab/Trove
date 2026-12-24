@@ -428,11 +428,7 @@ extension KeycloakAccountService {
         guard let stored = try keychain.retrieveCredentials(withUsername: Self.keychainUsername, for: Self.keychainTag) else {
             return nil
         }
-        if let retained = try? JSONDecoder().decode(StoredSession.self, from: Data(stored.password.utf8)) {
-            return retained
-        }
-        // Sessions written before registration confirmation contain a base64-encoded AppAuth archive.
-        return Data(base64Encoded: stored.password).map { StoredSession(authState: $0, registrationOwner: nil) }
+        return try? JSONDecoder().decode(StoredSession.self, from: Data(stored.password.utf8))
     }
 
     private func saveState(_ state: OIDAuthState) throws {
