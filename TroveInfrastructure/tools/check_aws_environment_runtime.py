@@ -331,8 +331,16 @@ def image(e, name="server"):
     return f"{set_aws_revision.CANDIDATE[name][1]}@{e.digests[name]}"
 
 
+def applied_root_spec(root):
+    """The spec that OpenTofu applied. A deployment sets the revision and the candidate, and a pause the automated sync."""
+    source = {key: value for key, value in root["spec"]["source"].items() if key != "targetRevision"}
+    source["kustomize"] = {key: value for key, value in source["kustomize"].items() if key != "commonAnnotations"}
+    policy = {key: value for key, value in (root["spec"].get("syncPolicy") or {}).items() if key != "automated"}
+    return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
+
+
 def applications(operator, state, apps, stage, phase):
-    """Compare applied site patches with live Applications, including deployment-owned inputs."""
+    """Compare the applied root with live Applications, including deployment-owned inputs."""
     e = operator.e
     root = apps.get("root-aws")
     initial = resource(state, "terraform_data", "initial_revision")
@@ -376,9 +384,8 @@ def applications(operator, state, apps, stage, phase):
     # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
     require(not root.get("operation")
             and all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
-            and isinstance(patches, list) and patches and setup.normalize_source(patches) ==
-            setup.normalize_source(saved["object"]["spec"]["source"]["kustomize"]["patches"]),
-            "Live root identity or applied site patches differ.")
+            and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
+            "Live root identity or applied specification differs.")
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected_source = setup.configured_root_source(e.revision)
     if staged:
