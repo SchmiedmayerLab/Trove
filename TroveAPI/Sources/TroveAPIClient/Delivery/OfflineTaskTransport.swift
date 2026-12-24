@@ -68,7 +68,7 @@ public struct OfflineTaskTransport: Sendable {
         enrollment: UUID, study: UUID, from journal: EventDeliveryJournal, at now: Date
     ) async throws -> TimeInterval? {
         let period = now.addingTimeInterval(-Self.clockTolerance)..<now.addingTimeInterval(Self.clockTolerance)
-        for session in try await journal.taskSessions(enrollment: enrollment, startedIn: period, expectedScope: scope) {
+        for session in try await journal.unconfirmedTaskSessions(enrollment: enrollment, startedIn: period, expectedScope: scope) {
             do {
                 _ = try await confirm(session, study: study)
             } catch Failure.sessionSuperseded, Failure.invalidReceipt {
