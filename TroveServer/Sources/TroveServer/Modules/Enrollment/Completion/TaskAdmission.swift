@@ -107,6 +107,13 @@ struct TaskAdmission: Codable, Equatable, Sendable {
         )
     }
 
+    /// The consent in force at a future start is not known yet. Both times are compared with the start's microsecond precision.
+    private static func requireReached(_ startedAt: Date, at now: Date) throws {
+        guard try startedAt <= TaskOccurrenceStore.microseconds(now) else {
+            throw ServerError.conflict("Retry when the recorded session start has passed")
+        }
+    }
+
     private static func consentAtStart(_ startedAt: Date, store: TaskOccurrenceStore, now: Date) async throws
         -> ConsentCollectionTimeline.Acceptance? {
         let history = try await ConsentCollectionTimeline.load(enrollment: store.enrollment, on: store.database, asOf: now)
@@ -132,7 +139,8 @@ struct TaskAdmission: Codable, Equatable, Sendable {
         return pauses
     }
 
-    /// An offline start uses the consent in force at the recorded start.
+    /// An offline start uses the consent in force at the recorded start. Until server time reaches that start,
+    /// a revision adopted in between could still replace the consent, so the confirmation waits.
     static func firstConfirmation(
         task: String, store: TaskOccurrenceStore, language: LanguageTag, startedAt: Date, now: Date
     ) async throws -> Self {
@@ -141,6 +149,7 @@ struct TaskAdmission: Codable, Equatable, Sendable {
         let window = try assignment.window(enrollmentEnd: store.enrollment.endsAt)
         try checkDeviceTime(startedAt, window: window, now: now)
         _ = try await pausesAllowingStart(startedAt, dueAt: assignment.item.dueAt, store: store)
+        try requireReached(startedAt, at: now)
         guard let consent = try await consentAtStart(startedAt, store: store, now: now),
             consent.publicationID == instrument.publicationID,
             consent.revision == instrument.revision
@@ -158,12 +167,7 @@ struct TaskAdmission: Codable, Equatable, Sendable {
     }
 
     func requireRecordedStart(at now: Date) throws {
-        // Consent at a future recorded start cannot yet be confirmed.
-        try TaskResultEvidence.requireReached(
-            TroveDateTranscoder().encode(startedAt),
-            at: now,
-            refusal: ServerError.conflict("Retry when the recorded session start has passed")
-        )
+        try Self.requireReached(startedAt, at: now)
     }
 
     /// A new outcome requires active task work and the consent in force at the recorded start.

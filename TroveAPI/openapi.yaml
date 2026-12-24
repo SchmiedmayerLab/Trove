@@ -2663,8 +2663,8 @@ paths:
         while the enrollment remains active. The session
         fixes the language, the start time, the accepted consent, the performance window and the subject
         identifier. The start time must lie within the performance window and at most five minutes after
-        server time. A start within that tolerance is confirmed at once, but a completion or failure for the
-        session receives 409 until server time reaches the recorded start. The assignment must match the consent
+        server time. A start ahead of server time within that tolerance receives 409 and can be retried
+        unchanged once server time has reached it. The assignment must match the consent
         covering the reported start in the history available at confirmation. Confirmation may arrive after a
         later revision adoption or after the performance window ends. The enrollment must still be active when
         the server admits the first confirmation. Once

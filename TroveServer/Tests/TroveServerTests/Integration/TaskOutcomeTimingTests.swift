@@ -33,6 +33,14 @@ struct TaskOutcomeTimingTests {
         }
     }
 
+    private static func confirm(
+        _ task: TaskOccurrenceStore.Item, startedAt: Date, on app: Application
+    ) async throws -> Components.Schemas.TaskSession {
+        try await app.grove[ConsentService.self].startTaskSession(
+            task: task.id, tag: "\"\(task.version)\"", session: UUID(), language: #require(LanguageTag(rawValue: "en-US")), startedAt: startedAt
+        )
+    }
+
     private static func expectRefusal<Value: Sendable>(
         _ submit: @Sendable () async throws -> Value, at now: Date, detail: String, status: HTTPResponse.Status = .conflict
     ) async {
@@ -77,21 +85,17 @@ struct TaskOutcomeTimingTests {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
             let task = assignment.task
-            let service = app.grove[ConsentService.self]
             let now = TaskClock.now().addingTimeInterval(5).flooredToSecond
             let start = now.addingTimeInterval(2)
             let outcome = now.addingTimeInterval(300)
             let table = failure ? "task_failures" : "task_completions"
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ now }) {
-                    try await service.startTaskSession(
-                        task: task.id,
-                        tag: "\"\(task.version)\"",
-                        session: UUID(),
-                        language: try #require(LanguageTag(rawValue: "en-US")),
-                        startedAt: start
-                    )
+                let early: @Sendable () async throws -> Components.Schemas.TaskSession = {
+                    try await Self.confirm(task, startedAt: start, on: app)
                 }
+                await Self.expectRefusal(early, at: now, detail: "Retry when the recorded session start has passed")
+                #expect(try await Fixture.count("task_sessions", on: app) == 0)
+                let session = try await TaskClock.$now.withValue({ start }) { try await Self.confirm(task, startedAt: start, on: app) }
                 let submit = try Self.submission(session, recorded: outcome, failure: failure, on: app)
                 let tooFar = try Self.submission(session, recorded: outcome.addingTimeInterval(1), failure: failure, on: app)
                 let hardRefusal = failure ? TaskResultEvidence.deviceTimeBeyondCeiling : TaskResultEvidence.invalidOutput
@@ -180,11 +184,11 @@ struct TaskOutcomeTimingTests {
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
             let service = app.grove[ConsentService.self]
-            let confirmation = TaskClock.now().flooredToSecond.addingTimeInterval(5)
-            let pause = confirmation.addingTimeInterval(2.000002)
+            let pause = TaskClock.now().flooredToSecond.addingTimeInterval(7.000002)
             let resume = pause.addingTimeInterval(2)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ confirmation }) {
+                // The pause that covers the start is recorded only after the confirmation.
+                let session = try await TaskClock.$now.withValue({ pause.addingTimeInterval(1) }) {
                     try await service.startTaskSession(
                         task: task.id,
                         tag: "\"\(task.version)\"",
@@ -296,7 +300,7 @@ extension TaskOutcomeTimingTests {
     }
 
     @Test(arguments: [false, true])
-    func pendingOutcomeRefusesFutureStartConfirmedBeforeCancellation(failure: Bool) async throws {
+    func pendingOutcomeRefusesStartConfirmedBeforeCancellation(failure: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher, sameDay: true)
             let task = assignment.task
@@ -307,7 +311,7 @@ extension TaskOutcomeTimingTests {
             let cutoff = try #require(task.cutoffAt)
             try #require(outcome < cutoff)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ pause.addingTimeInterval(-1) }) {
+                let session = try await TaskClock.$now.withValue({ resume.addingTimeInterval(0.5) }) {
                     try await service.startTaskSession(
                         task: task.id,
                         tag: "\"\(task.version)\"",

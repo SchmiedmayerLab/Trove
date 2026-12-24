@@ -16,8 +16,8 @@ struct FrozenTaskLateExportTests {
         _ task: TaskOccurrenceStore.Item, cutoff: Date, early: Bool, on app: Application
     ) async throws -> Components.Schemas.TaskCompletionReceipt {
         let opens = task.opensAt
-        // The device may confirm early, then submit the same response when the server reaches its authored time.
-        let sync = early ? opens.addingTimeInterval(-120) : cutoff.addingTimeInterval(3 * 86_400)
+        // The device may send the response early, then again when the server reaches its authored time.
+        let sync = early ? opens.addingTimeInterval(20) : cutoff.addingTimeInterval(3 * 86_400)
         let startedAt = early ? opens.addingTimeInterval(10) : cutoff.addingTimeInterval(-300)
         let authored = early ? opens.addingTimeInterval(40) : cutoff.addingTimeInterval(-60)
         return try await TaskClock.$now.withValue({ sync }) {

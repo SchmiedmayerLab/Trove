@@ -22,6 +22,23 @@ struct ParticipantTaskOfflineSessionTests {
         }
     }
 
+    private static func confirm(
+        _ task: TaskOccurrenceStore.Item, session: UUID, startedAt: Date, on app: Application
+    ) async throws -> Components.Schemas.TaskSession {
+        try await app.grove[ConsentService.self].startTaskSession(
+            task: task.id, tag: "\"\(task.version)\"", session: session, language: #require(LanguageTag(rawValue: "en-US")), startedAt: startedAt
+        )
+    }
+
+    /// The detail of the refusal of a session confirmed when server time is `now`.
+    private static func refusal(
+        of task: TaskOccurrenceStore.Item, session: UUID, startedAt: Date, at now: Date, on app: Application
+    ) async -> String? {
+        await TaskClock.$now.withValue({ now }) {
+            await detail { try await confirm(task, session: session, startedAt: startedAt, on: app) }
+        }
+    }
+
     private static func expectRefusedStarts(_ task: TaskOccurrenceStore.Item, at starts: [Date], on app: Application) async throws {
         let english = try #require(LanguageTag(rawValue: "en-US"))
         for start in starts {
@@ -164,7 +181,8 @@ struct ParticipantTaskOfflineSessionTests {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let confirmation = try TaskOccurrenceStore.microseconds(TaskClock.now())
                 let startedAt = confirmation.addingTimeInterval(TaskResultEvidence.clockTolerance - 1)
-                let session = try await TaskClock.$now.withValue({ confirmation }) {
+                // This replica's clock runs ahead of the one that records the adoption.
+                let session = try await TaskClock.$now.withValue({ startedAt.addingTimeInterval(1) }) {
                     try await service.startTaskSession(task: task.id, tag: tag, session: id, language: language, startedAt: startedAt)
                 }
                 #expect(UUID(uuidString: session.consentId) == assignment.consent)
@@ -181,6 +199,32 @@ struct ParticipantTaskOfflineSessionTests {
                 #expect(try await Fixture.count("task_sessions", on: app) == 1)
                 #expect(try await Fixture.count("task_failures", on: app) == 0)
                 #expect(try await Fixture.count("task_completions", on: app) == 0)
+            }
+        }
+    }
+
+    /// A device clock 200 seconds ahead records a start that a revision adopted in the meantime precedes. The session
+    /// must not take the replaced consent, because no outcome could then be accepted for it.
+    @Test
+    func futureStartWaitsAndDoesNotTakeAConsentReplacedInBetween() async throws {
+        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let assignment = try await Fixture.assign(app: app, researcher: researcher, sameDay: true)
+            try await Fixture.publish(studyID: assignment.study, app: app, researcher: researcher)
+            let task = assignment.task
+            let id = UUID()
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let now = try TaskOccurrenceStore.microseconds(TaskClock.now())
+                let startedAt = now.addingTimeInterval(200)
+                let early = await Self.refusal(of: task, session: id, startedAt: startedAt, at: now, on: app)
+                #expect(early == "Retry when the recorded session start has passed")
+                let adoption = try await ClinicalEventStoreTests.acceptConsent(
+                    enrollmentID: task.enrollmentId.requireId(), on: app, revision: task.revision + 1
+                )
+                let adoptedAt = try #require(adoption.createdAt)
+                try #require(now < adoptedAt && adoptedAt < startedAt)
+                let reached = await Self.refusal(of: task, session: id, startedAt: startedAt, at: startedAt.addingTimeInterval(1), on: app)
+                #expect(reached == "The adopted task revision changed")
+                #expect(try await Fixture.count("task_sessions", on: app) == 0)
             }
         }
     }
@@ -266,16 +310,14 @@ extension ParticipantTaskOfflineSessionTests {
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
             let service = app.grove[ConsentService.self]
-            let language = try #require(LanguageTag(rawValue: "en-US"))
             let id = UUID()
             let command = UUID()
-            let tag = "\"\(task.version)\""
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let confirmation = TaskClock.now().addingTimeInterval(5).flooredToSecond
                 let start = confirmation.addingTimeInterval(TaskResultEvidence.clockTolerance)
-                let session = try await TaskClock.$now.withValue({ confirmation }) {
-                    try await service.startTaskSession(task: task.id, tag: tag, session: id, language: language, startedAt: start)
-                }
+                let early = await Self.refusal(of: task, session: id, startedAt: start, at: confirmation, on: app)
+                #expect(early == "Retry when the recorded session start has passed")
+                let session = try await TaskClock.$now.withValue({ start }) { try await Self.confirm(task, session: id, startedAt: start, on: app) }
                 #expect(UUID(uuidString: session.consentId) == assignment.consent)
                 let bytes = try Fixture.response(for: session, authored: StudyPointExport.timestamp(start))
                 let submit: @Sendable () async throws -> String = {
@@ -290,9 +332,7 @@ extension ParticipantTaskOfflineSessionTests {
                 let table = reportFailure ? "task_failures" : "task_completions"
                 #expect(try await Fixture.count(table, on: app) == 0)
                 try await TaskClock.$now.withValue({ start.addingTimeInterval(1) }) {
-                    #expect(try await service.startTaskSession(
-                        task: task.id, tag: tag, session: id, language: language, startedAt: start
-                    ) == session)
+                    #expect(try await Self.confirm(task, session: id, startedAt: start, on: app) == session)
                     let receipt = try await submit()
                     #expect(try await submit() == receipt)
                 }
