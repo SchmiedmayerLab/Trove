@@ -54,8 +54,8 @@ struct ClinicalEventBatchTests {
                     #expect(replay[4] == outcomes[4])
                     #expect(replay[1].problemStatus == 400)
                     #expect(replay[2].problemStatus == 409)
-                    // The later valid member claimed this identity; the previously unaccepted intent now conflicts.
-                    #expect(replay[3].problemStatus == 409)
+                    // The later member stored the record, so this one asks to add a study and names an unknown consent.
+                    #expect(replay[3].problemStatus == 404)
                     try await ClinicalEventStoreTests.expectRows(events: 2, nodes: 2 * receipt.nodeCount, facts: 2, grants: 4, on: reopened.db)
                 }
             }
