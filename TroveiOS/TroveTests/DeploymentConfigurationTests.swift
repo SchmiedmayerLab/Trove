@@ -12,7 +12,7 @@ import Testing
 
 
 @Suite
-struct ConfigTests {
+struct DeploymentConfigurationTests {
     @Test
     func hostnameSelectsTheDeployment() {
         #expect(Config.deploymentURL(hostname: "study.example.org") == URL(string: "https://study.example.org"))
