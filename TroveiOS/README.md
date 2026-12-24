@@ -36,7 +36,9 @@ server and the seed adds the bilingual Questionnaire with a daily schedule and w
 English and German approved. The journey then completes the first task in German,
 attaches a screenshot of the German question and runs the XCTest accessibility audit
 on that screen.
-The simulator audit excludes the contrast check.
+The simulator audit excludes the contrast check. CI runs the scenario in this mode with
+the validator that [`scripts/start-ui-test-validator.sh`](scripts/start-ui-test-validator.sh)
+serves from its prepared assets.
 [`scripts/run-bilingual-ui-test.sh`](scripts/run-bilingual-ui-test.sh) starts the
 stack, seeds it, runs the journey on a new iPhone 18 Pro simulator with iOS 27.2,
 checks the result and the consent receipts, and removes the simulator and the stack:
