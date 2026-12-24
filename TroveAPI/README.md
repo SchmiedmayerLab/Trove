@@ -311,6 +311,11 @@ Published collection consent describes this baseline disclosure. Original queued
 bytes remain unchanged; upgrading the adapter never rewrites a pending record.
 Native conversion regressions require the Apple verification lane.
 
+The SensorKit adapter discloses a sleep session's `SRSleepSession.identifier` under
+`<identifierRoot>/NamingSystem/sensorkit-sleep-session` on its Observation when the
+identifier is canonical UUID text, entirely uppercase or entirely lowercase, and
+withholds any other form so that the session itself is still delivered.
+
 Ordinary queries request at most 64 additions; recording, document and food queries request
 one source item per page. All pages retain the 128-output staging bound, including independently
 authorized food members. Route and heartbeat readers verify complete sample counts. Original

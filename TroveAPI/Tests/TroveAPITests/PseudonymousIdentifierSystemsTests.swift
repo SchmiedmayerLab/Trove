@@ -30,6 +30,20 @@ struct ParticipantSourceIdentifierTests {
     }
 
     @Test
+    func sleepSessionNamespaceBelongsOnlyToASensorKitStore() throws {
+        let healthKit = DeliveryFixture.binding(sourceID: UUID(), registrationID: UUID()).source
+        #expect(throws: ExchangeIdentityError.self) { try healthKit.sleepSessionIdentifierSystem() }
+        var sensorKit = healthKit
+        sensorKit.repositoryKind = .sensorkit
+        sensorKit.repositoryScope.value = "sensorkit"
+        let sleep = try sensorKit.sleepSessionIdentifierSystem()
+        #expect(sleep.rawValue == sensorKit.identifierRoot + "/NamingSystem/sensorkit-sleep-session")
+        #expect(sleep != (try sensorKit.nativeRecordIdentifierSystem()))
+        let systems = try sensorKit.identifierSystems()
+        #expect(sleep != systems.sourceRecord && sleep != systems.sourceOutput && sleep != systems.recordVersion)
+    }
+
+    @Test
     func roundTripDerivesAllThirteenDistinctSystems() throws {
         let source = DeliveryFixture.binding(sourceID: UUID(), registrationID: UUID()).source
         let decoded = try JSONDecoder().decode(Components.Schemas.ParticipantSource.self, from: JSONEncoder().encode(source))
