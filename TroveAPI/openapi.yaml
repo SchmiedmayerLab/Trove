@@ -1904,6 +1904,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '410':
+          $ref: '#/components/responses/RecordingTransferClosed'
         '413':
           description: Declaration or recording exceeds its configured budget
           content:
@@ -1945,8 +1947,8 @@ paths:
       description: Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the
         declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection
         authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified
-        by readback. An active attempt returns 409; failed attempts can be retried and crashed attempts expire. Late
-        attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests
+        by readback. While another attempt is active, or when this attempt expired before its bytes were verified, the
+        answer is 503; send the unchanged request again. Late attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests
         stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source
         recording until its clinical record has a custody receipt.
       parameters:
@@ -1978,6 +1980,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '410':
+          $ref: '#/components/responses/RecordingTransferClosed'
         '413':
           description: Declaration or recording exceeds its configured budget
           content:
@@ -1986,8 +1990,9 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
           description: >
-            The request was interrupted, or a recorded consent or measurement time lies slightly ahead of the server's
-            clock. Retry the unchanged declaration and bytes. A recorded time sends Retry-After.
+            The request was interrupted, another attempt of the transfer is active, this attempt expired, or a recorded
+            consent or measurement time lies slightly ahead of the server's clock. Send the unchanged request again. An
+            active attempt, an expired attempt and a recorded time send Retry-After.
           headers:
             Retry-After:
               description: Earliest retry time, as delay seconds or an HTTP date
@@ -2018,9 +2023,9 @@ paths:
       summary: Recover the latest completed recording transfer receipt
       description: Requires participant source ownership and a committed disclosure audit. Works after withdrawal
         or source revocation without admitting bytes or restoring access. Returns 404 when the latest attempt has
-        no committed receipt or the source is not owned. Match the source/transfer identity, retained declaration
-        commitment and stored byte count/digest. expiresAt bounds attachment acceptance; an expired receipt proves
-        the past transfer, not current retention.
+        no committed receipt, its recording expired before a clinical record used it, or the source is not owned.
+        Send the content again in that case; the server's clock decides. Match the source/transfer identity, retained declaration
+        commitment and stored byte count/digest. expiresAt bounds attachment acceptance until a clinical record uses the recording.
       responses:
         '200':
           description: Recover the latest completed recording transfer receipt
@@ -2058,8 +2063,8 @@ paths:
         Matches an accepted representation by event identifier, payload digest and exact consent/output intent.
         Works after source revocation or enrollment withdrawal without admitting data,
         restoring access or returning samples. Requires source ownership and a committed
-        audit disclosure intent. An unknown or foreign-owned event or an unaccepted payload digest returns 404;
-        a different consent/output intent returns 409. Unknown bytes must be submitted for validation.
+        audit disclosure intent. An unknown or foreign-owned event, a payload digest or a consent/output intent
+        that was not accepted returns 404. Submit the record in that case.
         A receipt proves past custody only; clients must match its identity and digest
         to their staged bytes before retirement. The JSON request is limited to 1 MiB.
       requestBody:
@@ -2094,69 +2099,6 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
-  /participant/sources/{sourceId}/events/{eventId}/attributions:
-    parameters:
-      - $ref: '#/components/parameters/SourceInstallationID'
-      - $ref: '#/components/parameters/SourceInstallationProof'
-      - name: sourceId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-      - name: eventId
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-    post:
-      operationId: attributeParticipantEvent
-      tags: [Participant]
-      summary: Authorize additional exact-version study outputs without copying the event
-      description: >
-        Requires participant source ownership and independently eligible exact consent
-        targets. Never changes event bytes, original submission intent or current
-        revision selection. New grants require active enrollment, source and installation, including
-        for historical measurements. Pre-consent collection is not implicitly eligible.
-        Each command is atomic and idempotent within its source. Exact command retries
-        return the original outcome even after withdrawal or revocation; changed event
-        or targets conflict. An unknown or foreign-owned event returns 404. No samples
-        are returned. JSON requests are limited to 1 MiB.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EventAttribution'
-      responses:
-        '200':
-          description: Original command receipt; not current study access
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EventAttributionReceipt'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '413':
-          description: Attribution request exceeds 1 MiB
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/ProblemDetails'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-        '503':
-          $ref: '#/components/responses/RecordedTimeNotReached'
-
   /participant/sources/{sourceId}/events:
     parameters:
       - $ref: '#/components/parameters/SourceInstallationID'
@@ -2184,12 +2126,14 @@ paths:
         retains its lifecycle effect when another report repeats its record-retraction identity.
         Event, point indexes or retraction assertions, study grants and audit commit together.
         The same event bytes and consent/output intent return
-        the original receipt without creating new grants. Equivalent JSON serialization and changed
+        the original receipt without creating new grants. The same event with other targets adds the studies that are
+        missing, under the checks of a first admission, and returns a receipt for the submitted intent. It never adds a
+        study to a retracted or replaced version and never renews a withdrawn enrollment. Equivalent JSON serialization and changed
         enrollment snapshots outside the clinical version may be retained as additional byte representations
         under the same event ID, with their own payload digest, receipt time and node count. New representations
         require current collection authority; they create no additional clinical facts or study grants.
-        Changed clinical resource tokens, a changed body under a retained snapshot key, or different
-        consent/output intent under an existing version identity is a conflict. The receipt records
+        Changed clinical resource tokens or a changed body under a retained snapshot key under an existing version
+        identity is a conflict. The receipt records
         acceptance, not current permission to access study data. Initially supports
         immutable, single-participant heart-rate and body-weight point quantities, sleep-stage intervals, complete workout sessions with segments, and whole-source-record retractions; unsupported valid FHIR
         shapes are rejected explicitly. No clinical payload is returned. The JSON
@@ -2220,7 +2164,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '410':
-          description: Collection closure prevented admission of the original event
+          description: No open study can receive the original event; eventClosure holds the proof
           content:
             application/problem+json:
               schema:
@@ -2343,10 +2287,10 @@ paths:
         bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each
         uncertain receipt before retrying; remaining records may be packed differently.
         Transport-only framing and rejected records are not retained as accepted custody.
-        A record-level 410 with matching eventClosure evidence confirms that every targeted study closed collection.
-        A 410 without matching evidence leaves the record pending.
-        When open studies cover the whole record and every requested output, only those studies receive grants.
-        When coverage is incomplete, the server refuses the record and omits eventClosure while any target remains open.
+        When the open targeted studies would admit the record alone, only those studies receive grants.
+        Otherwise the record is refused with 410 and eventClosure. The same answer ends a submission that adds a study
+        to a record version that was deleted or replaced. With matching evidence the client removes the record; a 410
+        without it leaves the record pending.
       requestBody:
         required: true
         content:
@@ -4539,6 +4483,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    RecordingTransferClosed:
+      description: Every targeted study closed collection; transferClosure holds the proof
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/DeliveryProblem'
     RecordedTimeNotReached:
       description: >
         A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or
@@ -4850,8 +4800,9 @@ components:
         eventClosure:
           type: string
           description: >
-            Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized,
-            all targeted studies refused collection because it closed, and the refusal audits committed.
+            Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized
+            and no open study could receive the event: every study closed, the studies that remain open do not cover it, or
+            its version was deleted or replaced. The refusal audits committed.
             The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>.
             UUIDs and hexadecimal SHA-256 digests are lowercase.
         omissionClosure:
@@ -4861,6 +4812,12 @@ components:
             consent was authorized and refused because study collection closed. The
             binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>,
             with lowercase UUIDs and comma-separated consent IDs in ascending order.
+        transferClosure:
+          type: string
+          description: >
+            Present on a recording transfer 410 only after every targeted consent was authorized and every targeted study
+            refused collection because it closed, and the refusal audits committed. The binding is
+            urn:trove:transfer-closure:<sourceId>:<installationId>:<transferId>:<declarationSHA256>, in lowercase.
 
     StudyDataVersions:
       type: string
@@ -5854,7 +5811,7 @@ components:
       maxItems: 16
       description: >
         Distinct consent IDs; each target lists distinct output addresses. Normalized intent is limited to 512 KiB.
-        Active events and attribution commands require at least one target. Retraction events require an empty
+        Active events require at least one target. Retraction events require an empty
         array and never grant study access. Receipt lookup repeats the original event's targets exactly.
       items:
         $ref: '#/components/schemas/EventTarget'
@@ -6073,7 +6030,8 @@ components:
           description: >
             Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact
             IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current
-            consent before retaining artifacts with clinical custody. Omit for records without external recordings.
+            consent before retaining artifacts with clinical custody. Omit for records without external recordings,
+            and to use the recordings the server retains for a record version it already accepted.
           items:
             $ref: '#/components/schemas/RecordingAttachmentBinding'
         entryFullUrls:
@@ -6279,41 +6237,6 @@ components:
           pattern: '^(?:[0-9a-f]{2}){8,100}$'
           description: Lowercase hexadecimal Apple Push Notification service device token.
 
-    EventAttribution:
-      type: object
-      additionalProperties: false
-      required: [commandId, targets]
-      properties:
-        commandId:
-          type: string
-          format: uuid
-          description: Durable client command ID, unique within the registered source.
-        targets:
-          $ref: '#/components/schemas/EventTargets'
-
-    EventAttributionReceipt:
-      type: object
-      additionalProperties: false
-      required: [commandId, eventId, targetIntentSHA256, acceptedAt, authorizedOutputCount]
-      properties:
-        commandId:
-          type: string
-          format: uuid
-        eventId:
-          type: string
-          format: uuid
-        targetIntentSHA256:
-          type: string
-          pattern: '^[0-9a-f]{64}$'
-        acceptedAt:
-          type: string
-          format: date-time
-        authorizedOutputCount:
-          type: integer
-          minimum: 1
-          maximum: 8192
-          description: Requested exact consent/output pairs authorized at command acceptance, including already-existing grants; not current access.
-
     EventReceiptLookup:
       type: object
       additionalProperties: false
@@ -6391,7 +6314,7 @@ components:
             SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID,
             lowercase UUIDs, lexically sorted distinct ASCII output addresses,
             object keys consentId then outputFullUrls, compact JSON without escaped
-            slashes. Bind this to the original staged intent, not later attribution.
+            slashes. Bind this to the original staged intent, not the targets of a later submission.
         receivedAt:
           type: string
           format: date-time

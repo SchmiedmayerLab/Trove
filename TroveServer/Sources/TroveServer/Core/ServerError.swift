@@ -45,7 +45,8 @@ struct ServerError: Error, Sendable {
     let diagnostics: [ValidationDiagnostic]
 
     let eventClosure: String?
-    /// Set only by ``deferred(until:asOf:title:detail:)``: whole seconds until this server's clock reaches a recorded time.
+    let transferClosure: String?
+    /// Set only by ``deferred(until:asOf:title:detail:)``: whole seconds until the request can succeed.
     let clockWait: Int?
 
     init(
@@ -54,6 +55,7 @@ struct ServerError: Error, Sendable {
         detail: String,
         diagnostics: [ValidationDiagnostic] = [],
         eventClosure: String? = nil,
+        transferClosure: String? = nil,
         clockWait: Int? = nil
     ) {
         self.status = status
@@ -61,6 +63,7 @@ struct ServerError: Error, Sendable {
         self.detail = detail
         self.diagnostics = diagnostics
         self.eventClosure = eventClosure
+        self.transferClosure = transferClosure
         self.clockWait = clockWait
     }
 
@@ -96,7 +99,7 @@ struct ServerError: Error, Sendable {
         .conflict("\(resource) with identifier '\(identifier)' already exists")
     }
 
-    /// Refuses a request until this server's clock reaches a recorded time. The same request succeeds or is refused then.
+    /// Refuses a request until this server's clock reaches a recorded time or the end of a lease. The same request succeeds or is refused then.
     static func deferred(until time: Date, asOf: Date, title: String, detail: String) -> Self {
         let seconds = Int(exactly: time.timeIntervalSince(asOf).rounded(.up)) ?? 1
         return Self(status: .serviceUnavailable, title: title, detail: detail, clockWait: max(1, seconds))
@@ -114,7 +117,12 @@ struct ServerError: Error, Sendable {
 extension ServerError {
     var httpResponse: (HTTPResponse, HTTPBody?) {
         let problemDetails = Components.Schemas.ProblemDetails(
-            title: title, status: status.code, detail: detail, diagnostics: diagnostics.isEmpty ? nil : diagnostics, eventClosure: eventClosure
+            title: title,
+            status: status.code,
+            detail: detail,
+            diagnostics: diagnostics.isEmpty ? nil : diagnostics,
+            eventClosure: eventClosure,
+            transferClosure: transferClosure
         )
 
         var headerFields = HTTPFields()

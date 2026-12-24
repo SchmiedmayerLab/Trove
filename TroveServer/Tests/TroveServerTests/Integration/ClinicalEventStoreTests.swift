@@ -107,8 +107,8 @@ struct ClinicalEventStoreTests {
         }
     }
 
-    @Test(arguments: ["bytes", "targets", "revoked-source"])
-    func retriesCannotChangeCustodyOrBroadenTargets(change: String) async throws {
+    @Test(arguments: ["bytes", "revoked-source"])
+    func retriesCannotChangeCustody(change: String) async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await Self.prepare(on: app)
             try await AuthContext.$current.withValue(Self.participant) {
@@ -120,9 +120,8 @@ struct ClinicalEventStoreTests {
                     _ = try await app.grove[SourceBindingService.self].revoke(id: fixture.source.id)
                 }
                 let candidate = change == "bytes" ? try Self.event(source: fixture.source, outputID: outputID, rawSuffix: "altered") : event
-                let targets = change == "targets" ? [fixture.targets[0]] : fixture.targets
                 await #expect {
-                    try await store.accept(candidate, sourceID: fixture.source.id, targets: targets, installation: fixture.installation)
+                    try await store.accept(candidate, sourceID: fixture.source.id, targets: fixture.targets, installation: fixture.installation)
                 } throws: { ($0 as? ServerError)?.status.code == 409 }
                 try await Self.expectRows(events: 1, nodes: 2, facts: 1, grants: 2, on: app.db)
             }

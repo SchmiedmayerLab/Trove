@@ -17,6 +17,8 @@ import TroveAPITypes
 
 extension RecordingTransferService {
     /// Authorization precedes object reads; clinical admission repeats it under the custody transaction's locks.
+    /// A record the source already submitted needs no bindings: its retained recordings are used, so a study that
+    /// joins later causes no second upload.
     func verifyAttachments(
         _ bindings: [Components.Schemas.RecordingAttachmentBinding],
         bytes: Data,
@@ -25,7 +27,7 @@ extension RecordingTransferService {
         installation: SourceInstallationProof
     ) async throws -> [ClinicalRecordingAttachment] {
         guard !bindings.isEmpty else {
-            return []
+            return try await retainedAttachments(bytes: bytes, source: source)
         }
         guard bindings.count <= 16, Set(bindings.map(\.attachmentPath)).count == bindings.count,
               Set(try bindings.map { try $0.transferId.requireId() }).count == bindings.count,
@@ -49,8 +51,12 @@ extension RecordingTransferService {
             guard try ClinicalEventIntent(targets: selected).serialized == declaration.intent.serialized else {
                 throw ServerError.badRequest("Recording targets do not match the clinical record")
             }
-            _ = try await database.transaction { transaction in
-                try await self.authorize(authorization, declaration: declaration, now: Date(), on: transaction)
+            do {
+                _ = try await database.transaction { transaction in
+                    try await self.authorize(authorization, declaration: declaration, now: Date(), on: transaction)
+                }
+            } catch is CollectionClosedRefusal {
+                // The record's admission decides whether its open studies still cover it and records the refusal.
             }
             let body = try await recordingBody(reference)
             let content = try await RecordingContentVerification.verify(body, declaration: declaration, maximumWindowByteCount: 8 * 1024 * 1024)
@@ -59,6 +65,26 @@ extension RecordingTransferService {
             result.append(attachment)
         }
         return result
+    }
+
+    private func retainedAttachments(bytes: Data, source: SourceBinding) async throws -> [ClinicalRecordingAttachment] {
+        // Records without a document hold no external recording, so they are not parsed again here.
+        guard bytes.firstRange(of: Data("DocumentReference".utf8)) != nil,
+              let identity = try? ExchangeRecord(validating: bytes).version.identifier.identifier else {
+            return []
+        }
+        return try await database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            let row = try await sql.raw("""
+                SELECT id FROM clinical_events WHERE source_id = \(bind: source.id)
+                    AND identifier_system = \(bind: identity.system.rawValue) AND identifier_value = \(bind: identity.value)
+                """)
+                .first()
+            guard let row else {
+                return []
+            }
+            return try await ClinicalRecordingStore.retained(eventID: row.decode(column: "id", as: UUID.self), on: transaction)
+        }
     }
 
     private func recordingBody(_ reference: ArtifactReference) async throws -> HTTPBody {

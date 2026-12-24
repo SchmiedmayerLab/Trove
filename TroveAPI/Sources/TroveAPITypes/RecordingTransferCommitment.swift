@@ -111,6 +111,12 @@ public struct RecordingTransferCommitment: Sendable {
         }
     }
 
+    /// Binds an all-closed refusal to an authenticated source installation and the exact declaration of one transfer.
+    public static func closureBinding(sourceID: UUID, installationID: UUID, transferID: UUID, declarationSHA256: String) -> String {
+        let scope = [sourceID, installationID, transferID].map { $0.uuidString.lowercased() }.joined(separator: ":")
+        return "urn:trove:transfer-closure:\(scope):\(declarationSHA256)"
+    }
+
     public func verify(_ registration: Components.Schemas.RecordingTransferRegistration, sourceID: UUID, transferID: UUID) throws {
         guard UUID(uuidString: registration.sourceId) == sourceID, UUID(uuidString: registration.transferId) == transferID,
               registration.declarationSHA256 == sha256, registration.storedByteCount == declaration.content.storedByteCount,

@@ -539,13 +539,13 @@ class Checkpoint:
         intent_digest = hashlib.sha256(json.dumps(canonical_targets, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         require(accepted["targetIntentSHA256"] == intent_digest, "Receipt does not identify the original target intent")
         require(request(self.api + path, "POST", submission, participant, headers=headers) == receipt, "Initial retry changed receipt bytes")
-        attribution_path = path + f'/{accepted["eventId"]}/attributions'
-        attribution = {"commandId": str(uuid.uuid4()), "targets": targets[1:]}
-        attribution_receipt = self.api_json(attribution_path, participant, "POST", attribution, headers=headers)
-        require(attribution_receipt["authorizedOutputCount"] == 1, "Late attribution did not grant exactly the second study output")
-        require(self.api_json(attribution_path, participant, "POST", attribution, headers=headers) == attribution_receipt,
-                "Attribution retry changed its original receipt")
-        self.api_json(attribution_path, participant, "POST", {**attribution, "targets": targets[:1]}, 409, headers=headers)
+        later_submission = {**submission, "targets": targets[1:]}
+        later_receipt = self.api_json(path, participant, "POST", later_submission, headers=headers)
+        require(later_receipt["eventId"] == accepted["eventId"]
+                and later_receipt["targetIntentSHA256"] != accepted["targetIntentSHA256"],
+                "The submission for a later study duplicated the record or lost its own receipt")
+        require(self.api_json(path, participant, "POST", later_submission, headers=headers) == later_receipt,
+                "The retry for a later study changed its receipt")
         self.check_state(studies, event, withdrawn=False)
         variant = event + b" "
         variant_submission = {**submission, "eventBase64": base64.b64encode(variant).decode()}
@@ -553,7 +553,6 @@ class Checkpoint:
         require(variant_receipt["eventId"] == accepted["eventId"]
                 and variant_receipt["payloadSHA256"] == hashlib.sha256(variant).hexdigest(),
                 "A byte representation duplicated the record or lost its own receipt")
-        request(self.api + path, "POST", {**submission, "targets": targets}, participant, headers=headers, expected=409)
         self.api_json(f"/participant/enrollments/{enrollments[0]}/withdraw", participant, "POST")
         self.check_state(studies, event, withdrawn=True, representations=1)
         lookup_path = f'/participant/sources/{source["id"]}/event-receipts/lookup'
@@ -561,6 +560,7 @@ class Checkpoint:
                   "payloadSHA256": accepted["payloadSHA256"], "targets": submission["targets"]}
         require(self.api_json(lookup_path, participant, "POST", lookup) == accepted,
                 "Receipt recovery after withdrawal changed the immutable acknowledgement")
+        self.api_json(lookup_path, participant, "POST", {**lookup, "targets": targets}, 404)
         # A different repository is an independent logical source; another HealthKit
         # installation must never be used as a stand-in for a different source.
         retired, retired_request = self.register_installation(participant, "sensorkit")
@@ -595,15 +595,13 @@ class Checkpoint:
         require(self.sql("SELECT encode(raw_bytes,'hex') FROM clinical_event_representations;") == variant.hex(),
                 "Backend replacement lost or changed the additional representation")
         require(request(self.api + path, "POST", submission, participant, headers=headers) == receipt, "Restart retry changed receipt bytes")
-        require(self.api_json(attribution_path, participant, "POST", attribution, headers=headers) == attribution_receipt,
-                "Late attribution receipt did not survive backend process replacement")
+        require(self.api_json(path, participant, "POST", later_submission, headers=headers) == later_receipt,
+                "The receipt for a later study did not survive backend process replacement")
         self.api_json(f'/participant/sources/{source["id"]}/revoke', participant, "POST")
         require(self.api_json(lookup_path, participant, "POST", lookup) == accepted,
                 "Receipt recovery after process restart and source revocation failed")
         request(self.api + path, "POST", submission, participant, headers=headers, expected=409)
-        require(self.api_json(attribution_path, participant, "POST", attribution, headers=headers) == attribution_receipt,
-                "Source revocation lost the original attribution receipt")
-        self.api_json(attribution_path, participant, "POST", {**attribution, "commandId": str(uuid.uuid4())}, 409, headers=headers)
+        request(self.api + path, "POST", later_submission, participant, headers=headers, expected=409)
         self.api_json(lookup_path, participant, "POST", {**lookup, "payloadSHA256": "0" * 64}, 404)
         self.api_json(lookup_path, researcher, "POST", lookup, 403)
         require(self.sql("SELECT count(*) FROM audit_events WHERE action='clinical.event.receipt.disclosure' AND outcome='disclosure_intent';") == "2",
@@ -628,7 +626,7 @@ class Checkpoint:
         self.summary.update(passed=True, backendPIDs=[first.pid, second.pid], eventSHA256=hashlib.sha256(event).hexdigest(),
                             receipt=json.loads(receipt), events=1, facts=1, grants=2, effectiveGrantsAfterWithdrawal=[0, 1],
                             nodeCount=len(json.loads(event)["entry"]), representations=1, receiverAuditEvents=5,
-                            lateAttributionReceipt=attribution_receipt,
+                            laterStudyReceipt=later_receipt,
                             receiptRecoveryAfterRevocation=True, receiptDisclosureIntents=2,
                             retainedConsentPDFs=2, runtimeRole=self.name)
 
@@ -687,9 +685,9 @@ class Checkpoint:
         require(self.sql("SELECT count(*) FROM audit_events WHERE action='study.data.granted';") == "2",
                 "Independent grant audits were missing or duplicated")
         require(self.sql("SELECT count(*) FROM clinical_attribution_commands;") == "1",
-                "Late attribution command was lost or duplicated")
+                "The submission for a later study was lost or duplicated")
         require(self.sql("SELECT count(*) FROM audit_events WHERE action='clinical.event.attributed';") == "1",
-                "Late attribution command audit was missing or duplicated")
+                "The audit of the submission for a later study was missing or duplicated")
         require(self.sql("SELECT encode(raw_bytes,'hex') FROM clinical_events;") == event.hex(), "Retained event bytes changed")
         for study, count in zip(studies, (0 if withdrawn else 1, 1)):
             require(str(uuid.UUID(study)) == study.lower(), "Invalid study identity")

@@ -68,4 +68,27 @@ extension EventTerminalProofTests {
             await reopened.close()
         }
     }
+
+    /// No open study can receive the recording, so the record ends together with its file.
+    @Test(arguments: [Operations.DeclareParticipantRecordingTransfer.id, Operations.UploadParticipantRecordingTransfer.id])
+    func provenTransferClosureEndsTheRecord(operation: String) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let attempt = try await Self.stageRecording(in: journal, withReceipt: false)
+            let file = try #require(attempt.recordings.first)
+            let peer = RecordingTransferTransport(try #require(await journal.recordingTransfer(for: file.id)))
+            let client = Client(serverURL: try #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: peer)
+            let drainer = try Self.drainer(journal, client: client, fence: .init())
+            await peer.configure(.goneAtDeclaration)
+            if operation == Operations.DeclareParticipantRecordingTransfer.id {
+                _ = try await drainer.drain()
+                #expect(try await journal.pendingDeliveryIDs() == [attempt.deliveryID])
+                try await journal.deferRetry(attempt.deliveryID, until: RecordingDeliveryFixture.start)
+            }
+            await peer.configure(.closed(operation: operation, installationID: DeliveryFixture.epoch))
+            let statuses = try await drainer.drain().map(\.status)
+            #expect(statuses == [.removed])
+            #expect(try await journal.pendingDeliveryIDs().isEmpty)
+            #expect(try await journal.reclaimRecordingFiles() == 1)
+        }
+    }
 }

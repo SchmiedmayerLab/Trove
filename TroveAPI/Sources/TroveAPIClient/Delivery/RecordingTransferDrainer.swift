@@ -18,7 +18,8 @@ public actor RecordingTransferDrainer {
         case unpreparedTransfer
         case transportFailed
         case invalidReceipt
-        case receiptExpired
+        /// Every targeted study closed collection, proven for the exact transfer and the installation that sent it.
+        case collectionClosed(installationID: UUID)
         case fileChanged
         case rejected(statusCode: Int)
     }
@@ -27,7 +28,6 @@ public actor RecordingTransferDrainer {
     let journal: EventDeliveryJournal
     let client: any APIProtocol
     private let validateSession: @Sendable () async throws -> Void
-    private let now: @Sendable () -> Date
     private var isTransferring = false
     private var authenticationFailed = false
 
@@ -37,15 +37,13 @@ public actor RecordingTransferDrainer {
         scope: EventDeliveryJournal.Scope,
         client: any APIProtocol,
         fence: JournalSessionFence = .init(),
-        validateSession: @escaping @Sendable () async throws -> Void,
-        now: @escaping @Sendable () -> Date = { Date() }
+        validateSession: @escaping @Sendable () async throws -> Void
     ) throws {
         guard journal.scope == scope else { throw DeliveryJournalError.wrongScope }
         self.fence = fence
         self.journal = journal
         self.client = client
         self.validateSession = validateSession
-        self.now = now
     }
 
     /// Recovers before resending, preserves exact transfer identity, and never retires the queue's recording file.
@@ -81,7 +79,6 @@ public actor RecordingTransferDrainer {
         }
         let receipt = try await upload(retained, body: body, installationID: setup.localID, credential: credential)
         try await retain(receipt, for: retained)
-        guard receipt.expiresAt > now(), receipt.verifiedAt <= now() else { throw Failure.receiptExpired }
         return receipt
     }
 
@@ -92,17 +89,13 @@ public actor RecordingTransferDrainer {
         }
     }
 
+    /// The server returns a receipt only while its recording can still be used, so the device clock decides nothing.
     private func recover(_ retained: DeliveryRecordingTransfer) async throws -> Components.Schemas.RecordingTransferReceipt? {
-        if let receipt = retained.usableReceipt(at: now()) {
-            return receipt
+        guard let receipt = try await lookup(retained) else {
+            return nil
         }
-        if let receipt = try await lookup(retained) {
-            try await retain(receipt, for: retained)
-            if receipt.expiresAt > now(), receipt.verifiedAt <= now() {
-                return receipt
-            }
-        }
-        return nil
+        try await retain(receipt, for: retained)
+        return receipt
     }
 
     func checkSession() async throws {

@@ -54,7 +54,7 @@ struct HistoricalCollectionScopeTests {
         try await PublicationWorkflowFixtures.withApp { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 1)
             let event = try ClinicalEventStoreTests.event(source: fixture.source)
-            let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await ClinicalEventStore(database: app.db).accept(
                     event, sourceID: fixture.source.id, targets: [fixture.targets[0]], installation: fixture.installation
                 )
@@ -64,10 +64,9 @@ struct HistoricalCollectionScopeTests {
                 let later = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[1], on: app, revision: 2)
                 #expect(try #require(later.createdAt) > event.outputs[0].effectiveAt)
                 let target = ClinicalEventTarget(consentID: try later.requireID(), outputFullURLs: ["urn:uuid:point"])
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [target],
                     installation: fixture.installation
                 )

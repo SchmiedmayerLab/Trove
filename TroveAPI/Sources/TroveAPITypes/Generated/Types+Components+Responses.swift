@@ -276,6 +276,34 @@ extension Components {
                 self.body = body
             }
         }
+        public struct RecordingTransferClosed: Sendable, Hashable {
+            /// - Remark: Generated from `#/components/responses/RecordingTransferClosed/content`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/responses/RecordingTransferClosed/content/application\/problem+json`.
+                case applicationProblemJson(Components.Schemas.DeliveryProblem)
+                /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                ///
+                /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                /// - SeeAlso: `.applicationProblemJson`.
+                public var applicationProblemJson: Components.Schemas.DeliveryProblem {
+                    get throws {
+                        switch self {
+                        case let .applicationProblemJson(body):
+                            return body
+                        }
+                    }
+                }
+            }
+            /// Received HTTP response body
+            public var body: Components.Responses.RecordingTransferClosed.Body
+            /// Creates a new `RecordingTransferClosed`.
+            ///
+            /// - Parameters:
+            ///   - body: Received HTTP response body
+            public init(body: Components.Responses.RecordingTransferClosed.Body) {
+                self.body = body
+            }
+        }
         public struct RecordedTimeNotReached: Sendable, Hashable {
             /// - Remark: Generated from `#/components/responses/RecordedTimeNotReached/headers`.
             public struct Headers: Sendable, Hashable {

@@ -128,7 +128,7 @@ Trove preserves source events, exact resource versions and graph references alon
 - A correction creates explicit version history using the admitted writer's ordering.
 - A retraction can arrive before its target; a later upload must not resurrect it.
 - A retraction comes only from a participant's HealthKit deletion report and applies to every study holding the record. It remains a tombstone; only an audited operator command can reverse it, without rewriting custody.
-- Late study attribution changes permission metadata, not the original producer event.
+- Submitting a retained event for another study adds permission metadata and leaves the original producer event unchanged.
 
 Some references may arrive later than their dependent data. The receiver can keep an authorized but incomplete graph pending. Missing authorization is not a reason to accept data provisionally as though permission existed.
 

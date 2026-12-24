@@ -21,8 +21,7 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         Operations.StartTaskSession.id: 4096,
         Operations.DeclareParticipantRecordingTransfer.id: RecordingTransferDeclaration.maximumBytes,
         Operations.SubmitParticipantOmissions.id: omissionBytes,
-        Operations.LookupParticipantEventReceipt.id: 1024 * 1024,
-        Operations.AttributeParticipantEvent.id: 1024 * 1024
+        Operations.LookupParticipantEventReceipt.id: 1024 * 1024
     ]
 
     var limits: EventSubmissionLimits.Configuration = .standard

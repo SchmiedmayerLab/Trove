@@ -33,10 +33,9 @@ struct ClinicalMeasurementPrecisionTests {
                 let row = try #require(try await sql.raw("SELECT * FROM clinical_point_facts WHERE event_id = \(bind: receipt.eventID)").first())
                 #expect(try ClinicalMeasurementBounds(row: row) == bounds)
                 await #expect {
-                    try await ClinicalAttributionStore(database: app.db).attribute(
-                        eventID: receipt.eventID,
+                    try await ClinicalEventStore(database: app.db).accept(
+                        event,
                         sourceID: fixture.source.id,
-                        commandID: UUID(),
                         targets: [fixture.targets[1]],
                         installation: fixture.installation
                     )

@@ -17,7 +17,7 @@ extension ClinicalRecordingStore {
     }
 
     /// Reads immutable admission evidence, without reading recording bytes or granting access.
-    /// Callers must hold the study disclosure fence and commit its audit before returning a view.
+    /// Callers that return a view must hold the study disclosure fence and commit its audit first.
     static func retained(eventID: UUID, on database: any Database) async throws -> [ClinicalRecordingAttachment] {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
         let rows = try await sql.raw("""

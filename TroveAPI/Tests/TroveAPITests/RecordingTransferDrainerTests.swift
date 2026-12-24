@@ -37,8 +37,39 @@ struct RecordingTransferDrainerTests {
             #expect(try await reopened.reclaimRecordingFiles() == 0)
             let calls = await peer.operations
             #expect(try await Self.drainer(reopened, peer: peer).transfer(transfer.transferID) == recovered)
-            #expect(await peer.operations == calls)
+            // The server decides whether the receipt can still be used, so only the lookup repeats.
+            #expect(await peer.operations == calls + [Operations.LookupParticipantRecordingTransferReceipt.id])
             await reopened.close()
+        }
+    }
+
+    /// The fixture's receipt expired years before or lies years after this device's time.
+    @Test(arguments: [-315_360_000.0, 315_360_000.0])
+    func deviceClockDoesNotDecideWhetherAReceiptIsUsable(offset: Double) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let transfer = try await Self.prepare(journal)
+            let peer = RecordingTransferTransport(transfer)
+            await peer.receiptTime(Date.now.addingTimeInterval(offset))
+            let drainer = try Self.drainer(journal, peer: peer)
+            let uploaded = try await drainer.transfer(transfer.transferID)
+            let recovered = try await drainer.transfer(transfer.transferID)
+            #expect(recovered == uploaded)
+            #expect(await peer.uploadByteCounts.count == 1)
+        }
+    }
+
+    @Test(arguments: [Operations.DeclareParticipantRecordingTransfer.id, Operations.UploadParticipantRecordingTransfer.id])
+    func closureNeedsTheProofForThisInstallation(operation: String) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let transfer = try await Self.prepare(journal)
+            let peer = RecordingTransferTransport(transfer)
+            let drainer = try Self.drainer(journal, peer: peer)
+            await peer.configure(.closed(operation: operation, installationID: UUID()))
+            await #expect(throws: RecordingTransferDrainer.Failure.rejected(statusCode: 410)) { try await drainer.transfer(transfer.transferID) }
+            await peer.configure(.closed(operation: operation, installationID: DeliveryFixture.epoch))
+            await #expect(throws: RecordingTransferDrainer.Failure.collectionClosed(installationID: DeliveryFixture.epoch)) {
+                try await drainer.transfer(transfer.transferID)
+            }
         }
     }
 
@@ -117,6 +148,6 @@ extension RecordingTransferDrainerTests {
 
     private static func drainer(_ journal: EventDeliveryJournal, peer: RecordingTransferTransport) throws -> RecordingTransferDrainer {
         let client = Client(serverURL: try #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: peer)
-        return try .init(journal: journal, scope: DeliveryFixture.scope, client: client, validateSession: {}, now: { RecordingDeliveryFixture.start })
+        return try .init(journal: journal, scope: DeliveryFixture.scope, client: client, validateSession: {})
     }
 }

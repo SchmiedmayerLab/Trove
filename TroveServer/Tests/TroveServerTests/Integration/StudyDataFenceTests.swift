@@ -35,8 +35,8 @@ struct StudyDataFenceTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let event = try ClinicalEventStoreTests.event(source: fixture.source)
-            let receipt = try await Self.accept(event, fixture: fixture, on: app)
-            try await StudyDataQueryTests.addHistoricalGrant(fixture: fixture, receipt: receipt, on: app)
+            _ = try await Self.accept(event, fixture: fixture, on: app)
+            try await StudyDataQueryTests.addHistoricalGrant(fixture: fixture, event: event, on: app)
             let enrollment = try #require(try await Enrollment.find(fixture.enrollmentIDs[0], on: app.db))
             enrollment.endsAt = Date(timeIntervalSince1970: 1)
             try await enrollment.save(on: app.db)
@@ -99,7 +99,7 @@ struct StudyDataFenceTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let event = try ClinicalRecordStoreTests.event(source: fixture.source, sequence: 1, version: "1", outputs: ["primary", "second"])
-            let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await ClinicalEventStore(database: app.db).accept(
                     event,
                     sourceID: fixture.source.id,
@@ -110,10 +110,9 @@ struct StudyDataFenceTests {
             let page = try await StudyDataQuery(database: app.db).page(studyID: fixture.studyIDs[0])
             #expect(page.outputs.count == 1)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: fixture.targets(for: event, studies: [0]),
                     installation: fixture.installation
                 )

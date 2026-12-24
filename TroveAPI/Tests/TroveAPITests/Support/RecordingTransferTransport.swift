@@ -16,10 +16,16 @@ import TroveAPIClient
 
 /// Generated-client peer that consumes upload chunks without collecting them. Clinical admission is tested by the receiver.
 actor RecordingTransferTransport: ClientTransport {
-    enum Behavior { case accept, loseRegistration, loseUpload, mismatchedRegistration, mismatchedReceipt, unauthorized, goneAtDeclaration }
+    enum Behavior: Equatable {
+        case accept, loseRegistration, loseUpload, mismatchedRegistration, mismatchedReceipt, unauthorized, goneAtDeclaration
+        /// All targeted studies are closed. The proof names this installation.
+        case closed(operation: String, installationID: UUID)
+    }
+
     private let transfer: DeliveryRecordingTransfer
     private var behavior: Behavior = .accept
     private var lostResponse = false
+    private var verifiedAt: Date?
     private var receipt: Components.Schemas.RecordingTransferReceipt?
     private var onReply: (@Sendable () async -> Void)?
     private var onChunk: (@Sendable () async throws -> Void)?
@@ -30,15 +36,24 @@ actor RecordingTransferTransport: ClientTransport {
     init(_ transfer: DeliveryRecordingTransfer) { self.transfer = transfer }
 
     func configure(_ behavior: Behavior) { self.behavior = behavior }
+    /// Whole seconds, so that the receipt survives its encoding unchanged.
+    func receiptTime(_ date: Date) { verifiedAt = Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded()) }
     func afterReply(_ action: @escaping @Sendable () async -> Void) { onReply = action }
     func duringUpload(_ action: @escaping @Sendable () async throws -> Void) { onChunk = action }
 
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         #expect(baseURL.absoluteString == DeliveryFixture.scope.backend)
+        // After an attempt without an answer, the client asks for the receipt of the record before the transfer.
+        if operationID == Operations.LookupParticipantEventReceipt.id {
+            return rejected(404)
+        }
         #expect(request.path?.contains(transfer.transferID.uuidString.lowercased()) == true)
         operations.append(operationID)
         if behavior == .unauthorized {
             return rejected(401)
+        }
+        if case let .closed(operation, installationID) = behavior, operation == operationID {
+            return try closure(installationID: installationID)
         }
         let reply: (HTTPResponse, HTTPBody?)
         switch operationID {
@@ -78,6 +93,17 @@ actor RecordingTransferTransport: ClientTransport {
         return reply
     }
 
+    private func closure(installationID: UUID) throws -> (HTTPResponse, HTTPBody?) {
+        let binding = RecordingTransferCommitment.closureBinding(
+            sourceID: transfer.sourceID,
+            installationID: installationID,
+            transferID: transfer.transferID,
+            declarationSHA256: transfer.commitment.sha256
+        )
+        let problem = Components.Schemas.ProblemDetails(title: "Collection Closed", status: 410, transferClosure: binding)
+        return (.init(status: .gone, headerFields: [.contentType: "application/problem+json"]), .init(try JSONEncoder().encode(problem)))
+    }
+
     private func upload(_ body: HTTPBody) async throws -> (HTTPResponse, HTTPBody?) {
         #expect(body.length == .known(transfer.commitment.declaration.content.storedByteCount))
         var count = 0, digest = SHA256()
@@ -91,7 +117,11 @@ actor RecordingTransferTransport: ClientTransport {
         #expect(digest.finalize().map { String(format: "%02x", $0) }.joined() == transfer.commitment.declaration.content.storedSHA256)
         #expect(largestChunk <= 64 * 1024)
         uploadByteCounts.append(count)
-        let accepted = RecordingDeliveryFixture.receipt(transfer)
+        var accepted = RecordingDeliveryFixture.receipt(transfer)
+        if let verifiedAt {
+            accepted.verifiedAt = verifiedAt
+            accepted.expiresAt = verifiedAt.addingTimeInterval(3600)
+        }
         receipt = accepted
         if behavior == .loseUpload, !lostResponse {
             lostResponse = true

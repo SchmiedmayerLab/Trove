@@ -32,8 +32,6 @@ struct DeliveryRecordingTransferTests {
             let recovered = try #require(await reopened.recordingTransfer(for: file.id))
             #expect(recovered.commitment.serialized == transfer.commitment.serialized)
             #expect(recovered.registration == registration && recovered.receipt == receipt)
-            #expect(recovered.usableReceipt(at: receipt.expiresAt) == nil)
-            #expect(recovered.usableReceipt(at: receipt.verifiedAt) == receipt)
             #expect(try await reopened.reclaimRecordingFiles() == 0)
             #expect(try await reopened.status(for: id) == .pending)
             let path = try await reopened.recordingURL(for: file.id)

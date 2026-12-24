@@ -13,7 +13,7 @@ import SQLKit
 import TroveAPITypes
 
 
-/// Shared by initial admission and late attribution inside the source-owner transaction.
+/// Shared by first admission, a resubmission for further studies and provider attribution inside the source-owner transaction.
 struct ClinicalGrantStore: Sendable {
     struct Output: Sendable {
         let fullURL: String
@@ -147,7 +147,7 @@ struct ClinicalGrantStore: Sendable {
         return admitted
     }
 
-    /// A closed study's target is refused. The record is admitted only when the open targets still cover it.
+    /// A closed study's target is refused. The record is admitted exactly when the open targets would admit it alone.
     private func excludingClosedStudies(
         _ result: [Authority], outputs: [Output], requireCustodyCoverage: Bool, recordsRefusals: Bool
     ) async throws -> [Authority] {
@@ -158,11 +158,8 @@ struct ClinicalGrantStore: Sendable {
         }
         let open = result.filter { !closed.contains($0.studyID) }
         let covered = open.reduce(into: Set<String>()) { $0.formUnion($1.custody) }
-        let selected = Set(open.flatMap(\.outputs))
-        let requested = Set(result.flatMap(\.outputs))
-        let coversRecord = covered == Set(outputs.map(\.fullURL)) && selected == requested
-        guard !open.isEmpty, !requireCustodyCoverage || coversRecord else {
-            throw CollectionClosedRefusal(events: refused.map(refusalEvent), allTargetsClosed: open.isEmpty)
+        guard !open.isEmpty, !requireCustodyCoverage || covered == Set(outputs.map(\.fullURL)) else {
+            throw CollectionClosedRefusal.closed(refused.map(refusalEvent), openStudies: !open.isEmpty)
         }
         for authority in refused where recordsRefusals {
             try await AuditRepository.recordMutation(refusalEvent(authority), on: database)

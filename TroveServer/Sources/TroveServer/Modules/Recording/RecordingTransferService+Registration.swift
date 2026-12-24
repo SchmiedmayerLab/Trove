@@ -22,7 +22,8 @@ extension RecordingTransferService {
         guard declaration.content.storedByteCount <= limits.storedBytes, declaration.content.sourceByteCount <= limits.sourceBytes else {
             throw ServerError(status: .contentTooLarge, title: "Recording Too Large", detail: "Recording exceeds the configured transfer budget")
         }
-        try await database.transaction { transaction in
+        let closure = declaration.closureBinding(authorization, transferID: transferID)
+        try await CollectionClosedRefusal.committing(on: database, transferClosure: closure) { transaction in
             let now = Date()
             let source = try await self.authorize(authorization, declaration: declaration, now: now, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }

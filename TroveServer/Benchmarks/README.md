@@ -181,7 +181,7 @@ per-event validation time, or an exact saturation point. A missing counter fails
 measurement rather than reporting zero usage.
 
 After replay, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` records the actual event-replay
-lookup and the event/source-scoped output lookup used for late attribution. Each
+lookup and the event/source-scoped output lookup used when a provider record is granted to another study. Each
 must return exactly the expected fixture output. Plans use the database's current
 statistics, without manual `ANALYZE` or forced index selection. These are synthetic,
 read-only repository diagnostics, not new participant or research-query endpoints.

@@ -361,15 +361,6 @@ extension AuthIntegrationTests {
             ),
             participant(
                 .POST,
-                "\(base)/participant/sources/\(dummyId)/events/\(dummyId)/attributions",
-                successStatus: .notFound,
-                body: jsonData(Components.Schemas.EventAttribution(
-                    commandId: dummyId.uuidString,
-                    targets: [.init(consentId: dummyId.uuidString, outputFullUrls: ["urn:uuid:point"])]
-                ))
-            ),
-            participant(
-                .POST,
                 "\(base)/participant/notification-registrations",
                 successStatus: .noContent,
                 body: jsonData(["deviceToken": String(repeating: "a", count: 64)])

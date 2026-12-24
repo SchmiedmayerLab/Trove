@@ -6,6 +6,18 @@ import TroveAPITypes
 
 
 extension DeliveryJournal where Contract == TroveDeliveryContract {
+    /// Whether the server confirmed custody of these exact record bytes, for any targets. It then holds their recordings.
+    func isAccepted(_ attempt: Attempt) throws -> Bool {
+        let metadata = Contract.metadata(for: attempt.commitment)
+        return try !database.query("""
+            SELECT id FROM delivery WHERE source_id = ? AND event_system = ? AND event_value = ? AND payload_digest = ?
+                AND receipt IS NOT NULL LIMIT 1
+            """, [
+                .text(metadata.sourceID.uuidString.lowercased()), .text(metadata.eventSystem), .text(metadata.eventValue),
+                .text(metadata.payloadSHA256)
+            ]) { try Self.identifier($0, 0) }.isEmpty
+    }
+
     func recordEventReceipt(_ receipt: Components.Schemas.EventReceipt, for id: UUID, fence: JournalSessionFence) throws {
         try fence.whileActive(or: EventDeliveryDrainer.DeliveryError.authenticationRequired) {
             try recordReceipt(receipt, for: id)
@@ -17,14 +29,31 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         _ problem: Components.Schemas.ProblemDetails, for submitted: Attempt, installationID: UUID, fence: JournalSessionFence
     ) throws -> Bool {
         try fence.whileActive(or: EventDeliveryDrainer.DeliveryError.authenticationRequired) {
-            try retireIfClosed(problem, submitted: submitted, installationID: installationID)
+            guard let binding = problem.confirmedEventClosure else {
+                return false
+            }
+            return try retireIfClosed(submitted: submitted, installationID: installationID) {
+                binding == $0.closureBinding(installationID: installationID)
+            }
         }
     }
 
-    private func retireIfClosed(_ problem: Components.Schemas.ProblemDetails, submitted: Attempt, installationID: UUID) throws -> Bool {
+    /// Ends a record whose recording no open study can receive. Targets that remain open did not select the recording, so
+    /// they do not cover the record. The transfer drainer matched the proof to the exact transfer.
+    func recordTransferClosure(for submitted: Attempt, installationID: UUID, fence: JournalSessionFence) throws -> Bool {
+        try fence.whileActive(or: EventDeliveryDrainer.DeliveryError.authenticationRequired) {
+            try retireIfClosed(submitted: submitted, installationID: installationID) { _ in true }
+        }
+    }
+
+    /// The server admits a record for its open studies alone when they cover it, so this proof also states that no
+    /// remaining study can receive the record.
+    private func retireIfClosed(
+        submitted: Attempt, installationID: UUID, proves: (EventSubmissionCommitment) -> Bool
+    ) throws -> Bool {
         try database.transaction {
             let id = submitted.deliveryID
-            guard let binding = problem.confirmedEventClosure, try receipt(for: id) == nil else {
+            guard try receipt(for: id) == nil else {
                 return false
             }
             let stored = try loadAttempt(id)
@@ -33,7 +62,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                   Contract.metadata(for: commitment) == Contract.metadata(for: submitted.commitment),
                   commitment.targetIntent.targets == submitted.commitment.targetIntent.targets,
                   !commitment.targetIntent.targets.isEmpty,
-                  binding == commitment.closureBinding(installationID: installationID) else {
+                  proves(commitment) else {
                 return false
             }
             do {

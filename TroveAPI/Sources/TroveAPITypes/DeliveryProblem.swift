@@ -19,7 +19,7 @@ public struct DeliveryProblem: Codable, Hashable, Sendable {
         // Optional generated properties normally treat null as absent. A closure needs
         // an unambiguous wire shape before those properties are decoded.
         if try fields.decode(Int.self, forKey: .status) == 410,
-           fields.contains(.eventClosure) || fields.contains(.omissionClosure) {
+           fields.contains(.eventClosure) || fields.contains(.omissionClosure) || fields.contains(.transferClosure) {
             for key in fields.allKeys where try fields.decodeNil(forKey: key) {
                 throw DecodingError.dataCorruptedError(forKey: key, in: fields, debugDescription: "Unexpected null in a closure response.")
             }
@@ -49,11 +49,20 @@ extension Components.Schemas.ProblemDetails {
     package enum ClosureProof: Equatable, Sendable {
         case event(String)
         case omission(String)
+        case transfer(String)
     }
 
     /// Identifies a single binding only when the refusal contains no receipt fields.
     public var confirmedEventClosure: String? {
         guard case .event(let binding) = closureProof else {
+            return nil
+        }
+        return binding
+    }
+
+    /// Identifies the exact transfer that no open study can receive.
+    public var confirmedTransferClosure: String? {
+        guard case .transfer(let binding) = closureProof else {
             return nil
         }
         return binding
@@ -66,9 +75,10 @@ extension Components.Schemas.ProblemDetails {
         }) else {
             return nil
         }
-        switch (eventClosure, omissionClosure) {
-        case (let binding?, nil): return .event(binding)
-        case (nil, let binding?): return .omission(binding)
+        switch (eventClosure, omissionClosure, transferClosure) {
+        case (let binding?, nil, nil): return .event(binding)
+        case (nil, let binding?, nil): return .omission(binding)
+        case (nil, nil, let binding?): return .transfer(binding)
         default: return nil
         }
     }

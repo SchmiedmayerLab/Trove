@@ -46,7 +46,6 @@ struct ClinicalEventHTTPIntegrationTests {
                 #expect(receipt == retry)
                 try await Self.expectState(fixture, receipt: receipt, bytes: bytes, withdrawn: false, on: app)
                 try await Self.expectRepresentationAndConflict(bytes, receipt: receipt, fixture: fixture, token: token, on: app)
-                try await Self.expectConflict(bytes, fixture: fixture, token: token, on: app, oneTarget: true)
                 try await app.test(.POST, "\(apiBasePath)/participant/enrollments/\(fixture.enrollmentIDs[0])/withdraw", beforeRequest: {
                     $0.bearerAuth(token)
                 }) { response in
@@ -82,10 +81,10 @@ extension ClinicalEventHTTPIntegrationTests {
     }
 
     private static func submission(
-        _ bytes: Data, fixture: ClinicalEventStoreTests.Fixture, oneTarget: Bool = false
+        _ bytes: Data, fixture: ClinicalEventStoreTests.Fixture
     ) throws -> Components.Schemas.EventSubmission {
         let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-framing-only")
-        let targets = fixture.targets(for: event, studies: oneTarget ? [0] : [0, 1])
+        let targets = fixture.targets(for: event, studies: [0, 1])
         return .init(eventBase64: bytes.base64EncodedString(), targets: targets.map {
             .init(consentId: $0.consentID.uuidString, outputFullUrls: $0.outputFullURLs)
         })
@@ -120,12 +119,12 @@ extension ClinicalEventHTTPIntegrationTests {
     }
 
     private static func expectConflict(
-        _ bytes: Data, fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application, oneTarget: Bool = false
+        _ bytes: Data, fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application
     ) async throws {
         try await app.test(.POST, path(fixture), beforeRequest: { request in
             request.bearerAuth(token)
             request.sourceInstallation(fixture.installationID)
-            try request.encodeJSONBody(submission(bytes, fixture: fixture, oneTarget: oneTarget))
+            try request.encodeJSONBody(submission(bytes, fixture: fixture))
         }) { response in
             #expect(response.status == .conflict)
         }

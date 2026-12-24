@@ -7,14 +7,25 @@ import Foundation
 import TroveAPITypes
 
 
-/// Closed studies leave a submission without enough coverage to admit it.
+/// No study can receive a submission anymore, although every target was authorized.
 ///
-/// Admission detects this before writing custody or grants.
+/// Admission detects this before writing custody or grants. The device removes its copy only on the exact binding.
 struct CollectionClosedRefusal: Error {
-    static let gone = ServerError(status: .gone, title: "Data Collection Closed", detail: "The study has closed data collection")
+    /// A deleted or newer record version leaves nothing to add for a study that joined later.
+    static let recordReplaced = Self(
+        events: [], title: "Record Version Replaced", detail: "The record was deleted or has a newer version"
+    )
 
     let events: [AuditEvent]
-    let allTargetsClosed: Bool
+    let title: String
+    let detail: String
+
+    /// The open studies would not admit the submission alone either.
+    static func closed(_ events: [AuditEvent], openStudies: Bool) -> Self {
+        openStudies
+            ? .init(events: events, title: "Record Coverage Incomplete", detail: "The remaining open studies do not cover the submitted record")
+            : .init(events: events, title: "Data Collection Closed", detail: "The study has closed data collection")
+    }
 
     static func binding(
         _ event: ValidatedExchangeEvent, sourceID: UUID, installation: SourceInstallationProof, targets: [ClinicalEventTarget]
@@ -41,6 +52,7 @@ struct CollectionClosedRefusal: Error {
     static func committing<Value: Sendable>(
         on database: any Database,
         eventClosure: (@Sendable () throws -> String)? = nil,
+        transferClosure: String? = nil,
         _ admission: @escaping @Sendable (any Database) async throws -> Value
     ) async throws -> Value {
         guard !database.inTransaction else {
@@ -53,12 +65,13 @@ struct CollectionClosedRefusal: Error {
                 for event in refusal.events {
                     try await AuditRepository.recordMutation(event, on: transaction)
                 }
-                guard refusal.allTargetsClosed else {
-                    return .failure(ServerError(
-                        status: .serviceUnavailable, title: "Record Coverage Incomplete", detail: "Open studies do not cover the submitted record"
-                    ))
-                }
-                return .failure(ServerError(status: .gone, title: gone.title, detail: gone.detail, eventClosure: try eventClosure?()))
+                return .failure(ServerError(
+                    status: .gone,
+                    title: refusal.title,
+                    detail: refusal.detail,
+                    eventClosure: try eventClosure?(),
+                    transferClosure: transferClosure
+                ))
             }
         }
         return try outcome.get()

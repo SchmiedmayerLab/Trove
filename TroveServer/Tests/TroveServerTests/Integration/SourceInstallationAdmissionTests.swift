@@ -119,26 +119,16 @@ struct SourceInstallationAdmissionTests {
     }
 
     @Test
-    func revokedInstallationCanReplayAnAttributionButCannotGrantAgain() async throws {
+    func revokedInstallationCannotAddAStudy() async throws {
         try await Self.withFixture { app, fixture in
-            let sourceID = fixture.source.id, proof = fixture.installation
-            let receipt = try await ClinicalEventStore(database: app.db).accept(
-                ClinicalEventStoreTests.event(source: fixture.source), sourceID: sourceID, targets: [fixture.targets[0]], installation: proof
-            )
-            let store = ClinicalAttributionStore(database: app.db)
-            let command = UUID(), eventID = receipt.eventID
-            let targets = [fixture.targets[1]]
-            let first = try await store.attribute(eventID: eventID, sourceID: sourceID, commandID: command, targets: targets, installation: proof)
+            let store = ClinicalEventStore(database: app.db)
+            let event = try ClinicalEventStoreTests.event(source: fixture.source)
+            _ = try await store.accept(event, sourceID: fixture.source.id, targets: [fixture.targets[0]], installation: fixture.installation)
             _ = try await app.grove[SourceInstallationService.self].revoke(registrationID: fixture.installationID)
-            let replay = try await store.attribute(eventID: eventID, sourceID: sourceID, commandID: command, targets: targets, installation: proof)
-            #expect(replay == first)
             await #expect {
-                try await store.attribute(eventID: eventID, sourceID: sourceID, commandID: UUID(), targets: targets, installation: proof)
+                try await store.accept(event, sourceID: fixture.source.id, targets: [fixture.targets[1]], installation: fixture.installation)
             } throws: { ($0 as? ServerError)?.status.code == 409 }
-            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: 2, facts: 1, grants: 2, on: app.db)
-            let sql = try #require(app.db as? any SQLDatabase)
-            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM clinical_attribution_commands").first())
-            #expect(try row.decode(column: "count", as: Int.self) == 1)
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: 2, facts: 1, grants: 1, on: app.db)
         }
     }
 }

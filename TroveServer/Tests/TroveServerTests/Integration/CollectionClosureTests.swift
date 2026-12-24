@@ -154,8 +154,42 @@ struct CollectionClosureTests {
         }
     }
 
+    /// The consent of the open study does not cover the second output. No later attempt can succeed, so the device gets the
+    /// same proof as for closed studies only.
     @Test
-    func openStudyWithPartialOutputCoverageKeepsTheRecordRecoverable() async throws {
+    func openStudyThatCannotAdmitTheRecordAloneEndsIt() async throws {
+        try await TestApp.withApp { app, _ in
+            let requirements = try [CollectionObservationProfile.heartRate, .bodyWeight].map {
+                try CollectionRequirement(
+                    profile: $0.rawValue, sourceKind: .participantApp, sourceTypeIdentifier: #require($0.nativeSourceTypeIdentifier)
+                )
+            }
+            let fixture = try await Store.prepare(on: app, requirements: [requirements, [requirements[0]]])
+            let event = try Self.twoOutputEvent(source: fixture.source, second: .bodyWeight)
+            let targets = [
+                ClinicalEventTarget(consentID: fixture.consentIDs[0], outputFullURLs: [event.outputs[1].fullURL]),
+                ClinicalEventTarget(consentID: fixture.consentIDs[1], outputFullURLs: [event.outputs[0].fullURL])
+            ]
+            try await StudyLifecycleFixture.closeDataCollection(fixture.studyIDs[0], on: app.db)
+            let binding = try CollectionClosedRefusal.binding(
+                event, sourceID: fixture.source.id, installation: fixture.installation, targets: targets
+            )
+            await AuthContext.$current.withValue(Store.participant) {
+                await #expect {
+                    try await ClinicalEventStore(database: app.db).accept(
+                        event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation
+                    )
+                } throws: { ($0 as? ServerError)?.status == .gone && ($0 as? ServerError)?.eventClosure == binding }
+            }
+            try await Store.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+            try await Self.expectRefusals([(fixture.studyIDs[0], fixture.consentIDs[0])], on: app)
+        }
+    }
+
+    /// The consent of the open study covers both outputs, so its record is kept. Only the output it targets is granted, and
+    /// the closed study receives nothing.
+    @Test
+    func openStudyThatCoversTheRecordReceivesItsOwnOutputOnly() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await Store.prepare(on: app)
             let event = try Self.twoOutputEvent(source: fixture.source)
@@ -163,34 +197,20 @@ struct CollectionClosureTests {
                 ClinicalEventTarget(consentID: consent, outputFullURLs: [output.fullURL])
             }
             try await StudyLifecycleFixture.closeDataCollection(fixture.studyIDs[0], on: app.db)
-            try await AuthContext.$current.withValue(Store.participant) {
-                let store = ClinicalEventStore(database: app.db)
-                await #expect {
-                    try await store.accept(event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation)
-                } throws: { error in
-                    guard let problem = error as? ServerError else {
-                        return false
-                    }
-                    return problem.status == .serviceUnavailable && problem.eventClosure == nil
-                }
-                try await Store.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
-
-                try await StudyLifecycleFixture.closeDataCollection(fixture.studyIDs[1], on: app.db)
-                await #expect {
-                    try await store.accept(event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation)
-                } throws: { error in
-                    guard let problem = error as? ServerError else {
-                        return false
-                    }
-                    return problem.status == .gone && problem.eventClosure != nil
-                }
+            _ = try await AuthContext.$current.withValue(Store.participant) {
+                try await ClinicalEventStore(database: app.db).accept(
+                    event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation
+                )
             }
-            try await Store.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
-            try await Self.expectRefusals([
-                (fixture.studyIDs[0], fixture.consentIDs[0]),
-                (fixture.studyIDs[0], fixture.consentIDs[0]),
-                (fixture.studyIDs[1], fixture.consentIDs[1])
-            ], on: app)
+            try await Store.expectRows(events: 1, nodes: 3, facts: 2, grants: 1, on: app.db)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let grant = try #require(await sql.raw("""
+                SELECT g.consent_id, n.full_url FROM study_data_grants g JOIN clinical_event_nodes n ON n.id = g.node_id
+                """)
+                .first())
+            #expect(try grant.decode(column: "consent_id", as: UUID.self) == fixture.consentIDs[1])
+            #expect(try grant.decode(column: "full_url", as: String.self) == event.outputs[1].fullURL)
+            try await Self.expectRefusals([(fixture.studyIDs[0], fixture.consentIDs[0])], on: app)
         }
     }
 
@@ -283,12 +303,14 @@ extension CollectionClosureTests {
         }
     }
 
-    private static func twoOutputEvent(source: SourceBinding) throws -> ValidatedExchangeEvent {
+    private static func twoOutputEvent(
+        source: SourceBinding, second profile: CollectionObservationProfile = .heartRate
+    ) throws -> ValidatedExchangeEvent {
         let event = try Store.event(source: source)
         let first = try #require(event.outputs.first)
         let second = ValidatedExchangeEvent.Output(
             fullURL: "urn:uuid:point-2",
-            profile: first.profile,
+            profile: profile.rawValue,
             measurementBounds: first.measurementBounds,
             sourceRecordIdentifier: first.sourceRecordIdentifier,
             sourceOutputIdentifier: .init(system: first.sourceOutputIdentifier.system, value: "second"),
@@ -297,7 +319,7 @@ extension CollectionClosureTests {
             value: first.value,
             codeSystem: first.codeSystem,
             code: first.code,
-            sourceTypeIdentifier: first.sourceTypeIdentifier,
+            sourceTypeIdentifier: profile.nativeSourceTypeIdentifier,
             sourceRepositoryKind: first.sourceRepositoryKind
         )
         return .init(

@@ -612,7 +612,7 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ProblemDetails/retryAfter`.
             public var retryAfter: Swift.Int?
-            /// Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
+            /// Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized and no open study could receive the event: every study closed, the studies that remain open do not cover it, or its version was deleted or replaced. The refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/ProblemDetails/eventClosure`.
@@ -622,6 +622,11 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ProblemDetails/omissionClosure`.
             public var omissionClosure: Swift.String?
+            /// Present on a recording transfer 410 only after every targeted consent was authorized and every targeted study refused collection because it closed, and the refusal audits committed. The binding is urn:trove:transfer-closure:<sourceId>:<installationId>:<transferId>:<declarationSHA256>, in lowercase.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProblemDetails/transferClosure`.
+            public var transferClosure: Swift.String?
             /// A container of undocumented properties.
             public var additionalProperties: OpenAPIRuntime.OpenAPIObjectContainer
             /// Creates a new `ProblemDetails`.
@@ -632,8 +637,9 @@ extension Components {
             ///   - detail: A human-readable explanation specific to this occurrence
             ///   - diagnostics: Findings that explain a refusal in the form draft validation returns, for example the collection routes that became unavailable between validation and publication.
             ///   - retryAfter: Present on a batch member with status 503 whose recorded time lies ahead of the server's clock: seconds until the unchanged member can be sent again. Responses to single records use the Retry-After header.
-            ///   - eventClosure: Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
+            ///   - eventClosure: Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized and no open study could receive the event: every study closed, the studies that remain open do not cover it, or its version was deleted or replaced. The refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
             ///   - omissionClosure: Present on a 410 omission batch member only after every exact requested consent was authorized and refused because study collection closed. The binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>, with lowercase UUIDs and comma-separated consent IDs in ascending order.
+            ///   - transferClosure: Present on a recording transfer 410 only after every targeted consent was authorized and every targeted study refused collection because it closed, and the refusal audits committed. The binding is urn:trove:transfer-closure:<sourceId>:<installationId>:<transferId>:<declarationSHA256>, in lowercase.
             ///   - additionalProperties: A container of undocumented properties.
             public init(
                 title: Swift.String,
@@ -643,6 +649,7 @@ extension Components {
                 retryAfter: Swift.Int? = nil,
                 eventClosure: Swift.String? = nil,
                 omissionClosure: Swift.String? = nil,
+                transferClosure: Swift.String? = nil,
                 additionalProperties: OpenAPIRuntime.OpenAPIObjectContainer = .init()
             ) {
                 self.title = title
@@ -652,6 +659,7 @@ extension Components {
                 self.retryAfter = retryAfter
                 self.eventClosure = eventClosure
                 self.omissionClosure = omissionClosure
+                self.transferClosure = transferClosure
                 self.additionalProperties = additionalProperties
             }
             public enum CodingKeys: String, CodingKey {
@@ -662,6 +670,7 @@ extension Components {
                 case retryAfter
                 case eventClosure
                 case omissionClosure
+                case transferClosure
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -693,6 +702,10 @@ extension Components {
                     Swift.String.self,
                     forKey: .omissionClosure
                 )
+                self.transferClosure = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .transferClosure
+                )
                 additionalProperties = try decoder.decodeAdditionalProperties(knownKeys: [
                     "title",
                     "status",
@@ -700,7 +713,8 @@ extension Components {
                     "diagnostics",
                     "retryAfter",
                     "eventClosure",
-                    "omissionClosure"
+                    "omissionClosure",
+                    "transferClosure"
                 ])
             }
             public func encode(to encoder: any Swift.Encoder) throws {
@@ -732,6 +746,10 @@ extension Components {
                 try container.encodeIfPresent(
                     self.omissionClosure,
                     forKey: .omissionClosure
+                )
+                try container.encodeIfPresent(
+                    self.transferClosure,
+                    forKey: .transferClosure
                 )
                 try encoder.encodeAdditionalProperties(additionalProperties)
             }
@@ -4013,7 +4031,7 @@ extension Components {
                 ])
             }
         }
-        /// Distinct consent IDs; each target lists distinct output addresses. Normalized intent is limited to 512 KiB. Active events and attribution commands require at least one target. Retraction events require an empty array and never grant study access. Receipt lookup repeats the original event's targets exactly.
+        /// Distinct consent IDs; each target lists distinct output addresses. Normalized intent is limited to 512 KiB. Active events require at least one target. Retraction events require an empty array and never grant study access. Receipt lookup repeats the original event's targets exactly.
         ///
         ///
         /// - Remark: Generated from `#/components/schemas/EventTargets`.
@@ -4521,7 +4539,7 @@ extension Components {
         public struct RecordBundleMember: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/RecordBundleMember/commitment`.
             public var commitment: Components.Schemas.EventReceiptLookup
-            /// Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings.
+            /// Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleMember/recordings`.
@@ -4534,7 +4552,7 @@ extension Components {
             ///
             /// - Parameters:
             ///   - commitment:
-            ///   - recordings: Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings.
+            ///   - recordings: Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
             ///   - entryFullUrls: Original staged record entry order, including shared nodes; this list confers no collection or study authority.
             public init(
                 commitment: Components.Schemas.EventReceiptLookup,
@@ -5012,119 +5030,6 @@ extension Components {
                 ])
             }
         }
-        /// - Remark: Generated from `#/components/schemas/EventAttribution`.
-        public struct EventAttribution: Codable, Hashable, Sendable {
-            /// Durable client command ID, unique within the registered source.
-            ///
-            /// - Remark: Generated from `#/components/schemas/EventAttribution/commandId`.
-            public var commandId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/EventAttribution/targets`.
-            public var targets: Components.Schemas.EventTargets
-            /// Creates a new `EventAttribution`.
-            ///
-            /// - Parameters:
-            ///   - commandId: Durable client command ID, unique within the registered source.
-            ///   - targets:
-            public init(
-                commandId: Swift.String,
-                targets: Components.Schemas.EventTargets
-            ) {
-                self.commandId = commandId
-                self.targets = targets
-            }
-            public enum CodingKeys: String, CodingKey {
-                case commandId
-                case targets
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.commandId = try container.decode(
-                    Swift.String.self,
-                    forKey: .commandId
-                )
-                self.targets = try container.decode(
-                    Components.Schemas.EventTargets.self,
-                    forKey: .targets
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "commandId",
-                    "targets"
-                ])
-            }
-        }
-        /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt`.
-        public struct EventAttributionReceipt: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt/commandId`.
-            public var commandId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt/eventId`.
-            public var eventId: Swift.String
-            /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt/targetIntentSHA256`.
-            public var targetIntentSHA256: Swift.String
-            /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt/acceptedAt`.
-            public var acceptedAt: Foundation.Date
-            /// Requested exact consent/output pairs authorized at command acceptance, including already-existing grants; not current access.
-            ///
-            /// - Remark: Generated from `#/components/schemas/EventAttributionReceipt/authorizedOutputCount`.
-            public var authorizedOutputCount: Swift.Int
-            /// Creates a new `EventAttributionReceipt`.
-            ///
-            /// - Parameters:
-            ///   - commandId:
-            ///   - eventId:
-            ///   - targetIntentSHA256:
-            ///   - acceptedAt:
-            ///   - authorizedOutputCount: Requested exact consent/output pairs authorized at command acceptance, including already-existing grants; not current access.
-            public init(
-                commandId: Swift.String,
-                eventId: Swift.String,
-                targetIntentSHA256: Swift.String,
-                acceptedAt: Foundation.Date,
-                authorizedOutputCount: Swift.Int
-            ) {
-                self.commandId = commandId
-                self.eventId = eventId
-                self.targetIntentSHA256 = targetIntentSHA256
-                self.acceptedAt = acceptedAt
-                self.authorizedOutputCount = authorizedOutputCount
-            }
-            public enum CodingKeys: String, CodingKey {
-                case commandId
-                case eventId
-                case targetIntentSHA256
-                case acceptedAt
-                case authorizedOutputCount
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.commandId = try container.decode(
-                    Swift.String.self,
-                    forKey: .commandId
-                )
-                self.eventId = try container.decode(
-                    Swift.String.self,
-                    forKey: .eventId
-                )
-                self.targetIntentSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .targetIntentSHA256
-                )
-                self.acceptedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .acceptedAt
-                )
-                self.authorizedOutputCount = try container.decode(
-                    Swift.Int.self,
-                    forKey: .authorizedOutputCount
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "commandId",
-                    "eventId",
-                    "targetIntentSHA256",
-                    "acceptedAt",
-                    "authorizedOutputCount"
-                ])
-            }
-        }
         /// - Remark: Generated from `#/components/schemas/EventReceiptLookup`.
         public struct EventReceiptLookup: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/EventReceiptLookup/producerEventIdentifier`.
@@ -5271,7 +5176,7 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/EventReceipt/payloadSHA256`.
             public var payloadSHA256: Swift.String
-            /// SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID, lowercase UUIDs, lexically sorted distinct ASCII output addresses, object keys consentId then outputFullUrls, compact JSON without escaped slashes. Bind this to the original staged intent, not later attribution.
+            /// SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID, lowercase UUIDs, lexically sorted distinct ASCII output addresses, object keys consentId then outputFullUrls, compact JSON without escaped slashes. Bind this to the original staged intent, not the targets of a later submission.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/EventReceipt/targetIntentSHA256`.
@@ -5287,7 +5192,7 @@ extension Components {
             ///   - sourceId:
             ///   - producerEventIdentifier: Complete record-version or record-retraction identifier from the lifecycle Provenance entry key.
             ///   - payloadSHA256: Lowercase SHA-256 of the accepted event bytes, before any JSON normalization.
-            ///   - targetIntentSHA256: SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID, lowercase UUIDs, lexically sorted distinct ASCII output addresses, object keys consentId then outputFullUrls, compact JSON without escaped slashes. Bind this to the original staged intent, not later attribution.
+            ///   - targetIntentSHA256: SHA-256 of UTF-8 canonical target JSON: array sorted by consent ID, lowercase UUIDs, lexically sorted distinct ASCII output addresses, object keys consentId then outputFullUrls, compact JSON without escaped slashes. Bind this to the original staged intent, not the targets of a later submission.
             ///   - receivedAt:
             ///   - nodeCount:
             public init(

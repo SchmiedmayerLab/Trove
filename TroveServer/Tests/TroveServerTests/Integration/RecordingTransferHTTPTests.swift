@@ -147,6 +147,39 @@ struct RecordingTransferHTTPTests {
         }
     }
 
+    /// A closed study ends the transfer with a proof for exactly this declaration and installation.
+    @Test(arguments: ["declaration", "content"])
+    func closedStudyEndsTheTransferWithABoundProof(operation: String) async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+            let fixture = try await Self.prepare(on: app), id = UUID()
+            let declaration = Self.declaration(fixture)
+            if operation == "content" {
+                _ = try await Self.register(Self.client(app, token: token), fixture: fixture, id: id, declaration: declaration)
+            }
+            try await StudyLifecycleFixture.closeDataCollection(fixture.studyIDs[0], on: app.db)
+            let binding = try RecordingTransferCommitment.closureBinding(
+                sourceID: fixture.source.id,
+                installationID: fixture.installationID,
+                transferID: id,
+                declarationSHA256: RecordingTransferCommitment(declaration).sha256
+            )
+            try await app.test(operation == "content" ? .PUT : .POST, Self.path(fixture, id: id, operation: operation), beforeRequest: {
+                $0.bearerAuth(token)
+                $0.sourceInstallation(fixture.installationID)
+                if operation == "content" { Self.setRecordingBody(&$0) } else { try Self.setDeclaration(declaration, in: &$0) }
+            }) { response in
+                #expect(response.status == .gone)
+                let problem = try JSONDecoder().decode(Components.Schemas.ProblemDetails.self, from: Data(response.body.readableBytesView))
+                #expect(problem.transferClosure == binding)
+                #expect(problem.eventClosure == nil)
+            }
+            try await Self.expectRows(transfers: operation == "content" ? 1 : 0, attempts: 0, receipts: 0, on: app)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'study.data.refused'").first())
+            #expect(try row.decode(column: "count", as: Int.self) == 1)
+        }
+    }
+
     @Test
     func declarationWithoutASourceTypeIsRefused() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
