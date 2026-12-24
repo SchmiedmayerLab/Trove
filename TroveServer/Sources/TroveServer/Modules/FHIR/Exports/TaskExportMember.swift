@@ -254,8 +254,8 @@ extension TaskExportMember {
                 nil
             }
             if let sealedCancellation {
-                // Legacy members sealed only the effective time. Both formats require a completed pause at capture.
-                let matchesSeal = sealedCancellation.pauseCancellation.map { $0 == pause } ?? (sealedCancellation.lastModified == modified)
+                // A sealed pause cancellation names its pause, which must also have completed by capture.
+                let matchesSeal = sealedCancellation.pauseCancellation == pause
                 let earlierExcusal = excusedAt.map { $0 < pause.lowerBound } ?? false
                 if matchesSeal && !earlierExcusal {
                     return .init(

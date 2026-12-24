@@ -149,7 +149,7 @@ struct FrozenTaskExportTests {
     @Test
     func excusedAndReplacedOccurrencesAreCancelled() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            try await ProtectTaskHistory().revert(on: app.db) // Deliberately altered test evidence.
+            try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
             let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
             let exporter = try await Self.exporter()
             let open = try await Self.tasks(assignment, on: app)
@@ -212,7 +212,7 @@ struct FrozenTaskExportTests {
     @Test
     func outcomeTimeBeforeTheAssignmentExportsAtTheAssignmentTime() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            try await ProtectTaskHistory().revert(on: app.db) // Deliberately altered test evidence.
+            try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
             let exporter = try await Self.exporter()
@@ -253,7 +253,7 @@ struct FrozenTaskExportTests {
     @Test
     func changedAcceptedResultDeniesTheExport() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            try await ProtectTaskHistory().revert(on: app.db) // Deliberately altered test evidence.
+            try await TaskHistoryFixture.removeOutcomeGuards(on: app.db) // Deliberately altered test evidence.
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let exporter = try await Self.exporter()
             _ = try await Self.submit(assignment.task, identifier: "first", owner: try await Fixture.token(), on: app)

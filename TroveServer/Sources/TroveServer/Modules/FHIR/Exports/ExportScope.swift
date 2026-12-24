@@ -117,7 +117,7 @@ struct ExportScope: Sendable {
         selectors.reduce(into: SQLQueryString("FALSE")) { predicate, selector in
             let profile: SQLQueryString = "f.profile COLLATE \(ident: collation) = \(bind: selector.profile)"
             if let token = selector.sourceTypeIdentifier {
-                // A legacy unqualified output has a null source token.
+                // An output without a source token, such as a task observation, matches no qualified selector.
                 let source: SQLQueryString = "f.source_type_identifier COLLATE \(ident: collation) = \(bind: token)"
                 predicate = "\(predicate) OR (\(profile) AND COALESCE(\(source), FALSE))"
             } else {

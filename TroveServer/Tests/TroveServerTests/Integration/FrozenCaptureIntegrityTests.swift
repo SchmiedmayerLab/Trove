@@ -34,12 +34,15 @@ struct FrozenCaptureIntegrityTests {
                 "versions": "current"
             ]
             let header = try JSONSerialization.data(withJSONObject: payload)
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("""
-                INSERT INTO study_export_jobs (id, study_id, request_id, membership)
-                VALUES (\(bind: job), \(bind: study), \(bind: request), \(bind: header))
-                """)
-                .run()
+            try await app.db.transaction { database in
+                let sql = try #require(database as? any SQLDatabase)
+                try await sql.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: job))").run()
+                try await sql.raw("""
+                    INSERT INTO study_export_jobs (id, study_id, request_id, membership)
+                    VALUES (\(bind: job), \(bind: study), \(bind: request), \(bind: header))
+                    """)
+                    .run()
+            }
             let path = "\(apiBasePath)/studies/\(study)/exports/\(job)"
             let rejected = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(bearer) })
             #expect(rejected.status == .internalServerError)
@@ -429,7 +432,7 @@ extension FrozenCaptureIntegrityTests {
                 app: app,
                 researcher: researcher,
                 dueOnEnrollment: true,
-                collectionRequirements: [.init(profile: CollectionRequirement.supportedProfile, sourceKind: .participantApp)]
+                collectionRequirements: [.nativeHeartRate()]
             )
             let registration = UUID()
             let source = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {

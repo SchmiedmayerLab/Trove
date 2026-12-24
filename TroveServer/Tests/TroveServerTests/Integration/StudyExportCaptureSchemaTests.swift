@@ -141,7 +141,7 @@ struct StudyExportCaptureSchemaTests {
             let request = UUID()
             let winner = UUID()
             let loser = UUID()
-            try await Self.seal(winner, study: study, request: request, counts: (0, 0), on: sql)
+            try await Self.sealEmpty(winner, study: study, request: request, on: app.db)
             await #expect(throws: (any Error).self) {
                 try await app.db.transaction { database in
                     let transaction = try #require(database as? any SQLDatabase)
@@ -167,16 +167,22 @@ struct StudyExportCaptureSchemaTests {
     }
 
     @Test
-    func syntheticRootDefaultsToZeroAndCannotAcquireABuildLater() async throws {
+    func rootRequiresItsBuildDefaultsToZeroAndCannotAcquireAnotherBuild() async throws {
         try await TestApp.withApp { app, _ in
             let sql = try #require(app.db as? any SQLDatabase)
             let study = try await Self.createStudy(on: app.db)
             let job = UUID()
-            try await sql.raw("""
+            let insertRoot: SQLQueryString = """
                 INSERT INTO study_export_jobs (id, study_id, request_id, membership)
                 VALUES (\(bind: job), \(bind: study), \(bind: UUID()), \(bind: Data([0x31])))
-                """)
-                .run()
+                """
+            await #expect(throws: (any Error).self) { try await sql.raw(insertRoot).run() }
+            #expect(try await sql.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().isEmpty)
+            try await app.db.transaction { database in
+                let transaction = try #require(database as? any SQLDatabase)
+                try await Self.insertBuild(job, on: transaction)
+                try await transaction.raw(insertRoot).run()
+            }
             let root = try #require(try await sql.raw("SELECT event_count, task_count FROM study_export_jobs WHERE id = \(bind: job)").first())
             #expect(try root.decode(column: "event_count", as: Int64.self) == 0)
             #expect(try root.decode(column: "task_count", as: Int64.self) == 0)
@@ -212,32 +218,13 @@ struct StudyExportCaptureSchemaTests {
                     try #require(accepted.first?.receipt != nil)
                     try #require(try await store.omissionWatermark(studyID: study) == 1)
                     try #require(try await snapshot.omissionWatermark(studyID: study) == oldWatermark)
+                    try await Self.insertBuild(job, on: transaction)
                     try await Self.seal(job, study: study, request: request, counts: (0, 0), on: transaction, watermark: oldWatermark)
                 }
             } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "40001" }
             #expect(try await sql.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().isEmpty)
-            try await Self.seal(job, study: study, request: request, counts: (0, 0), on: sql, watermark: 1)
+            try await Self.sealEmpty(job, study: study, request: request, on: app.db, watermark: 1)
             #expect(try await sql.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().count == 1)
-        }
-    }
-
-    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil))
-    func legacySealCannotCompleteABuildFromAnOlderSnapshot() async throws {
-        try await TestApp.withApp { app, _ in
-            let sql = try #require(app.db as? any SQLDatabase)
-            let study = try await Self.createStudy(on: app.db)
-            let job = UUID()
-            await #expect {
-                try await app.db.transaction { database in
-                    let transaction = try #require(database as? any SQLDatabase)
-                    try await transaction.raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").run()
-                    #expect(try await transaction.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().isEmpty)
-                    try await Self.seal(job, study: study, request: UUID(), counts: (0, 0), on: sql)
-                    try await Self.insertBuild(job, on: transaction)
-                }
-            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "23503" }
-            #expect(try await sql.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().count == 1)
-            #expect(try await sql.raw("SELECT job_id FROM study_export_capture_builds WHERE job_id = \(bind: job)").all().isEmpty)
         }
     }
 }
@@ -298,6 +285,16 @@ extension StudyExportCaptureSchemaTests {
 
     private static func insertBuild(_ job: UUID, on sql: any SQLDatabase) async throws {
         try await sql.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: job))").run()
+    }
+
+    private static func sealEmpty(
+        _ job: UUID, study: UUID, request: UUID, on database: any Database, watermark: Int64 = 0
+    ) async throws {
+        try await database.transaction { database in
+            let transaction = try #require(database as? any SQLDatabase)
+            try await insertBuild(job, on: transaction)
+            try await seal(job, study: study, request: request, counts: (0, 0), on: transaction, watermark: watermark)
+        }
     }
 
     private static func insertMember(

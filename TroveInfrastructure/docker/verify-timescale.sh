@@ -17,7 +17,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
         RAISE EXCEPTION 'The authoritative database requires operator-installed TimescaleDB';
     END IF;
-    IF (SELECT count(*) FROM _fluent_migrations) <> 39
+    IF (SELECT count(*) FROM _fluent_migrations) <> 38
        OR (SELECT count(DISTINCT name) FROM _fluent_migrations WHERE name IN (
         'TroveServer.CreateGroups', 'TroveServer.CreateStudy', 'TroveServer.CreateComponents',
         'TroveServer.CreateComponentSchedules', 'TroveServer.CreateStoredArtifacts',
@@ -26,7 +26,7 @@ BEGIN
         'TroveServer.CreateSourceIdentityKeys', 'TroveServer.CreateSourceInstallations',
         'TroveServer.CreateInvitationCodes', 'TroveServer.CreateEnrollments',
         'TroveServer.CreateEnrollmentConsents', 'TroveServer.CreateAccountAttributeObservations', 'TroveServer.CreateNativeReconciliations',
-        'TroveServer.CreateTaskCompletions', 'TroveServer.ProtectTaskHistory', 'TroveServer.CreateStudyLifecycles', 'TroveServer.CreateCollectionOmissions',
+        'TroveServer.CreateTaskCompletions', 'TroveServer.CreateStudyLifecycles', 'TroveServer.CreateCollectionOmissions',
         'TroveServer.CreateAuditEvents', 'TroveServer.CreateClinicalEvents',
         'TroveServer.CreateRecordingTransfers',
         'TroveServer.CreateProviderRegistrations', 'TroveServer.CreateProviderConnections',
@@ -39,7 +39,7 @@ BEGIN
         'TroveServer.CreateInferenceDefaultEligibility',
         'TroveServer.CreateInferenceCredentialCommands', 'TroveServer.CreateHostedAuthoringAttempts',
         'TroveServer.CreateIntegrationCredentials'
-    )) <> 39 THEN
+    )) <> 38 THEN
 
         RAISE EXCEPTION 'The database schema is incomplete';
     END IF;

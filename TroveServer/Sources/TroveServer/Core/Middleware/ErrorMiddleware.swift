@@ -47,11 +47,17 @@ struct ErrorMiddleware: ServerMiddleware {
         if let serverError = underlying as? ServerError {
             if serverError.status.code >= 500 {
                 // Titles are static and name the problem type; details and diagnostics stay in the server.
-                logger.error("Server operation failed", metadata: diagnostics.merging(["title": .string(serverError.title)]) { $1 })
+                let metadata = diagnostics.merging(["title": .string(serverError.title)]) { $1 }
+                if ServerError.isClockDeferral(serverError) {
+                    logger.notice("Server operation deferred", metadata: metadata)
+                } else {
+                    logger.error("Server operation failed", metadata: metadata)
+                }
                 return ServerError(
                     status: serverError.status,
                     title: serverError.title,
-                    detail: "An unexpected error occurred"
+                    detail: "An unexpected error occurred",
+                    clockWait: serverError.clockWait
                 ).httpResponse
             }
             return serverError.httpResponse

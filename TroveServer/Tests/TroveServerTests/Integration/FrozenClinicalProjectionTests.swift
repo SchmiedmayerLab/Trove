@@ -293,7 +293,8 @@ extension FrozenClinicalProjectionTests {
                     measurementWindow: .init(
                         calendar: .gregorian, timeZone: "UTC", start: .last(.init(_type: .last, components: .init(month: 6)))
                     ),
-                    includeWorkoutRoutes: true
+                    includeWorkoutRoutes: true,
+                    sourceTypeIdentifier: "HKWorkoutTypeIdentifier"
                 )
             ]
         )

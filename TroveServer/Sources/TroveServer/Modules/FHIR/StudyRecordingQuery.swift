@@ -88,6 +88,8 @@ extension StudyDataQuery {
     /// Proves again, before a study view or any recording byte is prepared, that the grant's exact consent
     /// window selects every row of a query-created batch. This covers the recording and the summary derived
     /// from it. A grant without this proof discloses nothing; page export and recording download share this rule.
+    /// The caller holds the lock on the grant's enrollment, through ``fence(_:studyID:versions:tasks:subjectOwners:)``
+    /// or the owner locks of an export.
     func requireEveryRowSelected(
         _ event: ValidatedExchangeEvent,
         output: Output,

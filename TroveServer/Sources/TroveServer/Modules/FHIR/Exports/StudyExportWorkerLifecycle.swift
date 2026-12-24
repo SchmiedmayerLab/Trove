@@ -70,6 +70,8 @@ actor StudyExportWorkerLoop {
                     try await tick()
                 } catch is CancellationError {
                     break
+                } catch where ServerError.isClockDeferral(error) {
+                    logger.notice("Study export preparation step deferred")
                 } catch {
                     logger.error("Study export preparation step failed")
                 }

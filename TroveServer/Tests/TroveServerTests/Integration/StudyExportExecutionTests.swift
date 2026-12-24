@@ -318,11 +318,16 @@ extension StudyExportExecutionTests {
         let group = try await GroupFixtures.createGroup(on: database, name: "Export \(UUID())")
         let study = try await StudyFixtures.createStudy(on: database, groupId: group.requireId())
         let job = UUID()
-        try await sql.raw("""
-            INSERT INTO study_export_jobs (id, study_id, request_id, membership)
-            VALUES (\(bind: job), \(bind: study.requireId()), \(bind: UUID()), \(bind: Data([0x31])))
-            """)
-            .run()
+        let studyID = try study.requireId()
+        try await database.transaction { database in
+            let transaction = try #require(database as? any SQLDatabase)
+            try await transaction.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: job))").run()
+            try await transaction.raw("""
+                INSERT INTO study_export_jobs (id, study_id, request_id, membership)
+                VALUES (\(bind: job), \(bind: studyID), \(bind: UUID()), \(bind: Data([0x31])))
+                """)
+                .run()
+        }
         try await StudyExportExecution(sql: sql).enqueue(job)
         return job
     }

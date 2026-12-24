@@ -14,7 +14,7 @@ import VaporTesting
 private actor ExportAuthorityFixture {
     private var remainingChecks: Int?
     private var hasResearcherRole = true
-    private var unavailable = false
+    private var unavailable: ServerError?
 
     func allowChecks(_ count: Int) {
         remainingChecks = count
@@ -22,21 +22,21 @@ private actor ExportAuthorityFixture {
 
     func restore() {
         remainingChecks = nil
-        unavailable = false
+        unavailable = nil
     }
 
     func dropResearcherRole() {
         hasResearcherRole = false
     }
 
-    func makeUnavailable() {
-        unavailable = true
+    func makeUnavailable(
+        _ error: ServerError = .init(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+    ) {
+        unavailable = error
     }
 
     func authority(for actor: AuditActor, groups: [String]) throws -> GrantorAuthority {
-        guard !unavailable else {
-            throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
-        }
+        if let unavailable { throw unavailable }
         let enabled = remainingChecks.map { $0 > 0 } ?? true
         if let count = remainingChecks {
             remainingChecks = max(0, count - 1)
@@ -373,6 +373,32 @@ extension StudyExportDispatchTests {
             }
             #expect(ready.status == .ready)
             #expect(await !storage.hasPendingUploadAction)
+        }
+    }
+}
+
+
+extension StudyExportDispatchTests {
+    /// The deferral is raised before the export runs; the worker handles it like one from the consent history.
+    @Test
+    func aClockDeferralKeepsTheJobForTheNextAttempt() async throws {
+        let authority = ExportAuthorityFixture()
+        try await TestApp.withApp(
+            token: .researcher(groups: Self.groups),
+            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+        ) { app, token in
+            let job = try await Self.create(app: app, token: token)
+            #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
+            let now = Date()
+            await authority.makeUnavailable(.deferred(until: now.addingTimeInterval(60), asOf: now, title: "Synthetic", detail: "Synthetic"))
+            let worker = try Self.worker(app)
+            await #expect { try await worker.tick() } throws: { ServerError.isClockDeferral($0) }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let dispatch = try #require(try await sql.raw("SELECT denied FROM study_export_dispatch").first())
+            #expect(try !dispatch.decode(column: "denied", as: Bool.self))
+            await authority.restore()
+            #expect(try await StudyExportDispatch(sql: sql).next(now: Date().addingTimeInterval(60))?.jobID == job.id)
+            #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
         }
     }
 }

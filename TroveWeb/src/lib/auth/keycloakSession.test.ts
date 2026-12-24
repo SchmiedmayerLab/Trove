@@ -3,7 +3,7 @@
 
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { client } from "../api/client";
+import { apiSessionSignal, client } from "../api/client";
 import {
   bindKeycloakSession,
   type AuthUser,
@@ -18,11 +18,15 @@ const bindings: Array<ReturnType<typeof bindKeycloakSession>> = [];
 const keycloakFixture = (): SessionKeycloak => {
   const keycloak: SessionKeycloak = {
     authenticated: true,
+    clientId: "trove-dashboard",
+    isTokenExpired: vi.fn().mockReturnValue(false),
     token: "initial-token",
     tokenParsed: {
       iss: "https://identity.example.test/realms/trove",
       sub: "researcher-1",
+      sid: "dashboard-login-1",
       aud: "trove-api",
+      azp: "trove-dashboard",
       given_name: "Jane",
       family_name: "Researcher",
       email: "jane@example.test",
@@ -50,7 +54,9 @@ const setup = (keycloak = keycloakFixture()) => {
   });
   const onUser = vi.fn<(user: AuthUser | null) => void>();
   const onEnded = vi.fn<() => void>();
+  const onExpired = vi.fn();
   const binding = bindKeycloakSession(keycloak, {
+    onExpired,
     clearCache: () => cache.clear(),
     onUser,
     onEnded,
@@ -65,7 +71,7 @@ const setup = (keycloak = keycloakFixture()) => {
       }),
     );
   });
-  return { keycloak, cache, binding, onUser, onEnded, requests };
+  return { keycloak, cache, binding, onUser, onEnded, onExpired, requests };
 };
 
 afterEach(() => {
@@ -75,6 +81,45 @@ afterEach(() => {
 });
 
 describe("Keycloak session lifetime", () => {
+  it("clears platform inventory when the API realm role is removed on refresh", () => {
+    const keycloak = keycloakFixture();
+    keycloak.tokenParsed = {
+      ...keycloak.tokenParsed,
+      roles: ["platform-inference-fixture"],
+      groups: [],
+    };
+    const { binding, cache, onUser, onEnded } = setup(keycloak);
+    binding.synchronize();
+    const inventory = ["listPlatformInferenceRoutes"];
+    cache.setQueryData(inventory, { routes: [{ routeId: "private-route" }] });
+
+    keycloak.token = "refreshed-token";
+    keycloak.tokenParsed = { ...keycloak.tokenParsed, roles: [] };
+    keycloak.onAuthRefreshSuccess?.();
+
+    expect(onUser).toHaveBeenLastCalledWith(null);
+    expect(onEnded).toHaveBeenCalledTimes(1);
+    expect(cache.getQueryData(inventory)).toBeUndefined();
+  });
+
+  it("ends the session when refresh omits a previously empty API role claim", async () => {
+    const keycloak = keycloakFixture();
+    keycloak.tokenParsed = { ...keycloak.tokenParsed, roles: [], groups: [] };
+    const { binding, cache, onUser, onEnded, requests } = setup(keycloak);
+    binding.synchronize();
+    cache.setQueryData(["private"], "old-data");
+
+    keycloak.token = "refreshed-token";
+    Reflect.deleteProperty(keycloak.tokenParsed, "roles");
+    keycloak.onAuthRefreshSuccess?.();
+
+    expect(onUser).toHaveBeenLastCalledWith(null);
+    expect(onEnded).toHaveBeenCalledTimes(1);
+    expect(cache.getQueryData(["private"])).toBeUndefined();
+    await client.get({ url: "/fixture", throwOnError: true });
+    expect(requests[0]?.headers.get("Authorization")).toBeNull();
+  });
+
   it("allows signed-out initialization without ending or authenticating a session", async () => {
     const keycloak = keycloakFixture();
     await keycloak.clearToken();
@@ -127,7 +172,30 @@ describe("Keycloak session lifetime", () => {
     expect(onEnded).not.toHaveBeenCalled();
   });
 
-  it.each(["onAuthLogout", "onAuthRefreshError", "onAuthError"] as const)(
+  it("aborts the old API lifetime before a refreshed token from another login can be sent", async () => {
+    const { keycloak, binding, cache, onEnded, requests } = setup();
+    binding.synchronize();
+    const session = apiSessionSignal();
+    cache.setQueryData(["private"], "old-data");
+    vi.mocked(keycloak.updateToken).mockImplementation(() => {
+      keycloak.token = "refreshed-token";
+      keycloak.tokenParsed = {
+        ...keycloak.tokenParsed,
+        sid: "dashboard-login-2",
+      };
+      return Promise.resolve(true);
+    });
+
+    await expect(
+      client.get({ url: "/fixture", throwOnError: true }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(session.aborted).toBe(true);
+    expect(cache.getQueryData(["private"])).toBeUndefined();
+    expect(onEnded).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each(["onAuthLogout", "onAuthError"] as const)(
     "%s closes requests, credentials and cached data together",
     async (event) => {
       const { keycloak, binding, cache, onUser, onEnded, requests } = setup();
@@ -155,7 +223,7 @@ describe("Keycloak session lifetime", () => {
     const { binding, cache, onUser, onEnded, requests } = setup(keycloak);
     binding.synchronize();
     cache.setQueryData(["private"], "old-data");
-    keycloak.onAuthRefreshError?.();
+    keycloak.onAuthLogout?.();
     expect(keycloak.token).toBe("initial-token");
     expect(cache.getQueryData(["private"])).toBeUndefined();
     expect(onUser).toHaveBeenLastCalledWith(null);
@@ -178,7 +246,7 @@ describe("Keycloak session lifetime", () => {
     const { binding, cache, onUser, onEnded, requests } = setup(keycloak);
     binding.synchronize();
     cache.setQueryData(["private"], "old-data");
-    keycloak.onAuthRefreshError?.();
+    keycloak.onAuthLogout?.();
     // The token remains set after the failed clear, so a later event retries it.
     keycloak.onAuthLogout?.();
     expect(attempts).toBe(2);
@@ -195,6 +263,7 @@ describe("Keycloak session lifetime", () => {
     { sub: "other-researcher" },
     { iss: "https://other.example.test" },
     { aud: "other-api" },
+    { azp: "trove-draft-client" },
     { groups: ["/Lab/researcher"] },
     { realm_access: { roles: [] } },
   ])("ends the session when authority changes: %j", (changes) => {
@@ -211,11 +280,19 @@ describe("Keycloak session lifetime", () => {
   it.each([
     { iss: "" },
     { sub: "" },
+    { sid: undefined },
+    { sid: "" },
+    { sid: 42 },
+    { sid: "é".repeat(128) },
     { aud: undefined },
     { aud: [] },
+    { azp: undefined },
+    { azp: "" },
+    { azp: ["trove-dashboard"] },
     { groups: false },
     { groups: [null] },
     { realm_access: null },
+    { roles: [null] },
   ])("rejects malformed authority claims at initialization: %j", (changes) => {
     const keycloak = keycloakFixture();
     // Model malformed decoded token data without asserting that it is a valid claim type.
@@ -262,13 +339,23 @@ describe("Keycloak session lifetime", () => {
     expect(onUser).toHaveBeenLastCalledWith(null);
   });
 
-  it("closes the session when expiry-driven refresh fails", async () => {
-    const { keycloak, binding, onEnded } = setup();
+  it("ends immediately when refresh reports revoked credentials", async () => {
+    const { keycloak, binding, onEnded, cache, requests } = setup();
     binding.synchronize();
-    vi.mocked(keycloak.updateToken).mockRejectedValue(new Error("Offline"));
+    cache.setQueryData(["private"], "old-data");
+    const revoked = Object.assign(new Error("Refresh rejected"), {
+      response: new Response(null, { status: 400 }),
+    });
+    vi.mocked(keycloak.updateToken).mockImplementation(() => {
+      keycloak.onAuthRefreshError?.();
+      // The adapter's asynchronous clear can finish after updateToken rejects.
+      return Promise.reject(revoked);
+    });
     keycloak.onTokenExpired?.();
-    await vi.waitFor(() => expect(onEnded).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onEnded).toHaveBeenCalledOnce());
     expect(keycloak.token).toBeUndefined();
+    expect(cache.getQueryData(["private"])).toBeUndefined();
+    expect(requests).toHaveLength(0);
   });
 
   it("does not adopt a different account through a new authentication callback", () => {
@@ -336,6 +423,7 @@ describe("Keycloak session lifetime", () => {
       },
       onUser: vi.fn(),
       onEnded,
+      onExpired: vi.fn(),
     });
     bindings.push(binding);
     binding.synchronize();
@@ -366,5 +454,753 @@ describe("Keycloak session lifetime", () => {
     expect(current.cache.getQueryData(["private"])).toBe("current");
     keycloak.onAuthLogout?.();
     expect(current.onEnded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Keycloak logout with browser exports", () => {
+  const deferred = <T>() => {
+    let resolve: (value: T | PromiseLike<T>) => void = () => {
+      throw new Error("Promise resolver is not initialized");
+    };
+    const promise = new Promise<T>((accept) => {
+      resolve = accept;
+    });
+    return { promise, resolve };
+  };
+  const logout = () =>
+    vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+
+  it("keeps the current session until the server confirms closure", async () => {
+    const { binding, keycloak, onEnded } = setup();
+    binding.synchronize();
+    const inbound = deferred<Request>();
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", (request: Request) => {
+      inbound.resolve(request);
+      return response.promise;
+    });
+    const redirect = logout();
+    const pending = binding.closeAndLogout(redirect);
+    const request = await inbound.promise;
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe(
+      "/api/v0/exports/browser-downloads/close-session",
+    );
+    expect(request.headers.get("Authorization")).toBe("Bearer initial-token");
+    expect(redirect).not.toHaveBeenCalled();
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(keycloak.authenticated).toBe(true);
+    response.resolve(new Response(null, { status: 204 }));
+    await pending;
+    expect(redirect).toHaveBeenCalledOnce();
+    expect(onEnded).toHaveBeenCalledOnce();
+    expect(keycloak.authenticated).toBe(false);
+  });
+
+  it("uses the current token and preserves sign-out retry after a transport failure", async () => {
+    const { binding, keycloak, cache, onEnded } = setup();
+    binding.synchronize();
+    cache.setQueryData(["private"], "existing");
+    vi.mocked(keycloak.updateToken).mockRejectedValue(
+      new Error("Keycloak unavailable"),
+    );
+    const fetch = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockRejectedValueOnce(new TypeError("Network unavailable"))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const redirect = logout();
+
+    await expect(binding.closeAndLogout(redirect)).rejects.toThrow(
+      "Network unavailable",
+    );
+    expect(keycloak.updateToken).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(cache.getQueryData(["private"])).toBe("existing");
+    expect(keycloak.token).toBe("initial-token");
+
+    await binding.closeAndLogout(redirect);
+    expect(
+      fetch.mock.calls.map(([request]) => request.headers.get("Authorization")),
+    ).toEqual(["Bearer initial-token", "Bearer initial-token"]);
+    expect(keycloak.updateToken).not.toHaveBeenCalled();
+    expect(redirect).toHaveBeenCalledOnce();
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it.each(["api", "expiry timer"])(
+    "allows sign-out retry when a pending %s refresh fails with a still-valid token",
+    async (source) => {
+      const { binding, keycloak, cache, onUser, onEnded } = setup();
+      binding.synchronize();
+      cache.setQueryData(["private"], "existing");
+      const refreshStarted = deferred<undefined>();
+      const refreshError = deferred<Error>();
+      vi.mocked(keycloak.updateToken).mockImplementationOnce(async () => {
+        refreshStarted.resolve(undefined);
+        const error = await refreshError.promise;
+        keycloak.onAuthRefreshError?.();
+        throw error;
+      });
+      const closeStarted = deferred<Request>();
+      const firstResponse = deferred<Response>();
+      const fetch = vi
+        .fn<(request: Request) => Promise<Response>>()
+        .mockImplementationOnce((request) => {
+          closeStarted.resolve(request);
+          return firstResponse.promise;
+        })
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      vi.stubGlobal("fetch", fetch);
+
+      let apiRejection: Promise<unknown> | undefined;
+      if (source === "api") {
+        apiRejection = Promise.resolve(
+          expect(
+            client.get({ url: "/fixture", throwOnError: true }),
+          ).rejects.toThrow("Keycloak temporarily unavailable"),
+        );
+      } else keycloak.onTokenExpired?.();
+      await refreshStarted.promise;
+
+      const redirect = logout();
+      const firstAttempt = expect(
+        binding.closeAndLogout(redirect),
+      ).rejects.toMatchObject({
+        status: 503,
+      });
+      const originalClose = await closeStarted.promise;
+      expect(originalClose.headers.get("Authorization")).toBe(
+        "Bearer initial-token",
+      );
+      refreshError.resolve(
+        Object.assign(new Error("Keycloak temporarily unavailable"), {
+          response: new Response(null, { status: 503 }),
+        }),
+      );
+      firstResponse.resolve(new Response(null, { status: 503 }));
+      await Promise.all([apiRejection, firstAttempt]);
+
+      expect(originalClose.signal.aborted).toBe(false);
+      expect(cache.getQueryData(["private"])).toBe("existing");
+      expect(onUser).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: "Jane Researcher" }),
+      );
+      expect(onEnded).not.toHaveBeenCalled();
+      expect(keycloak.token).toBe("initial-token");
+      expect(redirect).not.toHaveBeenCalled();
+
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+        keycloak.token = "refreshed-token";
+        vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+        keycloak.onAuthRefreshSuccess?.();
+        return Promise.resolve(true);
+      });
+      await binding.closeAndLogout(redirect);
+      expect(
+        fetch.mock.calls.map(([request]) =>
+          request.headers.get("Authorization"),
+        ),
+      ).toEqual(["Bearer initial-token", "Bearer refreshed-token"]);
+      expect(redirect).toHaveBeenCalledOnce();
+      expect(onEnded).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the view and cached data while expiry renewal is pending and sends waiting requests with the renewed token", async () => {
+    const { binding, keycloak, cache, onUser, onExpired, requests } = setup();
+    binding.synchronize();
+    const beforeExpiry = apiSessionSignal();
+    cache.setQueryData(["private"], "old data");
+    const held = deferred<boolean>();
+    vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+
+    keycloak.onTokenExpired?.();
+    const read = client.get({ url: "/fixture", throwOnError: true });
+    await vi.waitFor(() => expect(keycloak.updateToken).toHaveBeenCalledOnce());
+    expect(beforeExpiry.aborted).toBe(false);
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(onUser).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "Jane Researcher" }),
+    );
+    expect(cache.getQueryData(["private"])).toBe("old data");
+    expect(requests).toHaveLength(0);
+
+    keycloak.token = "fresh-same-session";
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+    keycloak.onAuthRefreshSuccess?.();
+    held.resolve(true);
+    await read;
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers.get("Authorization")).toBe(
+      "Bearer fresh-same-session",
+    );
+    expect(keycloak.updateToken).toHaveBeenCalledOnce();
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(cache.getQueryData(["private"])).toBe("old data");
+    expect(beforeExpiry.aborted).toBe(false);
+  });
+
+  it.each(["first request", "concurrent request"])(
+    "holds the %s for renewal after expiry and fails it closed when renewal fails",
+    async (source) => {
+      const { binding, keycloak, cache, onUser, onExpired, requests } = setup();
+      binding.synchronize();
+      const signal = apiSessionSignal();
+      cache.setQueryData(["private"], "old data");
+      const held = deferred<undefined>();
+      const started = deferred<undefined>();
+      vi.mocked(keycloak.updateToken).mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        await held.promise;
+        keycloak.onAuthRefreshError?.();
+        throw Object.assign(new Error("Keycloak unavailable"), {
+          response: new Response(null, { status: 503 }),
+        });
+      });
+      const read = () =>
+        expect(
+          client.get({ url: "/fixture", throwOnError: true }),
+        ).rejects.toMatchObject({ name: "AbortError" });
+      const pending = [];
+      if (source === "concurrent request") {
+        pending.push(read());
+        await started.promise;
+      }
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      pending.push(read());
+      await started.promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(signal.aborted).toBe(false);
+      expect(onExpired).not.toHaveBeenCalled();
+      expect(cache.getQueryData(["private"])).toBe("old data");
+
+      held.resolve(undefined);
+      await Promise.all(pending);
+      expect(signal.aborted).toBe(true);
+      expect(onExpired).toHaveBeenCalledOnce();
+      expect(onUser).toHaveBeenLastCalledWith(null);
+      expect(cache.getQueryCache().getAll()).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+      expect(keycloak.updateToken).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("hides the view and fails waiting requests closed when renewal outlasts its bound", async () => {
+    vi.useFakeTimers();
+    try {
+      const { binding, keycloak, cache, onUser, onExpired, requests } = setup();
+      binding.synchronize();
+      cache.setQueryData(["private"], "old data");
+      const held = deferred<boolean>();
+      vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+
+      keycloak.onTokenExpired?.();
+      const read = expect(
+        client.get({ url: "/fixture", throwOnError: true }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(onExpired).not.toHaveBeenCalled();
+      expect(cache.getQueryData(["private"])).toBe("old data");
+      await vi.advanceTimersByTimeAsync(1);
+      await read;
+      expect(onExpired).toHaveBeenCalledOnce();
+      expect(onUser).toHaveBeenLastCalledWith(null);
+      expect(cache.getQueryCache().getAll()).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+
+      // A late same-session renewal reopens the view without the cleared data.
+      keycloak.token = "fresh-same-session";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      keycloak.onAuthRefreshSuccess?.();
+      held.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onUser).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: "Jane Researcher" }),
+      );
+      expect(cache.getQueryCache().getAll()).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await client.get({ url: "/fixture", throwOnError: true });
+      expect(requests[0]?.headers.get("Authorization")).toBe(
+        "Bearer fresh-same-session",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the renewal bound after a timely renewal and arms a new one at the next expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      const { binding, keycloak, onExpired } = setup();
+      binding.synchronize();
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+        keycloak.token = "fresh-same-session";
+        vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+        keycloak.onAuthRefreshSuccess?.();
+        return Promise.resolve(true);
+      });
+      keycloak.onTokenExpired?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(keycloak.updateToken).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+
+      const held = deferred<boolean>();
+      vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      keycloak.onTokenExpired?.();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(onExpired).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onExpired).toHaveBeenCalledOnce();
+      held.resolve(false);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the renewal bound when the session ends during renewal", async () => {
+    vi.useFakeTimers();
+    try {
+      const { binding, keycloak, onEnded, onExpired } = setup();
+      binding.synchronize();
+      // Keycloak throws once its credentials are cleared.
+      vi.mocked(keycloak.isTokenExpired).mockImplementation(() => {
+        if (!keycloak.tokenParsed) throw new Error("Not authenticated");
+        return true;
+      });
+      vi.mocked(keycloak.updateToken).mockReturnValueOnce(
+        deferred<boolean>().promise,
+      );
+      keycloak.onTokenExpired?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(keycloak.updateToken).toHaveBeenCalledOnce();
+
+      await keycloak.clearToken();
+      expect(onEnded).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(onExpired).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renews an expired token when a view binds after an unbound expiry", async () => {
+    const first = setup();
+    first.binding.synchronize();
+    const { keycloak } = first;
+    first.binding.dispose();
+    const held = deferred<boolean>();
+    vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    keycloak.onTokenExpired?.();
+    expect(keycloak.updateToken).not.toHaveBeenCalled();
+
+    const current = setup(keycloak);
+    await vi.waitFor(() => expect(keycloak.updateToken).toHaveBeenCalledOnce());
+    expect(current.onExpired).not.toHaveBeenCalled();
+    expect(current.onUser).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "Jane Researcher" }),
+    );
+    keycloak.token = "fresh-same-session";
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+    keycloak.onAuthRefreshSuccess?.();
+    held.resolve(true);
+    await client.get({ url: "/fixture", throwOnError: true });
+    expect(current.requests[0]?.headers.get("Authorization")).toBe(
+      "Bearer fresh-same-session",
+    );
+    expect(current.onExpired).not.toHaveBeenCalled();
+  });
+
+  it("delivers the SDK's captured expiry callback to the rebound view", async () => {
+    const first = setup();
+    first.binding.synchronize();
+    const { keycloak } = first;
+    const captured = keycloak.onTokenExpired;
+    first.binding.dispose();
+    const current = setup(keycloak);
+    current.binding.synchronize();
+    current.cache.setQueryData(["private"], "current data");
+    vi.mocked(keycloak.updateToken).mockRejectedValueOnce(
+      Object.assign(new Error("Keycloak unavailable"), {
+        response: new Response(null, { status: 503 }),
+      }),
+    );
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    captured?.();
+    expect(current.onExpired).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(current.onExpired).toHaveBeenCalledOnce());
+    expect(keycloak.updateToken).toHaveBeenCalledOnce();
+    expect(current.onUser).toHaveBeenLastCalledWith(null);
+    expect(current.cache.getQueryCache().getAll()).toHaveLength(0);
+    expect(first.onExpired).not.toHaveBeenCalled();
+  });
+
+  it("keeps an authority change terminal across a rebind and a late SDK success", async () => {
+    const first = setup();
+    first.binding.synchronize();
+    const { keycloak } = first;
+    const original = keycloak.tokenParsed;
+    const held = deferred<boolean>();
+    vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+    const read = expect(
+      client.get({ url: "/fixture", throwOnError: true }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(keycloak.updateToken).toHaveBeenCalledOnce());
+    first.binding.dispose();
+    keycloak.tokenParsed = { ...original, sid: "other-login" };
+    const current = setup(keycloak);
+    current.binding.synchronize();
+    expect(current.onEnded).toHaveBeenCalledOnce();
+
+    // The SDK installs the response and invokes the current handler before
+    // resolving the original updateToken call.
+    keycloak.token = "late-original-token";
+    keycloak.tokenParsed = original;
+    keycloak.onAuthRefreshSuccess?.();
+    held.resolve(true);
+    await read;
+    expect(current.onUser.mock.calls.every(([user]) => user === null)).toBe(
+      true,
+    );
+    expect(current.onEnded).toHaveBeenCalledOnce();
+    await client.get({ url: "/fixture", throwOnError: true });
+    expect(current.requests[0]?.headers.has("Authorization")).toBe(false);
+  });
+
+  it.each(["success", "revocation"])(
+    "keeps the replacement SDK active after late %s from the old SDK",
+    async (outcome) => {
+      const first = setup();
+      first.binding.synchronize();
+      const held = deferred<boolean>();
+      const sdkUpdate = held.promise.then(async () => {
+        if (outcome === "revocation") {
+          await first.keycloak.clearToken();
+          first.keycloak.onAuthRefreshError?.();
+          throw Object.assign(new Error("Refresh revoked"), {
+            response: new Response(null, { status: 400 }),
+          });
+        }
+        first.keycloak.token = "late-original-token";
+        first.keycloak.onAuthRefreshSuccess?.();
+        return true;
+      });
+      vi.mocked(first.keycloak.updateToken).mockReturnValueOnce(sdkUpdate);
+      const read = expect(
+        client.get({ url: "/fixture", throwOnError: true }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() =>
+        expect(first.keycloak.updateToken).toHaveBeenCalledOnce(),
+      );
+      const replacementSDK = keycloakFixture();
+      replacementSDK.token = "replacement-token";
+      replacementSDK.tokenParsed = {
+        ...replacementSDK.tokenParsed,
+        sid: "replacement-login",
+      };
+      const current = setup(replacementSDK);
+      current.binding.synchronize();
+      current.cache.setQueryData(["private"], "current data");
+      const signal = apiSessionSignal();
+      held.resolve(true);
+      await sdkUpdate.catch(() => undefined);
+      await read;
+      await client.get({ url: "/fixture", throwOnError: true });
+      expect(current.onEnded).not.toHaveBeenCalled();
+      expect(current.onExpired).not.toHaveBeenCalled();
+      expect(signal.aborted).toBe(false);
+      expect(current.cache.getQueryData(["private"])).toBe("current data");
+      expect(current.requests[0]?.headers.get("Authorization")).toBe(
+        "Bearer replacement-token",
+      );
+    },
+  );
+
+  it("cancels a rebound view's sign-out wait without reopening access", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = setup();
+      first.binding.synchronize();
+      const { keycloak } = first;
+      const held = deferred<boolean>();
+      vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+      const redirect = logout();
+      const cancelled = expect(
+        first.binding.closeAndLogout(redirect),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      first.binding.dispose();
+      const current = setup(keycloak);
+      await cancelled;
+      expect(vi.getTimerCount()).toBe(0);
+      keycloak.token = "fresh-for-closure";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      keycloak.onAuthRefreshSuccess?.();
+      held.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.onExpired).toHaveBeenCalledOnce();
+      expect(current.onUser).not.toHaveBeenCalled();
+      expect(current.requests).toHaveLength(0);
+      expect(redirect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["expiry callback", "sign-out"])(
+    "bounds sign-out when %s first observes expiry and fences only on explicit retry",
+    async (source) => {
+      vi.useFakeTimers();
+      try {
+        const { binding, keycloak, onUser, onExpired } = setup();
+        binding.synchronize();
+        const held = deferred<boolean>();
+        vi.mocked(keycloak.updateToken).mockReturnValueOnce(held.promise);
+        vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+        const fetch = vi
+          .fn<(request: Request) => Promise<Response>>()
+          .mockResolvedValueOnce(new Response(null, { status: 503 }))
+          .mockResolvedValueOnce(new Response(null, { status: 204 }));
+        vi.stubGlobal("fetch", fetch);
+
+        if (source === "expiry callback") keycloak.onTokenExpired?.();
+        const redirect = logout();
+        const first = expect(
+          binding.closeAndLogout(redirect),
+        ).rejects.toMatchObject({
+          name: "TimeoutError",
+        });
+        expect(onExpired).toHaveBeenCalledOnce();
+        expect(onUser).toHaveBeenLastCalledWith(null);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await first;
+        expect(vi.getTimerCount()).toBe(0);
+        expect(onExpired).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(redirect).not.toHaveBeenCalled();
+        expect(keycloak.updateToken).toHaveBeenCalledOnce();
+
+        keycloak.token = "fresh-for-closure";
+        vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+        keycloak.onAuthRefreshSuccess?.();
+        held.resolve(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(onUser).toHaveBeenLastCalledWith(null);
+        expect(fetch).not.toHaveBeenCalled();
+
+        await expect(binding.closeAndLogout(redirect)).rejects.toMatchObject({
+          status: 503,
+        });
+        expect(redirect).not.toHaveBeenCalled();
+        await binding.closeAndLogout(redirect);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(0);
+        for (const [request] of fetch.mock.calls) {
+          expect(request.url).toMatch(/browser-downloads\/close-session$/);
+          expect(request.headers.get("Authorization")).toBe(
+            "Bearer fresh-for-closure",
+          );
+        }
+        expect(redirect).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("clears cached access when expiry renewal returns 503 and keeps only session closure available", async () => {
+    const { binding, keycloak, cache, onUser, onExpired } = setup();
+    binding.synchronize();
+    cache.setQueryData(["private"], "existing");
+    const protectedSession = apiSessionSignal();
+    const oldRequest = deferred<Request>();
+    const oldResponse = deferred<Response>();
+    const fetch = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockImplementationOnce((request) => {
+        oldRequest.resolve(request);
+        return oldResponse.promise;
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const oldResult = expect(
+      client.get({ url: "/fixture", throwOnError: true }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    const request = await oldRequest.promise;
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+      keycloak.onAuthRefreshError?.();
+      return Promise.reject(
+        Object.assign(new Error("Keycloak unavailable"), {
+          response: new Response(null, { status: 503 }),
+        }),
+      );
+    });
+
+    keycloak.onTokenExpired?.();
+    await vi.waitFor(() => expect(onExpired).toHaveBeenCalledOnce());
+    expect(onUser).toHaveBeenLastCalledWith(null);
+    expect(cache.getQueryData(["private"])).toBeUndefined();
+    expect(protectedSession.aborted).toBe(true);
+    expect(request.signal.aborted).toBe(true);
+    oldResponse.resolve(Response.json({ private: "late" }));
+    await oldResult;
+
+    const redirect = logout();
+    vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+      keycloak.token = "renewed-for-closure";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      keycloak.onAuthRefreshSuccess?.();
+      return Promise.resolve(true);
+    });
+    await expect(
+      client.get({ url: "/fixture", throwOnError: true }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).toHaveBeenCalledOnce();
+    await expect(binding.closeAndLogout(redirect)).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(onUser).toHaveBeenLastCalledWith(null);
+    expect(cache.getQueryData(["private"])).toBeUndefined();
+    expect(redirect).not.toHaveBeenCalled();
+    await binding.closeAndLogout(redirect);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const close = fetch.mock.calls[1]?.[0];
+    expect(new URL(close.url).pathname).toBe(
+      "/api/v0/exports/browser-downloads/close-session",
+    );
+    expect(close.headers.get("Authorization")).toBe(
+      "Bearer renewed-for-closure",
+    );
+    expect(onUser.mock.calls.slice(-2)).toEqual([[null], [null]]);
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it("does not send an expired token and can retry after the session refreshes", async () => {
+    const { binding, keycloak, onEnded } = setup();
+    binding.synchronize();
+    vi.mocked(keycloak.isTokenExpired).mockReturnValue(true);
+    const fetch = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const redirect = logout();
+
+    await expect(binding.closeAndLogout(redirect)).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(keycloak.updateToken).toHaveBeenCalledOnce();
+    expect(onEnded).not.toHaveBeenCalled();
+
+    vi.mocked(keycloak.updateToken).mockImplementationOnce(() => {
+      keycloak.token = "refreshed-token";
+      vi.mocked(keycloak.isTokenExpired).mockReturnValue(false);
+      keycloak.onAuthRefreshSuccess?.();
+      return Promise.resolve(true);
+    });
+    await binding.closeAndLogout(redirect);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[0]?.headers.get("Authorization")).toBe(
+      "Bearer refreshed-token",
+    );
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it("allows a retry after a rejected or unexpected acknowledgement", async () => {
+    const { binding, keycloak, onEnded } = setup();
+    binding.synchronize();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ state: "unconfirmed" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const redirect = logout();
+    await expect(binding.closeAndLogout(redirect)).rejects.toThrow();
+    await expect(binding.closeAndLogout(redirect)).rejects.toThrow();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(keycloak.authenticated).toBe(true);
+    await binding.closeAndLogout(redirect);
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it("cannot send an old sign-out action under the replacement session", async () => {
+    const first = setup();
+    first.binding.synchronize();
+    const replacement = setup();
+    replacement.binding.synchronize();
+    const redirect = logout();
+
+    await expect(first.binding.closeAndLogout(redirect)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(replacement.requests).toHaveLength(0);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(replacement.onEnded).not.toHaveBeenCalled();
+  });
+
+  it("does not redirect if the Keycloak session ID changes before acknowledgement", async () => {
+    const { binding, keycloak, onEnded } = setup();
+    binding.synchronize();
+    const inbound = deferred<undefined>();
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", () => {
+      inbound.resolve(undefined);
+      return response.promise;
+    });
+    const redirect = logout();
+    const pending = expect(
+      binding.closeAndLogout(redirect),
+    ).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await inbound.promise;
+    keycloak.token = "different-session-token";
+    keycloak.tokenParsed = {
+      ...keycloak.tokenParsed,
+      sid: "other-login-session",
+    };
+    response.resolve(new Response(null, { status: 204 }));
+    await pending;
+    expect(redirect).not.toHaveBeenCalled();
+    expect(onEnded).toHaveBeenCalledOnce();
+    expect(keycloak.authenticated).toBe(true);
+    expect(keycloak.token).toBe("different-session-token");
+    keycloak.onAuthRefreshSuccess?.();
+    expect(keycloak.token).toBe("different-session-token");
+  });
+
+  it("cannot log out a new browser session after an old close finishes", async () => {
+    const { binding } = setup();
+    binding.synchronize();
+    const inbound = deferred<undefined>();
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", () => {
+      inbound.resolve(undefined);
+      return response.promise;
+    });
+    const redirect = logout();
+    const pending = expect(binding.closeAndLogout(redirect)).rejects.toThrow();
+    await inbound.promise;
+    const replacement = setup();
+    replacement.binding.synchronize();
+    response.resolve(new Response(null, { status: 204 }));
+    await pending;
+    expect(redirect).not.toHaveBeenCalled();
+    expect(replacement.keycloak.authenticated).toBe(true);
+    expect(replacement.onEnded).not.toHaveBeenCalled();
   });
 });

@@ -119,6 +119,31 @@ extension CreateStudyExports {
             """
     }
 
+    /// Checks the insert of a job root, which seals its capture build.
+    private static func postgresSealChecks() -> SQLQueryString {
+        let watermark = CreateCollectionOmissions.latestAdmission(study: "NEW.study_id", schema: "public")
+        return """
+            PERFORM pg_advisory_xact_lock(hashtextextended('study_export_capture:' || NEW.id::text, 0));
+            PERFORM 1 FROM public.study_export_capture_builds WHERE job_id = NEW.id FOR UPDATE;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Study export job requires its capture build' USING ERRCODE = '23503';
+            END IF;
+            -- The admission lock orders commits. The watermark query must also see those commits.
+            IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+                RAISE EXCEPTION 'Study export sealing requires a fresh admission watermark' USING ERRCODE = '40001';
+            END IF;
+            -- Take the study FK lock first, in the same order as the capture path.
+            PERFORM 1 FROM public.studies WHERE id = NEW.study_id FOR KEY SHARE;
+            PERFORM \(CreateCollectionOmissions.admissionOrderLock(study: "NEW.study_id"));
+            IF NEW.omission_watermark IS DISTINCT FROM (\(watermark)) THEN
+                RAISE EXCEPTION 'Study export omission watermark is stale' USING ERRCODE = '23514';
+            END IF;
+            IF NOT (\(Self.captureCountsMatch(schema: "public", sqlite: false))) THEN
+                RAISE EXCEPTION 'Study export capture members must match the job counts' USING ERRCODE = '23514';
+            END IF;
+            """
+    }
+
     func createPostgresJobs(on database: any Database) async throws {
         try await database.schema("study_export_jobs")
             .id()
@@ -201,7 +226,6 @@ extension CreateStudyExports {
     }
 
     private func createPostgresCaptureGuard(on sql: any SQLDatabase) async throws {
-        let watermark = CreateCollectionOmissions.latestAdmission(study: "NEW.study_id", schema: "public")
         try await sql.raw("""
             CREATE FUNCTION public.trove_guard_study_export_capture() RETURNS trigger
             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -211,12 +235,12 @@ extension CreateStudyExports {
                 END IF;
 
                 IF TG_WHEN = 'AFTER' THEN
-                    -- A legacy seal that committed after our snapshot cannot complete this build.
+                    -- A build commits only together with its sealed job.
                     IF NOT EXISTS (SELECT 1 FROM public.study_export_jobs WHERE id = NEW.job_id) THEN
                         RAISE EXCEPTION 'Study export capture requires its job' USING ERRCODE = '23503';
                     END IF;
                 ELSIF TG_TABLE_NAME = 'study_export_capture_builds' THEN
-                    -- The advisory lock also covers a legacy seal, which has no build row to lock.
+                    -- The advisory lock orders a build against the seal of its job.
                     PERFORM pg_advisory_xact_lock(hashtextextended('study_export_capture:' || NEW.job_id::text, 0));
                     IF EXISTS (SELECT 1 FROM public.study_export_jobs WHERE id = NEW.job_id) THEN
                         RAISE EXCEPTION 'Study export capture is sealed' USING ERRCODE = '23514';
@@ -230,21 +254,7 @@ extension CreateStudyExports {
                         RAISE EXCEPTION 'Study export capture is sealed' USING ERRCODE = '23514';
                     END IF;
                 ELSE
-                    PERFORM pg_advisory_xact_lock(hashtextextended('study_export_capture:' || NEW.id::text, 0));
-                    PERFORM 1 FROM public.study_export_capture_builds WHERE job_id = NEW.id FOR UPDATE;
-                    -- The admission lock orders commits. The watermark query must also see those commits.
-                    IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
-                        RAISE EXCEPTION 'Study export sealing requires a fresh admission watermark' USING ERRCODE = '40001';
-                    END IF;
-                    -- Take the study FK lock first, in the same order as the capture path.
-                    PERFORM 1 FROM public.studies WHERE id = NEW.study_id FOR KEY SHARE;
-                    PERFORM \(CreateCollectionOmissions.admissionOrderLock(study: "NEW.study_id"));
-                    IF NEW.omission_watermark IS DISTINCT FROM (\(watermark)) THEN
-                        RAISE EXCEPTION 'Study export omission watermark is stale' USING ERRCODE = '23514';
-                    END IF;
-                    IF NOT (\(Self.captureCountsMatch(schema: "public", sqlite: false))) THEN
-                        RAISE EXCEPTION 'Study export capture members must match the job counts' USING ERRCODE = '23514';
-                    END IF;
+                    \(Self.postgresSealChecks())
                 END IF;
                 RETURN NEW;
             END;
@@ -260,6 +270,12 @@ extension CreateStudyExports {
             CREATE TRIGGER study_export_jobs_omission_watermark BEFORE INSERT ON study_export_jobs
             WHEN NEW.omission_watermark <> (\(watermark))
             BEGIN SELECT RAISE(ABORT, 'Study export omission watermark is stale'); END
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE TRIGGER study_export_jobs_require_build BEFORE INSERT ON study_export_jobs
+            WHEN NOT EXISTS (SELECT 1 FROM study_export_capture_builds WHERE job_id = NEW.id)
+            BEGIN SELECT RAISE(ABORT, 'Study export job requires its capture build'); END
             """)
             .run()
         // SQLite can replace a conflicting row without invoking its delete trigger.

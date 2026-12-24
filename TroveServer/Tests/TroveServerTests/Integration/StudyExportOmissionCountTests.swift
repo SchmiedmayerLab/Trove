@@ -367,7 +367,7 @@ extension StudyExportOmissionCountTests {
                     kind: .fieldsOmitted
                 )
                 omission.record.effectiveEnd = measuredAt.addingTimeInterval(5)
-                return omission
+                return CollectionOmissionTests.identified(omission, source: fixture.source)
             }
             let results = try await CollectionOmissionTests.submit(entries, fixture: fixture, on: app)
             try #require(results.count == entries.count && results.allSatisfy { $0.receipt != nil })

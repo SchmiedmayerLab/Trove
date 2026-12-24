@@ -219,6 +219,15 @@ describe("verified archive saves", () => {
     },
   );
 
+  it("rejects a queued export before opening the picker or fetching", async () => {
+    const target = destination();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(save({ ...job, status: "queued" })).rejects.toThrow();
+    expect(target.choose).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("rechecks cancellation when finalization is announced before closing", async () => {
     const target = destination();
     const controller = new AbortController();

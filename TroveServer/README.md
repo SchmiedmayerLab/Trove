@@ -795,8 +795,10 @@ crossing participant, study, enrollment, consent, or publication identities.
 
 A request that depends on a consent recorded up to 300 seconds ahead of the server's
 clock, for example by another replica, fails with status 503 and admits or discloses nothing.
-A batch member reports the status inside the HTTP 200 batch result. The participant app
-retries the unchanged record, omission or task outcome. A researcher
+A single request also carries `Retry-After` with the seconds until the recorded time; a
+batch member reports the status inside the HTTP 200 batch result. The participant app
+retries the unchanged record, omission or task outcome, and the export worker retries
+the job. A researcher
 request for a data page or status page fails and can be repeated. A consent recorded more
 than 300 seconds ahead returns HTTP 403.
 Accepting another revision waits for the previous consent in the same way; the app keeps the
