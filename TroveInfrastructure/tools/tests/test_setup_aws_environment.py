@@ -1815,7 +1815,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--approve", calls[-1])
         self.assertTrue((self.record / "apply-completed").exists())
         for invalid in ("replace:" + "a" * 64, "registered:" + "a" * 64, "ready:" + "a" * 64):
-            with self.assertRaisesRegex(operator.Stop, "replacement is blocked"):
+            with self.assertRaisesRegex(operator.Stop, "exact pending bootstrap intent for this stage"):
                 operator.validate_resume_intent("certificate-registration", invalid)
         operator.validate_resume_intent("certificate-ready", "ready:" + "a" * 64)
 

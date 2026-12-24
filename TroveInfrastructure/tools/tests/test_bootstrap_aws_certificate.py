@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -112,8 +113,9 @@ class BootstrapTests(unittest.TestCase):
         self.events, self.changes, self.intent_changes = [], [], []
         self.interrupt = lambda event: None
         self.enterContext(patch.dict(os.environ, ENV, clear=True))
+        read_bytes = Path.read_bytes
         self.enterContext(patch.object(Path, "read_bytes", lambda path: self.pem if str(path) == "roots"
-                                      else self.records.get(str(path), json.dumps(self.config).encode())))
+                                      else read_bytes(path) if path.name == "former.json" else self.records.get(str(path), json.dumps(self.config).encode())))
         self.enterContext(patch.object(tool.subprocess, "run", self.simulate))
 
     def simulate(self, command, *, input, pass_fds, **options):
@@ -139,6 +141,17 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(args[args.index("--secret-id") + 1], ARN)
         if operation == "list-secrets":
             return {"SecretList": [{"Name": tool.NAME}] if self.tags else []}
+        if operation == "list-clusters":
+            return {"clusters": self.clusters}
+        if operation == "list-roles":
+            return {"Roles": [{"RoleName": name} for name in self.roles]}
+        if operation == "untag-resource":
+            self.assertEqual(args[:3], ("--secret-id", ARN, "--tag-keys"))
+            for name in args[3:]:
+                del self.tags[name]
+            self.changes.append(operation)
+            self.interrupt("untagged")
+            return None
         if operation in ("create-secret", "tag-resource"):
             values = {tag["Key"]: tag["Value"] for tag in json.loads(args[-1])}
             self.tags.update(values)
@@ -751,19 +764,172 @@ class BootstrapTests(unittest.TestCase):
         self.call(self.pin, refused=True)
         self.assertFalse(self.changes)
 
-    def replacement(self):
-        old = dict(ActiveGeneration="dev-0", ClusterUID=OTHER, ServingSecretUID=JOB_UID, ServingBootstrap="ready")
-        self.tags.update(old)
-        self.tags[tool.INTENT] = tool.confirmed_registration_intent(old)
-        request = dict(json.loads(self.records["authorization"]), old_registration=old,
-                       authorization="replace-retained-certificate-registration", old_publisher_role_id=OLD_PUBLISHER_ID)
-        self.records["replace"] = json.dumps(request).encode()
-        args = self.pin_base + ["--replace-registration", "replace", "--replace-registration-sha256",
-                                hashlib.sha256(self.records["replace"]).hexdigest()]
-        evidence = dict(request_sha256=tool.digest(request), fence_id="a" * 64, old_publisher_fenced=True,
-                        publisher_role_id=PUBLISHER_ID, old_publisher_role_id=OLD_PUBLISHER_ID, history_sha256=tool.digest(self.versions),
-                        promotions_drained=True, consumers_closed=True, issuance_closed=True)
-        return args, request, evidence
+    def former(self, bootstrap="ready", **changed):
+        """The store after its runtime was removed: closed, with the registration of the former target."""
+        self.former_tags = dict(ActiveGeneration="dev-0", ClusterUID=OTHER, ServingSecretUID=JOB_UID, ServingBootstrap=bootstrap)
+        self.former_tags[tool.INTENT] = tool.confirmed_registration_intent(self.former_tags)
+        self.former_tags.update(changed)
+        self.tags = {"Environment": "dev", "Hostname": HOST, "managed-by": "external-secrets"} | self.former_tags
+        self.store_policy = identity.retained_policy(ARN, "dev")
+        self.clusters, self.roles = ["other"], ["trove-dev-deployer", "trove-other-certpub-" + "0" * 32]
+        self.record = Path(self.enterContext(tempfile.TemporaryDirectory())) / "former.json"
+        return BASE + ["--end-registration", "--arn", ARN, "--generation", "dev-0", "--record", str(self.record),
+                       *self.pin_base[len(ARGS):]]
+
+    def test_end_saves_and_removes_only_the_former_registration(self):
+        args = self.former()
+        versions, data = copy.deepcopy(self.versions), dict(self.pair)
+        plan = self.call(args)
+        self.assertEqual(plan["actions"], ["Save the former registration"] + [f"Remove the tag {name}" for name in (
+            "ActiveGeneration", "BootstrapIntent", "ClusterUID", "ServingBootstrap", "ServingSecretUID")])
+        self.assertFalse(self.record.exists() or self.changes or self.lock_events)
+
+        def saved_first(event):
+            if event == "untag-resource":
+                self.assertEqual(json.loads(self.record.read_text())["registration"], self.former_tags)
+        self.interrupt = saved_first
+        self.call(args, plan["plan_sha256"])
+        self.interrupt = lambda event: None
+        self.assertEqual(self.tags, {"Environment": "dev", "Hostname": HOST, "managed-by": "external-secrets"})
+        self.assertEqual((self.versions, self.pair, self.changes), (versions, data, ["untag-resource"]))
+        self.assertLessEqual(set(self.events), {
+            "get-caller-identity", "get-bucket-versioning", "get-bucket-location", "put-object", "head-object", "delete-object",
+            "list-clusters", "list-roles", "get-resource-policy", "describe-secret", "list-secret-version-ids", "get-secret-value",
+            "untag-resource"})
+        self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([entry.name for entry in self.record.parent.iterdir()], ["former.json"])
+        self.safe(self.record.read_text())
+        self.assertIsNone(self.lock)
+        self.assertEqual(self.apply(args)["actions"], [])
+        self.assertEqual(self.changes, ["untag-resource"])
+
+    def test_end_requires_the_removed_runtime_and_the_closed_store(self):
+        args = self.former()
+        plan = self.call(args)["plan_sha256"]
+        for name, value in (("clusters", ["other", CLUSTER]), ("roles", [PUBLISHER_ROLE]), ("roles", []),
+                            ("store_policy", None), ("store_policy", identity.retained_policy(ARN, "dev", OLD_PUBLISHER_ID)),
+                            ("versions", {V1: ["AWSCURRENT"], "2" * 32: ["TROVECANDIDATE"]}),
+                            ("versions", {V1: ["AWSPREVIOUS"], "2" * 32: ["AWSCURRENT"]}),
+                            ("pair", issue(HOST, -1, 20, issue("Another CA", -20, 40)))):
+            with self.subTest(name=name, value=name if name == "pair" else value), patch.object(self, name, value), \
+                    patch.dict(self.dates, {"2" * 32: self.dates[V1]}):
+                self.call(args, refused=True)
+                self.call(args, plan, refused=True)
+        self.assertFalse(self.record.exists() or self.changes or self.lock_events)
+        # A change after the lock was taken is refused as well.
+        for name, value in (("clusters", [CLUSTER]), ("roles", [PUBLISHER_ROLE]),
+                            ("store_policy", identity.retained_policy(ARN, "dev", OLD_PUBLISHER_ID))):
+            with self.subTest(late=name), patch.object(self, name, getattr(self, name)):
+                self.interrupt = lambda event: setattr(self, name, value) if event == "put-object" else None
+                self.call(args, plan, refused=True)
+                self.interrupt = lambda event: None
+                self.assertIsNotNone(self.lock)
+                self.lock = None
+        self.assertFalse(self.record.exists() or self.changes)
+
+    def test_end_checks_the_store_again_after_saving_the_record(self):
+        for change in ({"ClusterUID": TARGET}, {"Extra": "tag"}):
+            args = self.former()
+            plan = self.call(args)["plan_sha256"]
+            self.interrupt = lambda event: self.tags.update(change) if self.record.exists() else None
+            with self.subTest(change=change):
+                self.call(args, plan, refused=True)
+                self.assertFalse(self.changes)
+                self.assertIsNotNone(self.lock)
+            self.interrupt = lambda event: None
+            self.lock = None
+
+    def test_end_requires_the_exact_former_registration(self):
+        for changed in ({"ActiveGeneration": "dev-3"}, {"ClusterUID": TARGET}, {tool.INTENT: "retained:" + "a" * 64},
+                        {"ServingSecretUID": "other"}, {"Extra": "tag"}):
+            with self.subTest(changed=changed):
+                self.call(self.former(**changed), refused=True)
+        self.call(self.former("empty"), refused=True)
+        for name in tool.REGISTRATION | {tool.INTENT}:
+            args = self.former()
+            del self.tags[name]
+            with self.subTest(missing=name):
+                self.call(args, refused=True)
+        args = self.former()
+        with patch.dict(self.tags, {"Hostname": "other.example.org"}):
+            self.call(args, refused=True)
+        for index, wrong in (("--generation", "dev-1"), ("--version", "3" * 32), ("--fingerprint", "3" * 64),
+                             ("--arn", ARN[:-6] + "AbCdE1"), ("--record", str(Path(tool.__file__).parent / "former.json"))):
+            changed = args.copy()
+            changed[changed.index(index) + 1] = wrong
+            with self.subTest(argument=index):
+                self.call(changed, refused=True)
+        for extra in (["--cluster-uid", SYSTEM], ["--publisher-role-id", PUBLISHER_ID], ["--kubeconfig", "config"], self.auth):
+            self.call(args + extra, refused=True)
+        self.call(self.pin + ["--record", str(self.record)], refused=True)
+        self.assertFalse(self.record.exists() or self.changes or self.lock_events)
+
+    def test_end_continues_after_every_interruption(self):
+        for point in ("before untag", "partly", "after untag"):
+            args = self.former()
+            self.changes.clear()
+            before = dict(self.tags)
+
+            def stop(event):
+                if point == "before untag" and event == "untag-resource":
+                    raise ValueError("Lost connection")
+                if event == "untagged" and point != "before untag":
+                    if point == "partly":
+                        self.tags.update({name: before[name] for name in ("ClusterUID", tool.INTENT)})
+                    raise ValueError("Lost acknowledgment")
+            with self.subTest(point=point):
+                self.interrupt = stop
+                self.call(args, self.call(args)["plan_sha256"], refused=True)
+                self.interrupt = lambda event: None
+                self.assertIsNotNone(self.lock)
+                saved = self.record.read_bytes()
+                self.lock = None  # Simulate independent lock reconciliation.
+                left = sorted(set(self.tags) & set(self.former_tags))
+                self.assertEqual(len(left), {"before untag": 5, "partly": 2, "after untag": 0}[point])
+                self.assertEqual(self.apply(args)["actions"], [f"Remove the tag {name}" for name in left])
+                self.assertFalse(set(self.tags) & set(self.former_tags))
+                self.assertEqual(self.record.read_bytes(), saved)
+
+    def test_end_refuses_a_record_of_another_registration_or_history(self):
+        args = self.former()
+        self.apply(args)
+        record = json.loads(self.record.read_text())
+        registered = dict(self.former_tags, ClusterUID=TARGET)
+        registered[tool.INTENT] = tool.confirmed_registration_intent(registered)
+        with patch.dict(self.tags, registered):
+            self.call(args, refused=True)
+        for changed in (dict(record, history_sha256="0" * 64), dict(record, version="3" * 32), {}, []):
+            self.record.write_text(json.dumps(changed))
+            with self.subTest(changed=changed):
+                self.call(args, refused=True)
+        self.assertEqual(self.changes, ["untag-resource"])
+
+    def test_next_runtime_imports_the_pair_after_the_end(self):
+        """The version that a publisher wrote has no registration then, so the authorization names the ended one."""
+        published = hashlib.sha256("\n".join((ARN, HOST, "first-use", self.pair["tls.crt"])).encode()).hexdigest()
+        self.versions, self.dates[published] = {published: ["AWSCURRENT"]}, self.dates[V1]
+        self.pin_base[self.pin_base.index("--version") + 1] = published
+        self.apply(self.former())
+        ended = json.loads(self.record.read_text())["registration"]
+        self.store_policy = identity.retained_policy(ARN, "dev", PUBLISHER_ID)
+        base = dict(json.loads(self.records["authorization"]), version=published)
+
+        def pin(**extra):
+            self.records["authorization"] = json.dumps(base | extra).encode()
+            return self.pin_base + ["--retained-authorization", "authorization", "--retained-authorization-sha256",
+                                    hashlib.sha256(self.records["authorization"]).hexdigest()]
+        self.call(pin(), refused=True)
+        for changed in ({"ActiveGeneration": "dev-1"}, {"ClusterUID": SYSTEM}, {"ServingBootstrap": "empty"}, {"Extra": "tag"},
+                        {"ServingSecretUID": TARGET}):
+            wrong = ended | changed
+            if "ServingSecretUID" not in changed:
+                wrong[tool.INTENT] = tool.confirmed_registration_intent(wrong)
+            with self.subTest(changed=changed):
+                self.call(pin(ended_registration=wrong), refused=True)
+        result = self.apply(pin(ended_registration=ended))
+        self.assertEqual(result["registration"], dict(ActiveGeneration="dev-1", ClusterUID=SYSTEM, ServingSecretUID=TARGET,
+                                                      ServingBootstrap="ready"))
+        self.assertEqual(self.versions, {published: ["AWSCURRENT"]})
 
     def test_role_names_bind_both_generation_and_cluster_and_policy_pins_role_id(self):
         self.assertNotEqual(PUBLISHER_ROLE, identity.publisher_role_name("dev", "dev-0", OIDC))
@@ -792,196 +958,6 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("get-secret-value", self.events)
         self.assertFalse(self.lock_events or self.changes or self.intent_changes)
         self.assertEqual(self.call(self.pin)["publisher_role_id"], PUBLISHER_ID)
-
-    def test_replacement_refuses_unreconciled_history_even_with_current_version(self):
-        args, _, evidence = self.replacement()
-        # A late, unlabeled write is not reconciled simply because AWSCURRENT
-        # and the list of staging labels are unchanged.
-        self.versions["b" * 32] = []
-        self.dates["b" * 32] = self.dates[V1]
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            self.call(args, refused=True)
-        self.assertNotIn("get-secret-value", self.events)
-        self.assertFalse(self.lock_events or self.changes or self.intent_changes)
-
-    def test_replacement_requires_an_independent_fence_before_reading_material(self):
-        args, request, evidence = self.replacement()
-        self.call(args, refused=True)
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence) as verify:
-            for field in evidence:
-                with self.subTest(field=field), patch.dict(evidence, {field: False}):
-                    self.call(args, refused=True)
-            verify.assert_called_with(request)
-        self.assertNotIn("get-secret-value", self.events)
-        self.assertFalse(self.lock_events or self.changes or self.intent_changes)
-
-    def test_replace_retained_registration_and_retry_without_issuance(self):
-        args, request, evidence = self.replacement()
-        self.call(self.pin, refused=True)
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            plan = self.call(args)
-            self.assertEqual(plan["registration"], request["old_registration"])
-            self.assertEqual(plan["fence_id"], evidence["fence_id"])
-            self.assertFalse(self.lock_events or self.changes or self.intent_changes)
-            result = self.call(args, plan["plan_sha256"])
-            self.assertEqual(result["registration"], dict(ActiveGeneration="dev-1", ClusterUID=SYSTEM,
-                                                          ServingSecretUID=TARGET, ServingBootstrap="ready"))
-            self.assertEqual(result["intent"], tool.confirmed_registration_intent(result["registration"]))
-            self.assertEqual(self.apply(args)["actions"], [])
-        self.assertEqual(self.call(self.pin_base)["actions"], [])
-        self.assertEqual(self.versions, {V1: ["AWSCURRENT"]})
-        self.assertEqual(self.changes, ["trove", tool.ISSUED, tool.SERVING, "tag-resource"])
-        pending = "replace:" + tool.digest([hashlib.sha256(self.records["replace"]).hexdigest(), evidence["fence_id"], evidence["history_sha256"]])
-        self.assertEqual(self.intent_changes, [pending, f"{pending}:{ISSUANCE}", f"{pending}:{ISSUANCE}:{TARGET}",
-                                               f"registered:dev-1:{SYSTEM}:{TARGET}:ready"])
-        self.assertEqual(self.events.count("tag-resource"), 5)
-        self.assertIsNone(self.lock)
-        for name in (tool.ISSUED, tool.SERVING):
-            self.assertTrue(self.resources[name]["data"] == self.encoded)
-            self.assertEqual(result[name]["uid"], self.resources[name]["metadata"]["uid"])
-
-    def test_replacement_pins_old_binding_new_cluster_version_and_closed_issuance(self):
-        args, request, evidence = self.replacement()
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            for field, wrong in (("ActiveGeneration", "dev-3"), ("ClusterUID", JOB_UID), ("ServingSecretUID", OTHER),
-                                 ("ServingBootstrap", "empty")):
-                changed = dict(request["old_registration"], **{field: wrong})
-                with self.subTest(field=field), patch.dict(self.tags, changed | {tool.INTENT: tool.confirmed_registration_intent(changed)}):
-                    self.call(args, refused=True)
-            with patch.dict(self.tags, {tool.INTENT: ""}):
-                self.call(args, refused=True)
-            for index, wrong in (("--generation", "dev-2"), ("--cluster-uid", JOB_UID), ("--version", "3" * 32),
-                                 ("--fingerprint", "3" * 64), ("--arn", ARN[:-6] + "AbCdE1"),
-                                 ("--replace-registration-sha256", "0" * 64)):
-                changed = args.copy()
-                changed[changed.index(index) + 1] = wrong
-                self.call(changed, refused=True)
-            self.call(args + self.auth, refused=True)
-            with patch.dict(self.versions, {"2" * 32: ["TROVECANDIDATE"]}):
-                self.call(args, refused=True)
-            self.custom["certificates.cert-manager.io"] = [{"metadata": {"name": "trove-main-tls-cert"},
-                "spec": {"secretName": tool.ISSUED, "dnsNames": [HOST], "issuerRef": {
-                    "name": "letsencrypt-prod", "kind": "ClusterIssuer", "group": "cert-manager.io"}}}]
-            self.call(args, refused=True)
-        self.assertFalse(self.lock_events or self.changes or self.intent_changes)
-
-    def test_replacement_resumes_each_interruption_only_with_the_same_fence_and_pending_intent(self):
-        args, _, evidence = self.replacement()
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            retry = args
-            for point in ("intent-tagged", "intent-tagged", "intent-tagged", "tagged", "intent-tagged"):
-                def stop(event):
-                    if event == point:
-                        raise ValueError("Lost acknowledgment")
-                self.interrupt = stop
-                self.call(retry, self.call(retry)["plan_sha256"], refused=True)
-                self.assertIsNotNone(self.lock)
-                self.assertNotIn("delete-object", self.lock_events)
-                self.lock = None  # Simulate independent lock reconciliation.
-                self.interrupt = lambda event: None
-                if self.tags[tool.INTENT].startswith("registered:"):
-                    break
-                self.call(args, refused=True)
-                retry = self.resume(args)
-                self.call(self.resume(self.pin), refused=True)
-                with patch.dict(evidence, {"fence_id": "c" * 64}):
-                    self.call(retry, refused=True)
-                if tool.ISSUED in self.resources:
-                    with patch.dict(self.resources[tool.ISSUED]["metadata"]["annotations"], {tool.REPLACEMENT: "wrong"}):
-                        self.call(retry, refused=True)
-                    with patch.dict(self.resources[tool.ISSUED]["metadata"], {"uid": POD_UID}):
-                        self.call(retry, refused=True)
-                    with patch.dict(self.resources):
-                        self.resources.pop(tool.ISSUED)
-                        self.call(retry, refused=True)
-                if tool.SERVING in self.resources:
-                    with patch.dict(self.resources[tool.SERVING]["metadata"], {"uid": POD_UID}):
-                        self.call(retry, refused=True)
-                    with patch.dict(self.resources):
-                        self.resources.pop(tool.SERVING)
-                        self.call(retry, refused=True)
-            self.assertEqual(self.apply(args)["actions"], [])
-        self.assertEqual(len(self.intent_changes), 4)
-        self.assertEqual(self.changes, ["trove", tool.ISSUED, tool.SERVING, "tag-resource"])
-        self.assertEqual(self.tags["ServingSecretUID"], TARGET)
-
-    def test_replacement_refuses_unrecorded_target_after_lost_create_receipt(self):
-        args, request, evidence = self.replacement()
-        def stop(event):
-            if event == "wrote " + tool.ISSUED:
-                raise ValueError("Lost creation receipt")
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            self.interrupt = stop
-            self.call(args, self.call(args)["plan_sha256"], refused=True)
-            self.assertIsNotNone(self.lock)
-            self.assertEqual(len(self.intent_changes), 1)
-            self.assertEqual(self.tags["ServingSecretUID"], request["old_registration"]["ServingSecretUID"])
-            self.lock = None
-            self.interrupt = lambda event: None
-            retry = self.resume(args)
-            self.call(retry, refused=True)
-            with patch.dict(self.resources[tool.ISSUED]["metadata"], {"uid": POD_UID}):
-                self.call(retry, refused=True)
-            self.assertEqual(self.changes, ["trove", tool.ISSUED])
-            self.assertEqual(len(self.intent_changes), 1)
-
-    def test_replacement_refuses_unrecorded_serving_target_after_lost_create_receipt(self):
-        args, request, evidence = self.replacement()
-        def stop(event):
-            if event == "wrote " + tool.SERVING:
-                raise ValueError("Lost serving creation receipt")
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            self.interrupt = stop
-            self.call(args, self.call(args)["plan_sha256"], refused=True)
-            self.assertIsNotNone(self.lock)
-            self.assertEqual(len(self.intent_changes), 2)
-            self.assertTrue(self.tags[tool.INTENT].endswith(":" + ISSUANCE))
-            self.assertEqual(self.tags["ServingSecretUID"], request["old_registration"]["ServingSecretUID"])
-            self.lock = None
-            self.interrupt = lambda event: None
-            self.call(self.resume(args), refused=True)
-            with patch.dict(self.resources[tool.SERVING]["metadata"], {"uid": POD_UID}):
-                self.call(self.resume(args), refused=True)
-            self.assertEqual(self.changes, ["trove", tool.ISSUED, tool.SERVING])
-            self.assertEqual(len(self.intent_changes), 2)
-
-    def test_replacement_rechecks_fence_and_pins_under_lock(self):
-        args, request, evidence = self.replacement()
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            plan = self.call(args)["plan_sha256"]
-            for target, change in ((evidence, {"promotions_drained": False}), (evidence, {"consumers_closed": False}),
-                                   (self.tags, {"ServingSecretUID": POD_UID}), (self.versions, {V1: ["AWSPREVIOUS"]})):
-                with self.subTest(change=change), patch.dict(target, {}):
-                    self.interrupt = lambda event: target.update(change) if event == "put-object" else None
-                    self.call(args, plan, refused=True)
-                    self.assertIsNotNone(self.lock)
-                    self.lock = None
-                    self.assertFalse(self.changes or self.intent_changes)
-            def late_promotion(event):
-                if event == "wrote " + tool.SERVING:
-                    self.versions[V1] = ["AWSPREVIOUS"]
-            self.interrupt = late_promotion
-            self.call(args, plan, refused=True)
-            self.assertIsNotNone(self.lock)
-            self.assertEqual(self.tags["ServingSecretUID"], request["old_registration"]["ServingSecretUID"])
-            self.assertEqual(len(self.intent_changes), 2)
-
-    def test_replacement_rejects_changed_target_readback_before_registration(self):
-        args, request, evidence = self.replacement()
-        def change_target(event):
-            if event == "wrote " + tool.SERVING:
-                self.resources[tool.SERVING]["metadata"]["uid"] = POD_UID
-        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
-            self.interrupt = change_target
-            self.call(args, self.call(args)["plan_sha256"], refused=True)
-            self.assertIsNotNone(self.lock)
-            self.assertEqual(self.tags["ClusterUID"], request["old_registration"]["ClusterUID"])
-            self.assertEqual(len(self.intent_changes), 3)
-            self.lock = None
-            self.interrupt = lambda event: None
-            self.call(self.resume(args), refused=True)
-            with patch.dict(self.resources[tool.SERVING], {"data": {}}):
-                self.call(self.resume(args), refused=True)
 
     def test_changed_readback_never_registers(self):
         def changed(event):

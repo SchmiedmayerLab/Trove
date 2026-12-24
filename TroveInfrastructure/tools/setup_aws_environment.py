@@ -153,7 +153,7 @@ def validate_resume_intent(stage, intent):
     if stage == "certificate-ready":
         pattern = r"ready:[0-9a-f]{64}"
     require(stage in CERTIFICATE_BOOTSTRAP_STAGES and matches(intent, pattern),
-            "Resume requires the exact pending bootstrap intent for this stage; replacement is blocked.")
+            "Resume requires the exact pending bootstrap intent for this stage.")
 
 
 def outside(path):
