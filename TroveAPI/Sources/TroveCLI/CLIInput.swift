@@ -23,6 +23,7 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
     /// The preparation of this export failed or was not observed to finish.
     indirect case exportPreparationFailed(UUID, CLIError)
     case exportOutputFailed
+    case exportOutputIsTerminal
     case exportPublicationFailed
     case recordingOutputFailed
     case recordingOutputExists
@@ -66,6 +67,8 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
                 + "The original requester can retry with trove export execute after the issue is resolved."
         case .exportOutputFailed:
             "Cannot stage the export archive."
+        case .exportOutputIsTerminal:
+            "The archive is binary. Redirect standard output to a file or a pipe."
         case .exportPublicationFailed:
             "Cannot finish writing the verified export archive. Standard output may contain a partial archive."
         case .recordingOutputFailed:
