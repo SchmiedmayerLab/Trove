@@ -19,6 +19,7 @@ enum HealthDataStatus: Equatable {
     case accountAttributesRevoked, accountAttributesUnavailable
     case documentReviewCancelled
     case permissionRequested, permissionNeeded, refreshNeeded, storageFull, historyUnavailable, sensorConfigurationRequired
+    case sensorRecordTooLarge
 
     var message: LocalizedStringResource {
         switch self {
@@ -40,6 +41,11 @@ enum HealthDataStatus: Equatable {
         case .storageFull: "Local collection storage is full. Saved data has been preserved. Sync pending data or contact your study team."
         case .sensorConfigurationRequired: "This app build cannot collect all sensor data requested by your studies. Contact your study team."
         case .historyUnavailable: "Earlier sensor data could not be reproduced exactly. Saved data has been preserved. Contact your study team."
+        case .sensorRecordTooLarge:
+            """
+            Data from one of your sensors is currently not being sent because a recording is too large. \
+            Your other data is still being collected. Contact your study team.
+            """
         case .blocked: "Some data could not be processed safely. Your saved data has been preserved. Contact your study team."
         case .revoked: "One of this device’s data sources has been revoked. Contact your study team."
         case .notAuthorized: "An active study consent for health data collection is required. Review your studies before continuing."
@@ -66,6 +72,7 @@ enum HealthDataStatus: Equatable {
              GroveSensorKit.SensorKit.QueryAnchorAcknowledgementError.pendingBatchMismatch: self = .historyUnavailable
         case SensorKitAcquisition.AcquisitionError.retryMismatch, SensorKitAcquisition.AcquisitionError.invalidBatch,
              SensorKitAcquisition.AcquisitionError.conversionRefused: self = .blocked
+        case SensorDataSession.ReadError.recordTooLarge: self = .sensorRecordTooLarge
         case ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized: self = .notAuthorized
         case EventDeliveryJournal.JournalError.sourceRevoked: self = .revoked
         case EventDeliveryJournal.JournalError.staleCheckpoint, EventDeliveryJournal.JournalError.staleCollectionState: self = .refreshNeeded

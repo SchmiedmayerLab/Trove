@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App-Version unterstützt Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "You do not meet the requirements of revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie erfüllen die Voraussetzungen von Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "Submitting this consent will update your enrollment to revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit dem Absenden dieser Einwilligung wird Ihre Teilnahme auf Revision %lld aktualisiert."
+          }
+        }
+      }
+    },
+    "Region" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Region"
+          }
+        }
+      }
+    },
+    "Language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache"
+          }
+        }
+      }
+    },
+    "Study" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Studie"
+          }
+        }
+      }
+    },
+    "Due %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fällig am %@"
+          }
+        }
+      }
+    },
     "Cancel" : {
       "localizations" : {
         "de" : {
@@ -1033,6 +1103,16 @@
     "Some data is waiting to be sent. Try syncing again later." : {},
     "This collection pass reached its limit. Keep the app open to continue." : {},
     "Some data could not be processed safely. Your saved data has been preserved. Contact your study team." : {},
+    "Data from one of your sensors is currently not being sent because a recording is too large. Your other data is still being collected. Contact your study team." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Daten eines Ihrer Sensoren werden derzeit nicht gesendet, weil eine Aufzeichnung zu groß ist. Ihre anderen Daten werden weiterhin erfasst. Bitte wenden Sie sich an das Studienteam."
+          }
+        }
+      }
+    },
     "Collection from this device has been revoked. Contact your study team." : {},
     "An active study consent for heart rate collection is required. Review your studies before continuing." : {},
     "Health data sync is unavailable. Check your connection and try again." : {},
@@ -1047,76 +1127,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ihre Einwilligung ist gespeichert und wird noch gesendet. Das kann einige Minuten dauern. Die App sendet sie für Sie, und Sie können diese Ansicht schließen."
-          }
-        }
-      }
-    },
-    "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diese App-Version unterstützt Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
-          }
-        }
-      }
-    },
-    "You do not meet the requirements of revision %lld. Your enrollment stays at revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sie erfüllen die Voraussetzungen von Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
-          }
-        }
-      }
-    },
-    "Submitting this consent will update your enrollment to revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit dem Absenden dieser Einwilligung wird Ihre Teilnahme auf Revision %lld aktualisiert."
-          }
-        }
-      }
-    },
-    "Region" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Region"
-          }
-        }
-      }
-    },
-    "Language" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sprache"
-          }
-        }
-      }
-    },
-    "Study" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Studie"
-          }
-        }
-      }
-    },
-    "Due %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fällig am %@"
           }
         }
       }

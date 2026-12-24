@@ -19,7 +19,7 @@ struct HealthDataAdapterStatusTests {
         #expect(HealthDataStatus.combining([.ready, .notAuthorized], pending: false, synchronized: true) == .syncFinished)
     }
 
-    @Test(arguments: [HealthDataStatus.blocked, .storageFull, .historyUnavailable, .permissionNeeded, .catchUpPending])
+    @Test(arguments: [HealthDataStatus.blocked, .sensorRecordTooLarge, .storageFull, .historyUnavailable, .permissionNeeded, .catchUpPending])
     func failureOrIncompleteHistoryIsNotReportedAsSynchronized(_ status: HealthDataStatus) {
         #expect(HealthDataStatus.combining([.ready, status], pending: false, synchronized: true) == status)
     }

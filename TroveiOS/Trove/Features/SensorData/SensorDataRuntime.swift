@@ -163,7 +163,9 @@ final class SensorDataRuntime {
         scheduleBackground()
         let operation = Task { @MainActor [weak self, model] in
             await model.run(.capture)
-            let failed: [HealthDataStatus] = [.blocked, .unavailable, .storageFull, .historyUnavailable, .refreshNeeded]
+            let failed: [HealthDataStatus] = [
+                .blocked, .sensorRecordTooLarge, .unavailable, .storageFull, .historyUnavailable, .refreshNeeded
+            ]
             task.setTaskCompleted(success: !Task.isCancelled && !failed.contains(model.status))
             self?.backgroundPass = nil
         }

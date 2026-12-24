@@ -71,8 +71,8 @@ opportunities with network connectivity and the server's content-free refresh
 notifications; a refresh that fails keeps the saved settings. The saved settings
 remain visible offline, and withdrawal stops collection on this device before
 contacting the study. The status reports pending data, changed settings, revoked
-sources, full local storage and data that could not be processed safely; the last
-two preserve the saved data.
+sources, a sensor that stopped at an oversized recording, full local storage and data
+that could not be processed safely; the last two preserve the saved data.
 
 ## Wearable service authorization
 
