@@ -42,7 +42,7 @@ SELECT :'runtime_name' IN ('trove_task_finalization_worker_draft', 'trove_task_f
             AND p.prorettype = 'pg_catalog.bool'::pg_catalog.regtype AND NOT p.proretset
             AND p.provolatile = 's' AND l.lanname = 'sql' AND p.proconfig = ARRAY['search_path=pg_catalog']
             AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc, 'UTF8')), 'hex')
-                = 'e72d2fb6b571362a6fa9081651db8625283d58e6a36afcb8807c308d232dc515'
+                = 'dcee1bdfa038098f30143e21c3246f3e85a294bc93e27bfe0baadba3e45171b4'
     ) AS finalization_verifier_pinned
     \gset
     \if :finalization_verifier_pinned

@@ -114,13 +114,19 @@ BEGIN
     SELECT l.data_collection_closed_at, l.archived_at INTO lifecycle
     FROM public.study_lifecycles l WHERE l.study_id = evidence.study_id FOR SHARE;
     enrollment_end := EXTRACT(EPOCH FROM evidence.ends_at) - 978307200;
-    IF NOT FOUND OR lifecycle.archived_at IS NOT NULL OR started > accepted OR accepted > observed_now
+    IF NOT FOUND OR lifecycle.archived_at IS NOT NULL OR started > accepted
         OR (evidence.ends_at IS NOT NULL AND NOT pg_catalog.isfinite(evidence.ends_at))
         OR (lifecycle.data_collection_closed_at IS NOT NULL AND NOT pg_catalog.isfinite(lifecycle.data_collection_closed_at))
         OR (lifecycle.data_collection_closed_at IS NOT NULL
             AND accepted >= EXTRACT(EPOCH FROM lifecycle.data_collection_closed_at) - 978307200)
         OR (enrollment_end IS NOT NULL AND started >= enrollment_end)
     THEN RAISE EXCEPTION 'Receipt refused by locked collection policy' USING ERRCODE = '23514'; END IF;
+
+    -- The database clock can trail the server that stored these instants. The worker keeps the receipt pending for a later run.
+    IF accepted > observed_now OR EXISTS (
+        SELECT 1 FROM public.enrollment_consents c WHERE c.enrollment_id = evidence.enrollment_id
+            AND pg_catalog.isfinite(c.created_at) AND EXTRACT(EPOCH FROM c.created_at) - 978307200 > observed_now
+    ) THEN RAISE EXCEPTION 'Receipt is ahead of the database clock' USING ERRCODE = '55000'; END IF;
 
     WITH history AS (
         SELECT c.id, c.revision, c.accepted_enrollment_version,
@@ -134,7 +140,7 @@ BEGIN
         FROM history h WINDOW w AS (ORDER BY h.accepted_enrollment_version)
     )
     SELECT count(*) BETWEEN 1 AND 1024 AND bool_and(
-        instant IS NOT NULL AND instant <= observed_now AND (enrollment_end IS NULL OR instant < enrollment_end)
+        instant IS NOT NULL AND (enrollment_end IS NULL OR instant < enrollment_end)
         AND revision > 0 AND accepted_enrollment_version > 0
         AND (previous IS NULL OR instant >= previous)
         AND (previous_revision IS NULL OR revision > previous_revision)
@@ -446,7 +452,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $attestatio
             ('trove_guard_clinical_event_source_admission()', false, false, false, false, '845b3f15a50b0ca99bdeff3031133f9b351c44db1b4c6fbe3a5e3c7691acd856'),
             ('trove_require_task_observation_receipt(uuid,uuid,bigint,text)', false, true, false, false, '8315dc393d6b180af26685592e58a3112a6ebdfdd30259fe776baac7ae745faf'),
             ('trove_lock_task_observation_write_draft(uuid,uuid)', false, true, false, false, '31a7c07a14924f336466ce4f6b9bf3a7f3b2496c3190f4f239beb559402f769d'),
-            ('trove_require_task_observation_policy_draft(uuid)', false, true, false, false, '7a7845a86231a541efe47944c818e41c7ed47301608a18f97cd40eaf078182b1'),
+            ('trove_require_task_observation_policy_draft(uuid)', false, true, false, false, '6f0f7aa8d3ca5c1170de1b21e604eb7bf266a15becc1f4b0e13ee25b78cc879e'),
             ('trove_check_task_observation_finalization()', false, false, true, true, NULL)
         ) r(signature, definer_owned, callable_by_definer, callable_by_worker, validator, body_sha256)
     ), expected_columns AS (

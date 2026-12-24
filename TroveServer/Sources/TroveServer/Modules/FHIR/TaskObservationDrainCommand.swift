@@ -258,9 +258,10 @@ extension TaskObservationDrainCommand {
         }
     }
 
-    private static func writeOutcome(for error: PSQLError) -> Outcome {
+    static func writeOutcome(for error: PSQLError) -> Outcome {
         switch error.serverInfo?[.sqlState] {
         case "23514": return .refused
+        case "55000": return .deferred
         case "55P03", "40P01", "40001", "57014": return .busy
         default: return .writeFailed
         }

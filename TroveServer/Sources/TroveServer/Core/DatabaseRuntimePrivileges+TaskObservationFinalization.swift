@@ -49,7 +49,7 @@ extension DatabaseRuntimePrivileges {
                     AND p.prorettype = 'pg_catalog.bool'::pg_catalog.regtype AND NOT p.proretset
                     AND p.provolatile = 's' AND l.lanname = 'sql' AND p.proconfig = ARRAY['search_path=pg_catalog']
                     AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc, 'UTF8')), 'hex')
-                        = 'e72d2fb6b571362a6fa9081651db8625283d58e6a36afcb8807c308d232dc515'
+                        = '1054782e702afbe8d0c1e61681876da96838a15effe9b95a3c402624ef01efc7'
             ) AS allowed
             """)
             .first()

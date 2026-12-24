@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import Fluent
+import FluentPostgresDriver
 import Foundation
 import SQLKit
 import Testing
@@ -238,14 +239,28 @@ struct LateTaskResponseTests {
 
 extension LateTaskResponseTests {
     /// Installs the finalization policy from the shipped installation SQL. The rest needs the isolated database roles.
-    private static func installFinalizationPolicy(on sql: any SQLDatabase) async throws {
+    private static func installFinalizationPolicy(on sql: any SQLDatabase, clock: String = "pg_catalog.clock_timestamp()") async throws {
         let installation = try CreateTaskObservationFinalization.installationSQL()
         let start = try #require(installation.range(of: "CREATE FUNCTION public.trove_require_task_observation_policy_draft("))
         let end = try #require(installation.range(of: "\n$$;", range: start.upperBound..<installation.endIndex))
         // An installation with the finalization capability already has the function.
         let definition = installation[start.lowerBound..<end.upperBound]
             .replacing("CREATE FUNCTION", with: "CREATE OR REPLACE FUNCTION", maxReplacements: 1)
+            .replacing("pg_catalog.clock_timestamp()", with: clock)
         try await sql.raw("\(unsafeRaw: String(definition))").run()
+    }
+
+    /// The drain's outcome when the policy refuses the receipt under this enrollment end, or nil when it admits the receipt.
+    private static func policyOutcome(
+        completion: UUID, enrollment: UUID, end: Date, on sql: any SQLDatabase
+    ) async throws -> TaskObservationDrainCommand.Outcome? {
+        try await sql.raw("UPDATE enrollments SET ends_at = \(bind: end) WHERE id = \(bind: enrollment)").run()
+        do {
+            _ = try await sql.raw("SELECT public.trove_require_task_observation_policy_draft(\(bind: completion))").all()
+            return nil
+        } catch let error as PSQLError {
+            return TaskObservationDrainCommand.writeOutcome(for: error)
+        }
     }
 
     /// The observation of a response accepted after the end can be finalized, also once the study closed.
@@ -268,17 +283,21 @@ extension LateTaskResponseTests {
                 .run()
             try await Self.installFinalizationPolicy(on: sql)
             @Sendable
-            func check(end: Date) async throws {
-                try await sql.raw("UPDATE enrollments SET ends_at = \(bind: end) WHERE id = \(bind: enrollment)").run()
-                _ = try await sql.raw("SELECT public.trove_require_task_observation_policy_draft(\(bind: completion))").all()
+            func outcome(end: Date) async throws -> TaskObservationDrainCommand.Outcome? {
+                try await Self.policyOutcome(completion: completion, enrollment: enrollment, end: end, on: sql)
             }
             // The database compares with its own clock, so the enrollment end moves before the acceptance.
             let end = session.startedAt.addingTimeInterval(receipt.acceptedAt.timeIntervalSince(session.startedAt) / 2)
             try #require(session.startedAt < end && end < receipt.acceptedAt)
-            try await check(end: end)
+            #expect(try await outcome(end: end) == nil)
             try await StudyLifecycleFixture.apply(.closeDataCollection, study: assignment.study, researcher: researcher, on: app)
-            try await check(end: end)
-            await #expect(throws: (any Error).self) { try await check(end: session.startedAt) }
+            #expect(try await outcome(end: end) == nil)
+            #expect(try await outcome(end: session.startedAt) == .refused)
+            // The database clock trails the server that accepted the response.
+            try await Self.installFinalizationPolicy(on: sql, clock: "pg_catalog.clock_timestamp() - interval '1 hour'")
+            #expect(try await outcome(end: end) == .deferred)
+            #expect(try await outcome(end: session.startedAt) == .refused)
+            try await Self.installFinalizationPolicy(on: sql)
         }
     }
 }
