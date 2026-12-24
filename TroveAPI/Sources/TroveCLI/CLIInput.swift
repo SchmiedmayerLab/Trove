@@ -13,7 +13,6 @@ import TroveAPITypes
 
 
 enum CLIError: Error, CustomStringConvertible, Equatable {
-    case unsupportedOperation
     case invalidIdentifier
     case invalidEndpoint
     case invalidCredential
@@ -46,8 +45,6 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
 
     var description: String {
         switch self {
-        case .unsupportedOperation:
-            "This API version does not support the operation."
         case .invalidIdentifier:
             "Expected a UUID."
         case .invalidEndpoint:
