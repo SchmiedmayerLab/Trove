@@ -614,6 +614,34 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(self.fake.root["metadata"], uid=JOB_UID):
             self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], JOB_UID)
 
+    def test_a_closed_site_keeps_only_finished_hook_jobs(self):
+        self.staged()
+        jobs, pods = [], []
+        for name, uid in zip(runtime.HOOKS, (JOB_UID, POD_UID)):
+            spec = {"serviceAccountName": name, "containers": [{"name": name, "image": "ghcr.io/schmiedmayerlab/trove-server"}]}
+            job = item(name, spec={"template": {"spec": spec}}, status={"succeeded": 1, "conditions": [
+                {"type": "SuccessCriteriaMet", "status": "True"}, {"type": "Complete", "status": "True"}]})
+            job["metadata"].update(uid=uid, annotations={"argocd.argoproj.io/hook": "Sync"})
+            pod = item(name + "-pod", spec=spec, status={"phase": "Succeeded"})
+            pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Job", "name": name, "uid": uid}]
+            jobs.append(job)
+            pods.append(pod)
+        self.objects.update(jobs=jobs, pods=pods)
+        self.observe("candidate-staging", "verify")
+        for job, pod in zip(jobs, pods):
+            failed = {"failed": 1, "conditions": [{"type": "Failed", "status": "True"}]}
+            with patch.dict(job, status=failed), patch.dict(pod["status"], phase="Failed"):
+                self.observe("candidate-staging", "verify")
+            for values, change, message in (
+                    (job["status"], {"active": 1}, "Job"), (job["status"], {"conditions": []}, "Job"),
+                    (job["status"], {"conditions": [{"type": "Complete", "status": "False"}]}, "Job"),
+                    (job["metadata"], {"annotations": {}}, "Job"), (job["metadata"], {"name": "other"}, "Job"),
+                    (pod["status"], {"phase": "Running"}, "Consumer|consumer Pod"),
+                    (pod["metadata"], {"ownerReferences": []}, "Consumer|consumer Pod")):
+                with self.subTest(job=job["metadata"]["name"], change=change), patch.dict(values, change), \
+                     self.assertRaisesRegex(setup.Stop, message):
+                    self.observe("candidate-staging", "verify")
+
     def test_legacy_disarm_transition_binds_setup_and_observer_to_consumed_receipt(self):
         self.e.certificate.pop("first_use_job")
         self.e.certificate.update(source="retained", current_version=fixtures.CERT_VERSION,
