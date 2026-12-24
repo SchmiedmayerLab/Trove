@@ -89,14 +89,26 @@ ARCHIVED = re.compile(r"(?:(?P<history>[0-9A-F]{8})\.history|"
                       r"(?P<directory>(?P<timeline>[0-9A-F]{8})(?P<log>[0-9A-F]{8}))/(?P=directory)(?P<segment>[0-9A-F]{8})"
                       r"(?P<incomplete>\.partial|\.[0-9A-F]{8}\.backup)?)(?:\.(?:gz|bz2|xz|snappy|zst|lz4))?")
 # Signs in to the master realm inside the Keycloak pod with the administrator
-# credentials of its own environment, so they never leave the pod, and removes
-# the token file on exit. The arguments follow the script.
+# credentials of its own environment, so they never leave the pod. The pod
+# listens only on HTTPS with the certificate of the public hostname, so this
+# process alone resolves that name to the pod itself and verifies the
+# certificate as usual. The token and the hosts file are removed on exit. A
+# failed sign-in reports kcadm's reason without the line that names the user.
+# The arguments follow the script.
 KCADM = """set -eu
-config="$(mktemp)"
-trap 'rm -f "$config"' EXIT
-kc() { /opt/keycloak/bin/kcadm.sh "$@" --config "$config"; }
-KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" kc config credentials --server http://localhost:8080/auth \\
-  --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null 2>&1
+umask 077
+files="$(mktemp -d)"
+trap 'rm -rf "$files"' EXIT
+host="${KC_HOSTNAME#https://}"
+host="${host%%[:/]*}"
+printf '127.0.0.1 %s\\n' "$host" >"$files/hosts"
+export KC_OPTS="-Djdk.net.hosts.file=$files/hosts"
+kc() { /opt/keycloak/bin/kcadm.sh "$@" --config "$files/config"; }
+if ! reason="$(KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" kc config credentials --server "https://$host:8443/auth" \\
+  --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" 2>&1)"; then
+  printf 'The sign-in to Keycloak at https://%s:8443/auth failed: %s\\n' "$host" "$(printf '%s\\n' "$reason" | grep -v '^Logging into ')" >&2
+  exit 1
+fi
 """
 
 
@@ -931,7 +943,9 @@ def operator_template() -> dict:
     require(source is not None and condition(source, "Complete"), f"The Job {DATABASE_OPERATOR} has not completed.")
     template = copy.deepcopy(source["spec"]["template"])
     labels = template.get("metadata", {}).get("labels", {})
-    template["metadata"] = {"labels": {key: value for key, value in labels.items() if key == "app"}}
+    # The annotations keep the role's credentials from the containers that do not use them.
+    template["metadata"] = {"labels": {key: value for key, value in labels.items() if key == "app"},
+                            "annotations": template.get("metadata", {}).get("annotations") or {}}
     return template
 
 
@@ -942,6 +956,7 @@ def reconcile_template() -> dict:
     containers = [container for container in spec.pop("initContainers", []) if container["name"] == "initialize-schema"]
     require(len(containers) == 1, "The database operator Job has no schema container.")
     containers[0].update(name="reconcile", command=["./TroveServer", "restore", "reconcile"])
+    template["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"] = "reconcile"
     containers[0]["env"].append({"name": VARIABLE, "valueFrom": {"configMapKeyRef": {"name": CONFIG, "key": VARIABLE}}})
     spec["containers"] = containers
     return template
