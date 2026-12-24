@@ -662,7 +662,7 @@ class ResetTests(unittest.TestCase):
                              {"prune": True, "selfHeal": True, "enabled": True})
             self.assertEqual(json.loads(record.read_text())["deleted"]["revision"], REVISION)
             self.assertEqual([(item["kind"], item["spec"]["cluster"]["name"], item["metadata"]["name"]) for item in final["created"]],
-                             [("Backup", "trove-db", "trove-db-12345678-0"), ("Backup", "keycloak-db", "keycloak-db-12345678-1")])
+                             [("Backup", name, f"{name}-{GENERATION[:8]}-{index}") for index, name in enumerate(("trove-db", "keycloak-db"))])
             self.assertIn("reconcile next", result.stdout)
             # A repeated finish keeps the backups and starts another only for a failed one.
             final["backup_lists"]["backups.postgresql.cnpg.io"]["items"][0]["status"] = {"phase": "failed"}
