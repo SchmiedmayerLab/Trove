@@ -13,7 +13,7 @@ import TroveAPIClient
 
 
 struct EventDeliveryBatchTests {
-    private static let start = Date(timeIntervalSince1970: 1_800_000_000)
+    static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test
     func configuredRecordCountSplitsBundlesWithoutDroppingRecords() async throws {
@@ -239,7 +239,7 @@ struct EventDeliveryBatchTests {
 
 
 extension EventDeliveryBatchTests {
-    private static func stage(
+    static func stage(
         _ journal: EventDeliveryJournal,
         count: Int,
         sourceID: UUID = DeliveryFixture.sourceID,
@@ -270,11 +270,11 @@ extension EventDeliveryBatchTests {
         return try await journal.stage(from: checkpoint, nextCursor: Data(UUID().uuidString.utf8), payloads: payloads)
     }
 
-    private static func waiting(_ result: EventDeliveryDrainer.Outcome) -> Bool {
+    static func waiting(_ result: EventDeliveryDrainer.Outcome) -> Bool {
         if case .waiting = result.status { true } else { false }
     }
 
-    private static func drainer(
+    static func drainer(
         _ journal: EventDeliveryJournal, transport: DeliveryTransport, at date: Date = Self.start
     ) throws -> EventDeliveryDrainer {
         try .init(
