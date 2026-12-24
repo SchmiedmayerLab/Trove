@@ -24,6 +24,29 @@ struct ProviderConnectionTests {
         #expect(try installations.decode(column: "count", as: Int.self) == 0)
     }
 
+    /// Gives a connection's feed the progress of accepted passes.
+    private static func advanceFeed(of connection: UUID, on database: any Database) async throws {
+        let sql = try ProviderSQL.sql(database)
+        let id = try await ProviderCheckpointStore(connectionID: connection, sql: sql).ensureFeed(now: Date())
+        try await sql.raw("""
+            UPDATE provider_checkpoints SET changed_since = 1000, accepted_through = \(bind: Date()) WHERE id = \(bind: id)
+            """)
+            .run()
+    }
+
+    /// The connection of another account starts without progress and leaves the earlier feed alone.
+    private static func expectOwnFeed(of connection: UUID, besides earlier: UUID, on database: any Database) async throws {
+        let sql = try ProviderSQL.sql(database)
+        let store = ProviderCheckpointStore(connectionID: connection, sql: sql)
+        let initial = try await store.feed()
+        #expect(initial == nil)
+        _ = try await store.ensureFeed(now: Date())
+        let started = try #require(try await store.feed())
+        let retained = try #require(try await ProviderCheckpointStore(connectionID: earlier, sql: sql).feed())
+        #expect(started.id != retained.id && started.acceptedThrough == nil)
+        #expect(retained.changedSince == 1000 && retained.acceptedThrough != nil)
+    }
+
     @Test
     func unconfiguredDeploymentOffersNoConnectionsWithoutFailing() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
@@ -76,12 +99,14 @@ struct ProviderConnectionTests {
                 await #expect(throws: ProviderFailure.ambiguousAccount) {
                     try await service.complete(id: different.id, state: ProviderFixture.state(different), code: "synthetic-other-code")
                 }
+                try await Self.advanceFeed(of: first.id, on: app.db)
                 _ = try await service.disconnect(id: second.id)
                 let replacement = try await service.start(registrationID: registration.id, redirectID: "native")
                 let third = try await service.complete(
                     id: replacement.id, state: ProviderFixture.state(replacement), code: "synthetic-replacement-code"
                 )
                 #expect(third.id != first.id && third.sourceID == first.sourceID)
+                try await Self.expectOwnFeed(of: third.id, besides: first.id, on: app.db)
                 try await Self.expectOneWorkerSourceWithoutInstallations(on: app.db)
             }
         }
