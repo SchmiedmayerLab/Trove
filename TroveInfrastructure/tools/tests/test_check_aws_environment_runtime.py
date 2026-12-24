@@ -630,14 +630,19 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(self.fake.root["metadata"], uid=JOB_UID):
             self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], JOB_UID)
 
-    def test_a_closed_site_keeps_only_finished_hook_jobs(self):
+    def test_a_closed_site_keeps_only_finished_hook_and_restore_jobs(self):
         self.staged()
         jobs, pods = [], []
-        for name, uid in zip(runtime.HOOKS, (JOB_UID, POD_UID)):
+        prefixes = "trove-restore-reconcile-", "trove-database-operator-restore-"
+        for index, name in enumerate((*runtime.HOOKS, *(prefix + "x7k2p" for prefix in prefixes))):
+            uid = f"00000000-0000-0000-0000-{index:012d}"
             spec = {"serviceAccountName": name, "containers": [{"name": name, "image": "ghcr.io/schmiedmayerlab/trove-server"}]}
-            job = item(name, spec={"template": {"spec": spec}}, status={"succeeded": 1, "conditions": [
-                {"type": "SuccessCriteriaMet", "status": "True"}, {"type": "Complete", "status": "True"}]})
-            job["metadata"].update(uid=uid, annotations={"argocd.argoproj.io/hook": "Sync"})
+            # The status of a finished Job on the development environment, without its times and messages.
+            job = item(name, spec={"template": {"spec": spec}}, status={
+                "ready": 0, "succeeded": 1, "terminating": 0, "uncountedTerminatedPods": {}, "conditions": [
+                    {"type": "SuccessCriteriaMet", "status": "True"}, {"type": "Complete", "status": "True"}]})
+            job["metadata"].update(uid=uid, **({"annotations": {"argocd.argoproj.io/hook": "Sync"}} if name in runtime.HOOKS
+                                               else {"generateName": prefixes[index - 2]}))
             pod = item(name + "-pod", spec=spec, status={"phase": "Succeeded"})
             pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Job", "name": name, "uid": uid}]
             jobs.append(job)
@@ -645,16 +650,20 @@ class RuntimeTests(unittest.TestCase):
         self.objects.update(jobs=jobs, pods=pods)
         self.observe("candidate-staging", "verify")
         for job, pod in zip(jobs, pods):
+            name = job["metadata"]["name"]
             failed = {"failed": 1, "conditions": [{"type": "Failed", "status": "True"}]}
             with patch.dict(job, status=failed), patch.dict(pod["status"], phase="Failed"):
                 self.observe("candidate-staging", "verify")
             for values, change, message in (
-                    (job["status"], {"active": 1}, "Job"), (job["status"], {"conditions": []}, "Job"),
+                    (job["status"], {"active": 1}, "Job"), (job["status"], {"terminating": 1}, "Job"),
+                    (job["status"], {"conditions": []}, "Job"),
                     (job["status"], {"conditions": [{"type": "Complete", "status": "False"}]}, "Job"),
-                    (job["metadata"], {"annotations": {}}, "Job"), (job["metadata"], {"name": "other"}, "Job"),
+                    (job["metadata"], {"ownerReferences": [{"kind": "CronJob", "name": "other"}]}, "Job"),
+                    (job["metadata"], {"annotations": {}, "generateName": "other-"}, "Job"),
+                    (job["metadata"], {"name": name + "-other"}, "Job"),
                     (pod["status"], {"phase": "Running"}, "Consumer|consumer Pod"),
                     (pod["metadata"], {"ownerReferences": []}, "Consumer|consumer Pod")):
-                with self.subTest(job=job["metadata"]["name"], change=change), patch.dict(values, change), \
+                with self.subTest(job=name, change=change), patch.dict(values, change), \
                      self.assertRaisesRegex(setup.Stop, message):
                     self.observe("candidate-staging", "verify")
 
