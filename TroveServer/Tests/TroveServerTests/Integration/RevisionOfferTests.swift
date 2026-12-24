@@ -120,8 +120,8 @@ struct RevisionOfferTests {
         }
     }
 
-    /// Ineligible, incapable and stale adoption attempts leave the revision, its assignments, the consent history, the
-    /// collection reconciliations, staged evidence and the audit trail unchanged.
+    /// Ineligible, incapable and stale adoption attempts leave the revision, its assignments, the consent history,
+    /// staged evidence and the audit trail unchanged.
     @Test
     func refusedAdoptionHasNoTaskSideEffects() async throws {
         try await TestApp.withApp { app, _ in
@@ -286,7 +286,7 @@ extension RevisionOfferTests {
             .all()
             .map { try $0.decode(column: "id", as: UUID.self) }
         var counts: [String: Int] = [:]
-        for table in ["enrollment_consents", "audit_events", "stored_artifacts", "native_collection_reconciliations"] {
+        for table in ["enrollment_consents", "audit_events", "stored_artifacts"] {
             counts[table] = try await Fixture.count(table, on: app)
         }
         return .init(

@@ -344,7 +344,7 @@ extension ConsentAdoptionIntegrationTests {
 extension ConsentAdoptionIntegrationTests {
     private static func adoptionSideEffectCounts(on app: Application) async throws -> [String: Int] {
         var counts: [String: Int] = [:]
-        for table in ["stored_artifacts", "audit_events", "task_occurrences", "task_sync_cursors", "native_collection_reconciliations"] {
+        for table in ["stored_artifacts", "audit_events", "task_occurrences", "task_sync_cursors"] {
             counts[table] = try await TaskCompletionFixture.count(table, on: app)
         }
         return counts

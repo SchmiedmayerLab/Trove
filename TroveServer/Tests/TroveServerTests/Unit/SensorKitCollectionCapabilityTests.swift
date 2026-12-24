@@ -33,4 +33,52 @@ struct SensorKitCollectionCapabilityTests {
             }
         }
     }
+    @Test
+    func aSensorOutputWithoutItsCompanionBlocksPublication() {
+        for source in SensorKitCollectionCapabilities.sources {
+            let requirements = SensorKitCollectionCapabilities.outputs(for: source.sourceToken).map { output in
+                CollectionRequirement(profile: output.profile, sourceKind: .participantApp, sourceTypeIdentifier: source.sourceToken)
+            }
+            #expect(SensorCompanionCheck.diagnostics(requirements).isEmpty)
+            for requirement in requirements where requirements.count > 1 {
+                let findings = SensorCompanionCheck.diagnostics([requirement])
+                #expect(findings.map(\.rule) == ["sensor-companion-missing"] && findings.first?.severity == .error)
+                #expect(findings.first?.path == "collectionRequirements[0]" && findings.first?.nextAction?.isEmpty == false)
+            }
+        }
+        #expect(SensorKitCollectionCapabilities.sources.contains { SensorKitCollectionCapabilities.outputs(for: $0.sourceToken).count == 2 })
+    }
+
+    /// The outputs of another sensor do not complete a pair, although every recording has the same profile.
+    @Test
+    func theRecordingOfAnotherSensorIsNoCompanion() throws {
+        let pairs = SensorKitCollectionCapabilities.sources.map(\.sourceToken).filter { SensorKitCollectionCapabilities.outputs(for: $0).count == 2 }
+        try #require(pairs.count > 1)
+        let requirements = try [(pairs[0], false), (pairs[1], true)].map { source, isRecording in
+            let output = try #require(SensorKitCollectionCapabilities.outputs(for: source).first { $0.isRecording == isRecording })
+            return CollectionRequirement(profile: output.profile, sourceKind: .participantApp, sourceTypeIdentifier: source)
+        }
+        #expect(SensorCompanionCheck.diagnostics(requirements).map(\.path) == ["collectionRequirements[0]", "collectionRequirements[1]"])
+    }
+    @Test
+    func jointSensorOutputsWithDifferentWindowsBlockPublication() throws {
+        let source = try #require(SensorKitCollectionCapabilities.sources.map(\.sourceToken).first {
+            SensorKitCollectionCapabilities.outputs(for: $0).count == 2
+        })
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let windows: [CollectionMeasurementWindow?] = [
+            nil, .init(calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: start)), end: start + 86_400)
+        ]
+        let requirements = zip(SensorKitCollectionCapabilities.outputs(for: source), windows).map { output, window in
+            CollectionRequirement(profile: output.profile, sourceKind: .participantApp, measurementWindow: window, sourceTypeIdentifier: source)
+        }
+        let findings = SensorCompanionCheck.diagnostics(requirements)
+        #expect(findings.map(\.rule) == ["sensor-companion-window"] && findings.first?.severity == .error)
+        #expect(findings.first?.message.contains("Measurements from acceptance of this study revision") == true)
+        #expect(findings.first?.message.contains("Measurements before (exclusive): ") == true)
+        let same = requirements.map {
+            CollectionRequirement(profile: $0.profile, sourceKind: .participantApp, measurementWindow: windows[1], sourceTypeIdentifier: source)
+        }
+        #expect(SensorCompanionCheck.diagnostics(same).isEmpty)
+    }
 }

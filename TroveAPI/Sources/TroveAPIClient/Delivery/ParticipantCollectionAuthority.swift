@@ -25,20 +25,20 @@ extension ParticipantCollectionSnapshot {
         acquisitionStreams.contains { $0.timeBasis == .cdaSourceDocumentPeriod }
     }
 
-    /// SensorKit queries require explicit authority for every output in their producer graph.
-    /// Separate accepted consents may provide that authority; each output retains its own eventual targets.
+    /// SensorKit queries require one study that requests every output in their producer graph.
     public var permitsSensorKitAcquisition: Bool {
         SensorKitCollectionCapabilities.sources.contains { permitsSensorKitAcquisition(sourceTypeIdentifier: $0.sourceToken) }
     }
 
     /// Preflights complete source custody; per-record time bounds and per-output consent targets remain mandatory.
+    /// Publication refuses a study that requests only some of these outputs.
     public func permitsSensorKitAcquisition(sourceTypeIdentifier: String) -> Bool {
         let outputs = SensorKitCollectionCapabilities.outputs(for: sourceTypeIdentifier)
-        return !outputs.isEmpty && outputs.allSatisfy { output in
-            guard let profile = CollectionObservationProfile(rawValue: output.profile) else {
-                return false
+        return !outputs.isEmpty && plans.contains { plan in
+            outputs.allSatisfy { output in
+                CollectionObservationProfile(rawValue: output.profile)
+                    .map { Self.plan(plan, requests: $0, sourceTypeIdentifier: sourceTypeIdentifier) } == true
             }
-            return permitsAcquisition(of: profile, sourceTypeIdentifier: sourceTypeIdentifier)
         }
     }
 

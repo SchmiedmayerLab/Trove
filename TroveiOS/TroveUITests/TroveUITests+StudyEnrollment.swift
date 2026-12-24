@@ -12,7 +12,10 @@ import XCTest
 
 extension TroveUITests {
     private static var closedCollectionMessage: String {
-        "The study has closed data collection. Records still needed by other studies can still be sent."
+        """
+        The study has closed data collection. Submissions it had not received are no longer accepted. \
+        Records still needed by other studies can still be sent.
+        """
     }
 
     @MainActor

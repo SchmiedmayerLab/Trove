@@ -14,29 +14,24 @@ import TroveAPITypes
 /// One durable sweep revisits every eligible predicate for late imports and explicit deletions.
 /// Exhaustion applies only to this sweep; it never permanently completes a historical query.
 public struct HealthKitQueryPlan: Sendable {
-    public enum Mode: Sendable, Equatable { case collection, retractionsOnly }
-
     public struct Query: Sendable {
         public let checkpoint: EventDeliveryJournal.Checkpoint
         public let definition: HealthKitQueryDefinition
-        public let mode: Mode
 
-        init(_ checkpoint: EventDeliveryJournal.Checkpoint, mode: Mode = .collection) throws {
+        init(_ checkpoint: EventDeliveryJournal.Checkpoint) throws {
             self.checkpoint = checkpoint
-            self.mode = mode
             definition = try HealthKitQueryDefinition(bytes: checkpoint.queryDefinition)
         }
     }
 
     public let queries: [Query]
-    let sourceID: UUID
+    public let sourceID: UUID
     let sweepStart: Int64
     let scope: DeliveryScope
     let collectionRevision: UUID?
-    let acquisitionDeadline: Date?
 
     /// Reserve one page per pass for each live measurement before processing pending historical work.
-    public var liveQueries: [Query] { queries.filter { $0.definition.kind == .live && $0.mode == .collection } }
+    public var liveQueries: [Query] { queries.filter { $0.definition.kind == .live } }
 
     public var pendingQueries: [Query] {
         queries.filter { $0.checkpoint.lastServedSequence <= sweepStart || !$0.checkpoint.queryExhausted }.sorted {
@@ -45,6 +40,11 @@ public struct HealthKitQueryPlan: Sendable {
             }
             return $0.checkpoint.queryID.uuidString < $1.checkpoint.queryID.uuidString
         }
+    }
+
+    /// A query that never reached its end, such as one for a newly accepted window.
+    public func hasUnfinishedQuery(for stream: HealthKitQueryDefinition.Stream) -> Bool {
+        queries.contains { $0.definition.stream == stream && !$0.checkpoint.queryExhausted }
     }
 }
 
@@ -58,9 +58,9 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         try Task.checkCancellation()
         guard HealthKitQueryDefinition.validDate(now) else { throw JournalError.invalidConfiguration }
         return try database.transaction {
-            let primary = try collectionCheckpoint(for: sourceID, state: state, at: now)
+            let primary = try collectionCheckpoint(for: sourceID, state: state)
             _ = try activeSource(sourceID)
-            guard let snapshot = try state.snapshot?.active(at: now), !snapshot.retainedStreams.isEmpty else {
+            guard let snapshot = state.snapshot, !snapshot.acquisitionStreams.isEmpty else {
                 throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
             }
             let existing = try validatedQueries(for: sourceID, primary: primary)
@@ -80,56 +80,47 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 try storeQueryPlanningState(for: sourceID, consents: consents, sweep: sweep)
             }
             try checkByteLimit()
-            let queries = try collectionQueries(for: sourceID, coverage: coverage, snapshot: snapshot)
+            let queries = try collectionQueries(for: sourceID, coverage: coverage)
             try Task.checkCancellation()
             return HealthKitQueryPlan(
                 queries: queries,
                 sourceID: sourceID,
                 sweepStart: sweep,
                 scope: scope,
-                collectionRevision: state.revision,
-                acquisitionDeadline: snapshot.acquisitionDeadline
+                collectionRevision: state.revision
             )
         }
     }
 
-    private func collectionQueries(
-        for sourceID: UUID, coverage: [HealthKitQueryCoverage], snapshot: ParticipantCollectionSnapshot
-    ) throws -> [HealthKitQueryPlan.Query] {
-        let reconciliationIDs = try nativeReconciliationQueryIDs(for: sourceID)
-        return try checkpoints(for: sourceID).filter { !reconciliationIDs.contains($0.queryID) }.compactMap { value in
-            var checkpoint = value
-            checkpoint.acquisitionDeadline = snapshot.acquisitionDeadline
-            let query = try HealthKitQueryPlan.Query(checkpoint)
-            if coverage.contains(where: { $0.includes(query.definition) }) {
-                return query
-            }
-            guard !snapshot.permitsAcquisition(stream: query.definition.stream),
-                  snapshot.permitsRetractions(stream: query.definition.stream), checkpoint.cursor != nil else {
-                return nil
-            }
-            return try HealthKitQueryPlan.Query(checkpoint, mode: .retractionsOnly)
+    private func collectionQueries(for sourceID: UUID, coverage: [HealthKitQueryCoverage]) throws -> [HealthKitQueryPlan.Query] {
+        try checkpoints(for: sourceID).map { try HealthKitQueryPlan.Query($0) }.filter { query in
+            coverage.contains { $0.includes(query.definition) }
         }
     }
 
     /// A concurrent refresh, withdrawal or new sweep cannot be completed by a stale caller.
+    /// Streams left out of `streams` were not read; their queries stay unfinished and do not hold the sweep open.
     public func finishHealthKitQuerySweep(
-        _ plan: HealthKitQueryPlan, state: ParticipantCollectionState, at now: Date = .now, reviewDocuments: Bool = false
+        _ plan: HealthKitQueryPlan,
+        state: ParticipantCollectionState,
+        streams: Set<HealthKitQueryDefinition.Stream> = Set(HealthKitQueryDefinition.Stream.allCases),
+        reviewDocuments: Bool = false
     ) throws -> Bool {
         try Task.checkCancellation()
         guard plan.scope == scope else { throw JournalError.wrongScope }
-        guard plan.collectionRevision == state.revision, plan.acquisitionDeadline.map({ now < $0 }) ?? true else {
+        guard plan.collectionRevision == state.revision else {
             throw JournalError.staleCollectionState
         }
         return try database.transaction {
-            _ = try collectionCheckpoint(for: plan.sourceID, state: state, at: now)
+            _ = try collectionCheckpoint(for: plan.sourceID, state: state)
             _ = try activeSource(plan.sourceID)
             let stored = try queryPlanningState(for: plan.sourceID)
             guard stored.sweep == plan.sweepStart else { throw JournalError.staleCheckpoint }
             let current = try checkpoints(for: plan.sourceID)
-            guard let snapshot = try state.snapshot?.active(at: now) else { throw JournalError.staleCollectionState }
+            guard let snapshot = state.snapshot else { throw JournalError.staleCollectionState }
             let coverage = snapshot.acquisitionStreams.map { HealthKitQueryCoverage(stream: $0, snapshot: snapshot, reconciled: stored.consents) }
-            let activeIDs = try Set(collectionQueries(for: plan.sourceID, coverage: coverage, snapshot: snapshot)
+            let activeIDs = try Set(collectionQueries(for: plan.sourceID, coverage: coverage)
+                .filter { streams.contains($0.definition.stream) }
                 .filter { ($0.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments }
                 .map { $0.checkpoint.queryID })
             guard current.filter({ activeIDs.contains($0.queryID) }).allSatisfy({
@@ -154,8 +145,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
 
 
     private func validatedQueries(for sourceID: UUID, primary: Checkpoint) throws -> [HealthKitQueryPlan.Query] {
-        let reconciliationIDs = try nativeReconciliationQueryIDs(for: sourceID)
-        let existing = try checkpoints(for: sourceID).filter { !reconciliationIDs.contains($0.queryID) }.map { try HealthKitQueryPlan.Query($0) }
+        let existing = try checkpoints(for: sourceID).map { try HealthKitQueryPlan.Query($0) }
         let lives = existing.filter { $0.definition.kind == .live }
         let groups = Dictionary(grouping: lives, by: \.definition.stream)
         guard try HealthKitQueryDefinition(bytes: primary.queryDefinition).kind == .live,

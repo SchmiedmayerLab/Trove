@@ -50,8 +50,6 @@ struct AuditEvent: Sendable {
         case tasksInvalidated = "tasks.invalidated"
         case tasksDisclosure = "tasks.disclosure"
         case collectionPlanDisclosure = "collection.plan.disclosure"
-        case collectionReconciliationIssued = "collection.reconciliation.issued"
-        case collectionReconciliationCompleted = "collection.reconciliation.completed"
         case enrollmentWithdrawn = "enrollment.withdrawn"
         case studyPublished = "study.published"
         case studyPublicationDisclosure = "study.publication.disclosure"
@@ -157,7 +155,6 @@ struct AuditEvent: Sendable {
                  .taskSessionStarted, .taskCompletionAccepted, .taskReceiptDisclosure, .taskSessionDisclosure, .taskExcused, .taskFailed,
                  .studyLifecycleChanged, .studyDataRefused,
                  .consentRecorded, .consentPDFDisclosure, .consentRecordsDisclosure, .collectionPlanDisclosure, .enrollmentWithdrawn,
-                 .collectionReconciliationIssued, .collectionReconciliationCompleted,
                  .studyPublished, .studyPublicationDisclosure, .studyDraftDeleted, .studyBundleDisclosure, .artifactDiscardScheduled,
                  .exportCreated, .exportPreparationRequested, .exportExecuted, .exportDisclosure,
                  .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyOmissionsDisclosure,
@@ -192,7 +189,6 @@ struct AuditEvent: Sendable {
             case .tasksAssigned, .tasksInvalidated, .taskSessionStarted, .taskCompletionAccepted, .taskExcused, .taskFailed,
                  .studyLifecycleChanged, .studyDataRefused,
                  .consentRecorded, .enrollmentWithdrawn, .studyPublished, .studyDraftDeleted, .artifactDiscardScheduled,
-                 .collectionReconciliationIssued, .collectionReconciliationCompleted,
                  .recordingTransferDeclared, .recordingTransferStored, .recordingArtifactDiscardScheduled,
                  .sourceRegistered, .sourceRevoked, .sourceInstallationRegistered, .sourceInstallationRevoked,
                  .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed,

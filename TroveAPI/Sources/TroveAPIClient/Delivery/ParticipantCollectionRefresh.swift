@@ -38,6 +38,8 @@ public enum ParticipantCollectionRefresh {
         // A study that closed data collection stops collection like a withdrawal; its queued records are still sent.
         let stopped = Set(zip(enrollments, identifiers).filter { !collects($0.0) }.map(\.1))
         expected = try await fence.stop(stopped, in: journal, replacing: expected, confirmedTerminal: true)
+        let withdrawn = Set(zip(enrollments, identifiers).filter { $0.0.withdrawnAt != nil }.map(\.1))
+        try await fence.confirmWithdrawals(of: withdrawn, in: journal, state: expected)
         var plans: [Components.Schemas.ParticipantCollectionPlan] = []
         for (enrollment, id) in zip(enrollments, identifiers) where collects(enrollment) {
             try await checkSession(validateSession)
@@ -55,12 +57,15 @@ public enum ParticipantCollectionRefresh {
             guard plan.stateVersion >= enrollment.stateVersion, plan.endsAt == enrollment.endsAt else {
                 throw DeliveryJournalError.staleCollectionState
             }
-            if let previous = expected.snapshot?.plans.first(where: { UUID(uuidString: $0.enrollmentId) == id }),
+            if let previous = expected.collections.first(where: { UUID(uuidString: $0.id) == id })?.plan,
                !previous.windows.isEmpty, plan.windows.isEmpty {
                 guard plan.stateVersion > previous.stateVersion, plan.asOf >= previous.asOf else {
                     throw DeliveryJournalError.staleCollectionState
                 }
                 expected = try await fence.stop([id], in: journal, replacing: expected)
+                // The accepted windows name the queued records to remove once the enrollment shows its withdrawal.
+                plans.append(previous)
+                continue
             }
             plans.append(plan)
         }
@@ -146,6 +151,14 @@ extension JournalSessionFence {
     ) throws -> ParticipantCollectionState {
         try whileActive(or: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
             try journal.stopCollection(for: ids, replacing: expected, confirmedTerminal: confirmedTerminal)
+        }
+    }
+
+    fileprivate func confirmWithdrawals(
+        of enrollments: Set<UUID>, in journal: isolated EventDeliveryJournal, state: ParticipantCollectionState
+    ) throws {
+        try whileActive(or: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
+            try journal.confirmWithdrawals(of: enrollments, state: state)
         }
     }
 

@@ -49,13 +49,13 @@ extension DeliveryJournal {
     /// Reclaims only known abandoned reservations or files whose clinical custody receipt committed.
     /// SQLite's writer lock prevents cleanup from racing a staging transaction in another process.
     @discardableResult
-    public func reclaimRecordingFiles(limit: Int = 128) throws -> Int {
+    public func reclaimRecordingFiles(limit: Int = 128, includingReserved: Bool = true) throws -> Int {
         guard (1...128).contains(limit) else { throw JournalError.invalidConfiguration }
         return try database.transaction {
             let rows = try database.query("""
                 SELECT id, device, inode, delivery_id FROM recording_file
-                WHERE state IN ('reserved', 'retired') ORDER BY rowid LIMIT ?
-                """, [.integer(Int64(limit))]) {
+                WHERE state = 'retired' OR (? AND state = 'reserved') ORDER BY rowid LIMIT ?
+                """, [.integer(includingReserved ? 1 : 0), .integer(Int64(limit))]) {
                     (try Self.fileReservation($0), sqlite3_column_type($0, 3) != SQLITE_NULL)
             }
             for (reservation, hasDelivery) in rows {

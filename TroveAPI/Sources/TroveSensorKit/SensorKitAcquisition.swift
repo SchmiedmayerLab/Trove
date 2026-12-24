@@ -90,7 +90,7 @@ public actor SensorKitAcquisition {
         try await checkSession()
         let (registration, sourceID) = try await registration(for: localID)
         let state = try await preparationState(batch)
-        guard let snapshot = try state.snapshot?.active(), snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: batch.sourceToken) else {
+        guard let snapshot = state.snapshot, snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: batch.sourceToken) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
         var checkpoint = try await journal.collectionCheckpoint(for: sourceID, state: state, queryID: queryID)

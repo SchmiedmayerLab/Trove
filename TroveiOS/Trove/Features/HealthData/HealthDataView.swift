@@ -111,7 +111,7 @@ struct HealthDataView: View {
             Text("Health may ask you to approve individual documents requested by your studies.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Button("Sync Available Data") { action = .sync }
+            Button("Sync Available Data") { action = .manualSync }
                 .disabled(model.isBusy || model.status == .notSetUp)
         }
     }

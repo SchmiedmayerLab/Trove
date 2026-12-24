@@ -28,37 +28,30 @@ struct SensorKitRecordingFixture {
     /// The first row's whole-second source time; rows follow at 100 Hz.
     var rowInstant: Date { Date(timeIntervalSince1970: floor(journal.instant.timeIntervalSince1970)) }
 
+    /// One study requests the sensor's outputs, without the recording when `includeRecording` is false.
     func snapshot(includeRecording: Bool = true) throws -> ParticipantCollectionSnapshot {
-        let profiles = try SensorKitAcquisition.requiredProfiles(for: entry)
+        let profiles = try SensorKitAcquisition.requiredProfiles(for: entry).prefix(includeRecording ? 2 : 1)
         let start = journal.instant.addingTimeInterval(-3600)
-        let plans = try profiles.enumerated().compactMap { index, profile -> Components.Schemas.ParticipantCollectionPlan? in
-            if index == 1 && !includeRecording {
-                return nil
-            }
-            let consentID = index == 0 ? journal.consentID : recordingConsentID
-            return .init(
-                enrollmentId: (index == 0 ? journal.enrollmentID : recordingEnrollmentID).uuidString.lowercased(),
-                studyId: UUID().uuidString.lowercased(),
-                title: .init([.enUS: "Sensor study"]),
-                stateVersion: 1,
-                asOf: journal.instant,
-                windows: [
-                    .init(
-                        consentId: consentID.uuidString.lowercased(),
-                        publicationId: UUID().uuidString.lowercased(),
-                        revision: 1,
-                        start: start,
-                        requirements: [
-                            .init(profile: profile.rawValue, sourceTypeIdentifier: try entry.sourceToken, sourceKind: .participantApp, start: start)
-                        ]
-                    )
-                ],
-                studyExecution: .active
-            )
-        }
-        return try ParticipantCollectionSnapshot(
-            plans: plans, enrollmentIDs: includeRecording ? [journal.enrollmentID, recordingEnrollmentID] : [journal.enrollmentID]
+        let plan = Components.Schemas.ParticipantCollectionPlan(
+            enrollmentId: journal.enrollmentID.uuidString.lowercased(),
+            studyId: UUID().uuidString.lowercased(),
+            title: .init([.enUS: "Sensor study"]),
+            stateVersion: 1,
+            asOf: journal.instant,
+            windows: [
+                .init(
+                    consentId: journal.consentID.uuidString.lowercased(),
+                    publicationId: UUID().uuidString.lowercased(),
+                    revision: 1,
+                    start: start,
+                    requirements: try profiles.map {
+                        .init(profile: $0.rawValue, sourceTypeIdentifier: try entry.sourceToken, sourceKind: .participantApp, start: start)
+                    }
+                )
+            ],
+            studyExecution: .active
         )
+        return try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [journal.enrollmentID])
     }
 
     func evidence(_ batch: SensorKitAcquisition.Batch, endOffset: TimeInterval = 0) throws -> SensorKitBatchEvidence {

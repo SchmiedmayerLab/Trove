@@ -34,6 +34,9 @@ struct SavedCollectionSection: View {
                         Text(title(for: collection)).font(.headline)
                         if let end = collection.plan.endsAt {
                             LabeledContent("Enrollment ends", value: end, format: .dateTime)
+                            if status == .active {
+                                Text(ParticipantCollectionStatus.upcomingEndMessage).font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         Text(status.collectionMessage).foregroundStyle(.secondary)
                         withdrawalButton(enrollmentID: collection.id, title: title(for: collection), status: status)

@@ -53,18 +53,24 @@ Reinstall can restore server-acknowledged records, not unsynchronized work erase
 with the application.
 
 Accepted collection plans are retained on the device, so collection continues
-offline until the enrollment ends. Withdrawing in the app stops local collection
+offline. At the enrollment end the app stops recording sensors, asks for no further
+access, and starts no new task. It keeps reading and sending data measured inside an
+accepted collection window until the study closes data collection, including
+corrections and deletions of records it already sent. The app learns of the closure
+at its next successful refresh. Withdrawing in the app stops local collection
 immediately, before the server is reached; other devices learn of it when they
-reconnect. Sleep and workout sessions that finalize after an enrollment ended are
-collected once through a bounded, server-issued reconciliation instruction rather
-than by ordinary planning.
+reconnect.
 
-Uploads can arrive after collection stops. The server admits a record measured
-inside an accepted collection window after the enrollment has ended; a record at
-or after the end is refused. Records for an enrollment the participant has
+The server applies the same rule until the closure: it admits a record measured
+inside an accepted collection window and refuses a record that starts at or after
+the enrollment end. A workout or sleep stage that started before the end is admitted
+whole. Records for an enrollment the participant has
 withdrawn from are refused. When the server refuses a record, the app blocks it
 with the response status and keeps it on the device; it does not delete the
-record or retry it automatically.
+record or retry it automatically. Two confirmed facts remove unsent records: every
+targeted study closed data collection, or the server lists the enrollment as
+withdrawn. A record that another enrollment can receive stays and is sent for that
+enrollment alone.
 
 A record the converter on the device cannot carry is handled by its stream's
 refusal policy. Measurement samples are skipped, and the app keeps and uploads an

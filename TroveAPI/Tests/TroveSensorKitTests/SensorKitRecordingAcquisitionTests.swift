@@ -16,7 +16,7 @@ import TroveAPIClient
 
 struct SensorKitRecordingAcquisitionTests {
     @Test
-    func companionTransferAndReceiptSurviveRestartWithIndependentStudyTargets() async throws {
+    func companionTransferAndReceiptSurviveRestart() async throws {
         let fixture = SensorKitRecordingFixture()
         let snapshot = try fixture.snapshot()
         try await fixture.journal.withJournal(sourceToken: fixture.entry.sourceToken, collectionSnapshot: snapshot) { journal, url in
@@ -32,17 +32,12 @@ struct SensorKitRecordingAcquisitionTests {
             #expect(declaration.sourceTypeIdentifier == batch.sourceToken)
             #expect(declaration.content.encoding == .zstd)
             #expect(declaration.content.storedByteCount < declaration.content.sourceByteCount)
-            #expect(declaration.targets.map(\.consentId) == [fixture.recordingConsentID.uuidString.lowercased()])
+            #expect(declaration.targets.map(\.consentId) == [fixture.journal.consentID.uuidString.lowercased()])
             let attempt = try #require(await journal.prepareAttempt(eventID))
             try emitFixture(attempt.bytes)
             let targets = attempt.commitment.targetIntent.targets
-            #expect(targets.count == 2)
-            let byConsent = Dictionary(uniqueKeysWithValues: targets.map {
-                ($0.consentID.uuidString.lowercased(), $0.outputFullURLs)
-            })
-            #expect(byConsent[fixture.recordingConsentID.uuidString.lowercased()] == [declaration.outputFullUrl])
-            #expect(byConsent[fixture.journal.consentID.uuidString.lowercased()]?.count == 1)
-            #expect(byConsent[fixture.journal.consentID.uuidString.lowercased()]?.contains(declaration.outputFullUrl) == false)
+            #expect(targets.map(\.consentID) == [fixture.journal.consentID])
+            #expect(targets.first?.outputFullURLs.count == 2 && targets.first?.outputFullURLs.contains(declaration.outputFullUrl) == true)
             await journal.close()
             let reopened = try EventDeliveryJournal(url: url, scope: fixture.journal.scope, mode: .openExisting)
             let retry = try SensorKitAcquisition(journal: reopened, scope: fixture.journal.scope, validateSession: {})
@@ -155,7 +150,7 @@ struct SensorKitRecordingAcquisitionTests {
     }
 
     @Test
-    func photoplethysmogramSampleStagesItsBinaryRecordingAndSummaryForSeparateStudies() async throws {
+    func photoplethysmogramSampleStagesItsBinaryRecordingAndSummary() async throws {
         let fixture = SensorKitRecordingFixture(contract: .ppg)
         try await fixture.journal.withJournal(sourceToken: fixture.entry.sourceToken, collectionSnapshot: fixture.snapshot()) { journal, _ in
             let prepared = try fixture.photoplethysmogram().prepared()
@@ -185,8 +180,8 @@ struct SensorKitRecordingAcquisitionTests {
             let declaration = try #require(await journal.recordingTransfer(for: reference.id)).commitment.declaration
             #expect(declaration.format == RegisteredRecordingFormat.photoplethysmogramSamples.rawValue)
             #expect(declaration.content.sourceByteCount == Int64(prepared.data.count))
-            #expect(declaration.targets.map(\.consentId) == [fixture.recordingConsentID.uuidString.lowercased()])
-            #expect(try await journal.prepareAttempt(eventID)?.commitment.targetIntent.targets.count == 2)
+            #expect(declaration.targets.map(\.consentId) == [fixture.journal.consentID.uuidString.lowercased()])
+            #expect(try await journal.prepareAttempt(eventID)?.commitment.targetIntent.targets.first?.outputFullURLs.count == 2)
         }
     }
 

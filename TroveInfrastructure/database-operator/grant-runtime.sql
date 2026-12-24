@@ -232,8 +232,6 @@ GRANT SELECT, INSERT ON public.task_occurrences TO :"runtime_name";
 REVOKE UPDATE (assigned_version, projection) ON public.task_occurrences FROM :"runtime_name";
 GRANT UPDATE (invalidated_version, invalidated_at) ON public.task_occurrences TO :"runtime_name";
 GRANT SELECT, INSERT, DELETE ON public.task_sync_cursors TO :"runtime_name";
-GRANT SELECT, INSERT ON public.native_collection_reconciliations TO :"runtime_name";
-GRANT UPDATE (instruction, completed_at) ON public.native_collection_reconciliations TO :"runtime_name";
 GRANT SELECT, INSERT ON public.authoring_jobs TO :"runtime_name";
 GRANT UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until, revoked_at)
     ON public.authoring_jobs TO :"runtime_name";

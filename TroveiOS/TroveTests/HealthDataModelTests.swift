@@ -133,20 +133,20 @@ struct HealthDataModelTests {
         #expect(fixture.cancellations == [false])
     }
 
-    @Test
-    func backgroundWakeCancelsUploadThenWaitsForCleanupBeforeCapturing() async throws {
+    @Test(arguments: [HealthDataModel.Action.sync, .manualSync])
+    func backgroundWakeCancelsUploadThenWaitsForCleanupBeforeCapturing(sync: HealthDataModel.Action) async throws {
         let fixture = try Fixture()
         let captured = try #require(fixture.session)
         let model = fixture.model()
-        let first = Task { await model.run(.sync) }
+        let first = Task { await model.run(sync) }
         await fixture.waitForStart()
         let update = await fixture.start { await model.receiveHealthUpdate(for: captured, context: .background) }
-        #expect(fixture.actions == [.sync])
+        #expect(fixture.actions == [sync])
         fixture.finish(.syncFinished, at: 0)
         await first.value
         await fixture.waitForStart()
         #expect(fixture.cancellations == [true])
-        #expect(fixture.actions == [.sync, .capture])
+        #expect(fixture.actions == [sync, .capture])
         #expect(model.status != .syncFinished)
         fixture.finish(.waiting, at: 1)
         await update.value

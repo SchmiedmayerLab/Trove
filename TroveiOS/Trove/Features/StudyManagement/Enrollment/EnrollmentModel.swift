@@ -205,9 +205,12 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
     }
 
     func activeEnrollment(forStudy studyId: String) -> Trove.Enrollment? {
-        latestEnrollment(forStudy: studyId).flatMap {
-            $0.withdrawnAt == nil && $0.studyExecution != .closed && ($0.endsAt.map { Date() < $0 } ?? true) ? $0 : nil
-        }
+        collectingEnrollment(forStudy: studyId).flatMap { ($0.endsAt.map { Date() < $0 } ?? true) ? $0 : nil }
+    }
+
+    /// The enrollment whose study still accepts its data. After the enrollment end, that is only data from before the end.
+    func collectingEnrollment(forStudy studyId: String) -> Trove.Enrollment? {
+        latestEnrollment(forStudy: studyId).flatMap { $0.withdrawnAt == nil && $0.studyExecution != .closed ? $0 : nil }
     }
 
     func collectionStatus(for enrollment: Trove.Enrollment, at now: Date = .now) -> ParticipantCollectionStatus {

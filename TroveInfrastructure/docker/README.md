@@ -119,7 +119,7 @@ equivalence or import legacy records. Recreate disposable databases after schema
 reversion is unsupported. Schema creation and grants use `DATABASE_OPERATOR_*`;
 the server uses `DATABASE_*`.
 The [shared operator scripts](../database-operator/README.md) contain the explicit
-grant list for the study, source identity, clinical, recording, reconciliation and
+grant list for the study, source identity, clinical, recording and
 provider tables, audit append/read, and one fixed Boolean preload check. It grants no
 schema creation, role membership or migration-ledger mutation, and no deletion of
 provider records. New tables require a reviewed grant-list update; there

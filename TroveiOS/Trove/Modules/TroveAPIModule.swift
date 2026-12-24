@@ -9,7 +9,6 @@
 import Foundation
 import Grove
 import GroveNotifications
-import HTTPTypes
 import OpenAPIRuntime
 import OpenAPIURLSession
 import TroveAPIClient
@@ -29,6 +28,7 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     private let sessionLifecycle: KeycloakSessionLifecycle?
     private let applicationSupportOverride: URL?
     private let reminderOverride: ParticipantTaskReminders?
+    private let transportOverride: (any ClientTransport)?
     private var isConfigured = false
 
     var sessionSnapshot: KeycloakSessionSnapshot? {
@@ -41,11 +41,13 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     init(
         sessionLifecycle: KeycloakSessionLifecycle? = nil,
         applicationSupport: URL? = nil,
-        reminders: ParticipantTaskReminders? = nil
+        reminders: ParticipantTaskReminders? = nil,
+        transport: (any ClientTransport)? = nil
     ) {
         self.sessionLifecycle = sessionLifecycle
         self.applicationSupportOverride = applicationSupport
         self.reminderOverride = reminders
+        self.transportOverride = transport
     }
 
     func participantApplicationSupport(create: Bool = true) throws -> URL {
@@ -78,14 +80,17 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
 
     /// Every client is bound to the session that initiated its work, including delayed requests.
     func requireClient(
-        for snapshot: KeycloakSessionSnapshot, before end: Date? = nil, reauthenticateOnUnauthorized: Bool = false
+        for snapshot: KeycloakSessionSnapshot, reauthenticateOnUnauthorized: Bool = false
     ) throws -> Client {
         guard isConfigured else {
             throw TroveAccountError.clientUnavailable
         }
         try validateSession(snapshot)
+        if let transportOverride {
+            return Client(serverURL: Config.apiBaseURL, configuration: .trove, transport: transportOverride)
+        }
         let service = keycloak
-        var middlewares: [any ClientMiddleware] = [
+        let middlewares: [any ClientMiddleware] = [
             EventBatchResponseLimit(),
             BearerAuthMiddleware(
                 tokenProvider: { try await service.token(for: snapshot) },
@@ -97,7 +102,6 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
                 }
             )
         ]
-        if let end { middlewares.append(EnrollmentDeadline(end: end)) }
         return Client(
             serverURL: Config.apiBaseURL,
             configuration: .trove,
@@ -222,25 +226,6 @@ extension TroveAPIModule {
                 return snapshot
             }
             return (try? decoder.decode(Identity.self, from: bytes)).map { Self(version: 0, items: [], study: $0.study) }
-        }
-    }
-
-    /// Checks the exclusive deadline after token retrieval, just before an automatic request goes on the wire.
-    private struct EnrollmentDeadline: ClientMiddleware {
-        let end: Date
-
-        func intercept(
-            _ request: HTTPRequest,
-            body: HTTPBody?,
-            baseURL: URL,
-            operationID: String,
-            next: @Sendable @concurrent (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
-        ) async throws -> (HTTPResponse, HTTPBody?) {
-            try Task.checkCancellation()
-            guard Date() < end else {
-                throw TroveAPIModule.ParticipantTasksError.assignmentClosed
-            }
-            return try await next(request, body, baseURL)
         }
     }
 }

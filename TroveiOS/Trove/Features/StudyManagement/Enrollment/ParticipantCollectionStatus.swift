@@ -17,6 +17,15 @@ enum ParticipantCollectionStatus: Equatable {
     case closed
     case withdrawnAndClosed
 
+    /// Shown with the end date of an enrollment that is still running.
+    static var upcomingEndMessage: String {
+        String(localized: """
+            From then on, you get no new tasks, and the study receives no new measurements. Until the study closes data collection, \
+            the app still sends data from before that time. This includes a measurement that started before it and ended later, \
+            such as a workout.
+            """)
+    }
+
     var label: String {
         switch self {
         case .active: String(localized: "Active")
@@ -31,11 +40,21 @@ enum ParticipantCollectionStatus: Equatable {
     var collectionMessage: String {
         switch self {
         case .active: String(localized: "Using your saved study settings.")
-        case .ended: String(localized: "Enrollment has ended. Previously collected data can still be sent.")
+        case .ended:
+            String(localized: """
+                Your enrollment has ended. You get no new tasks, and the study receives no new measurements. \
+                Until the study closes data collection, the app still sends data from before the end that your consent covers. \
+                This includes a measurement that started before the end and ended later, such as a workout. \
+                Withdrawing stops this at once and is permanent.
+                """)
         case .locallyStopped:
             String(localized: "Collection has stopped on this device. If you requested withdrawal, reconnect to confirm it with the study.")
         case .withdrawn: String(localized: "You have withdrawn from this study.")
-        case .closed: String(localized: "The study has closed data collection. Records still needed by other studies can still be sent.")
+        case .closed:
+            String(localized: """
+                The study has closed data collection. Submissions it had not received are no longer accepted. \
+                Records still needed by other studies can still be sent.
+                """)
         case .withdrawnAndClosed:
             String(localized: """
                 You have withdrawn from this study and the study has closed data collection. \

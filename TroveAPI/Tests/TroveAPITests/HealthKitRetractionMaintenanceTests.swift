@@ -28,14 +28,16 @@ struct HealthKitRetractionMaintenanceTests {
         let original: Data
     }
 
+    /// The fixture's enrollment ended in the past, so the device clock is after its last accepted window.
+    private static let origin = Date(timeIntervalSince1970: 1_700_000_000)
+
     @Test
-    func disabledCollectionRetractsOnlyKnownRecordsAfterPruningAndReopening() async throws {
+    func endedEnrollmentRetractsOnlyKnownRecordsAfterPruningAndReopening() async throws {
         try await Self.withCollectedRoute { journal, url, collected in
-            _ = try await Fixture.retain([Fixture.adopt(collected.plan, at: 200, start: nil)], in: journal)
             await journal.close()
             let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
             do {
-                try await Self.verifyMaintenance(reopened, collected: collected)
+                try await Self.verifyEndedCollection(reopened, collected: collected)
             } catch {
                 await reopened.close()
                 throw error
@@ -61,9 +63,8 @@ struct HealthKitRetractionMaintenanceTests {
     }
 
     @Test
-    func withdrawalDuringMaintenancePreventsRetractionAndCursorAdvance() async throws {
+    func withdrawalDuringAQueryPreventsRetractionAndCursorAdvance() async throws {
         try await Self.withCollectedRoute { journal, _, collected in
-            _ = try await Fixture.retain([Fixture.adopt(collected.plan, at: 200, start: nil)], in: journal)
             let before = try await journal.checkpoint(for: DeliveryFixture.sourceID)
             let enrollment = try #require(UUID(uuidString: collected.plan.enrollmentId))
             let acquisition = try HealthKitAcquisition(journal: journal, scope: DeliveryFixture.scope) {}
@@ -88,17 +89,16 @@ struct HealthKitRetractionMaintenanceTests {
 
 
 extension HealthKitRetractionMaintenanceTests {
-    private static func verifyMaintenance(_ journal: EventDeliveryJournal, collected: Collected) async throws {
+    private static func verifyEndedCollection(_ journal: EventDeliveryJournal, collected: Collected) async throws {
         let state = try await journal.collectionState()
-        #expect(state.snapshot?.acquisitionStreams.isEmpty == true)
-        let plan = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: state, at: Fixture.date(250))
-        #expect(plan.queries.count == 1 && plan.queries.first?.mode == .retractionsOnly)
-        #expect(plan.liveQueries.isEmpty)
-        let added = try WorkoutRouteFixture.sample(start: Fixture.date(250), end: Fixture.date(300), count: 1)
+        #expect(try state.snapshot?.ongoing().acquisitionStreams.isEmpty == true)
+        let plan = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: state, at: date(250))
+        #expect(plan.liveQueries.count == 1)
+        let added = try WorkoutRouteFixture.sample(start: date(250), end: date(300), count: 1)
         let delta = HealthKitAcquisition.Delta(
             added: [added], deletedIDs: [collected.route.uuid, UUID()], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 2))
         ) { _ in
-            Issue.record("Disabled collection must not read new locations")
+            Issue.record("A sample measured after the end must not be read")
             throw HealthKitAcquisition.AcquisitionError.unsupportedDelta
         }
         let page = try await collect(delta, journal: journal)
@@ -113,6 +113,8 @@ extension HealthKitRetractionMaintenanceTests {
         #expect(try JSONDecoder().decode(QueryAnchor.self, from: cursor) == delta.nextAnchor)
     }
 
+    private static func date(_ offset: Double) -> Date { origin.addingTimeInterval(offset) }
+
     private static func collect(_ delta: HealthKitAcquisition.Delta, journal: EventDeliveryJournal) async throws -> HealthKitAcquisition.Page {
         let acquisition = try HealthKitAcquisition(journal: journal, scope: DeliveryFixture.scope) {}
         return try await acquisition.collect(
@@ -123,18 +125,24 @@ extension HealthKitRetractionMaintenanceTests {
     }
 
     private static func withCollectedRoute(_ operation: (EventDeliveryJournal, URL, Collected) async throws -> Void) async throws {
-        let definition = try HealthKitQueryDefinition(stream: .workoutRoute, kind: .live, start: Fixture.date(50))
+        let definition = try HealthKitQueryDefinition(stream: .workoutRoute, kind: .live, start: date(50))
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, url in
-            var plan = Fixture.plan(start: 0)
+            var plan = Fixture.plan()
+            plan.asOf = date(100)
+            plan.endsAt = date(200)
+            plan.windows[0].start = date(0)
+            plan.windows[0].end = date(200)
+            plan.windows[0].requirements[0].start = date(0)
+            plan.windows[0].requirements[0].end = date(200)
             plan.windows[0].requirements[0].profile = CollectionObservationProfile.workout.rawValue
             plan.windows[0].requirements[0].sourceTypeIdentifier = "HKWorkoutTypeIdentifier"
             plan.windows[0].requirements[0].includeWorkoutRoutes = true
             _ = try await Fixture.retain([plan], in: journal)
-            let route = try WorkoutRouteFixture.sample(start: Fixture.date(25), end: Fixture.date(150), count: 1)
+            let route = try WorkoutRouteFixture.sample(start: date(25), end: date(150), count: 1)
             let page = try await collect(
                 .init(added: [route], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readRoute: { route in
                     let locations = AsyncThrowingStream<CLLocation, any Error> { continuation in
-                        continuation.yield(WorkoutRouteFixture.location(at: Fixture.date(75)))
+                        continuation.yield(WorkoutRouteFixture.location(at: date(75)))
                         continuation.finish()
                     }
                     return try await HealthKitRecordingFile.workoutRoute(

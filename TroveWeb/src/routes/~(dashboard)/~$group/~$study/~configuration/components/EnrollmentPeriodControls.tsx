@@ -117,9 +117,10 @@ export const EnrollmentPeriodControls = ({
         <p>{enrollmentPeriodSummary(value)}</p>
         <p className="text-text-tertiary mt-2 text-sm">
           Saving updates the draft. After publication, this rule applies to new
-          enrollments. Existing end dates stay unchanged. Collection stops at
-          the enrollment end, including while offline; already collected data
-          can be sent later under its original consent.
+          enrollments. Existing end dates stay unchanged. Participants get no
+          new tasks after the enrollment end, and the study receives no
+          measurement that starts later. Data from before the end can arrive
+          until the study closes data collection.
         </p>
       </div>
     </div>

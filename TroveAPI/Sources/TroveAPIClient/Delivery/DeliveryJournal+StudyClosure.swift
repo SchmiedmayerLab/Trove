@@ -72,12 +72,13 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             } catch JournalError.sourceRevoked {
                 return false
             }
-            try retireClosedStudyRecord(id)
+            try retireUnsentRecord(id)
             return true
         }
     }
 
-    private func retireClosedStudyRecord(_ id: UUID) throws {
+    /// Removes a record no study can receive. Its files are deleted by the next reclaim.
+    func retireUnsentRecord(_ id: UUID) throws {
         let key: [DeliverySQLite.Value] = [.text(id.uuidString.lowercased())]
         try database.execute(
             "UPDATE recording_file SET state = 'retired', delivery_id = NULL WHERE delivery_id = ? AND state = 'attached'", key

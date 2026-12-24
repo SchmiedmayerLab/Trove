@@ -66,8 +66,21 @@ public struct HealthKitQueryDefinition: Sendable, Equatable {
         guard try encoded() == bytes else { throw DefinitionError.invalidDefinition }
     }
 
+    private init(unchecked definition: Self, end: Date) {
+        version = definition.version
+        kind = definition.kind
+        stream = definition.stream
+        start = definition.start
+        self.end = end
+    }
+
     private static func currentVersion(_ stream: Stream) -> Int {
         stream.profile.measurement?.effective == .dateTimeOrPeriod ? 7 : 6
+    }
+
+    /// A copy for one read that ends earlier than the stored predicate. It is never encoded.
+    func ending(at end: Date) -> Self {
+        Self(unchecked: self, end: end)
     }
 
     public func encoded() throws -> Data {

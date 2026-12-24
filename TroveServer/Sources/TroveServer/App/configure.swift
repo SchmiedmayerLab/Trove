@@ -98,7 +98,6 @@ private func configureObjectStorage(
             recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
             collectionCapacity: collectionCapacity,
             providerConfiguration: providerConfiguration,
-            nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS")),
             refreshNotifications: refreshNotifications
         )
     }
@@ -205,14 +204,12 @@ func configureServices(
     providerConfiguration: ProviderRuntimeConfiguration? = nil,
     studyCanonicalBase: String? = Environment.get("TROVE_STUDY_CANONICAL_BASE"),
     authoringExtractor: AuthoringExtractor? = nil,
-    nativeReconciliationSettings: NativeReconciliationSettings? = nil,
     taskAssignmentSettings: TaskAssignmentSettings? = nil,
     providerRuntime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
     refreshNotifications: (any RefreshNotificationTransport)? = nil,
     scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground
 ) async throws {
     let bundles = try StudyBundleService(canonicalBase: studyCanonicalBase)
-    let reconciliation = try nativeReconciliationSettings ?? NativeReconciliationSettings()
     let accountAttributes = try AccountAttributeSettings.configured()
     let taskAssignment = try taskAssignmentSettings ?? TaskAssignmentSettings(days: Environment.get("TASK_ASSIGNMENT_HORIZON_DAYS"))
     let storage = ObjectStorageService(provider: storageProvider)
@@ -235,7 +232,6 @@ func configureServices(
         validator: validator
     ) }
     await app.grove.configure {
-        reconciliation
         accountAttributes
         taskAssignment
         providers

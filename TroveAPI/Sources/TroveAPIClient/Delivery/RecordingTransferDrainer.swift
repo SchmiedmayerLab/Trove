@@ -72,7 +72,7 @@ public actor RecordingTransferDrainer {
         }
         let registration = try await register(retained, installationID: setup.localID, credential: credential)
         do {
-            try retained.commitment.verify(registration, sourceID: retained.sourceID, transferID: recordingID)
+            try retained.commitment.verify(registration, sourceID: retained.sourceID, transferID: retained.transferID)
         } catch { throw Failure.invalidReceipt }
         try await fence.commit(to: journal, or: Failure.authenticationRequired) {
             try $0.recordRecordingRegistration(registration, for: recordingID)
@@ -124,7 +124,7 @@ public actor RecordingTransferDrainer {
             try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: transfer.transferID)
         } catch { throw Failure.invalidReceipt }
         try await fence.commit(to: journal, or: Failure.authenticationRequired) {
-            try $0.recordRecordingReceipt(receipt, for: transfer.transferID)
+            try $0.recordRecordingReceipt(receipt, for: transfer.recordingID)
         }
         try await checkSession()
     }

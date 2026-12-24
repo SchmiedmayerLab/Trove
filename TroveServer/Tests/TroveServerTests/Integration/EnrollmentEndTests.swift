@@ -141,7 +141,8 @@ struct EnrollmentEndTests {
                 let service = app.grove[ConsentService.self]
                 let plan = try await service.collectionPlan(enrollmentID: fixture.enrollmentIDs[0])
                 let snapshot = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [fixture.enrollmentIDs[0]])
-                #expect(try snapshot.active().permitsHeartRateAcquisition == false)
+                #expect(snapshot.permitsHeartRateAcquisition)
+                #expect(try snapshot.ongoing().permitsHeartRateAcquisition == false)
                 #expect(plan.windows[0].requirements[0].end == end)
                 let before = try ClinicalEventStoreTests.event(source: fixture.source, sequence: 1, effectiveAt: acceptedAt)
                 let store = ClinicalEventStore(database: app.db)

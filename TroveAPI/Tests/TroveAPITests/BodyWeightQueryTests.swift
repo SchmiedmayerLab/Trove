@@ -52,7 +52,7 @@ struct BodyWeightQueryTests {
                 #expect(added.queries.filter { $0.definition.profile == .bodyWeight }.allSatisfy { $0.checkpoint.cursor == Data([9]) })
                 #expect(added.queries.filter { $0.definition.profile == .heartRate }.allSatisfy { $0.checkpoint.cursor == nil })
                 let stopped = try await reopened.stopCollection(for: #require(UUID(uuidString: weight.enrollmentId)))
-                let active = try #require(stopped.snapshot).active(at: Fixture.liveStart)
+                let active = try #require(stopped.snapshot)
                 #expect(!active.permitsAcquisition(of: .bodyWeight) && active.permitsAcquisition(of: .heartRate))
             } catch {
                 await reopened.close()

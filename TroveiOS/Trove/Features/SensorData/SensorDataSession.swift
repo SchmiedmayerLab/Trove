@@ -9,6 +9,7 @@
 import Foundation
 import GroveFHIRContract
 import GroveSensorKit
+import GroveSensorKitFHIR
 import SensorKit
 import TroveAPIClient
 import TroveSensorKit
@@ -18,50 +19,80 @@ import TroveSensorKit
 /// Uploads remain the responsibility of the shared delivery drainer after all acquisition finishes.
 @MainActor
 struct SensorDataSession {
+    /// The sensors of this build that an accepted window lets the app read, and those an ongoing enrollment records.
+    private struct Selection {
+        let readable: [SensorKitCollectionSource]
+        let recorded: [SensorKitCollectionSource]
+        /// An ongoing enrollment asks for a sensor this build is not configured for.
+        let isIncomplete: Bool
+
+        init(_ snapshot: ParticipantCollectionSnapshot?) throws {
+            let configured = SensorDataConfiguration.sources
+            let ongoing = try snapshot?.ongoing()
+            let requested = SensorKitCollectionSource.allCases.filter { source in ongoing.map { source.isPermitted(by: $0) } == true }
+            readable = configured.filter { source in snapshot.map { source.isPermitted(by: $0) } == true }
+            recorded = requested.filter(configured.contains)
+            isIncomplete = recorded.count != requested.count
+        }
+    }
+
     let api: TroveAPIModule
     let sensorKit: GroveSensorKit.SensorKit
     let session: KeycloakSessionSnapshot
+    /// Whether this pass also reads ended sensors that were read within the last day.
+    let includesRecentlyRead: Bool
 
     func perform(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
         try checkSession()
         let state = try await journal.collectionState()
-        let active = try state.snapshot?.active()
-        let requested = active.map { snapshot in SensorKitCollectionSource.allCases.filter { $0.isPermitted(by: snapshot) } } ?? []
-        let selected = requested.filter { SensorDataConfiguration.sources.contains($0) }
+        let selection = try Selection(state.snapshot)
         let sources = try await Self.sources(in: journal)
         try checkSession()
         guard sources.count <= 1 else { throw EventDeliveryJournal.JournalError.sourceConflict }
         if action == .refreshPlans {
-            return try await refreshExistingSource(sources.first, selected: selected, journal: journal)
+            return try await refreshExistingSource(sources.first, selected: selection.recorded, journal: journal)
         }
         if action != .sync, let source = sources.first {
-            try await stopUnpermittedSensors(revoked: source.isRevoked, selected: selected)
+            try await stopUnpermittedSensors(revoked: source.isRevoked, selected: selection.recorded)
             if source.isRevoked {
                 return .revoked
             }
         }
-        guard !selected.isEmpty else {
-            if !requested.isEmpty {
+        guard !selection.readable.isEmpty else {
+            if selection.isIncomplete {
                 return .sensorConfigurationRequired
             }
             return sources.isEmpty ? nil : .notAuthorized
         }
         var source = sources.first
+        // An ended enrollment alone neither sets up a source nor asks for access.
+        guard !selection.recorded.isEmpty || (source != nil && action != .requestAccess) else {
+            return selection.isIncomplete ? .sensorConfigurationRequired : nil
+        }
         if action == .setUp, source == nil {
             source = try await journal.createSource(localID: UUID(), queryDefinition: SensorKitSourceDefinition().encoded())
         }
         guard let existing = source else {
             return .notSetUp
         }
-        source = try await refreshedSource(existing, action: action, journal: journal)
-        if source?.isRevoked == true {
-            try await stopUnpermittedSensors(revoked: true, selected: selected)
+        return try await collect(action, selection: selection, source: existing, journal: journal)
+    }
+
+    private func collect(
+        _ action: HealthDataModel.Action,
+        selection: Selection,
+        source: EventDeliveryJournal.SourceSetup,
+        journal: EventDeliveryJournal
+    ) async throws -> HealthDataStatus {
+        let source = try await refreshedSource(source, action: action, journal: journal)
+        if source.isRevoked {
+            try await stopUnpermittedSensors(revoked: true, selected: selection.recorded)
         }
-        guard source?.binding != nil, source?.isRevoked != true else {
+        guard source.binding != nil, !source.isRevoked else {
             return .revoked
         }
-        let result = try await collect(action, selected: selected, localID: existing.localID, journal: journal)
-        return result == .ready && selected.count != requested.count ? .sensorConfigurationRequired : result
+        let result = try await collect(action, selection: selection, localID: source.localID, journal: journal)
+        return result == .ready && selection.isIncomplete ? .sensorConfigurationRequired : result
     }
 
     private func stopUnpermittedSensors(revoked: Bool, selected: [SensorKitCollectionSource]) async throws {
@@ -104,26 +135,25 @@ struct SensorDataSession {
 
     private func collect(
         _ action: HealthDataModel.Action,
-        selected: [SensorKitCollectionSource],
+        selection: Selection,
         localID: UUID,
         journal: EventDeliveryJournal
     ) async throws -> HealthDataStatus {
         if action == .requestAccess {
-            let result = try await sensorKit.requestAccess(to: selected.compactMap(\.sensor))
+            let result = try await sensorKit.requestAccess(to: selection.recorded.compactMap(\.sensor))
             try checkSession()
             guard result.denied.isEmpty else {
                 return .permissionNeeded
             }
-            for source in selected { try await source.sensor?.startRecording() }
+            for source in selection.recorded { try await source.sensor?.startRecording() }
             return .permissionRequested
         }
         guard action == .sync || action == .capture else {
             return .ready
         }
-        guard selected.allSatisfy({ $0.sensor?.authorizationStatus == .authorized }) else {
-            return .permissionNeeded
-        }
-        for source in selected { try await source.sensor?.startRecording() }
+        let isAuthorized = { (source: SensorKitCollectionSource) in source.sensor?.authorizationStatus == .authorized }
+        let recorded = selection.recorded.filter(isAuthorized)
+        for source in recorded { try await source.sensor?.startRecording() }
         try checkSession()
         let acquisition = try SensorKitAcquisition(journal: journal, scope: journal.scope) {
             try await api.validateSession(session)
@@ -131,11 +161,26 @@ struct SensorDataSession {
         var caughtUp = true
         let application = try ApplicationDevice(bundle: .main)
         let host = try HostDevice.current()
-        for source in selected {
+        let build = "\(application.version)/\(application.build ?? "")"
+        let snapshot = try await journal.collectionState().snapshot
+        let sourceID = try await journal.sourceSetup(for: localID).binding.flatMap { UUID(uuidString: $0.source.id) }
+        for source in selection.readable where isAuthorized(source) {
+            let hasEnded = source.catalogEntry.flatMap { snapshot?.measurementEnd(ofSensorKitSource: $0.sourceToken) }.map { $0 <= .now } == true
+            if hasEnded, !includesRecentlyRead, let sourceID,
+               try await !journal.isEndedStreamDue(source.rawValue, sourceID: sourceID, application: build) {
+                continue
+            }
             let complete = try await source.catchUp(
                 acquisition: acquisition, localID: localID, sensorKit: sensorKit, application: application, host: host
             )
             caughtUp = caughtUp && complete
+            if hasEnded, complete, let sourceID {
+                try await journal.recordEndedStreamRead(source.rawValue, sourceID: sourceID, application: build)
+            }
+        }
+        // One sensor without access does not hold back the others.
+        guard recorded.count == selection.recorded.count else {
+            return .permissionNeeded
         }
         return caughtUp ? .ready : .catchUpPending
     }

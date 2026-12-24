@@ -76,10 +76,9 @@ the entire participant journey.
 | Boundary | Automated evidence and expected result |
 | --- | --- |
 | Accepted history and whole sessions | `CollectionMeasurementWindowTests`, `HistoricalCollectionScopeTests`, `HistoricalMixedCollectionTests`: six calendar months resolve once in the declared calendar/time zone; an overlapping sleep/workout session remains complete. The mixed Bundle stores shared heart rate once and grants only the authorized profiles to each study, including after database reopen. |
-| Offline lifetime and query progress | `HeartRateOfflineTests`, `EnrollmentEndCollectionTests`, `HeartRateQuerySchedulingTests`, `ParticipantCollectionRefreshTests`: retained plans survive restart without a per-page network dependency; enrollment end and known withdrawal stop affected collection; independent live/history progress remains recoverable. `EnrollmentEndTests.endedEnrollmentStillAdmitsQueuedPreEndMeasurementsButRejectsBoundaryAndNewConsent`, `ClientDeliveryRecoveryTests.lostPartialBatchRecoversAfterWithdrawalAndReopening`, `EventDeliveryDrainerTests.permanentRejectionBlocksWithoutDeletingPayload`: records measured before an enrollment end are admitted later, records for a withdrawn enrollment are refused, and the app blocks a refused record and keeps it without retrying. |
-| Sessions finalized after enrollment end | `NativeCollectionReconciliationTests` (client and server), `NativeReconciliationJournalTests`, `NativeReconciliationClientTests`, `NativeReconciliationAcquisitionTests`: an ended plan alone never queries; an online instruction selects whole overlapping sleep, workout and accepted route windows only; renewal keeps identity, window and cursor; lease expiry and local withdrawal stop a selected page; the sweep completes once and its acknowledgement is retried without another query. |
+| Offline lifetime and query progress | `HeartRateOfflineTests`, `EnrollmentEndCollectionTests`, `HeartRateQuerySchedulingTests`, `ParticipantCollectionRefreshTests`: retained plans survive restart without a per-page network dependency; an ended enrollment is read up to its last accepted window until a known closure or withdrawal stops it; it requests no access and records no sensor; a later enrollment reads the time after the ended one again; independent live/history progress remains recoverable. `EnrollmentEndTests.endedEnrollmentStillAdmitsQueuedPreEndMeasurementsButRejectsBoundaryAndNewConsent`, `ClientDeliveryRecoveryTests.lostPartialBatchRecoversAfterWithdrawalAndReopening`, `EventDeliveryDrainerTests.permanentRejectionBlocksWithoutDeletingPayload`: records measured before an enrollment end are admitted later, records for a withdrawn enrollment are refused, and the app blocks a refused record and keeps it without retrying. `WithdrawnRecordTests`: a confirmed withdrawal removes the records only that enrollment could receive, and a shared record is sent for the other study. |
 | Participant identity | `SourceIdentityRecoveryTests`, `SourceSetupRecoveryTests`, `SourceIdentityKeyStoreTests`: authorized installations recover the same derivation context with independent credentials and cursors. Conflicting or missing recovery material fails explicitly. `SourceIdentityVectorTests` (client and server): the participant app's recovered scope and the server's assignment, worker scope and provider conversion reproduce the shared identity vectors. |
-| Versioning, retraction and retries | `ClinicalRecordBundleTests`, `RecordBundleRecoveryTests`, `ClientDeliveryRecoveryTests`, `ClinicalRetractionTests`: partial outcomes and regrouped retries retain exact commitments; retractions and selected versions do not double-count logical measurements. `ClinicalRetractionReversalTests`, `HealthKitRetractionMaintenanceTests`: only a HealthKit deletion report retracts, a deletion reported by another installation of the same participant applies to every study, absence never retracts, and a tombstone can be reversed without rewriting custody. |
+| Versioning, retraction and retries | `ClinicalRecordBundleTests`, `RecordBundleRecoveryTests`, `ClientDeliveryRecoveryTests`, `ClinicalRetractionTests`: partial outcomes and regrouped retries retain exact commitments; retractions and selected versions do not double-count logical measurements. `ClinicalRetractionReversalTests`, `HealthKitRetractionMaintenanceTests`: only a HealthKit deletion report retracts, a deletion reported by another installation of the same participant applies to every study, after the last accepted window a deletion retracts only records this device sent, absence never retracts, and a tombstone can be reversed without rewriting custody. |
 | Source fidelity and route scope | `WorkoutRouteAcquisitionTests`, `WorkoutRouteStudyDataTests`, `WorkoutStudyDataTests`, `SleepCollectionTests`: complete sessions, native UUIDs and supporting context survive the permitted path; routes require their own accepted setting. Later route authorization can grant retained eligible data without uploading it again. `SourceFidelityExportTests`: typed source metadata, writer-record identifier and version, source revision, readable sync identifier and native UUID reach the authorized study export unchanged and no other study. |
 | Electrocardiograms | `ElectrocardiogramAcquisitionTests`, `FHIRHealthKitECGTests`, `ElectrocardiogramStudyDataTests`: voltages and symptoms are read only for a consented ECG; the waveform and its derived average heart rate are one record granted together under the ECG requirement; symptoms stay independent records; malformed waveforms and detached averages are refused. |
 | Capacity and recovery | `CollectionCapacityTests`, `ClinicalCapacityTests`, recording queue/transfer suites: a complete record above 4 MiB requires explicit larger settings; staging refusal preserves cursor and queued work; reopening with sufficient capacity resumes exact delivery. The gated large-record case recalculates content identity and uses the official validator. |
@@ -113,28 +112,35 @@ query does not prove permission denial or missing source data.
 3. **Check shared collection and route isolation.** Upload overlapping heart-rate
    demand once. Verify one logical measurement with independent A/B grants; A sees
    sleep but no workout or route, and B sees workouts/routes but no sleep. Disable
-   routes in a new accepted revision and verify future route-location reads stop while
-   required previous disclosure/retraction evidence remains. Re-enabling routes
+   routes in a new accepted revision and verify that only routes from before the change
+   are still read while required previous disclosure/retraction evidence remains. Re-enabling routes
    must backfill the newly authorized gap without relying on the summary cursor.
 4. **Exercise offline collection and restart.** Disconnect networking after
    authorization, collect new samples, terminate/relaunch the app, and allow
-   background opportunities. Existing accepted plans must continue until their
-   enrollment ends, including after token expiration; broader scope still needs
+   background opportunities. Existing accepted plans must continue,
+   including after token expiration; broader scope still needs
    online authorization. Inspect durable history/live cursors and pending records.
    Reconnect and verify unchanged queued bytes/identities and explicit delayed-upload
    outcomes. Record OS scheduling opportunities; do not claim uninterrupted
    background execution from a foreground-only run.
 5. **Exercise enrollment end and withdrawal independently.** Use a test enrollment
-   with a near-term end alongside an ongoing enrollment. Its collection stops at
-   the known end without losing eligible queued data; the ongoing study continues.
+   with a near-term end alongside an ongoing enrollment. After
+   the end it receives no measurement that starts later, sensors only it requested stop
+   recording, and eligible queued data is kept; the ongoing study continues.
    Withdraw locally while offline and verify an immediate local stop that survives
    restart. Separately revoke remotely while the device is offline, reconnect, and
    verify collection stops when the change is learned and server admission enforces
    current authority. Preserve an explicit disposition for pending work.
    After the near-term enrollment ended, finalize a sleep or workout session that
-   overlaps its last window, then synchronize online. The session must arrive once
-   under its original consent, no sample wholly outside the window may be collected,
-   and a later synchronization must not query that window again.
+   overlaps its last window, and add a heart-rate sample measured before the end. Both
+   must arrive under the original consent, and no sample wholly outside the window may
+   be collected. The app reads an ended stream once a day on its own, so tap
+   **Sync Available Data** after adding a sample.
+   Verify that a sample from before the end still arrives after an earlier read of the
+   same query returned nothing, because the end bounds the query and its anchor can
+   advance. Verify that SensorKit data recorded before the end is read after its holding
+   period, and that the sensor stopped recording at the end. Then close the study's data collection, refresh the app, add another
+   sample from before the end, and verify that the app no longer reads it.
 6. **Verify reinstall and two-device replay.** First retain a known sample UUID and
    its source/output identifiers. Reinstall only the dedicated test installation,
    authenticate the same participant, recover the registered identity context,

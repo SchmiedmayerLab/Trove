@@ -591,28 +591,12 @@ public protocol APIProtocol: Sendable {
     func getParticipantTaskReceipt(_ input: Operations.GetParticipantTaskReceipt.Input) async throws -> Operations.GetParticipantTaskReceipt.Output
     /// Read exact consented collection windows for an owned enrollment
     ///
-    /// Returns an audited, consistent snapshot of accepted consent windows and their published collection requirements. No consent responses, signatures, artifacts or samples are returned. Withdrawal or no accepted consent yields no windows. Publication alone does not change the timeline. Inconsistent history or unknown policy fails the whole read, never a partial plan. Retain a complete, account-bound set of accepted plans for offline collection until each enrollment ends. Observation time is not an expiration and no elapsed-time lease or per-page network authorization is required. Enforce local withdrawal, account changes, known source revocation and known enrollment end. Refresh on reconnect and enrollment or consent changes; initial consent and broader revision adoption require server authorization. A retained plan is not an upload capability: the receiver independently checks every submitted target against its original consent and revision.
+    /// Returns an audited, consistent snapshot of accepted consent windows and their published collection requirements. No consent responses, signatures, artifacts or samples are returned. Withdrawal or no accepted consent yields no windows. Publication alone does not change the timeline. Inconsistent history or unknown policy fails the whole read, never a partial plan. Retain a complete, account-bound set of accepted plans for offline collection until the study closes data collection or the participant withdraws. The enrollment end bounds the windows; measurements from before it can be read and sent later. Observation time is not an expiration and no elapsed-time lease or per-page network authorization is required. Enforce local withdrawal, account changes, known source revocation and known study closure. Refresh on reconnect and enrollment or consent changes; initial consent and broader revision adoption require server authorization. A retained plan is not an upload capability: the receiver independently checks every submitted target against its original consent and revision.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/collection-plan`.
     /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-plan/get(getParticipantCollectionPlan)`.
     func getParticipantCollectionPlan(_ input: Operations.GetParticipantCollectionPlan.Input) async throws -> Operations.GetParticipantCollectionPlan.Output
-    /// Request current instructions for finite sweeps of ended sleep and workout windows
-    ///
-    /// Participant and installation authenticated. A sleep or workout session that overlaps an accepted collection window can be finalized after the enrollment ended. For an ended, not withdrawn enrollment this returns one instruction per closed accepted sleep, workout or opted-in workout-route window whose sweep is unfinished, after checking current withdrawal, source ownership and an active installation. Each instruction fixes the original window and carries a short lease; a repeated request renews unfinished sweeps under the same identity and never returns a completed one. An instruction never extends the cached collection plan, opens a new measurement window or authorizes upload.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/collection-reconciliations`.
-    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-reconciliations/post(requestParticipantCollectionReconciliations)`.
-    func requestParticipantCollectionReconciliations(_ input: Operations.RequestParticipantCollectionReconciliations.Input) async throws -> Operations.RequestParticipantCollectionReconciliations.Output
-    /// Acknowledge a durably completed sweep
-    ///
-    /// Idempotent. Records that the installation exhausted the instruction's bounded query. It does not assert upload or historical completeness: queued records and receipt recovery remain independent, and a completed sweep is never issued again for the same source and window.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete`.
-    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete/post(completeParticipantCollectionReconciliation)`.
-    func completeParticipantCollectionReconciliation(_ input: Operations.CompleteParticipantCollectionReconciliation.Input) async throws -> Operations.CompleteParticipantCollectionReconciliation.Output
     /// Read the adopted revision and any newer offer for an owned enrollment
     ///
     /// Returns the enrollment's current revision and, for an active enrollment, the latest eligible published revision after it, with the SHA-256 of each exact published bundle ZIP. The digest identifies the bytes for cache verification. Bundle downloads are authenticated and authorized separately. Publication alone never changes the enrollment, its assignments or its collection plan. Adopting the offered revision requires consent to that exact revision through the consent command, sent with the returned enrollmentETag. The capabilities name what a client must support to run the offered revision; the consent command refuses the adoption when the client does not declare them. A withdrawn or ended enrollment still receives the adopted revision and its digest.
@@ -2214,7 +2198,7 @@ extension APIProtocol {
     }
     /// Read exact consented collection windows for an owned enrollment
     ///
-    /// Returns an audited, consistent snapshot of accepted consent windows and their published collection requirements. No consent responses, signatures, artifacts or samples are returned. Withdrawal or no accepted consent yields no windows. Publication alone does not change the timeline. Inconsistent history or unknown policy fails the whole read, never a partial plan. Retain a complete, account-bound set of accepted plans for offline collection until each enrollment ends. Observation time is not an expiration and no elapsed-time lease or per-page network authorization is required. Enforce local withdrawal, account changes, known source revocation and known enrollment end. Refresh on reconnect and enrollment or consent changes; initial consent and broader revision adoption require server authorization. A retained plan is not an upload capability: the receiver independently checks every submitted target against its original consent and revision.
+    /// Returns an audited, consistent snapshot of accepted consent windows and their published collection requirements. No consent responses, signatures, artifacts or samples are returned. Withdrawal or no accepted consent yields no windows. Publication alone does not change the timeline. Inconsistent history or unknown policy fails the whole read, never a partial plan. Retain a complete, account-bound set of accepted plans for offline collection until the study closes data collection or the participant withdraws. The enrollment end bounds the windows; measurements from before it can be read and sent later. Observation time is not an expiration and no elapsed-time lease or per-page network authorization is required. Enforce local withdrawal, account changes, known source revocation and known study closure. Refresh on reconnect and enrollment or consent changes; initial consent and broader revision adoption require server authorization. A retained plan is not an upload capability: the receiver independently checks every submitted target against its original consent and revision.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/collection-plan`.
@@ -2226,42 +2210,6 @@ extension APIProtocol {
         try await getParticipantCollectionPlan(Operations.GetParticipantCollectionPlan.Input(
             path: path,
             headers: headers
-        ))
-    }
-    /// Request current instructions for finite sweeps of ended sleep and workout windows
-    ///
-    /// Participant and installation authenticated. A sleep or workout session that overlaps an accepted collection window can be finalized after the enrollment ended. For an ended, not withdrawn enrollment this returns one instruction per closed accepted sleep, workout or opted-in workout-route window whose sweep is unfinished, after checking current withdrawal, source ownership and an active installation. Each instruction fixes the original window and carries a short lease; a repeated request renews unfinished sweeps under the same identity and never returns a completed one. An instruction never extends the cached collection plan, opens a new measurement window or authorizes upload.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/collection-reconciliations`.
-    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-reconciliations/post(requestParticipantCollectionReconciliations)`.
-    public func requestParticipantCollectionReconciliations(
-        path: Operations.RequestParticipantCollectionReconciliations.Input.Path,
-        headers: Operations.RequestParticipantCollectionReconciliations.Input.Headers,
-        body: Operations.RequestParticipantCollectionReconciliations.Input.Body
-    ) async throws -> Operations.RequestParticipantCollectionReconciliations.Output {
-        try await requestParticipantCollectionReconciliations(Operations.RequestParticipantCollectionReconciliations.Input(
-            path: path,
-            headers: headers,
-            body: body
-        ))
-    }
-    /// Acknowledge a durably completed sweep
-    ///
-    /// Idempotent. Records that the installation exhausted the instruction's bounded query. It does not assert upload or historical completeness: queued records and receipt recovery remain independent, and a completed sweep is never issued again for the same source and window.
-    ///
-    ///
-    /// - Remark: HTTP `POST /participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete`.
-    /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-reconciliations/{reconciliationId}/complete/post(completeParticipantCollectionReconciliation)`.
-    public func completeParticipantCollectionReconciliation(
-        path: Operations.CompleteParticipantCollectionReconciliation.Input.Path,
-        headers: Operations.CompleteParticipantCollectionReconciliation.Input.Headers,
-        body: Operations.CompleteParticipantCollectionReconciliation.Input.Body
-    ) async throws -> Operations.CompleteParticipantCollectionReconciliation.Output {
-        try await completeParticipantCollectionReconciliation(Operations.CompleteParticipantCollectionReconciliation.Input(
-            path: path,
-            headers: headers,
-            body: body
         ))
     }
     /// Read the adopted revision and any newer offer for an owned enrollment

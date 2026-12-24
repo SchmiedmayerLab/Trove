@@ -905,30 +905,6 @@ It returns no clinical payload, and an unavailable audit store denies disclosure
 Adding a grant never makes an older revision current; current selection occurs before
 intersecting exact study permissions.
 
-### Ended sleep and workout windows
-
-`POST /participant/enrollments/{enrollmentId}/collection-reconciliations` lets an
-installation finish a bounded sweep for sessions that were finalized after the
-enrollment ended. The request names the participant's HealthKit source and carries
-the installation proof. Under the participant and enrollment locks the server checks
-ownership, an active source and installation, and that the enrollment has ended and
-is not withdrawn. It then resolves the accepted consent timeline exactly as the
-collection plan does and issues one instruction per closed sleep or workout
-requirement, plus one for workout routes where that consent accepted them. Other
-streams are not eligible. `native_collection_reconciliations`
-keeps one row per source, enrollment and exact scope; a repeated request renews the
-lease of an unfinished row under the same identity, and
-`.../{reconciliationId}/complete` marks it complete idempotently. A completed scope
-is never issued again. Both operations record a study-scoped audit event
-(`collection.reconciliation.issued`, `collection.reconciliation.completed`).
-Issuance grants no upload authority: admission checks every submitted record
-against its consent window.
-
-`NATIVE_RECONCILIATION_LEASE_SECONDS` sets the lease, 900 seconds by default. It
-must be a positive finite number; an invalid value prevents startup. A lease only
-bounds how long one online request authorizes local querying; unfinished work
-resumes at its retained position after the next request.
-
 ## Tests
 
 ```bash

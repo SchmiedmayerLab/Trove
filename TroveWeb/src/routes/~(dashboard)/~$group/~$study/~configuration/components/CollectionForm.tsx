@@ -455,8 +455,10 @@ const CollectionControls = ({
                       )?.label ?? "a companion output",
                   )
                   .join(", ")}
-                . Each output must be selected explicitly. Selecting this output
-                does not give this study access to its companions.
+                . Select each output explicitly with the same measurement
+                window. The app collects them only together, so a study that
+                requests one alone or with a different window cannot be
+                published.
               </p>
             )}
             {profile === workoutProfile && sourceKind === "participant-app" && (

@@ -67,19 +67,24 @@ public struct HealthKitAcquisition: Sendable {
             self.readRoute = readRoute
             self.readElectrocardiogram = readElectrocardiogram
         }
+
+        /// The same page with only these deletions.
+        func retracting(_ deletedIDs: [UUID]) -> Self {
+            Self(
+                added: added,
+                deletedIDs: deletedIDs,
+                nextAnchor: nextAnchor,
+                readHeartbeatSeries: readHeartbeatSeries,
+                readDocument: readDocument,
+                readRoute: readRoute,
+                readElectrocardiogram: readElectrocardiogram
+            )
+        }
     }
 
     struct Selection: Sendable {
-        enum Kind: Sendable { case ordinary, reconciliation }
         let queryID: UUID
         let state: ParticipantCollectionState
-        let kind: Kind
-
-        init(queryID: UUID, state: ParticipantCollectionState, kind: Kind = .ordinary) {
-            self.queryID = queryID
-            self.state = state
-            self.kind = kind
-        }
     }
 
     /// One atomic journal page, including independently authorized companion records.
@@ -123,11 +128,12 @@ public struct HealthKitAcquisition: Sendable {
 
     /// Uses a previously retained accepted plan, without reading HealthKit or consulting the network.
     /// Initial setup must first complete ParticipantCollectionRefresh; restoring never resets a query.
+    /// A device is set up only for an enrollment whose end lies ahead.
     public func prepareQueryDefinition(at now: Date = .now) async throws -> Data {
         try await checkSession()
         let state = try await journal.collectionState()
         try await checkSession()
-        guard let snapshot = try state.snapshot?.active(at: now), let stream = snapshot.acquisitionStreams.first,
+        guard let snapshot = try state.snapshot?.ongoing(at: now), let stream = snapshot.acquisitionStreams.first,
               let start = snapshot.queryStart(forStream: stream) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
@@ -147,10 +153,23 @@ public struct HealthKitAcquisition: Sendable {
 
     /// Advances at most eight pages, reserving one for each live measurement. Remaining pages visit the
     /// oldest pending query; the durable sweep survives restarts and revisits history for late imports.
-    public func catchUp(localID: UUID, healthKit: GroveHealthKit.HealthKit, reviewDocuments: Bool = false) async throws -> Progress {
+    /// `streams` are the ones whose access was requested. HealthKit answers any other type with no samples,
+    /// which must not count as a finished query. `includingRecentlyRead` also reads ended streams that were read within the last day.
+    public func catchUp(
+        localID: UUID,
+        healthKit: GroveHealthKit.HealthKit,
+        streams: Set<HealthKitQueryDefinition.Stream>,
+        reviewDocuments: Bool = false,
+        includingRecentlyRead: Bool = false
+    ) async throws -> Progress {
         let maximumRecordingBytes = await journal.recordingByteLimit
         return try await catchUp(
-            localID: localID, application: ApplicationDevice(bundle: .main), host: .current(), reviewDocuments: reviewDocuments
+            localID: localID,
+            application: ApplicationDevice(bundle: .main),
+            host: .current(),
+            streams: streams,
+            reviewDocuments: reviewDocuments,
+            includingRecentlyRead: includingRecentlyRead
         ) { definition, previous in
             try await Self.query(
                 healthKit, definition: definition, anchor: previous, maximumRecordingBytes: maximumRecordingBytes, reviewDocuments: reviewDocuments
@@ -173,10 +192,10 @@ public struct HealthKitAcquisition: Sendable {
         }
         let state: ParticipantCollectionState
         if let selection { state = selection.state } else { state = try await journal.collectionState() }
-        let (snapshot, checkpoint) = try await collectionAuthority(for: sourceID, state: state, selection: selection)
-        let definition = try HealthKitQueryDefinition(bytes: checkpoint.queryDefinition)
-        guard snapshot.permitsAcquisition(stream: definition.stream)
-                || (snapshot.permitsRetractions(stream: definition.stream) && checkpoint.cursor != nil) else {
+        let checkpoint = try await journal.collectionCheckpoint(for: sourceID, state: state, queryID: selection?.queryID)
+        guard let snapshot = state.snapshot else { throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized }
+        let definition = try snapshot.readDefinition(for: checkpoint)
+        guard snapshot.permitsAcquisition(stream: definition.stream) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
         let anchor = try checkpoint.cursor.map { try JSONDecoder().decode(QueryAnchor.self, from: $0) } ?? QueryAnchor()
@@ -192,7 +211,7 @@ public struct HealthKitAcquisition: Sendable {
         let exporter = try Self.exporter(
             source: registration.source, privacy: privacy, application: application, host: host, stream: definition.stream
         )
-        let selected = try await permittedChanges(delta, stream: definition.stream, checkpoint: checkpoint, snapshot: snapshot)
+        let selected = try await knownDeletions(in: delta, stream: definition.stream, checkpoint: checkpoint, snapshot: snapshot)
         let prepared = try await preparePage(
             selected,
             checkpoint: checkpoint,

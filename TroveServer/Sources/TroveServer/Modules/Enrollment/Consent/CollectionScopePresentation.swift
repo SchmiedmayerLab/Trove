@@ -129,7 +129,7 @@ enum CollectionScopePresentation {
         }
     }
 
-    private static func bounds(
+    static func bounds(
         _ window: CollectionMeasurementWindow?, german: Bool, timeBasis: CollectionTimeBasis
     ) throws -> [String] {
         var lines: [String] = []

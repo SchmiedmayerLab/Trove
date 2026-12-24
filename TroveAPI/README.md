@@ -441,47 +441,30 @@ Incomplete coverage leaves the record queued.
 Enrollment versions and observation times cannot move backward, and a delayed response cannot overwrite an intervening adoption or local stop.
 
 `collectionState()` restores these plans without a network request or elapsed-time
-lease. `snapshot.active(at:)` excludes enrollments at their retained exclusive end. Observation time is not a lease, and resolved historical bounds never
+lease. The snapshot keeps the accepted windows of an ended enrollment, so its data is read until a refresh confirms that the study closed data collection or the
+participant withdrew. Once every window of a stream has ended, the app reads it at most once a day, and again right after an app update, once access is requested, or when the participant starts a sync. `snapshot.ongoing(at:)` keeps the current revision of every enrollment whose exclusive end lies ahead. It decides which access the app requests, which
+sensors it records and whether it sets up a source. Observation time is not a lease, and resolved historical bounds never
 move on restart. Call `stopCollection(for:)` before attempting local withdrawal
 online; that stop survives restart and cannot be undone by a server refresh.
-The stop preserves queued bytes and their original consent IDs. Use
+The stop preserves queued bytes and their original consent IDs, because the server has not confirmed the withdrawal.
+Once a refresh shows the withdrawn enrollment, `removeWithdrawnRecords()` removes the unsent records, files and omissions that only this enrollment could receive.
+A record another enrollment can receive completely stays and is sent for that enrollment alone; its recordings get a new transfer identity and upload again. The registration of an earlier upload stays on the server until it expires.
+A record that was sent without an answer first looks up its original receipt. The server discloses a receipt also after the withdrawal.
+Every target of a HealthKit record covers the whole record, and a workout route is a record of its own. A study requests a SensorKit summary and its recording together, but their windows can end at different times.
+Neither is valid alone, so a record whose remaining targets cover only one of them is removed with its file.
+A 403 or 409 alone removes nothing. A blocked record loses the withdrawn target and stays blocked; only one refused with 403 is sent again. Source revocation and disconnecting an installation keep their own rules. Use
 `collectionCheckpoint(for:state:)` to bind acquisition to its retained snapshot;
 `stage` rejects it atomically if authority changed while the page was in flight,
-including changes written through another journal connection and expiry of an
-enrollment while querying, converting or staging. Other studies can continue on
-the next pass; expiry does not erase queued data or become a withdrawal.
+including changes written through another journal connection. Other studies can
+continue on the next pass.
 
-A sleep or workout session that overlaps an accepted window can be finalized in
-HealthKit after its enrollment ended, when the retained plan no longer permits a
-query. `POST /participant/enrollments/{enrollmentId}/collection-reconciliations`
-(participant and installation authenticated) returns one instruction per closed,
-originally accepted sleep, workout or opted-in workout-route window of an ended,
-not withdrawn enrollment. An instruction fixes source, enrollment state version,
-consent, publication, revision, source token and the original window, and carries a
-short lease (`issuedAt`, `expiresAt`). It opens no new measurement window and never
-changes the plan's `endsAt`. Repeating the request renews unfinished sweeps under
-the same `id`; a completed sweep is not issued again.
-`ParticipantNativeReconciliation.request` asks only for ended enrollments after a
-complete plan refresh and retains each instruction with a compare-and-swap on the
-collection revision, so a response that crosses a local withdrawal is discarded.
-`NativeCollectionReconciliation` validates an instruction against the retained plan;
-a changed state version, consent, publication, revision, window or source refuses it.
-
-Each instruction owns a separate historical query, keyed by its `id`. Ordinary
-query planning ignores it, and `nativeReconciliationSelection` is the only path that
-supplies an ended enrollment to acquisition: as a temporary snapshot restricted to
-that one requirement, with the lease as its acquisition deadline.
-`retainCollectionSnapshot` rejects that temporary snapshot. Whole-overlap selection,
-conversion identity, staging and delivery are the ordinary ones, so a session that
-was already uploaded keeps its identity. `stage` rechecks lease, collection revision
-and query in its transaction; expiry, withdrawal, cancellation and a full queue keep
-the previous cursor. The sweep ends when an empty page is staged. Its completion is
-then reported through `.../collection-reconciliations/{reconciliationId}/complete`
-until the server acknowledges it; a lost acknowledgement is retried without another
-HealthKit query. Completion states that the bounded query was exhausted once, not
-that every later source publication was captured or that uploads finished. HealthKit
-has no insertion-time filter, so `issuedAt` is never used as a measurement bound.
-The lease is evaluated on the device clock, like the enrollment end.
+A live query keeps its stored, unbounded definition and its anchor. While every
+window of its stream has an end, `snapshot.readDefinition(for:)` bounds the read at the
+last one, so samples measured later are not loaded. HealthKit can add a sample from
+before the end at any later time; the anchored query returns it. The time after the
+bound counts as unread: a later enrollment reads it through a historical query.
+`finishHealthKitQuerySweep` takes the streams whose access was requested. The others
+stay pending and do not hold the sweep open.
 
 The native HealthKit adapter has no network client. It uses the retained plan,
 source binding and local session checks on each page. Foreground sync refreshes
@@ -489,7 +472,7 @@ source and collection authority once; an unavailable network preserves previousl
 accepted collection. Background observer capture makes no HTTP requests. Initial
 setup still requires successful server discovery and source registration. Uploads
 remain separate: a full queue preserves the uncommitted page while foreground
-delivery can free space, and ending collection does not discard pending custody.
+delivery can free space.
 
 Native account restoration uses the retained, configuration-bound identity without
 first requiring a token refresh. Expired access tokens alone do not end local
@@ -518,14 +501,14 @@ query's date range if its cursor previously skipped unauthorized measurements.
 Overlapping study requirements share queries. Existing anchors and source identity
 are preserved; capacity failures roll back both new queries and reconciliation.
 
-When an accepted configuration disables a measurement or routes, existing cursors
-continue in `retractionsOnly` mode while the enrollment remains active. New samples
-are ignored without loading route locations. Only deleted UUIDs in the durable
-conversion index produce retractions, including records whose earlier delivery may
-have uncertain custody. This index survives receipt-based payload pruning and restart;
-no new history query is created for a disabled stream. Local withdrawal and enrollment
-end stop this maintenance as well. Re-enabling a stream creates independent backfill
-queries for newly authorized gaps, even if deletion processing advanced an old cursor.
+When an accepted configuration disables a measurement or routes, the earlier windows
+that requested it are still read, up to the change. Re-enabling a stream creates
+independent backfill queries for newly authorized gaps, even if an old cursor already
+passed them. Deleted UUIDs produce retractions. Once the last window of a stream has
+passed, only UUIDs in the durable conversion index do, because a deletion can then
+concern a sample no study received. The index covers records whose earlier delivery may
+have uncertain custody, and it survives receipt-based payload pruning and restart.
+Local withdrawal and a confirmed closure stop reading and retractions.
 
 Each native catch-up pass services each live measurement query first, then the least
 recently served pending query, with at most eight pages total. Page ordering and sweep

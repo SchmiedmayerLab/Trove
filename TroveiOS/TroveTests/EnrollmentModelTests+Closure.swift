@@ -28,6 +28,7 @@ extension EnrollmentModelTests {
         #expect(model.collectionStatus(for: closed) == .closed)
         #expect(!model.isWithdrawalPending(for: closed))
         #expect(model.activeEnrollment(forStudy: closed.studyId) == nil)
+        #expect(model.collectingEnrollment(forStudy: closed.studyId) == nil)
         #expect(model.closedEnrollments(excluding: []) == [closed])
 
         let saved = Self.collection(for: closed, stopped: true)
@@ -210,6 +211,27 @@ extension EnrollmentModelTests {
     }
 
     @Test
+    func endedEnrollmentCanBeWithdrawn() async throws {
+        let fixture = Fixture()
+        defer { fixture.cancelAll() }
+        let model = fixture.model()
+        var ended = Self.enrollment()
+        ended.endsAt = Date(timeIntervalSince1970: 1.5)
+        await fixture.load(model, with: [ended])
+        #expect(model.collectionStatus(for: ended) == .ended)
+
+        let withdrawal = Task { try await model.withdraw(enrollmentId: ended.id) }
+        try await fixture.withdrawals.waitForCount(1)
+        #expect(fixture.locallyStopped == [ended.id])
+        var withdrawn = Self.enrollment(version: 2, withdrawn: true)
+        withdrawn.endsAt = ended.endsAt
+        fixture.withdrawals.finish(withdrawn)
+        try await withdrawal.value
+        #expect(model.collectionStatus(for: withdrawn) == .withdrawn)
+        #expect(model.collectingEnrollment(forStudy: ended.studyId) == nil)
+    }
+
+    @Test
     func endedWithdrawnAndLocalStopDoNotClaimStudyClosure() async {
         let fixture = Fixture()
         defer { fixture.cancelAll() }
@@ -220,6 +242,9 @@ extension EnrollmentModelTests {
         await fixture.load(model, with: [ended])
         #expect(model.collectionStatus(for: ended, at: now) == .ended)
         #expect(model.collectionStatus(for: Self.collection(for: ended, stopped: false), at: now) == .ended)
+        // Its tasks stay reachable, so a saved response can still be sent.
+        #expect(model.activeEnrollment(forStudy: ended.studyId) == nil)
+        #expect(model.collectingEnrollment(forStudy: ended.studyId) == ended)
         #expect(model.closedEnrollments(excluding: []).isEmpty)
 
         let open = Self.enrollment()

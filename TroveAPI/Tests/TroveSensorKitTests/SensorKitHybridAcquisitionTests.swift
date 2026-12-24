@@ -19,7 +19,7 @@ import TroveAPIClient
 
 struct SensorKitHybridAcquisitionTests {
     @Test(arguments: [SensorKitStructuredContract.electrocardiogram, .deviceUsage])
-    func nativeFileAndSummaryStageWithIndependentGrantsAndExactRetry(contract: SensorKitStructuredContract) async throws {
+    func nativeFileAndSummaryStageWithExactRetry(contract: SensorKitStructuredContract) async throws {
         let fixture = SensorKitRecordingFixture(contract: contract)
         try await fixture.journal.withJournal(sourceToken: fixture.entry.sourceToken, collectionSnapshot: fixture.snapshot()) { journal, _ in
             let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.journal.scope, validateSession: {})
@@ -31,9 +31,9 @@ struct SensorKitHybridAcquisitionTests {
             let commitment = try #require(await journal.recordingTransfer(for: reference.id)?.commitment)
             #expect(commitment.declaration.format == RegisteredRecordingFormat.nativeRecordingJSON.rawValue)
             #expect(commitment.declaration.sourceTypeIdentifier == batch.sourceToken)
-            #expect(commitment.declaration.targets.map(\.consentId) == [fixture.recordingConsentID.uuidString.lowercased()])
+            #expect(commitment.declaration.targets.map(\.consentId) == [fixture.journal.consentID.uuidString.lowercased()])
             let attempt = try #require(await journal.prepareAttempt(eventID))
-            #expect(attempt.commitment.targetIntent.targets.count == 2)
+            #expect(attempt.commitment.targetIntent.targets.first?.outputFullURLs.count == 2)
             let retry = try await acquisition.stage(batch, localID: fixture.journal.localID, queryID: fixture.journal.localID)
             #expect(retry.recoveredStagedBatch)
             #expect(try await journal.prepareAttempt(eventID)?.bytes == attempt.bytes)

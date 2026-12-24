@@ -42,8 +42,8 @@ struct EnrollmentView: View {
                     review: $consentReview
                 )
             }
-            if let activeEnrollment, !enrollments.isWithdrawalPending(for: activeEnrollment),
-               let study = UUID(uuidString: activeEnrollment.studyId), let enrollment = UUID(uuidString: activeEnrollment.id) {
+            if let latest = enrollments.collectingEnrollment(forStudy: item.studyId), !enrollments.isWithdrawalPending(for: latest),
+               let study = UUID(uuidString: latest.studyId), let enrollment = UUID(uuidString: latest.id) {
                 NavigationLink("Study Tasks") {
                     ParticipantTaskList(study: TroveAPIModule.SavedTaskStudy(study: study, enrollment: enrollment, title: title))
                 }
@@ -128,11 +128,16 @@ struct EnrollmentView: View {
                 LabeledContent("Enrolled since", value: enrollment.enrolledAt, format: .dateTime)
                 if let end = enrollment.endsAt {
                     LabeledContent("Enrollment ends", value: end, format: .dateTime)
+                    if enrollments.collectionStatus(for: enrollment) == .active {
+                        Text(ParticipantCollectionStatus.upcomingEndMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let withdrawnAt = enrollment.withdrawnAt {
                     LabeledContent("Withdrawn on", value: withdrawnAt, format: .dateTime)
                 }
-                if enrollment.studyExecution == .closed {
+                if enrollment.studyExecution == .closed || enrollments.collectionStatus(for: enrollment) == .ended {
                     Text(enrollments.collectionStatus(for: enrollment).collectionMessage)
                         .foregroundStyle(.secondary)
                 } else if enrollments.isWithdrawalPending(for: enrollment) {
@@ -165,9 +170,6 @@ struct EnrollmentView: View {
             ProgressView("Updating Enrollment…")
                 .frame(maxWidth: .infinity)
         } else if let latest = enrollments.latestEnrollment(forStudy: item.studyId), latest.withdrawnAt == nil {
-            if latest.studyExecution != .closed, latest.endsAt.map({ $0 <= Date() }) == true {
-                Text("Your enrollment has ended.").foregroundStyle(.secondary)
-            }
             Button("Withdraw from Study", role: .destructive) {
                 isPresentingWithdrawConfirmation = true
             }

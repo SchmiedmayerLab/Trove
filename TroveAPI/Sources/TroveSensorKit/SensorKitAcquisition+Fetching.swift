@@ -83,7 +83,7 @@ extension SensorKitAcquisition {
         let profiles = try Self.requiredProfiles(for: entry)
         guard let profile = profiles.first else { throw AcquisitionError.invalidBatch }
         let state = try await journal.collectionState()
-        guard let snapshot = try state.snapshot?.active(),
+        guard let snapshot = state.snapshot,
               snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: entry.sourceToken) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }

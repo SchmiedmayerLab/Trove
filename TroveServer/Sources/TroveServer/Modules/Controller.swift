@@ -33,10 +33,6 @@ extension Controller {
         grove[AccountAttributeSettings.self]
     }
 
-    var nativeReconciliationSettings: NativeReconciliationSettings {
-        grove[NativeReconciliationSettings.self]
-    }
-
     var providerRuntime: ProviderRuntime {
         grove[ProviderRuntime.self]
     }

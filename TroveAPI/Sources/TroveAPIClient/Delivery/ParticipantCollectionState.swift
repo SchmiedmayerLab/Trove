@@ -64,6 +64,13 @@ public struct ParticipantCollectionState: Sendable {
         }
     }
 
+    /// Every consent the retained plans name for these enrollments, including locally stopped ones.
+    func consentIDs(of enrollments: Set<UUID>) -> Set<UUID> {
+        Set(content.plans.filter { UUID(uuidString: $0.enrollmentId).map(enrollments.contains) == true }
+            .flatMap(\.windows)
+            .compactMap { UUID(uuidString: $0.consentId) })
+    }
+
     /// Whether a durable local stop prevents work for this enrollment.
     public func isStopped(_ enrollmentID: UUID) -> Bool {
         blocksAll || stoppedEnrollmentIDs.contains(enrollmentID)
@@ -127,7 +134,6 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     ) throws -> ParticipantCollectionState {
         try Task.checkCancellation()
         guard expected.scope == scope else { throw JournalError.wrongScope }
-        guard snapshot.reconciliationExpiresAt == nil else { throw JournalError.invalidConfiguration }
         // Commit known stops before attempting to replace the variable-size plans.
         let afterStops = try database.transaction {
             let current = try collectionState()
@@ -158,6 +164,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
 
     /// Persist before attempting withdrawal over the network. A failed request does not restart collection.
     /// This does not delete queued data, change its consent IDs, or claim that server withdrawal succeeded.
+    /// Queued data follows once a refresh shows the withdrawal the server confirmed.
     @discardableResult
     public func stopCollection(for enrollmentID: UUID) throws -> ParticipantCollectionState {
         try stopCollection(for: [enrollmentID], replacing: nil)
@@ -202,20 +209,18 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
 
     /// Bind a query to the retained authority used for filtering its outputs. `stage` compares this
     /// checkpoint inside its transaction, so another connection's withdrawal also invalidates the pass.
-    /// Historical requirements authorize deletion processing, not collection of new samples.
+    /// An ended enrollment keeps its accepted windows here until a closure or withdrawal stops it.
     public func collectionCheckpoint(
         for sourceID: UUID,
         state: ParticipantCollectionState,
-        queryID: UUID? = nil,
-        at now: Date = .now
+        queryID: UUID? = nil
     ) throws -> Checkpoint {
         guard state.scope == scope else { throw JournalError.wrongScope }
-        guard let active = try state.snapshot?.active(at: now), !active.retainedStreams.isEmpty || active.permitsSensorKitAcquisition else {
+        guard let snapshot = state.snapshot, !snapshot.acquisitionStreams.isEmpty || snapshot.permitsSensorKitAcquisition else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
-        var checkpoint = try queryID.map { try self.checkpoint(for: sourceID, queryID: $0) } ?? self.checkpoint(for: sourceID)
+        let checkpoint = try queryID.map { try self.checkpoint(for: sourceID, queryID: $0) } ?? self.checkpoint(for: sourceID)
         guard checkpoint.collectionRevision == state.revision else { throw JournalError.staleCollectionState }
-        checkpoint.acquisitionDeadline = active.acquisitionDeadline
         return checkpoint
     }
 

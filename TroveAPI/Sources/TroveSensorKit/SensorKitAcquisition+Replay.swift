@@ -30,7 +30,7 @@ extension SensorKitAcquisition {
         ecgProcessingLimits: SensorKitECGProcessingLimits = .init(),
         collect: @Sendable (GroveSensorKit.SensorKit.AnchoredBatch<Sample.SafeRepresentation>, UUID) async throws -> Void
     ) async throws -> Bool {
-        guard let snapshot = try context.state.snapshot?.active() else {
+        guard let snapshot = context.state.snapshot else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
         var remaining = 8

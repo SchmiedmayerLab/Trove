@@ -37,26 +37,28 @@ private struct RouteLocations: AsyncSequence, Sendable {
 
 
 extension HealthKitAcquisition {
-    /// A disabled stream may maintain its previously prepared records, but must not inspect or
-    /// convert new samples. Keep the raw change count outside this selection to drain every page.
-    func permittedChanges(
-        _ delta: Delta,
+    /// After the last accepted window ended, a deletion can concern a sample no study ever received.
+    /// Only records this device prepared are retracted then. The raw change count still drains every page.
+    func knownDeletions(
+        in delta: Delta,
         stream: HealthKitQueryDefinition.Stream,
         checkpoint: EventDeliveryJournal.Checkpoint,
         snapshot: ParticipantCollectionSnapshot
     ) async throws -> Delta {
-        if snapshot.permitsAcquisition(stream: stream) {
+        guard !delta.deletedIDs.isEmpty, let end = snapshot.measurementEnd(of: stream), end <= .now else {
             return delta
         }
-        let known = try await journal.previouslyConvertedHealthKitRecords(delta.deletedIDs, from: checkpoint)
-        return Delta(added: [], deletedIDs: known, nextAnchor: delta.nextAnchor)
+        return try await delta.retracting(journal.previouslyConvertedHealthKitRecords(delta.deletedIDs, from: checkpoint))
     }
 
     func catchUp(
         localID: UUID,
         application: ApplicationDevice,
         host: HostDevice,
+        streams: Set<HealthKitQueryDefinition.Stream> = Set(HealthKitQueryDefinition.Stream.allCases),
         reviewDocuments: Bool = false,
+        includingRecentlyRead: Bool = false,
+        at now: Date = .now,
         query: @Sendable (HealthKitQueryDefinition, QueryAnchor) async throws -> Delta
     ) async throws -> Progress {
         try await checkSession()
@@ -66,18 +68,27 @@ extension HealthKitAcquisition {
         }
         let state = try await journal.collectionState()
         if reviewDocuments {
-            guard let active = try state.snapshot?.active(at: .now), active.permitsDocumentReview else {
+            guard state.snapshot?.permitsDocumentReview == true else {
                 throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
             }
         }
-        var plan = try await journal.healthKitQueryPlan(for: sourceID, state: state)
-        var liveIDs = plan.liveQueries.filter { ($0.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments }
+        var plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
+        let build = "\(application.version)/\(application.build ?? "")"
+        // A participant's own document review always reads.
+        let ended = reviewDocuments ? [] : Self.endedStreams(streams, in: state, at: now)
+        let skipped = includingRecentlyRead ? [] : try await recentlyRead(ended, plan: plan, build: build, at: now)
+        let dueStreams = streams.subtracting(skipped)
+        let isSelected = { (query: HealthKitQueryPlan.Query) in
+            (query.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments
+                && dueStreams.contains(query.definition.stream)
+        }
+        var liveIDs = plan.liveQueries.filter(isSelected)
             .map { $0.checkpoint.queryID }
         for _ in 0..<8 {
             try await checkSession()
             let nextLive = liveIDs.isEmpty ? nil : liveIDs.removeFirst()
             let selected = nextLive.flatMap { id in plan.queries.first { $0.checkpoint.queryID == id } }
-                ?? plan.pendingQueries.first { ($0.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments }
+                ?? plan.pendingQueries.first(where: isSelected)
             guard let selected else { break }
             _ = try await collect(
                 localID: localID,
@@ -86,15 +97,45 @@ extension HealthKitAcquisition {
                 selection: Selection(queryID: selected.checkpoint.queryID, state: state),
                 query: query
             )
-            plan = try await journal.healthKitQueryPlan(for: sourceID, state: state)
+            plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
         }
         try await checkSession()
-        return try await journal.finishHealthKitQuerySweep(plan, state: state, reviewDocuments: reviewDocuments) ? .caughtUp : .needsAnotherPass
+        guard try await journal.finishHealthKitQuerySweep(plan, state: state, streams: dueStreams, reviewDocuments: reviewDocuments) else {
+            return .needsAnotherPass
+        }
+        for stream in ended.subtracting(skipped) {
+            try await journal.recordEndedStreamRead(stream.rawValue, sourceID: sourceID, application: build, at: now)
+        }
+        return .caughtUp
+    }
+
+    /// The ended streams that were read to their end within the last day by this build.
+    private func recentlyRead(
+        _ ended: Set<HealthKitQueryDefinition.Stream>, plan: HealthKitQueryPlan, build: String, at now: Date
+    ) async throws -> Set<HealthKitQueryDefinition.Stream> {
+        var result: Set<HealthKitQueryDefinition.Stream> = []
+        for stream in ended where !plan.hasUnfinishedQuery(for: stream) {
+            if try await !journal.isEndedStreamDue(stream.rawValue, sourceID: plan.sourceID, application: build, at: now) {
+                result.insert(stream)
+            }
+        }
+        return result
     }
 }
 
 
 extension HealthKitAcquisition {
+    private static func endedStreams(
+        _ streams: Set<HealthKitQueryDefinition.Stream>, in state: ParticipantCollectionState, at now: Date
+    ) -> Set<HealthKitQueryDefinition.Stream> {
+        streams.filter { stream in
+            guard stream.timeBasis != .cdaSourceDocumentPeriod, let end = state.snapshot?.measurementEnd(of: stream) else {
+                return false
+            }
+            return end <= now
+        }
+    }
+
     static func query(
         _ healthKit: GroveHealthKit.HealthKit,
         definition: HealthKitQueryDefinition,

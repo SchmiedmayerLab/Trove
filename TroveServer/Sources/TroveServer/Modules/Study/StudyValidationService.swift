@@ -397,10 +397,11 @@ extension StudyValidationService {
         routes: [CollectionRouteAvailability]
     ) -> (status: ValidationStatus, findings: [ValidationDiagnostic]) {
         let details = StudyBundleService.detailLanguageDiagnostics(study.details.content.keys)
-        // Readiness, administration languages and routes are Trove's own publication rules.
+        // Readiness, administration languages, routes and sensor companions are Trove's own publication rules.
         let publication = StudyReadinessCheck.diagnostics(details: study.details, facts: study.readinessFacts)
             + administrations.flatMap(\.diagnostics)
             + routes.compactMap(\.diagnostic)
+            + SensorCompanionCheck.diagnostics(study.collectionRequirements)
         var statuses = questionnaires.map(\.result.status) + [details.isEmpty ? .valid : .invalid]
         statuses.append(publication.contains { $0.severity == .error } ? .invalid : .valid)
         var findings = questionnaires.flatMap { entry in entry.result.diagnostics.map { $0.concerning(component: entry.componentID) } }

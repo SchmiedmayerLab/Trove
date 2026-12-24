@@ -147,14 +147,12 @@ Apple documents the managed entitlement and usage descriptions in
 Simulator tests do not establish managed signing, physical-device authorization,
 background scheduling, retention availability or successful research deployment.
 
-## HealthKit collection after an enrollment ends
+## Collection after an enrollment ends
 
-Collection under a retained plan stops at the enrollment's end, also offline. A
-sleep or workout session that overlaps the last accepted window can still be
-finalized in HealthKit afterwards. When the participant synchronizes in the
-foreground with a reachable server, the app requests a short-lived instruction
-for each such closed window, runs its bounded query, and reports completion. It
-never does so in the background or from the ended plan alone. If the lease expires,
-the server is unreachable or local storage is full, the sweep keeps its position
-and continues at the next synchronization. A HealthKit type whose read access was
-never requested is not swept, because HealthKit would answer with no samples.
+A sample, workout or sleep stage can reach HealthKit after its enrollment ended, and
+SensorKit releases a recording only after a holding period. The app therefore keeps
+reading the accepted windows of an ended enrollment until it learns that the study
+closed data collection or that the participant withdrew. It records no sensor and
+asks for no access for an ended enrollment, and it sets up no source on a device that
+only has ended enrollments. A HealthKit type whose access was never requested is
+skipped and stays pending, because HealthKit would answer with no samples.
