@@ -56,7 +56,7 @@ struct ClinicalRecordRepresentationTests {
         }
     }
 
-    @Test(arguments: ["clinical", "context-key", "intent", "withdrawal", "audit"])
+    @Test(arguments: ["clinical", "context-key", "unknown-consent", "withdrawal", "audit"])
     func refusedVariantDoesNotChangeRetainedState(reason: String) async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
@@ -70,7 +70,7 @@ struct ClinicalRecordRepresentationTests {
                 case "clinical":
                     let string = try #require(String(data: updated.rawBytes, encoding: .utf8))
                     updated = try Self.project(Data(string.replacingOccurrences(of: "\"value\":72", with: "\"value\":73").utf8))
-                case "intent": targets.removeLast()
+                case "unknown-consent": targets[1] = .init(consentID: UUID(), outputFullURLs: targets[1].outputFullURLs)
                 case "withdrawal":
                     for enrollment in fixture.enrollmentIDs {
                         _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: enrollment)
@@ -88,6 +88,33 @@ struct ClinicalRecordRepresentationTests {
             }
             #expect(try await Self.retained(on: app.db).isEmpty)
             try await ClinicalEventStoreTests.expectRows(events: 1, nodes: original.nodes.count, facts: 1, grants: 2, on: app.db)
+        }
+    }
+
+    /// The new bytes name one of the two studies that already hold the record.
+    @Test
+    func variantForFewerStudiesKeepsEveryGrant() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let original = try Self.project(LocalPointEventFixture.bytes(source: fixture.source))
+            let updated = try Self.project(RecordRepresentationFixture.enrollment(original.rawBytes))
+            let store = ClinicalEventStore(database: app.db)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let first = try await store.accept(
+                    original, sourceID: fixture.source.id, targets: fixture.targets(for: original), installation: fixture.installation
+                )
+                let second = try await store.accept(
+                    updated,
+                    sourceID: fixture.source.id,
+                    targets: fixture.targets(for: updated, studies: [0]),
+                    installation: fixture.installation
+                )
+                #expect(second.eventID == first.eventID)
+            }
+            #expect(try await Self.retained(on: app.db) == [updated.rawBytes])
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: original.nodes.count, facts: 1, grants: 2, on: app.db)
+            #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[0]) == 1)
+            #expect(try await store.effectiveGrantCount(studyID: fixture.studyIDs[1]) == 1)
         }
     }
 
