@@ -854,7 +854,8 @@ class BootstrapTests(unittest.TestCase):
         with patch.dict(self.tags, {"Hostname": "other.example.org"}):
             self.call(args, refused=True)
         for index, wrong in (("--generation", "dev-1"), ("--version", "3" * 32), ("--fingerprint", "3" * 64),
-                             ("--arn", ARN[:-6] + "AbCdE1"), ("--record", str(Path(tool.__file__).parent / "former.json"))):
+                             ("--arn", ARN[:-6] + "AbCdE1"), ("--record", str(Path(tool.__file__).parent / "former.json")),
+                             ("--record", str(self.record.parent / "missing/former.json"))):
             changed = args.copy()
             changed[changed.index(index) + 1] = wrong
             with self.subTest(argument=index):
@@ -910,7 +911,7 @@ class BootstrapTests(unittest.TestCase):
         self.versions, self.dates[published] = {published: ["AWSCURRENT"]}, self.dates[V1]
         self.pin_base[self.pin_base.index("--version") + 1] = published
         self.apply(self.former())
-        ended = json.loads(self.record.read_text())["registration"]
+        ended = json.loads(self.record.read_text())
         self.store_policy = identity.retained_policy(ARN, "dev", PUBLISHER_ID)
         base = dict(json.loads(self.records["authorization"]), version=published)
 
@@ -921,11 +922,24 @@ class BootstrapTests(unittest.TestCase):
         self.call(pin(), refused=True)
         for changed in ({"ActiveGeneration": "dev-1"}, {"ClusterUID": SYSTEM}, {"ServingBootstrap": "empty"}, {"Extra": "tag"},
                         {"ServingSecretUID": TARGET}):
-            wrong = ended | changed
+            wrong = ended["registration"] | changed
             if "ServingSecretUID" not in changed:
                 wrong[tool.INTENT] = tool.confirmed_registration_intent(wrong)
             with self.subTest(changed=changed):
-                self.call(pin(ended_registration=wrong), refused=True)
+                self.call(pin(ended_registration=ended | {
+                    "registration": wrong, "generation": wrong["ActiveGeneration"]}), refused=True)
+        # The record must be complete and describe this store, certificate and history.
+        for name, value in (("arn", ARN[:-6] + "AbCdE1"), ("environment", "prod"), ("account", "4" * 12), ("region", "eu-west-1"),
+                            ("hostname", "other.example.org"), ("version", "3" * 32), ("fingerprint", "3" * 64),
+                            ("history_sha256", "0" * 64), ("generation", "dev-3"), ("generation", None), ("lock_bucket", "other"), ("extra", "field")):
+            with self.subTest(name=name):
+                self.call(pin(ended_registration=ended | {name: value}), refused=True)
+        for name in ended:
+            with self.subTest(missing=name):
+                self.call(pin(ended_registration={key: value for key, value in ended.items() if key != name}), refused=True)
+        self.call(pin(ended_registration=ended["registration"]), refused=True)
+        with patch.dict(self.versions, {"2" * 32: []}), patch.dict(self.dates, {"2" * 32: self.dates[V1]}):
+            self.call(pin(ended_registration=ended), refused=True)
         result = self.apply(pin(ended_registration=ended))
         self.assertEqual(result["registration"], dict(ActiveGeneration="dev-1", ClusterUID=SYSTEM, ServingSecretUID=TARGET,
                                                       ServingBootstrap="ready"))

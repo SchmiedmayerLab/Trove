@@ -266,12 +266,12 @@ reviewed recovery procedure permits the next operation.
 The certificate store is independently managed. Before planning infrastructure,
 obtain its exact ARN from the reviewed store registration. Only for an independently
 authorized first issuance, run the following from `TroveInfrastructure` with the
-reviewed environment, account, region and hostname. Review the plan and use its
+reviewed `ENVIRONMENT`, `ACCOUNT`, `REGION` and `TROVE_HOSTNAME`. Review the plan and use its
 `plan_sha256` as `APPROVAL` for the separately approved apply.
 
 ```bash
 store=(--environment "${ENVIRONMENT:?}" --account "${ACCOUNT:?}" --region "${REGION:?}"
-       --hostname "${HOSTNAME:?}" --create-store --first-use)
+       --hostname "${TROVE_HOSTNAME:?}" --create-store --first-use)
 TROVE_ENVIRONMENT="$ENVIRONMENT" ./aws/account/aws-operator.sh \
   python3 tools/bootstrap_aws_certificate.py plan "${store[@]}"
 # After approval of that exact plan
@@ -2028,7 +2028,7 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
    cluster_off apply "$OPERATOR_DIR/cluster-off.tfplan"
    ```
 
-4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left.
+4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed.
 
    ```bash
    runtime_off plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=false -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-off.tfplan"
@@ -2040,24 +2040,24 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
    runtime_off apply "$OPERATOR_DIR/runtime-off.tfplan"
    ```
 
-   Then end the registration of the stored certificate, which still names the former cluster and publisher generation. Set `CERTIFICATE_ARN`, `CERTIFICATE_VERSION`, `CERTIFICATE_FINGERPRINT` and `FORMER_GENERATION` from the private environment record, `TRUST_ROOTS` to the reviewed roots and `RECORD` to a new absolute path outside the repository.
+   Then end the registration of the stored certificate, which still names the former cluster and publisher generation. Set `ACCOUNT`, `REGION`, `TROVE_HOSTNAME`, `CERTIFICATE_ARN`, `CERTIFICATE_VERSION`, `CERTIFICATE_FINGERPRINT` and `FORMER_GENERATION` from the private environment record, `TRUST_ROOTS` to the reviewed roots and `RECORD` to a new absolute path in an existing directory outside the repository.
 
    ```bash
-   end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "${ACCOUNT:?}" --region "${REGION:?}" --hostname "${HOSTNAME:?}"
+   end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "${ACCOUNT:?}" --region "${REGION:?}" --hostname "${TROVE_HOSTNAME:?}"
         --arn "${CERTIFICATE_ARN:?}" --generation "${FORMER_GENERATION:?}" --version "${CERTIFICATE_VERSION:?}"
         --fingerprint "${CERTIFICATE_FINGERPRINT:?}" --trust-roots "${TRUST_ROOTS:?}" --record "${RECORD:?}")
    ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py plan "${end[@]}"
    ```
 
-   After approval of its `plan_sha256`, run
+   After approval of the plan, set `APPROVAL` to its `plan_sha256` and run
 
    ```bash
    ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py apply "${end[@]}" --approve "${APPROVAL:?}"
    ```
 
-   The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the registration lock and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
+   The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the registration lock and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
 
-5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a new value. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the new private API addresses and the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
+5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a value that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The operator refuses the generation that the removed runtime had last applied. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the new private API addresses and the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
 
    ```bash
    infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-on.tfplan"
@@ -2088,7 +2088,7 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
    runtime_off apply "$OPERATOR_DIR/reopen.tfplan"
    ```
 
-7. Restore both databases. Set `recovery_bootstrap` in the descriptor to both clusters and the source generation, and leave `activation_evidence` out. The source generation is the last one that the site served: the last for which `open` completed or, after a first setup or a reset, `reconcile`. A generation that was closed or restored but never opened is not one. After a refused recovery it is the generation of the original archives. The plan verifier refuses a new root with only one of them. Run the setup stages from `argocd` to `cluster`. For `certificate-registration`, record a new `retained_authorization` for the new cluster UID, generation and publisher role ID, and pause the writers as for a retained pair. When a publisher wrote the current version, add `ended_registration` to it with the `registration` object from `RECORD`. The `cluster-closed` stage creates the databases from the end of their earlier archives, and the last stage leaves the site in the [internal state](#archive-generations). Then finish the restore with the `recover` function:
+7. Restore both databases. Set `recovery_bootstrap` in the descriptor to both clusters and the source generation, and leave `activation_evidence` out. The source generation is the last one that the site served: the last for which `open` completed or, after a first setup or a reset, `reconcile`. A generation that was closed or restored but never opened is not one. After a refused recovery it is the generation of the original archives. The plan verifier refuses a new root with only one of them. Run the setup stages from `argocd` to `cluster`. For `certificate-registration`, record a new `retained_authorization` for the new cluster UID, generation and publisher role ID, and pause the writers as for a retained pair. When a publisher wrote the current version, add `ended_registration` to it with the complete content of `RECORD`. The `cluster-closed` stage creates the databases from the end of their earlier archives, and the last stage leaves the site in the [internal state](#archive-generations). Then finish the restore with the `recover` function:
 
    ```bash
    recover close --cluster both

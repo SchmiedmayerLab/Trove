@@ -217,6 +217,10 @@ def verify_certificate_publisher_plan(plan, planned, prior, changes, *, enabled)
             raise ValueError("A new publisher requires the independently retained provisioning-only certificate fence.")
         if store["tags"].get("ActiveGeneration") == generation:
             raise ValueError("A new publisher cannot reuse the already registered generation.")
+        # The end of a registration removes its tag, but the outputs still name the generation of the removed runtime.
+        if (plan["output_changes"]["runtime_enabled"].get("before") is False and
+                plan["output_changes"].get("certificate_publisher_generation", {}).get("before") == generation):
+            raise ValueError("A new publisher cannot reuse the generation of the removed runtime.")
     else:
         if (changes.get(role_address, {}).get("actions", ["no-op"]) != ["no-op"]
                 or identity != prior[role_address]["values"]
@@ -1884,14 +1888,20 @@ def live_fence_evidence(outputs, identity, environment, *, expected_policies=Non
         if (not isinstance(record_sets, list) or records.get("IsTruncated") or records.get("NextToken") or
                 any(record["Name"].rstrip(".").lower() + "." == hostname for record in record_sets)):
             raise ValueError("The runtime hostname must be absent from the live hosted zone before removal.")
-        principal = f"arn:aws:iam::{identity['account']}:role/trove-{environment}-deploy"
-        entries = command_json(aws + ["eks", "list-access-entries", "--cluster-name", cluster])
-        principals = entries["accessEntries"]
-        if (not isinstance(principals, list) or any(not isinstance(value, str) for value in principals) or
-                entries.get("nextToken") or entries.get("NextToken") or principal in principals):
-            raise ValueError("Automated deployment access must be absent from the live cluster before removal.")
-        evidence["access"] = {"hostname": hostname, "zone": zone, "cluster": cluster, "principal": principal}
+        evidence["access"] = {"hostname": hostname, "zone": zone} | absent_deployment_access(identity, environment)
     return evidence
+
+
+def absent_deployment_access(identity, environment):
+    cluster = f"trove-{environment}"
+    principal = f"arn:aws:iam::{identity['account']}:role/{cluster}-deploy"
+    entries = command_json(["aws", "--region", identity["region"], "--output", "json",
+                            "eks", "list-access-entries", "--cluster-name", cluster])
+    principals = entries["accessEntries"]
+    if (not isinstance(principals, list) or any(not isinstance(value, str) for value in principals) or
+            entries.get("nextToken") or entries.get("NextToken") or principal in principals):
+        raise ValueError("Automated deployment access must be absent from the live cluster before removal.")
+    return {"cluster": cluster, "principal": principal}
 
 
 def peer_environment(data_dir):
@@ -2010,6 +2020,9 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
         policies[name] = (values["bucket"], strict_json(values["policy"]))
     fence = live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)
     prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    # A removal that stopped has cleared the outputs with the hostname and its zone, but the cluster may be left.
+    if not outputs["runtime_enabled"] and "aws_eks_cluster.this" in prior:
+        fence["access"] = absent_deployment_access(binding["identity"], environment)
     if certificate_persistence_enabled(plan) and (
             outputs.get("runtime_enabled") or 'aws_iam_role.workload["certificate-publisher"]' in prior):
         fence["publisher"] = publisher_removal_identity(plan, outputs, binding["identity"])

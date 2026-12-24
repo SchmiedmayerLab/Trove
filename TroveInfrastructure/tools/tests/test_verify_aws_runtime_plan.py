@@ -1666,6 +1666,21 @@ class RuntimePlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "live certificate store generation differs"):
                     validator.publisher_creation_evidence(plan, binding, "dev")
 
+    def test_rebuild_refuses_the_generation_of_the_removed_runtime(self):
+        """After the end of the registration, no tag of the store names that generation."""
+        plan = add_certificate_publisher_creation(restoration_plan())
+        generation = plan["variables"]["certificate_publisher_generation"]["value"]
+        self.assertNotIn("ActiveGeneration", resource_values(plan, "data.aws_secretsmanager_secret.certificate[0]")["tags"])
+        change = {"before": "former-generation", "after": generation, "after_unknown": False}
+        plan["output_changes"]["certificate_publisher_generation"] = change
+        validator.verify_runtime_plan(plan)
+        change["before"] = generation
+        with self.assertRaisesRegex(ValueError, "generation of the removed runtime"):
+            validator.verify_runtime_plan(plan)
+        # A creation that stopped has already recorded the enabled runtime and its new generation.
+        plan["output_changes"]["runtime_enabled"]["before"] = True
+        validator.verify_runtime_plan(plan)
+
     def test_runtime_fence_requires_the_closed_certificate_policy(self):
         arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
         outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": False,
@@ -2313,9 +2328,21 @@ fi
             observations.write_text(json.dumps({"get-role": {"Role": live_role | {"RoleId": "AROA" + "2" * 17}}}))
             generate(stopped, expected=1, environment=stopped_env)
             observations.write_text(json.dumps({"get-role": {"Role": live_role}}))
+            # The cluster is left, so the deployment role must still have no access entry.
+            generate(stopped, expected=1, environment=stopped_env | {"LIVE_ENTRY": "yes"})
             generate(stopped, environment=stopped_env)
-            self.assertEqual(json.loads(receipt.read_text())["removal_fence"]["fence"]["publisher"]["role_id"], role["unique_id"])
+            fence = json.loads(receipt.read_text())["removal_fence"]["fence"]
+            self.assertEqual(fence["publisher"]["role_id"], role["unique_id"])
+            self.assertEqual(fence["access"], {
+                "cluster": "trove-dev", "principal": f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deploy"})
+            run(["apply", "fixture.tfplan"], expected=1, environment=stopped_env | {"LIVE_ENTRY": "yes"})
+            generate(stopped, environment=stopped_env)
             run(["apply", "fixture.tfplan"], environment=stopped_env)
+            # Without the cluster there is no access entry to read.
+            for resources in (stopped["prior_state"]["values"]["root_module"]["resources"], stopped["resource_changes"]):
+                resources[:] = [item for item in resources if item["address"] != "aws_eks_cluster.this"]
+            generate(stopped, environment=stopped_env | {"LIVE_ENTRY": "yes"})
+            self.assertNotIn("access", json.loads(receipt.read_text())["removal_fence"]["fence"])
             state_file.write_text(json.dumps(applied_state))
             # Setup validates detailed-exitcode and refresh plans in the same way.
             implicit = config / "terraform.tfvars"

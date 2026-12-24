@@ -21,13 +21,14 @@ An existing target without its independent UID record requires independent recov
 
 --end-registration ends the registration of a removed runtime, before the next one
 is created. Pass the former generation, the current version, fingerprint and public
-roots, and a --record path outside the repository. The EKS cluster and every publisher
-role of the environment must be gone and the closed store policy must be in place. The
-tool saves the registration in that file and then removes its five tags. It never
-writes or deletes a certificate version. A repeat with the same record completes an
+roots, and a --record path outside the repository. The certificate must be valid and
+its registration confirmed and "ready". The EKS cluster and every publisher role of
+the environment must be gone and the closed store policy must be in place. The tool
+saves the registration in that file and then removes its five tags. It never writes
+or deletes a certificate version. A repeat with the same record completes an
 interrupted end. The next runtime imports the pair with a retained authorization.
 When a publisher wrote the current version, that authorization must also contain
-"ended_registration", the registration from the record.
+"ended_registration", the complete content of that record.
 """
 
 import argparse
@@ -97,7 +98,10 @@ def save_new(path, value):
 
 
 def check_ended_registration(tags, generation=None):
-    """A publisher can only have been active under a complete, confirmed and ready registration."""
+    """Accept only a complete, confirmed and ready registration.
+
+    While it is empty, the first publication was not verified, so its outcome needs independent recovery.
+    """
     require(isinstance(tags, dict) and tags.keys() == REGISTRATION | {INTENT} and all(isinstance(v, str) for v in tags.values())
             and re.fullmatch(GENERATION_PATTERN, tags["ActiveGeneration"]) and generation in (None, tags["ActiveGeneration"])
             and re.fullmatch(UID, tags["ClusterUID"]) and re.fullmatch(UID, tags["ServingSecretUID"])
@@ -205,6 +209,7 @@ class Bootstrap:
                     "Ending a registration requires the former generation and a record path, and no cluster or publisher.")
             self.record = a.record.resolve()
             require(not self.record.is_relative_to(Path(__file__).resolve().parents[2]), "Keep the record outside the repository.")
+            require(self.record.parent.is_dir(), "The directory of the record does not exist.")
             self.open_store()
             self.site.update(arn=a.arn, generation=a.generation, version=a.version, fingerprint=a.fingerprint)
             return
@@ -224,9 +229,16 @@ class Bootstrap:
             approval = approved_json(a.retained_authorization, a.retained_authorization_sha256)
             self.ended = approval.pop("ended_registration", None)
             if self.ended is not None:
-                check_ended_registration(self.ended)
-                require(self.ended["ActiveGeneration"] != a.generation and self.ended["ClusterUID"] != a.cluster_uid,
+                former = self.ended["registration"]
+                check_ended_registration(former)
+                require(former["ActiveGeneration"] != a.generation and former["ClusterUID"] != a.cluster_uid,
                         "An ended registration belongs to another generation and cluster.")
+                # retained() compares the history with the store. The record may have used other reviewed roots.
+                same = ("environment", "account", "region", "hostname", "lock_bucket", "lock_key", "arn", "version", "fingerprint")
+                require(self.ended == {key: self.site[key] for key in same} | {
+                            "generation": former["ActiveGeneration"], "registration": former,
+                            "roots_sha256": self.ended["roots_sha256"], "history_sha256": self.ended["history_sha256"]},
+                        "The ended registration belongs to another certificate or store.")
             require(approval == dict(expected, authorization="register-retained-unregistered-certificate"),
                     "Retained authorization differs from this exact registration.")
             self.site["retained_authorization_sha256"] = a.retained_authorization_sha256
@@ -358,6 +370,8 @@ class Bootstrap:
                     and (not a.first_use or registration["ServingBootstrap"] == "empty"), "Invalid bootstrap state.")
         require(not a.first_use_job or registration, "First-use Job requires an existing registration.")
         history, labels = self.version_history(arn, info)
+        require(self.ended is None or self.ended["history_sha256"] == digest(history),
+                "The certificate history changed after the registration was ended.")
         if a.first_use:
             self.data = {"tls.crt": "", "tls.key": ""}
         else:
