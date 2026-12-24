@@ -189,12 +189,12 @@ struct ExportCaptureOptionsTests {
             serverURL: try #require(URL(string: "https://research.example/api/v0")), token: "synthetic", transport: transport
         )
         let (receipt, id) = try await client.createStudyExport(study, requestID: UUID(), versions: .current, scope: selection)
-        let ready = try await client.prepareStudyExport(study, export: id, captured: receipt, report: { _ in })
+        let ready = try await client.prepareStudyExport(study, export: id, captured: receipt, maximumReads: 1, report: { _ in })
         #expect(ready.status == .ready)
 
         await transport.setRawBoundaries(["start": reportedStart])
-        await #expect(throws: CLIError.requestFailed) {
-            try await client.prepareStudyExport(study, export: id, captured: receipt, report: { _ in })
+        await #expect(throws: CLIError.exportPreparationFailed(id, .requestFailed)) {
+            try await client.prepareStudyExport(study, export: id, captured: receipt, maximumReads: 1, report: { _ in })
         }
     }
 

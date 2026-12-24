@@ -393,7 +393,7 @@ extension ExportDownloadTests {
             case .create: _ = try await client.createStudyExport(files.study, requestID: UUID(), versions: .current)
             case .execute:
                 let captured = files.manifest(size: 0, checksum: String(repeating: "0", count: 64))
-                _ = try await client.prepareStudyExport(files.study, export: files.export, captured: captured, report: { _ in })
+                try await client.executeStudyExport(files.study, export: files.export, captured: captured)
             case .get: _ = try await client.getStudyExport(files.study, export: files.export)
             case .page: _ = try await client.getStudyExportPage(files.study, export: files.export, offset: 0, limit: 100)
             }

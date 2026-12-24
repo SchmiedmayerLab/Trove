@@ -18,6 +18,19 @@ import Glibc
 
 
 struct ExportCommand: AsyncParsableCommand {
+    struct WaitOptions: ParsableArguments {
+        @Option(help: "Minutes to wait for the archive (1-1440). Preparation continues on the server.") var waitMinutes = 60
+
+        /// The number of status reads at the ten-second poll interval.
+        var maximumReads: Int {
+            waitMinutes * 6
+        }
+
+        func validate() throws {
+            guard (1...1440).contains(waitMinutes) else { throw CLIError.invalidInput }
+        }
+    }
+
     struct Options: ParsableArguments {
         @OptionGroup var connection: ConnectionOptions
         @Option(transform: CLIInput.uuid) var study: UUID
@@ -30,6 +43,7 @@ struct ExportCommand: AsyncParsableCommand {
         @Option(transform: CLIInput.uuid) var study: UUID
         @Option(transform: CLIInput.uuid) var requestId: UUID
         @Flag var history = false
+        @OptionGroup var wait: WaitOptions
         @Flag(help: "Capture membership without requesting preparation.") var queueOnly = false
 
         func run() async throws {
@@ -41,7 +55,9 @@ struct ExportCommand: AsyncParsableCommand {
                 if queueOnly || job.status == .ready {
                     try CLIInput.write(job)
                 } else {
-                    let ready = try await client.prepareStudyExport(study, export: id, captured: job, report: ExportCommand.report)
+                    let ready = try await client.prepareStudyExport(
+                        study, export: id, captured: job, maximumReads: wait.maximumReads, report: ExportCommand.report
+                    )
                     try CLIInput.write(ready)
                 }
             }
@@ -61,12 +77,17 @@ struct ExportCommand: AsyncParsableCommand {
 
     struct Execute: AsyncParsableCommand {
         @OptionGroup var options: Options
+        @OptionGroup var wait: WaitOptions
 
         func run() async throws {
             try await options.connection.withStreamingClient { client in
                 let captured = try await client.getStudyExport(options.study, export: options.export)
                 let ready = try await client.prepareStudyExport(
-                    options.study, export: options.export, captured: captured, report: ExportCommand.report
+                    options.study,
+                    export: options.export,
+                    captured: captured,
+                    maximumReads: wait.maximumReads,
+                    report: ExportCommand.report
                 )
                 try CLIInput.write(ready)
             }
@@ -111,6 +132,8 @@ struct ExportCommand: AsyncParsableCommand {
         }
 
         func run() async throws {
+            // A terminal would interpret the archive's bytes.
+            guard isatty(STDOUT_FILENO) == 0 else { throw CLIError.exportOutputIsTerminal }
             // Let a closed stdout pipe surface as a write error.
             _ = signal(SIGPIPE, SIG_IGN)
             try await options.connection.withStreamingClient { session in
@@ -179,39 +202,48 @@ extension AuthoringClient {
         }
     }
 
+    /// Every failure names the export, so its owner can continue with `trove export execute`.
     func prepareStudyExport(
         _ study: UUID,
         export: UUID,
         captured: Components.Schemas.FrozenExport,
+        maximumReads: Int,
         wait: () async throws -> Void = { try await Task.sleep(for: .seconds(10)) },
         report: (Components.Schemas.FrozenExportPreparation) -> Void
     ) async throws -> Components.Schemas.FrozenExport {
-        try Task.checkCancellation()
-        var manifest = try await submitStudyExport(study, export: export)
-        var previous: Components.Schemas.FrozenExportPreparation?
-        while true {
+        do {
             try Task.checkCancellation()
-            guard manifest.versions == captured.versions, ExportCaptureOptions.confirms(manifest.scope, requested: captured.scope) else {
-                throw CLIError.requestFailed
-            }
-            if manifest.status == .ready {
-                guard manifest.preparation == nil else { throw CLIError.requestFailed }
-                return manifest
-            }
-            switch manifest.preparation {
-            case .blocked:
-                throw CLIError.exportPreparationBlocked(export)
-            case .queued, .preparing:
-                if let state = manifest.preparation, state != previous {
+            var manifest = try await submitStudyExport(study, export: export)
+            var previous: Components.Schemas.FrozenExportPreparation?
+            for read in 0...maximumReads {
+                if read > 0 {
+                    try await wait()
+                    try Task.checkCancellation()
+                    manifest = try await getStudyExport(study, export: export)
+                }
+                try Task.checkCancellation()
+                // Only a ready export has no preparation state, and a submitted one is no longer awaiting preparation.
+                guard manifest.versions == captured.versions, ExportCaptureOptions.confirms(manifest.scope, requested: captured.scope),
+                      (manifest.status == .ready) == (manifest.preparation == nil), manifest.preparation != .awaiting else {
+                    throw CLIError.requestFailed
+                }
+                guard let state = manifest.preparation else {
+                    return manifest
+                }
+                guard state != .blocked else {
+                    throw CLIError.exportPreparationBlocked
+                }
+                if state != previous {
                     report(state)
                     previous = state
                 }
-            case .awaiting, nil:
-                throw CLIError.requestFailed
             }
-            try await wait()
-            try Task.checkCancellation()
-            manifest = try await getStudyExport(study, export: export)
+            throw CLIError.exportPreparationPending
+        } catch {
+            guard let failure = CLIError.preservingCancellation(error) as? CLIError else {
+                throw error
+            }
+            throw CLIError.exportPreparationFailed(export, failure)
         }
     }
 

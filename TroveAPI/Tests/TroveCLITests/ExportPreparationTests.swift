@@ -105,6 +105,7 @@ struct ExportPreparationTests {
             study,
             export: export,
             captured: receipt,
+            maximumReads: 3,
             wait: { waits += 1 },
             report: { states.append($0) }
         )
@@ -127,12 +128,65 @@ struct ExportPreparationTests {
         let study = try CLIInput.uuid(receipt.studyId)
         let export = try CLIInput.uuid(receipt.id)
         var waits = 0
-        await #expect(throws: CLIError.exportPreparationBlocked(export)) {
-            try await session.prepareStudyExport(study, export: export, captured: receipt, wait: { waits += 1 }, report: { _ in })
+        await #expect(throws: CLIError.exportPreparationFailed(export, .exportPreparationBlocked)) {
+            try await session.prepareStudyExport(
+                study, export: export, captured: receipt, maximumReads: 3, wait: { waits += 1 }, report: { _ in }
+            )
         }
         #expect(waits == (initially ? 0 : 1))
         #expect(await transport.operations.count == (initially ? 1 : 2))
-        #expect(CLIError.exportPreparationBlocked(export).description.contains("original requester"))
+        #expect(CLIError.exportPreparationBlocked.description.contains("original requester"))
+    }
+
+    @Test
+    func stopsAfterTheAllowedReadsAndNamesTheExport() async throws {
+        let receipt = Self.receipt()
+        var preparing = receipt
+        preparing.preparation = .preparing
+        let transport = PreparationTransport([preparing, preparing, preparing])
+        let session = try Self.session(transport)
+        let study = try CLIInput.uuid(receipt.studyId)
+        let export = try CLIInput.uuid(receipt.id)
+        var waits = 0
+        await #expect(throws: CLIError.exportPreparationFailed(export, .exportPreparationPending)) {
+            try await session.prepareStudyExport(
+                study, export: export, captured: receipt, maximumReads: 2, wait: { waits += 1 }, report: { _ in }
+            )
+        }
+        #expect(waits == 2)
+        #expect(await transport.operations.count == 3)
+    }
+
+    @Test
+    func rejectedReadNamesTheExport() async throws {
+        let receipt = Self.receipt()
+        let study = try CLIInput.uuid(receipt.studyId)
+        let export = try CLIInput.uuid(receipt.id)
+        let session = AuthoringClient(
+            serverURL: try #require(URL(string: "https://research.example/api/v0")),
+            token: "synthetic",
+            transport: try AuthoringTransport(response: ["title": "Unauthorized"], status: 401)
+        )
+        await #expect(throws: CLIError.exportPreparationFailed(export, .httpStatus(401))) {
+            try await session.prepareStudyExport(study, export: export, captured: receipt, maximumReads: 1, wait: {}, report: { _ in })
+        }
+        let pipe = Pipe()
+        let exit = CLIEntryPoint.writeHTTPFailure(401, hostedRecovery: nil, export: export, to: pipe.fileHandleForWriting)
+        try pipe.fileHandleForWriting.close()
+        let written = try #require(try pipe.fileHandleForReading.readToEnd())
+        let document = try #require(JSONSerialization.jsonObject(with: written) as? [String: [String: Any]])
+        #expect(exit == 10)
+        #expect(document["error"]?["exportId"] as? String == export.uuidString)
+    }
+
+    @Test(arguments: ["0", "1441"])
+    func waitingTimeIsBounded(minutes: String) {
+        #expect(throws: (any Error).self) {
+            try TroveCommand.parseAsRoot([
+                "export", "execute", UUID().uuidString, "--study", UUID().uuidString, "--server", "https://research.example",
+                "--wait-minutes", minutes
+            ])
+        }
     }
 
     @Test
@@ -146,7 +200,7 @@ struct ExportPreparationTests {
         let export = try CLIInput.uuid(receipt.id)
         await #expect(throws: CancellationError.self) {
             try await session.prepareStudyExport(
-                study, export: export, captured: receipt, wait: { throw CancellationError() }, report: { _ in }
+                study, export: export, captured: receipt, maximumReads: 3, wait: { throw CancellationError() }, report: { _ in }
             )
         }
         #expect(await transport.operations == [Operations.ExecuteStudyExport.id])
@@ -169,9 +223,21 @@ struct ExportPreparationTests {
         let session = try Self.session(transport)
         let study = try CLIInput.uuid(receipt.studyId)
         let export = try CLIInput.uuid(receipt.id)
-        await #expect(throws: CLIError.requestFailed) {
-            try await session.prepareStudyExport(study, export: export, captured: receipt, wait: {}, report: { _ in })
+        await #expect(throws: CLIError.exportPreparationFailed(export, .requestFailed)) {
+            try await session.prepareStudyExport(study, export: export, captured: receipt, maximumReads: 3, wait: {}, report: { _ in })
         }
         #expect(await transport.operations.count == 2)
+    }
+}
+
+
+extension AuthoringClient {
+    /// Prepares the export and throws the failure without the export it names.
+    func executeStudyExport(_ study: UUID, export: UUID, captured: Components.Schemas.FrozenExport) async throws {
+        do {
+            _ = try await prepareStudyExport(study, export: export, captured: captured, maximumReads: 1, report: { _ in })
+        } catch let CLIError.exportPreparationFailed(id, failure) where id == export {
+            throw failure
+        }
     }
 }

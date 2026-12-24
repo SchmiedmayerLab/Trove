@@ -19,7 +19,10 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
     case invalidCredential
     case invalidInput
     case outputFailed
-    case exportPreparationBlocked(UUID)
+    case exportPreparationBlocked
+    case exportPreparationPending
+    /// The preparation of this export failed or was not observed to finish.
+    indirect case exportPreparationFailed(UUID, CLIError)
     case exportOutputFailed
     case exportPublicationFailed
     case recordingOutputFailed
@@ -56,8 +59,13 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
             "Cannot read the JSON input, or it does not match the operation's API schema."
         case .outputFailed:
             "Cannot write the JSON result. The operation may have succeeded; verify its state before trying again."
-        case .exportPreparationBlocked(let export):
-            "Export \(export.uuidString) is blocked. Ask a study administrator to check requester access and member eligibility. "
+        case .exportPreparationPending:
+            "The archive was not ready within the waiting time. Preparation continues on the server; "
+                + "continue with trove export execute."
+        case let .exportPreparationFailed(export, failure):
+            "Export \(export.uuidString): \(failure.description)"
+        case .exportPreparationBlocked:
+            "Preparation is blocked. Ask a study administrator to check requester access and member eligibility. "
                 + "The original requester can retry with trove export execute after the issue is resolved."
         case .exportOutputFailed:
             "Cannot stage the export archive."
