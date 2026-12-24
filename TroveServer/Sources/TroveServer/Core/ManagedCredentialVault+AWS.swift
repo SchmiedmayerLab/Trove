@@ -175,6 +175,16 @@ extension ManagedCredentialVault {
         return String(name)
     }
 
+    /// The body of a successful Secrets Manager response. A 4xx answer refuses the request and changes nothing; after any
+    /// other answer a write may have succeeded.
+    static func awsResponseBody(status: HTTPResponseStatus, body: ByteBuffer?) throws -> Data {
+        if (400...499).contains(status.code) {
+            throw Failure.rejected(awsErrorCode(body.map { Data($0.readableBytesView) } ?? Data()))
+        }
+        guard status == .ok, let body else { throw Failure.unavailable }
+        return Data(body.readableBytesView)
+    }
+
     private static func awsTransport(secret: AWSSecret, httpClient: HTTPClient) -> (MakeAWSSigner, PrepareAWSSubmission) {
         let stsTransport = BoundedAWSHTTPClient(
             client: httpClient, host: "sts.\(secret.region.rawValue).\(secret.region.partition.dnsSuffix)"
@@ -200,14 +210,9 @@ extension ManagedCredentialVault {
                 )
                 return .init(response: {
                     let response = try await exchange.response()
-                    if (400...499).contains(response.status.code) {
-                        // Secrets Manager answers a refused request with 4xx and changes nothing.
-                        throw Failure.rejected(Self.awsErrorCode(response.body.map { Data($0.readableBytesView) } ?? Data()))
-                    }
-                    guard response.status == .ok, NIODeadline.now() < deadline, let body = response.body else {
-                        throw Failure.unavailable
-                    }
-                    return Data(body.readableBytesView)
+                    let body = try Self.awsResponseBody(status: response.status, body: response.body)
+                    guard NIODeadline.now() < deadline else { throw Failure.unavailable }
+                    return body
                 }, cancel: { exchange.cancel() })
             }
         }
