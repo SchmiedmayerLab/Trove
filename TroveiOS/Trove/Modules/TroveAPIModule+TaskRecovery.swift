@@ -10,6 +10,15 @@ import TroveParticipant
 
 
 extension TroveAPIModule {
+    /// Restores the committed reminders before the roster, task and upload requests of the recovery.
+    func activateParticipantTasks(for session: KeycloakSessionSnapshot) async {
+        try? await reconcileParticipantTaskReminders(for: session)
+        guard !Task.isCancelled, sessionSnapshot == session else {
+            return
+        }
+        try? await recoverParticipantTasks(for: session)
+    }
+
     /// Foreground recovery uses current enrollment and assignment authority before replaying anything.
     func recoverParticipantTasks(for session: KeycloakSessionSnapshot) async throws {
         let saved = try await recoverableTaskStudies(for: session)

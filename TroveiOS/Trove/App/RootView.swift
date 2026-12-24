@@ -18,6 +18,7 @@ struct RootView: View {
     @Environment(CollectionRefreshRuntime.self) private var collectionRefresh
     @Environment(TroveAPIModule.self) private var api
     @Environment(EnrollmentModel.self) private var enrollments
+    @Environment(HealthDataModel.self) private var healthData
     @Environment(BrowseModel.self) private var studies
     @Environment(ConsentModel.self) private var consents
     @Environment(RevisionOfferModel.self) private var offers
@@ -78,6 +79,8 @@ struct RootView: View {
                     return
                 }
                 await enrollments.refresh()
+                // Stops the sensors that the study no longer requests, and reads what the new consent adds.
+                _ = await healthData.refreshPlansInBackground(for: session)
             }
         }
         .task(id: scenePhase == .active && isAccountSetupComplete ? api.sessionSnapshot : nil) {
@@ -89,12 +92,7 @@ struct RootView: View {
             guard scenePhase == .active, let session = api.sessionSnapshot else {
                 return
             }
-            // Restore committed reminders before roster, task or upload requests.
-            try? await api.reconcileParticipantTaskReminders(for: session)
-            guard !Task.isCancelled, api.sessionSnapshot == session else {
-                return
-            }
-            try? await api.recoverParticipantTasks(for: session)
+            await api.activateParticipantTasks(for: session)
         }
         .environment(ErrorHandler.shared)
         .handlesErrors()

@@ -18,10 +18,10 @@ import UserNotifications
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ParticipantTaskReminderTests {
-    private typealias Occurrence = Components.Schemas.ParticipantTaskOccurrence
-    private typealias Reminders = ParticipantTaskReminders
+    typealias Occurrence = Components.Schemas.ParticipantTaskOccurrence
+    typealias Reminders = ParticipantTaskReminders
 
-    private final class Center: Reminders.NotificationCenter {
+    final class Center: Reminders.NotificationCenter {
         var status: UNAuthorizationStatus = .authorized
         var pending = [Reminders.PendingRequest]()
         var delivered = [String]()
@@ -228,15 +228,15 @@ struct ParticipantTaskReminderTests {
         #expect(center.delivered == ["other"])
     }
 
-    private func instant(_ value: String) throws -> Date {
+    func instant(_ value: String) throws -> Date {
         try #require(ISO8601DateFormatter().date(from: value))
     }
 
-    private func identifier(_ id: String) -> String {
+    func identifier(_ id: String) -> String {
         Reminders.identifierPrefix + id
     }
 
-    private func occurrence(_ id: String, opens: Date, due: Date) -> Occurrence {
+    func occurrence(_ id: String, opens: Date, due: Date) -> Occurrence {
         .init(
             id: id,
             enrollmentId: "enrollment",
@@ -333,13 +333,19 @@ extension ParticipantTaskReminderTests {
         #expect(center.added.isEmpty)
     }
 
-    private func cacheReminder(
+    func cacheReminder(
         _ name: String, in api: TroveAPIModule, session: KeycloakSessionSnapshot, now: Date
     ) async throws -> Trove.Enrollment {
         let study = TroveAPIModule.SavedTaskStudy(study: UUID(), enrollment: UUID(), title: name)
         let enrollmentID = study.enrollment.uuidString.lowercased()
         var task = occurrence(name, opens: now, due: now.addingTimeInterval(3_600))
         task.enrollmentId = enrollmentID
+        task.publicationId = UUID().uuidString.lowercased()
+        task.artifactId = UUID().uuidString.lowercased()
+        task.bundleSha256 = String(repeating: "c", count: 64)
+        task.componentId = UUID().uuidString.lowercased()
+        task.scheduleId = UUID().uuidString.lowercased()
+        task.sha256 = String(repeating: "d", count: 64)
         try await api.withParticipantJournal(for: session) { _, scope, root in
             let directory = try HealthDataStorage.directory(for: scope, root: root)
             let file = directory.appending(path: "tasks-\(enrollmentID).json")
