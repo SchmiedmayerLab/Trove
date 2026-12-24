@@ -35,6 +35,18 @@ def resource(kind, name, attrs, **extra):
     return {"mode": "managed", "type": kind, "name": name, "instances": [{"attributes": attrs, **extra}]}
 
 
+def stored_object(live):
+    """A live object as kubernetes_manifest keeps it in the raw state: typed, without the server-side fields, and with a
+    null for every field of the schema that is not set."""
+    patches = [{"options": None, "path": None, "target": None, **entry} for entry in live["spec"]["source"]["kustomize"]["patches"]]
+    kustomize = {"images": None, "namePrefix": None, **deepcopy(live["spec"]["source"]["kustomize"]), "patches": patches}
+    metadata = dict.fromkeys(("annotations", "creationTimestamp", "generation", "labels", "managedFields", "resourceVersion", "uid"))
+    return {"type": ["object", {}], "value": {
+        "apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "operation": {"info": None, "sync": {"revision": None}},
+        "metadata": {**metadata, "name": live["metadata"]["name"], "namespace": live["metadata"]["namespace"]},
+        "spec": {**deepcopy(live["spec"]), "source": {"chart": None, **deepcopy(live["spec"]["source"]), "kustomize": kustomize}}}}
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.files, self.archiving, self.archiving_queries = {}, {}, []
@@ -256,7 +268,7 @@ class RuntimeTests(unittest.TestCase):
         marker = {"generation": self.e.certificate["generation"] if issuing else None, "ready": False,
                   "candidate": self.e.certificate_candidate() if issuing else None}
         self.resources.extend([resource("terraform_data", "certificate_activation", {"input": marker, "output": marker}, index_key=0),
-                               resource("kubernetes_manifest", "root", {"object": deepcopy(self.fake.root)})])
+                               resource("kubernetes_manifest", "root", {"object": stored_object(self.fake.root)})])
         env = {"TROVE_ENVIRONMENT": self.e.name, "TROVE_TLS_HOSTNAME": fixtures.HOST,
                "TROVE_TLS_SECRET_ARN": fixtures.CERT_ARN, "TROVE_TLS_ACTIVE_GENERATION": marker["generation"] or "disabled",
                "AWS_REGION": self.e.region}
@@ -577,6 +589,22 @@ class RuntimeTests(unittest.TestCase):
                 self.observe("candidate-staging")
         with self.assertRaisesRegex(setup.Stop, "immutable candidate"):
             self.observe("candidate-staging", "verify")
+
+    def test_the_saved_root_names_the_live_root_and_its_site_patches(self):
+        self.staged()
+        self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], fixtures.SERVING_UID)
+        saved = runtime.resource({"resources": self.resources}, "kubernetes_manifest", "root")["object"]
+        self.assertIsNone(saved["metadata"]["uid"])
+        for values, change in ((saved["metadata"], {"name": "root-other"}), (saved["metadata"], {"namespace": "trove"}),
+                               (saved["spec"]["source"]["kustomize"], {"patches": [{"patch": "other"}]}),
+                               (saved["spec"]["source"]["kustomize"], {"patches": None}),
+                               (self.fake.root["spec"]["source"]["kustomize"], {"patches": [{"patch": "other"}]}),
+                               (self.fake.root, {"operation": {"sync": {}}})):
+            with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Stop, "applied site patches differ"):
+                self.observe("candidate-staging", "verify")
+        # A root that was created again shows another UID in the evidence, which setup compares.
+        with patch.dict(self.fake.root["metadata"], uid=JOB_UID):
+            self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["root_uid"], JOB_UID)
 
     def test_legacy_disarm_transition_binds_setup_and_observer_to_consumed_receipt(self):
         self.e.certificate.pop("first_use_job")

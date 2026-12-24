@@ -368,7 +368,10 @@ def applications(operator, state, apps, stage, phase):
     spec = root["spec"]
     source = spec["source"]
     patches = source["kustomize"]["patches"]
-    require(not root.get("operation") and saved["object"]["metadata"]["uid"] == root["metadata"]["uid"]
+    # The provider removes the UID and every other server-side field from the object it stores, so the state can only
+    # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
+    require(not root.get("operation")
+            and all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(patches, list) and patches and setup.normalize_source(patches) ==
             setup.normalize_source(saved["object"]["spec"]["source"]["kustomize"]["patches"]),
             "Live root identity or applied site patches differ.")
