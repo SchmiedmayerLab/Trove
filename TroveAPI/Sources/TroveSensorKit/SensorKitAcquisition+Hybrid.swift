@@ -159,13 +159,16 @@ extension SensorKitAcquisition {
                 recordOrdinal: UInt64(ordinal)
             )
             guard remainingBytes > 0 else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+            // Only a budget that is used up can fit the recording later. A full journal ends the whole pass.
+            let refusal = maximumBytes <= remainingBytes
+                ? EventDeliveryJournal.JournalError.recordTooLarge : EventDeliveryJournal.JournalError.capacityExceeded
             let input: Input
             do {
                 input = try await prepare(sample, entry, sourceID, min(maximumBytes, remainingBytes))
             } catch RecordingFile.FileError.byteLimitExceeded {
-                throw EventDeliveryJournal.JournalError.capacityExceeded
+                throw refusal
             } catch RecordingCSVWriter.WriterError.payloadLimitExceeded {
-                throw EventDeliveryJournal.JournalError.capacityExceeded
+                throw refusal
             }
             for recording in input.recordings {
                 guard recording.file.byteCount <= remainingBytes else { throw EventDeliveryJournal.JournalError.capacityExceeded }

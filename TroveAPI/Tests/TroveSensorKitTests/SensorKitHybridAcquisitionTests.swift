@@ -95,6 +95,28 @@ struct SensorKitHybridAcquisitionTests {
         }
     }
 
+    /// A recording over its own limit never fits, so it must not be reported as a full journal, which ends the pass.
+    @Test(arguments: [false, true])
+    func aRecordingOverItsOwnLimitIsNotAFullJournal(sharesAFullBudget: Bool) async throws {
+        let fixture = SensorKitRecordingFixture(contract: .deviceUsage)
+        let native = try Self.nativeUsageBatch(start: fixture.journal.instant)
+        let limits = EventDeliveryJournal.Limits(maximumRecordingBytes: 1024, maximumPendingRecordingBytes: sharesAFullBudget ? 512 : 2048)
+        let expected: EventDeliveryJournal.JournalError = sharesAFullBudget ? .capacityExceeded : .recordTooLarge
+        try await fixture.journal.withJournal(
+            limits: limits, sourceToken: fixture.entry.sourceToken, collectionSnapshot: fixture.snapshot()
+        ) { journal, _ in
+            let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.journal.scope, validateSession: {})
+            let context = try SensorKitAcquisition.RecordingBatchContext(
+                localID: fixture.journal.localID, queryID: fixture.journal.localID, facts: fixture.journal.batch().facts
+            )
+            await #expect(throws: expected) {
+                try await acquisition.collectRecordedSamples(native, for: Sensor.deviceUsage, context: context) { _, _, _, _ in
+                    throw RecordingFile.FileError.byteLimitExceeded
+                }
+            }
+        }
+    }
+
     @Test(arguments: [SensorKitStructuredContract.electrocardiogram, .deviceUsage])
     func missingOriginalAuthorityCannotAdvanceOrStage(contract: SensorKitStructuredContract) async throws {
         let fixture = SensorKitRecordingFixture(contract: contract)
