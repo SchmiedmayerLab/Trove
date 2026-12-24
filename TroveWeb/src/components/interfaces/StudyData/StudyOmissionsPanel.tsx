@@ -11,6 +11,7 @@ import {
   streamLabel,
   studyOmissionsErrorMessage,
 } from "@/lib/queries/studyOmissions";
+import { downloadBlob } from "@/utils/downloadBlob";
 
 const pageSize = 50;
 
@@ -21,16 +22,135 @@ const formatInstant = (value: Date | string) =>
   }).format(new Date(value));
 
 const downloadPage = (page: StudyOmissionPage) => {
-  const blob = new Blob([JSON.stringify(page, null, 2)], {
-    type: "application/json",
-  });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `study-omissions-${page.id}.json`;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  downloadBlob(
+    new Blob([JSON.stringify(page, null, 2)], { type: "application/json" }),
+    `study-omissions-${page.id}.json`,
+  );
 };
+
+/** The counts and entries of one page. Entries name the source record and the reasons, never values. */
+export const StudyOmissionsTables = ({ page }: { page: StudyOmissionPage }) => (
+  <>
+    <p role="status">
+      {page.total === 0 ?
+        "No records were omitted from this study."
+      : `Omitted records: ${page.total.toLocaleString()}.`}
+    </p>
+    {page.counts.length > 0 && (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <caption className="sr-only">
+            Omitted records by stream and reason
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col" className="p-2">
+                Stream
+              </th>
+              <th scope="col" className="p-2">
+                Kind
+              </th>
+              <th scope="col" className="p-2">
+                Reason
+              </th>
+              <th scope="col" className="p-2 text-end">
+                Records
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.counts.map((count) => (
+              <tr
+                key={`${count.profile}|${count.sourceTypeIdentifier}|${count.kind}|${count.code}`}
+              >
+                <th
+                  scope="row"
+                  className="p-2 font-normal"
+                  title={count.profile}
+                >
+                  {streamLabel(count.profile, count.sourceTypeIdentifier)}
+                </th>
+                <td className="p-2">{omissionKindLabel(count.kind)}</td>
+                <td className="p-2">
+                  <code>{count.code}</code>
+                </td>
+                <td className="p-2 text-end">{count.count.toLocaleString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    {page.omissions.length > 0 && (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <caption className="sr-only">Omitted record entries</caption>
+          <thead>
+            <tr>
+              <th scope="col" className="p-2">
+                Measured
+              </th>
+              <th scope="col" className="p-2">
+                Participant
+              </th>
+              <th scope="col" className="p-2">
+                Stream
+              </th>
+              <th scope="col" className="p-2">
+                Kind
+              </th>
+              <th scope="col" className="p-2">
+                Reasons
+              </th>
+              <th scope="col" className="p-2">
+                Source record
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.omissions.map((omission) => (
+              <tr key={omission.omissionId}>
+                <th scope="row" className="p-2 font-normal">
+                  {formatInstant(omission.record.effectiveStart)}
+                </th>
+                <td className="p-2">
+                  <code>{omission.subject}</code>
+                </td>
+                <td className="p-2" title={omission.record.profile}>
+                  {streamLabel(
+                    omission.record.profile,
+                    omission.record.sourceTypeIdentifier,
+                  )}
+                  {omission.origin === "provider-connection" &&
+                    " from a provider connection"}
+                </td>
+                <td className="p-2">
+                  {omissionKindLabel(omission.record.kind)}
+                </td>
+                <td className="p-2">
+                  <ul>
+                    {omission.record.reasons.map((reason) => (
+                      <li key={`${reason.code}|${reason.location}`}>
+                        <code>{reason.code}</code> at{" "}
+                        <code>{reason.location}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </td>
+                <td
+                  className="p-2 break-all"
+                  title={omission.record.sourceRecord.system}
+                >
+                  <code>{omission.record.sourceRecord.value}</code>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+  </>
+);
 
 /** The route keys this component by study; AuthProvider unmounts it on session changes. */
 export const StudyOmissionsPanel = ({ studyId }: { studyId: string }) => {
@@ -92,130 +212,7 @@ export const StudyOmissionsPanel = ({ studyId }: { studyId: string }) => {
       </div>
       {loading && <p role="status">Loading omitted records…</p>}
       {error && <p role="alert">{error}</p>}
-      {page && (
-        <>
-          <p role="status">
-            {page.total === 0 ?
-              "No records were omitted from this study."
-            : `Omitted records: ${page.total.toLocaleString()}.`}
-          </p>
-          {page.counts.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <caption className="sr-only">
-                  Omitted records by stream and reason
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col" className="p-2">
-                      Stream
-                    </th>
-                    <th scope="col" className="p-2">
-                      Kind
-                    </th>
-                    <th scope="col" className="p-2">
-                      Reason
-                    </th>
-                    <th scope="col" className="p-2 text-end">
-                      Records
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {page.counts.map((count) => (
-                    <tr
-                      key={`${count.profile}|${count.sourceTypeIdentifier}|${count.kind}|${count.code}`}
-                    >
-                      <th
-                        scope="row"
-                        className="p-2 font-normal"
-                        title={count.profile}
-                      >
-                        {streamLabel(count.profile, count.sourceTypeIdentifier)}
-                      </th>
-                      <td className="p-2">{omissionKindLabel(count.kind)}</td>
-                      <td className="p-2">
-                        <code>{count.code}</code>
-                      </td>
-                      <td className="p-2 text-end">
-                        {count.count.toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {page.omissions.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <caption className="sr-only">Omitted record entries</caption>
-                <thead>
-                  <tr>
-                    <th scope="col" className="p-2">
-                      Measured
-                    </th>
-                    <th scope="col" className="p-2">
-                      Participant
-                    </th>
-                    <th scope="col" className="p-2">
-                      Stream
-                    </th>
-                    <th scope="col" className="p-2">
-                      Kind
-                    </th>
-                    <th scope="col" className="p-2">
-                      Reasons
-                    </th>
-                    <th scope="col" className="p-2">
-                      Source record
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {page.omissions.map((omission) => (
-                    <tr key={omission.omissionId}>
-                      <th scope="row" className="p-2 font-normal">
-                        {formatInstant(omission.record.effectiveStart)}
-                      </th>
-                      <td className="p-2">
-                        <code>{omission.subject}</code>
-                      </td>
-                      <td className="p-2" title={omission.record.profile}>
-                        {streamLabel(
-                          omission.record.profile,
-                          omission.record.sourceTypeIdentifier,
-                        )}
-                        {omission.origin === "provider-connection" &&
-                          " from a provider connection"}
-                      </td>
-                      <td className="p-2">
-                        {omissionKindLabel(omission.record.kind)}
-                      </td>
-                      <td className="p-2">
-                        <ul>
-                          {omission.record.reasons.map((reason) => (
-                            <li key={`${reason.code}|${reason.location}`}>
-                              <code>{reason.code}</code> at{" "}
-                              <code>{reason.location}</code>
-                            </li>
-                          ))}
-                        </ul>
-                      </td>
-                      <td
-                        className="p-2 break-all"
-                        title={omission.record.sourceRecord.system}
-                      >
-                        <code>{omission.record.sourceRecord.value}</code>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
+      {page && <StudyOmissionsTables page={page} />}
     </Card>
   );
 };
