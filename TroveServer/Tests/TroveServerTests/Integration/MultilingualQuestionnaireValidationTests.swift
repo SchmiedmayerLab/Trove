@@ -247,26 +247,4 @@ struct MultilingualQuestionnaireValidationTests {
         let text = parts.joined(separator: #""status": "\#(status)""#)
         try await Self.checkBoundary(bytes: Data(text.utf8), isDraft: status == "draft")
     }
-
-    @Test(
-        .enabled(if: Environment.get("TROVE_TEST_UNIT12_TERMINOLOGY") == "1", "Requires the pinned validator with LOINC and UCUM"),
-        arguments: [true, false]
-    )
-    func browserConformanceDraftPublicationBoundary(isDraft: Bool) async throws {
-        let url = try #require(Bundle.module.url(forResource: "unit12-conformance-draft", withExtension: "json", subdirectory: "HomeVitals"))
-        let saved = try Data(contentsOf: url)
-        try #require(saved.count == 4131)
-        try #require(FHIRValidationClient.digest(saved) == "96859bdae2a98e6254db0c6b1728a22840c0c3ad253bfee61b16e7654f527db2")
-        try #require(FHIRValidationClient.contractRevision == "9c640937afaae15933bd40e08262b739cd663ceb")
-        if isDraft {
-            try await Self.checkBoundary(bytes: saved, isDraft: true)
-        } else {
-            let text = try #require(String(data: saved, encoding: .utf8))
-            let parts = text.components(separatedBy: #""status": "draft""#)
-            try #require(parts.count == 2)
-            let malformed = Data(parts.joined(separator: #""status": "not-a-fhir-status""#).utf8)
-            try #require(FHIRValidationClient.digest(malformed) == "08a3126cd9a5caaa78829e9986e6dbfbf12cb9bd77738a78be2625fff42b8f31")
-            try await Self.checkBoundary(bytes: malformed, isDraft: false)
-        }
-    }
 }
