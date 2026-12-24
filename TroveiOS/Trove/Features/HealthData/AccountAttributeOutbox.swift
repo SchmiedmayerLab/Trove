@@ -88,9 +88,9 @@ struct AccountAttributeOutbox {
     func delivery(for result: Operations.ObserveAccountAttribute.Output) throws -> Delivery {
         switch result {
         case .noContent: return .accepted
-        // A 400 may mean the read is ahead of the server clock and will become eligible later.
-        case .badRequest: return .retry
-        case .forbidden, .notFound: return .rejected
+        // The read is ahead of the server clock and becomes eligible later.
+        case .serviceUnavailable: return .retry
+        case .badRequest, .forbidden, .notFound: return .rejected
         case .conflict(let conflict):
             try checkConflict(conflict.body.applicationProblemJson)
             return .rejected

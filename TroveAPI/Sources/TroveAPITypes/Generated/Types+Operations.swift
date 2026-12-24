@@ -23194,6 +23194,30 @@ public enum Operations {
                     }
                 }
             }
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/account-attributes/post(observeAccountAttribute)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Components.Responses.RecordedTimeNotReached)
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Components.Responses.RecordedTimeNotReached {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
+                            response: self
+                        )
+                    }
+                }
+            }
             /// Undocumented response.
             ///
             /// A response with a code that is not documented in the OpenAPI document.
