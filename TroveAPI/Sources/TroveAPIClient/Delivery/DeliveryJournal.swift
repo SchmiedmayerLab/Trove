@@ -155,7 +155,7 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
         guard expected.scope == scope else { throw JournalError.wrongScope }
         guard (1...65_536).contains(nextCursor.count), payloads.count <= 128,
               observedDeletions.count <= 128 else { throw JournalError.invalidConfiguration }
-        guard payloads.allSatisfy({ $0.bytes.count <= limits.maximumPayloadBytes }) else { throw JournalError.capacityExceeded }
+        guard payloads.allSatisfy({ $0.bytes.count <= limits.maximumPayloadBytes }) else { throw JournalError.recordTooLarge }
         let reservations = try reserveRecordings(payloads, from: expected)
         return try database.transaction {
             let registered = try activeDeliverySource(expected.sourceID)

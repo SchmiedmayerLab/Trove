@@ -36,7 +36,7 @@ extension HealthKitAcquisition {
             result[sample.uuid] = sample
             for (member, _) in try authorizedFoodMembers(sample, snapshot: snapshot) { result[member.uuid] = member }
         }
-        guard result.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard result.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         return result.values.sorted { $0.uuid.uuidString < $1.uuid.uuidString }
     }
 
@@ -46,7 +46,7 @@ extension HealthKitAcquisition {
         guard let correlation = sample as? HKCorrelation, correlation.correlationType == HKCorrelationType(.food) else {
             throw AcquisitionError.unsupportedDelta
         }
-        guard correlation.objects.count < maximumPageOutputs else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard correlation.objects.count < maximumPageOutputs else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         return try correlation.objects.sorted { $0.uuid.uuidString < $1.uuid.uuidString }.compactMap { member in
             guard let stream = HealthKitQueryDefinition.Stream(rawValue: member.sampleType.identifier), stream.profile.quantitySource != nil else {
                 return nil
@@ -92,7 +92,7 @@ extension HealthKitAcquisition {
             payloads.append(.init(bytes: record.json, targets: []))
         }
         guard payloads.count <= maximumPageOutputs, omissions.count <= maximumPageOutputs else {
-            throw EventDeliveryJournal.JournalError.capacityExceeded
+            throw EventDeliveryJournal.JournalError.recordTooLarge
         }
         return PreparedPage(payloads: payloads, recordingDeclarations: payloads.map { _ in [] }, omissions: omissions)
     }

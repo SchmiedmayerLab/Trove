@@ -58,7 +58,7 @@ struct CollectionCapacityTests {
         ])
         try await DeliveryFixture.withJournal { journal, url in
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
-            await #expect(throws: DeliveryJournalError.capacityExceeded) {
+            await #expect(throws: DeliveryJournalError.recordTooLarge) {
                 try await journal.stage(from: checkpoint, nextCursor: Data([7]), payloads: [payload])
             }
             #expect(try await journal.checkpoint(for: DeliveryFixture.sourceID).cursor == checkpoint.cursor)

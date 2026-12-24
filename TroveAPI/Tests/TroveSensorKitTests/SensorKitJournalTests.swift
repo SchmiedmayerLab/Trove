@@ -47,7 +47,7 @@ struct SensorKitJournalTests {
         try await fixture.withJournal(limits: .init(maximumPayloadBytes: 1)) { journal, _ in
             let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.scope, validateSession: {})
             let batch = try fixture.batch { Issue.record("Capacity failure acknowledged native cursor") }
-            await #expect(throws: EventDeliveryJournal.JournalError.capacityExceeded) {
+            await #expect(throws: EventDeliveryJournal.JournalError.recordTooLarge) {
                 try await acquisition.stage(batch, localID: fixture.localID, queryID: fixture.localID)
             }
             #expect(try await journal.pendingDeliveryIDs().isEmpty)

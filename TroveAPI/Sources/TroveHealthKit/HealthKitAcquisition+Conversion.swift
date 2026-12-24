@@ -156,7 +156,7 @@ extension HealthKitAcquisition {
             payloads.append(.init(bytes: record.json, targets: []))
             declarations.append([])
         }
-        guard omissions.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard omissions.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         return PreparedPage(payloads: payloads, recordingDeclarations: declarations, omissions: omissions)
     }
 
@@ -297,7 +297,7 @@ extension HealthKitAcquisition {
                 ($0.payload, [$0.declaration])
             }
         }
-        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         let profile = stream.profile
         let graph = try ExchangeGraph(validating: record.json, kind: .active)
         let observations = (graph.bundle.entry ?? []).compactMap { entry in
