@@ -14,16 +14,18 @@ import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
 import pty
+import re
 from secrets import token_bytes, token_urlsafe
 import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
@@ -91,6 +93,33 @@ def login_token(http, username, password, *, realm="trove", client="trove-dev-cl
     form = urlencode(dict(grant_type="password", client_id=client, username=username, password=password))
     _, body = request(http, f"{KEYCLOAK}/realms/{realm}/protocol/openid-connect/token", method="POST",
                       body=form.encode(), headers={"Content-Type": "application/x-www-form-urlencoded"})
+    return json.loads(body)["access_token"]
+
+
+def delegated_token(http, username, password):
+    """Sign in to the draft-editor client, which accepts only the authorization code flow."""
+    callback = "http://127.0.0.1:8765/oauth/callback"
+    verifier = token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    flow = f"{KEYCLOAK}/realms/trove/protocol/openid-connect"
+    headers, page = request(http, flow + "/auth?" + urlencode({
+        "client_id": "trove-draft-editor", "redirect_uri": callback, "response_type": "code", "scope": "openid",
+        "state": uuid4().hex, "code_challenge": challenge, "code_challenge_method": "S256",
+    }))
+    form = re.search(r'action="([^"]+/login-actions/authenticate[^"]*)"', page.decode())
+    if form is None:
+        raise SystemExit("The draft-editor sign-in did not return the login form")
+    action = urlsplit(html.unescape(form[1]))
+    cookies = "; ".join(value.split(";", 1)[0] for value in headers.get_all("Set-Cookie", []))
+    headers, _ = request(http, f"{KEYCLOAK}{action.path}?{action.query}", method="POST", expected=302,
+                         body=urlencode({"username": username, "password": password}).encode(),
+                         headers={"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookies})
+    if not headers["Location"].startswith(callback + "?"):
+        raise SystemExit("The draft-editor sign-in did not return to its registered callback")
+    [code] = parse_qs(urlsplit(headers["Location"]).query)["code"]
+    _, body = request(http, flow + "/token", method="POST", headers={"Content-Type": "application/x-www-form-urlencoded"},
+                      body=urlencode({"grant_type": "authorization_code", "client_id": "trove-draft-editor", "code": code,
+                                      "redirect_uri": callback, "code_verifier": verifier}).encode())
     return json.loads(body)["access_token"]
 
 
@@ -281,6 +310,91 @@ def check_data(cli, study, token, measurements):
         raise SystemExit("Study data cursor did not deliver both admitted heart-rate measurements")
 
 
+def check_delegation(cli, study, group, delegated, directory):
+    """A delegated client reads one draft while its grant is active and performs nothing else."""
+    forbidden = {"expected": 11, "error": {"code": "forbidden", "httpStatus": 403}}
+    grant = json.loads(cli("delegation", "create", "--study", study, "--client", "trove-draft-editor",
+                           "--preset", "inspectStudy", "--expires-in-minutes", "10"))
+    if UUID(grant["studyId"]) != UUID(study) or grant["operations"] != ["inspect"] or grant.get("revokedAt") is not None:
+        raise SystemExit("Delegation create did not return the requested grant")
+    listed = json.loads(cli("delegation", "list", "--study", study))
+    if grant["id"] not in [item["id"] for item in listed["items"]]:
+        raise SystemExit("Delegation list did not include the new grant")
+
+    draft = json.loads(cli("study", "get", study))
+    if json.loads(cli("study", "get", study, "--delegation", grant["id"], credential=delegated)) != draft:
+        raise SystemExit("The delegated client and the researcher read different drafts")
+    cli("study", "get", study, credential=delegated, **forbidden)
+    patch = Path(directory) / "delegated.json"
+    patch.write_text(json.dumps({"icon": "star"}))
+    cli("study", "edit", study, "--delegation", grant["id"], "--revision", draft["draftRevision"],
+        "--file", str(patch), credential=delegated, **forbidden)
+    for arguments in (
+        ("study", "participants", study), ("study", "tasks", study), ("study", "data", study), ("study", "omissions", study),
+        ("study", "audit", study), ("study", "lifecycle", study),
+        ("study", "recording", study, str(uuid4()), "--output", str(Path(directory) / "delegated-recording")),
+        ("study", "publish", study, "--revision", draft["draftRevision"], "--validation", str(uuid4())),
+        ("delegation", "list", "--study", study),
+        ("inference", "routes", "--group", group), ("inference", "get", str(uuid4()), "--group", group),
+    ):
+        cli(*arguments, credential=delegated, **forbidden)
+
+    revoked = json.loads(cli("delegation", "revoke", grant["id"], "--study", study))
+    if revoked["id"] != grant["id"] or not revoked["revokedAt"]:
+        raise SystemExit("Delegation revoke did not record the revocation")
+    cli("study", "get", study, "--delegation", grant["id"], credential=delegated, **forbidden)
+    if json.loads(cli("study", "get", study)) != draft:
+        raise SystemExit("A refused delegated command changed the draft")
+
+
+def check_language_approval(cli, study, component, digest):
+    before = json.loads(cli("study", "get", study))
+    approval = json.loads(cli("study", "approve-language", study, "--component", component, "--sha256", digest, "--language", "de"))
+    if (approval["sha256"], approval["language"], approval.get("revokedAt")) != (digest, "de", None):
+        raise SystemExit("Language approval did not name the reviewed resource and language")
+    revoked = json.loads(cli("study", "revoke-language-approval", study, "--component", component, "--approval", approval["id"]))
+    if revoked["id"] != approval["id"] or not revoked["revokedAt"]:
+        raise SystemExit("Language approval was not revoked")
+    if json.loads(cli("study", "get", study))["draftRevision"] != before["draftRevision"]:
+        raise SystemExit("A language approval changed the draft revision")
+
+
+def check_study_reads(cli, study, reader, enrollments, directory):
+    participants = json.loads(cli("study", "participants", study, credential=reader))
+    if UUID(participants["studyId"]) != UUID(study) or len(participants["items"]) != enrollments:
+        raise SystemExit("Study participants did not return every enrollment")
+    tasks = json.loads(cli("study", "tasks", study, credential=reader))
+    if UUID(tasks["studyId"]) != UUID(study) or tasks["items"] != []:
+        raise SystemExit("A study without schedules returned task assignments")
+    omissions = json.loads(cli("study", "omissions", study, credential=reader))
+    if UUID(omissions["studyId"]) != UUID(study) or (omissions["total"], omissions["counts"], omissions["omissions"]) != (0, [], []):
+        raise SystemExit("A study without omitted records returned omissions")
+    output = Path(directory) / "recording"
+    cli("study", "recording", study, str(uuid4()), "--output", str(output), credential=reader,
+        expected=1, error={"code": "http_error", "httpStatus": 404})
+    if output.exists():
+        raise SystemExit("A refused recording download left an output file")
+
+
+def check_lifecycle(cli, study):
+    """Pause and resume a published study, repeating the first command as a client does after a lost answer."""
+    state = json.loads(cli("study", "lifecycle", study))["state"]
+    if state["execution"] != "active":
+        raise SystemExit("A newly published study is not active")
+    pause = ["study", "transition", study, "pause", "--state-tag", state["stateTag"], "--reason", "Synthetic pause",
+             "--command-id", str(uuid4())]
+    paused = json.loads(cli(*pause))
+    if paused["state"]["execution"] != "paused" or json.loads(cli(*pause)) != paused:
+        raise SystemExit("Repeating a lifecycle command did not return its original result")
+    resume = ["study", "transition", study, "resume", "--reason", "Synthetic resumption", "--state-tag"]
+    cli(*resume, state["stateTag"], "--command-id", str(uuid4()), expected=12, error={"code": "conflict", "httpStatus": 412})
+    cli(*resume, paused["state"]["stateTag"], "--command-id", str(uuid4()))
+    history = json.loads(cli("study", "lifecycle", study))
+    if (history["state"]["execution"] != "active"
+            or [transition["command"] for transition in history["transitions"]] != ["resume", "pause"]):
+        raise SystemExit("The lifecycle history did not record the pause and the resumption")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
@@ -327,10 +441,10 @@ def main():
     http = build_opener(ProxyHandler({}), RefuseRedirects())
     realm = json.loads((ROOT / "TroveInfrastructure/docker/keycloak/realm.json").read_bytes())
 
-    def fixture_token(username):
+    def fixture_token(username, sign_in=login_token):
         user = next(user for user in realm["users"] if user.get("username") == username)
         password = next(value["value"] for value in user["credentials"] if value["type"] == "password")
-        return login_token(http, username, password)
+        return sign_in(http, username, password)
 
     token = fixture_token("leland@example.com")
 
@@ -362,6 +476,7 @@ def main():
         cli(*operation, expected=12, error={"code": "conflict", "httpStatus": 412})
         if cli("questionnaire", "export", "--study", study, "--component", component) != fixture.read_bytes():
             raise SystemExit("The multilingual questionnaire changed during round-trip")
+        check_language_approval(cli, study, component, hashlib.sha256(fixture.read_bytes()).hexdigest())
         current = json.loads(cli("study", "get", study))["draftRevision"]
         edited = Path(directory) / "edited.json"
         original = fixture.read_bytes()
@@ -418,13 +533,17 @@ def main():
         cli("study", "data", collection_study, "--limit", "1", expected=11, error={"code": "forbidden", "httpStatus": 403})
         run(args.binary, ["study", "get", study, *connect], credential=b"invalid",
             expected=10, error={"code": "unauthenticated", "httpStatus": 401})
+        check_delegation(cli, study, group, fixture_token("leland@example.com", delegated_token), directory)
         with reader_token(http) as reader:
             check_audit(cli, api, study, reader, token)
             if args.validator_assets:
                 measurements = admit_measurements(cli, api, collection_study, collection_revision,
                                                   candidate, fixture_token("alice@example.com"), args.validator_assets)
                 check_data(cli, collection_study, reader, measurements)
+                check_study_reads(cli, collection_study, reader, 1, directory)
+                check_lifecycle(cli, collection_study)
             else:
+                check_study_reads(cli, collection_study, reader, 0, directory)
                 print("SKIP: positive study data pagination requires a full-validator stack and --validator-assets")
 
 
