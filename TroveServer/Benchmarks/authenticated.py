@@ -28,11 +28,16 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "TroveInfrastructure/validator"))
-from rekey_fixture import rekey
-from verify_process_restart import Checkpoint, add_stack_arguments, request, require, run_verification
+from rekey_fixture import recovered_arguments, rekey
+from verify_process_restart import (Checkpoint, add_stack_arguments, installation_headers, record_version_identifier,
+                                    request, require, run_verification)
+
+FIXTURE = ROOT / "TroveServer/Tests/TroveServerTests/Resources/ImmutablePointEvent.json"
 
 
 class BenchmarkCheckpoint(Checkpoint):
+    researchers: dict[str, tuple[str, ...]] = {}
+
     def postgres_arguments(self) -> tuple[list[str], list[str]]:
         if not self.args.capacity:
             return super().postgres_arguments()
@@ -48,7 +53,7 @@ class BenchmarkCheckpoint(Checkpoint):
         return [f"benchmark-{index}@example.com" for index in range(1, self.args.participants)]
 
     def prepare_keycloak(self):
-        super().prepare_keycloak(participant_usernames=self.additional_participants)
+        super().prepare_keycloak(participant_usernames=self.additional_participants, researchers=self.researchers)
 
 
 def validate_workload(events, participants, batch_size, concurrency, request_rate=None, *, capacity=False, withdraw_primary=False):
@@ -130,8 +135,7 @@ def canonical_targets(targets):
 def check_receipt(receipt, source, event, targets):
     bundle = json.loads(event)
     require(receipt["sourceId"] == source["id"], "Receipt source mismatch")
-    require(receipt["producerEventIdentifier"] == {key: bundle["identifier"][key] for key in ("system", "value")},
-            "Receipt event identity mismatch")
+    require(receipt["producerEventIdentifier"] == record_version_identifier(event), "Receipt event identity mismatch")
     require(receipt["payloadSHA256"] == hashlib.sha256(event).hexdigest(), "Receipt payload digest mismatch")
     require(receipt["targetIntentSHA256"] == hashlib.sha256(canonical_targets(targets)).hexdigest(), "Receipt target digest mismatch")
     require(receipt["nodeCount"] == len(bundle["entry"]), "Receipt node count mismatch")
@@ -190,7 +194,7 @@ def sql_literal(value):
 
 def query_plans(stack, workload, receipt):
     """Read-only plans for real receiver lookups; no researcher or participant endpoint."""
-    identity = json.loads(workload["events"][-1])["identifier"]
+    identity = record_version_identifier(workload["events"][-1])
     event_id = str(uuid.UUID(receipt["eventId"]))
     source_id = str(uuid.UUID(workload["source"]["id"]))
     queries = {
@@ -206,36 +210,88 @@ def query_plans(stack, workload, receipt):
     return plans
 
 
-def fixture_event(template, source, sequence, instant, derive):
-    """Create a distinct native record using the pinned IG identity implementation."""
-    bundle = copy.deepcopy(template)
-    # Synthetic workloads use the source UUID as a reproducible local producer ID.
-    # The API no longer assigns producer identity; deployed clients use Grove's ledger.
-    producer_instance = str(uuid.UUID(source["id"]))
-    components = ["org.troveplatform.benchmark.heart-rate.v1", "HKQuantityTypeIdentifierHeartRate",
-                  source["eventIdentifierSystem"], producer_instance, str(sequence)]
-    identities = {role: derive(key=bytes(range(32)), key_id="test-key", epoch=1, identity_kind=role,
-                              components=components + (["observation", "primary"] if role == "source-output" else []))
-                  for role in ("source-record", "source-output")}
+def fixture_event(template, recovery, instant):
+    """A distinct synthetic native record under the recovered source identity."""
+    from Scripts.canonical_json import canonical_bytes
+    return canonical_bytes(rekey(copy.deepcopy(template), effective_at=instant, sequence=0,
+                                 native_record_id=str(uuid.uuid4()), **recovered_arguments(recovery)))
 
-    def replace(value):
-        if isinstance(value, dict):
-            coding = value.get("type", {}).get("coding", []) if isinstance(value.get("type"), dict) else []
-            for item in coding:
-                role = item.get("code")
-                if item.get("system") == "https://grovealliance.org/fhir/mobile/CodeSystem/grove-identifier-role" and role in identities:
-                    value["value"] = identities[role]
-            for child in value.values():
-                replace(child)
-        elif isinstance(value, list):
-            for child in value:
-                replace(child)
 
-    replace(bundle)
-    result = rekey(bundle, event_system=source["eventIdentifierSystem"], producer_instance=producer_instance,
-                   participant_system=source["participantIdentifier"]["system"], participant_value=source["participantIdentifier"]["value"],
-                   effective_at=instant, sequence=sequence)
-    return json.dumps(result, separators=(",", ":")).encode()
+def enroll(stack, username, studies):
+    """Create one synthetic participant who consents to every study."""
+    token = stack.token(username)
+    stack.api_json("/participant/profile", token, "POST", {
+        "firstName": "Synthetic", "lastName": "Participant", "gender": "preferNotToState", "dateOfBirth": "1990-01-01",
+        "region": "US", "language": "en-US", "phoneNumber": "+16505550123"}, expected=201)
+    enrollments = [stack.api_json(f"/participant/studies/{study}/enrollments", token, "POST", {}, 201)["id"] for study in studies]
+    return token, [stack.consent(enrollment, token) for enrollment in enrollments]
+
+
+def prepare_workload(stack):
+    """Enroll every participant in both studies and create their submissions before anything is timed."""
+    researcher, participant, studies, enrollments, consents = stack.prepare_studies()
+    participants = [(participant, consents)] + [enroll(stack, username, studies) for username in stack.additional_participants]
+    sys.path.insert(0, str(stack.args.assets / "grove-fhir"))
+    from Scripts.canonical_json import loads_lossless
+    template = loads_lossless(FIXTURE.read_bytes())
+    sources = []
+    for token, _ in participants:
+        registration, installation = stack.register_installation(token)
+        sources.append((registration["source"], installation, stack.recover_identity(token, registration, installation)))
+    instant = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    workloads = []
+    for (token, accepted), (source, installation, recovery) in zip(participants, sources, strict=True):
+        events = [fixture_event(template, recovery, instant) for _ in range(stack.args.events)]
+        submissions = []
+        for event in events:
+            outputs = [entry["fullUrl"] for entry in json.loads(event)["entry"] if entry["resource"]["resourceType"] == "Observation"]
+            require(len(outputs) == 1, "The fixture must contain exactly one scalar output")
+            submissions.append({"eventBase64": base64.b64encode(event).decode(),
+                                "targets": [{"consentId": consent["id"], "outputFullUrls": outputs} for consent in accepted]})
+        workloads.append({"source": source, "events": events, "submissions": submissions,
+                          "token": token, "headers": installation_headers(installation)})
+    # Retain reproducible synthetic input without credentials.
+    (stack.evidence / "workload.json").write_text(json.dumps(
+        [{"source": item["source"], "submissions": item["submissions"]} for item in workloads], indent=2) + "\n")
+    return researcher, studies, enrollments, workloads
+
+
+def upload_request(workload, indices, *, batched):
+    path = f'/participant/sources/{workload["source"]["id"]}/events'
+    submissions = [workload["submissions"][index] for index in indices]
+    return (path + "/batch", {"events": submissions}) if batched else (path, submissions[0])
+
+
+def upload(stack, workload, indices):
+    batched = stack.args.batch_size > 1
+    path, body = upload_request(workload, indices, batched=batched)
+    response = stack.api_json(path, workload["token"], "POST", body, headers=workload["headers"])
+    outcomes = response if batched else [response]
+    check_outcomes(outcomes, workload["source"], [workload["events"][index] for index in indices],
+                   [workload["submissions"][index] for index in indices])
+    return outcomes
+
+
+def check_upload_authority(stack, workloads, researcher):
+    """Real authentication, role and installation checks before timed ingestion."""
+    workload = workloads[0]
+    path, body = upload_request(workload, [0], batched=stack.args.batch_size > 1)
+    request(stack.api + path, "POST", body, headers=workload["headers"], expected=401)
+    request(stack.api + path, "POST", body, researcher, workload["headers"], expected=403)
+    if len(workloads) > 1:
+        request(stack.api + path, "POST", body, workloads[1]["token"], workload["headers"], expected=404)
+
+
+def run_uploads(submit, groups, *, concurrency, rate, cancelled):
+    """Send every group at its intended arrival and return the results in group order."""
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    try:
+        return list(pool.map(submit, groups, [index / rate if rate is not None else 0 for index in range(len(groups))]))
+    finally:
+        # An early failure must not send the rest of a queued workload. Already
+        # active requests retain the shared transport's finite timeout.
+        cancelled.set()
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def storage_snapshot(stack):
@@ -285,53 +341,13 @@ def exercise(stack):
                       stack.args.concurrency, stack.args.request_rate, capacity=stack.args.capacity,
                       withdraw_primary=stack.args.withdraw_primary)
     stack.backend(1)
-    researcher, participant, studies, enrollments, consents = stack.prepare_studies()
-    participants = [(participant, consents)]
-    for username in stack.additional_participants:
-        token = stack.token(username)
-        stack.api_json("/participant/profile", token, "POST", {
-            "firstName": "Synthetic", "lastName": "Participant", "gender": "preferNotToState", "dateOfBirth": "1990-01-01",
-            "region": "US", "language": "en-US", "phoneNumber": "+16505550123"}, expected=201)
-        accepted = []
-        for study in studies:
-            enrollment = stack.api_json(f"/participant/studies/{study}/enrollments", token, "POST", {}, 201)["id"]
-            accepted.append(stack.consent(enrollment, token))
-        participants.append((token, accepted))
-    sys.path.insert(0, str(stack.args.assets / "grove-fhir"))
-    from Scripts.exchange_protocol import derive_hmac_identity
-    fixture = ROOT / "TroveServer/Tests/TroveServerTests/Resources/ImmutablePointEvent.json"
-    template = json.loads(fixture.read_bytes())
-    sources = [stack.api_json("/participant/sources", token, "POST", {"registrationID": str(uuid.uuid4())})
-               for token, _ in participants]
-    instant = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     generated_at = time.monotonic()
-    workloads = []
-    for (_, accepted), source in zip(participants, sources, strict=True):
-        events = [fixture_event(template, source, index + 1, instant, derive_hmac_identity) for index in range(stack.args.events)]
-        submissions = []
-        for event in events:
-            outputs = [entry["fullUrl"] for entry in json.loads(event)["entry"] if entry["resource"]["resourceType"] == "Observation"]
-            require(len(outputs) == 1, "The fixture must contain exactly one scalar output")
-            submissions.append({"eventBase64": base64.b64encode(event).decode(),
-                                "targets": [{"consentId": consent["id"], "outputFullUrls": outputs} for consent in accepted]})
-        workloads.append({"source": source, "events": events, "submissions": submissions})
-    generation_seconds = time.monotonic() - generated_at
-    # Retain reproducible synthetic input without credentials. Generation and setup are untimed.
-    (stack.evidence / "workload.json").write_text(json.dumps(
-        [{"source": item["source"], "submissions": item["submissions"]} for item in workloads], indent=2) + "\n")
+    researcher, studies, enrollments, workloads = prepare_workload(stack)
+    setup_seconds = time.monotonic() - generated_at
     before = storage_snapshot(stack)
     baseline_lsn = stack.sql("SELECT pg_current_wal_lsn();")
     require(re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", baseline_lsn) is not None, "Invalid WAL position")
-    path = f'/participant/sources/{workloads[0]["source"]["id"]}/events'
-    # Negative controls establish real authentication and role checks before timed ingestion.
-    control = workloads[0]["submissions"][0]
-    if stack.args.batch_size > 1:
-        path += "/batch"
-        control = {"events": [control]}
-    request(stack.api + path, "POST", control, expected=401)
-    request(stack.api + path, "POST", control, researcher, expected=403)
-    if len(participants) > 1:
-        request(stack.api + path, "POST", control, participants[1][0], expected=404)
+    check_upload_authority(stack, workloads, researcher)
 
     cpu_before = cpu_snapshot(stack)
 
@@ -345,14 +361,7 @@ def exercise(stack):
         dispatched = wait_for_arrival(started + scheduled, cancelled) - started
         participant_index, indices = group
         workload = workloads[participant_index]
-        source, token = workload["source"], participants[participant_index][0]
-        path = f'/participant/sources/{source["id"]}/events'
-        submissions = [workload["submissions"][index] for index in indices]
-        if stack.args.batch_size == 1:
-            outcomes = [stack.api_json(path, token, "POST", submissions[0])]
-        else:
-            outcomes = stack.api_json(path + "/batch", token, "POST", {"events": submissions})
-        check_outcomes(outcomes, source, [workload["events"][index] for index in indices], submissions)
+        outcomes = upload(stack, workload, indices)
         if stack.args.withdraw_primary and participant_index == 0:
             # Batches may complete out of order. Wait for every primary receipt,
             # not merely its final scheduled batch; never withdraw mid-admission.
@@ -361,25 +370,16 @@ def exercise(stack):
                 withdraw_now = primary_completed == stack.args.events
             if withdraw_now:
                 withdrawal_started = time.monotonic() - started
-                stack.api_json(f"/participant/enrollments/{enrollments[0]}/withdraw", token, "POST")
+                stack.api_json(f"/participant/enrollments/{enrollments[0]}/withdraw", workload["token"], "POST")
                 withdrawal_interval = (withdrawal_started, time.monotonic() - started)
         return outcomes, RequestTiming(scheduled, dispatched, time.monotonic() - started)
 
-    groups = request_groups(len(participants), stack.args.events, stack.args.batch_size)
+    groups = request_groups(len(workloads), stack.args.events, stack.args.batch_size)
     started = time.monotonic()
-    pool = ThreadPoolExecutor(max_workers=stack.args.concurrency)
-    try:
-        deadlines = [index / stack.args.request_rate if stack.args.request_rate is not None else 0
-                     for index in range(len(groups))]
-        results = list(pool.map(submit, groups, deadlines))
-    finally:
-        # An early failure must not send the rest of a queued workload. Already
-        # active requests retain the shared transport's finite timeout.
-        cancelled.set()
-        pool.shutdown(wait=True, cancel_futures=True)
+    results = run_uploads(submit, groups, concurrency=stack.args.concurrency, rate=stack.args.request_rate, cancelled=cancelled)
     elapsed = time.monotonic() - started
     cpu_after = cpu_snapshot(stack)
-    count = stack.args.events * len(participants)
+    count = stack.args.events * len(workloads)
     require(len({receipt["eventId"] for outcomes, _ in results for receipt in outcomes}) == count,
             "Distinct events shared a custody receipt")
     replay_samples = []
@@ -393,7 +393,7 @@ def exercise(stack):
         replay_events += len(outcomes)
         replay_samples.append(timing.request_milliseconds)
     after = storage_snapshot(stack)
-    require(after["rows"] == {"events": count, "nodes": count * len(template["entry"]), "points": count,
+    require(after["rows"] == {"events": count, "nodes": count * len(json.loads(workloads[0]["events"][0])["entry"]), "points": count,
                               "grants": count * 2, "acceptanceAudits": count, "grantAudits": count * 2},
             "Stored events, independent grants or transaction audits were lost or duplicated")
     source_rows = json.loads(stack.sql("""SELECT json_agg(json_build_object(
@@ -430,11 +430,11 @@ def exercise(stack):
                            "events": len(outcomes)} for outcomes, timing in results]
     cpu = {label: cpu_after[label] - cpu_before[label] for label in cpu_before}
     require(all(value >= 0 for value in cpu.values()), "CPU usage counter moved backwards")
-    stack.summary.update(passed=True, workload={"version": 4, "kind": "heart-rate-graph", "participants": len(participants),
+    stack.summary.update(passed=True, workload={"version": 5, "kind": "heart-rate-graph", "participants": len(workloads),
         "studies": 2, "events": count, "eventsPerParticipant": stack.args.events, "concurrency": stack.args.concurrency,
         "batchSize": stack.args.batch_size, "requests": len(groups), "replayRequests": len(replay_samples), "replayedEvents": replay_events,
-        "fixtureSHA256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
-        "payloadBytes": sum(len(event) for item in workloads for event in item["events"]), "generationSeconds": generation_seconds},
+        "fixtureSHA256": hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+        "payloadBytes": sum(len(event) for item in workloads for event in item["events"]), "setupSeconds": setup_seconds},
         ingestion={"elapsedSeconds": elapsed, "eventsPerSecond": count / elapsed,
                    "requestLatency": latency_summary([timing.request_milliseconds for _, timing in results]),
                    "arrivalSchedule": arrival_summary([timing for _, timing in results], stack.args.request_rate),
@@ -449,7 +449,7 @@ def exercise(stack):
         host={"platform": platform.platform(), "machine": platform.machine(), "logicalCPUCount": os.cpu_count()},
         containerLimits=container_limits,
         exclusions=["production capacity", "larger-than-host-RAM data", "cold-cache guarantee",
-                    "corrections/retractions", "closeout/erasure under independent traffic", "export latency",
+                    "corrections/retractions", "closeout/erasure under independent traffic", "status, data and export latency",
                     "artifact payload workload", "backup/restore", "exact peak memory"])
 
 

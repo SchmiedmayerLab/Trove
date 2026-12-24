@@ -132,7 +132,7 @@ count as successful ingestion. Batches retain one checked outcome per member in
 input order; a rejected member makes the measurement fail even when the outer
 response is HTTP 200. Per-source event and grant counts are checked independently.
 
-Version 4 of `summary.json` records all request-latency samples and nearest-rank percentiles, admission
+Version 5 of `summary.json` records all request-latency samples and nearest-rank percentiles, admission
 duration, events/second, relation/index/database sizes, generated WAL bytes,
 sampled backend/validator memory, binary/image/fixture identities and actual
 container limits. Startup, study setup and fixture generation are excluded from
@@ -238,13 +238,49 @@ must not be described as a larger-than-memory test.
 This comparison concerns the database container's RAM, including its charged page
 cache, not the host's total RAM. It does not establish cold storage latency,
 multi-day history or production capacity. The workload also does not measure
-large recordings, query/export latency, lifecycle cleanup under independent
+large recordings, lifecycle cleanup under independent
 traffic or backup restore. These bounds are not supported participant counts or
 an admission envelope.
 The full validator reuses one bounded engine after loading its pinned packages.
 Every event and replay still undergoes full validation; startup and admission costs
 must remain separate. Bulk-COPY throughput does not describe this path. Larger
 scheduled workloads belong to the same benchmark family once this boundary is established.
+`test_request_contract.py` checks the requests of both authenticated benchmarks, and the
+response fields they read, against `TroveAPI/openapi.yaml`. It needs PyYAML.
+
+## Status and Export Workload
+
+`study_operations.py` takes the required artifact arguments of the authenticated
+command above and starts the same disposable stack:
+
+```sh
+python3 -B TroveServer/Benchmarks/study_operations.py \
+  --binary /absolute/path/to/TroveServer/.build/debug/TroveServer \
+  --assets /private/tmp/trove-validator-build/assets \
+  --image trove-fhir-validator:local \
+  --keycloak-archive /absolute/path/to/keycloak-26.8.2.tar.gz \
+  --java-home /absolute/path/to/jdk-21/Contents/Home
+```
+
+By default, 26 participants enroll in two studies, one more than a status page holds.
+Each has sixteen heart-rate records, uploaded at two per second. The run has three phases:
+
+1. Eight records per participant are uploaded alone.
+2. An investigator reads one study thirty times without uploads. Each round reads every
+   status and data page, creates and executes an export, reads its index and downloads
+   and verifies the archive.
+3. The remaining eight records are uploaded while the reads repeat. In every round, a
+   researcher without data access and a participant attempt to create, execute and
+   download exports of the other study. The investigator attempts the same while a
+   database trigger rejects the audit records of these exports.
+
+The run fails if a page exceeds its limit, a read loses an accepted record, a refused
+export returns content or leaves a job, file or audit record, or an upload is not
+accepted. It also fails when fewer than 20 rounds of reads overlap the uploads.
+`summary.json` holds every sample, nearest-rank percentiles, response sizes and the
+sampled server and validator memory of each phase and of the whole run.
+`study-operations.md` holds the table, which leaves out the 99th percentile of an
+operation with fewer than 100 requests.
 
 ## Collection capacity
 `collection_capacity.py` runs the collection capacity workloads and records each

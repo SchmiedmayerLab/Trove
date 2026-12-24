@@ -16,6 +16,12 @@ from authenticated import (BenchmarkCheckpoint, RequestTiming, arrival_summary, 
                            verify_withdrawal, wait_for_arrival)
 
 
+def recorded_event(value, *entries):
+    key = {"url": "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-exchange-entry-key",
+           "valueIdentifier": {"system": "urn:events", "value": value}}
+    return json.dumps({"entry": [{"resource": {"resourceType": "Provenance"}, "extension": [key]}, *entries]}).encode()
+
+
 class AuthenticatedBenchmarkTests(unittest.TestCase):
     def test_withdrawal_requires_independent_concurrent_participants(self):
         validate_workload(8, 2, 4, 2, withdraw_primary=True)
@@ -182,12 +188,12 @@ class AuthenticatedBenchmarkTests(unittest.TestCase):
             self.assertTrue(all(1 <= len(indices) <= batch for _, indices in groups))
 
     def test_outer_batch_success_never_hides_missing_or_rejected_members(self):
-        event = b'{"identifier":{"system":"urn:events","value":"one"},"entry":[]}'
+        event = recorded_event("one")
         source = {"id": "source"}
         submission = {"targets": []}
         receipt = {"sourceId": "source", "producerEventIdentifier": {"system": "urn:events", "value": "one"},
                    "payloadSHA256": hashlib.sha256(event).hexdigest(), "targetIntentSHA256": hashlib.sha256(b"[]").hexdigest(),
-                   "nodeCount": 0, "eventId": "489c39ee-1789-46ce-8234-6f8768237f6d"}
+                   "nodeCount": 1, "eventId": "489c39ee-1789-46ce-8234-6f8768237f6d"}
         check_outcomes([receipt], source, [event], [submission])
         for outcomes in ([], [receipt, receipt], [{"status": 503}], {"events": [receipt]}, [None]):
             with self.subTest(outcomes=outcomes), self.assertRaises(RuntimeError):
@@ -200,7 +206,7 @@ class AuthenticatedBenchmarkTests(unittest.TestCase):
         self.assertNotEqual(canonical_targets(first), canonical_targets(second[:1]))
 
     def test_receipt_must_match_source_event_payload_intent_and_nodes(self):
-        event = json.dumps({"identifier": {"system": "urn:events", "value": "event-1"}, "entry": [{}, {}]}).encode()
+        event = recorded_event("event-1", {"resource": {"resourceType": "Observation"}})
         targets = [{"consentId": "A", "outputFullUrls": ["urn:output"]}]
         receipt = {"sourceId": "source-1", "producerEventIdentifier": {"system": "urn:events", "value": "event-1"},
                    "payloadSHA256": hashlib.sha256(event).hexdigest(),
