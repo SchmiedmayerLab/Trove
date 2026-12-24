@@ -180,6 +180,44 @@ struct ProviderIngestionTests {
         }
     }
 
+    @Test
+    func disconnectingDiscardsAStagedPageWithoutCustody() async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let interruption = ProviderIngestionFixture.ValidationInterruption()
+            let worker = try ProviderIngestionFixture.worker(
+                on: app,
+                prepared: prepared,
+                authorization: authorization,
+                upstream: upstream,
+                validator: ClinicalEventBatchTests.validator { try await interruption.check() }
+            )
+            await #expect(throws: (any Error).self) {
+                try await worker.run(connectionID: prepared.connection.id)
+            }
+            let sql = try ProviderSQL.sql(app.db)
+            _ = try await Self.requireStagedRecord(on: sql)
+
+            let service = try ProviderFixture.service(on: app, authorization: authorization)
+            let disconnected = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await service.disconnect(id: prepared.connection.id)
+            }
+            #expect(disconnected.generation == prepared.connection.generation + 1)
+            #expect(try await sql.raw("SELECT record_bytes FROM provider_staged_records").all().isEmpty)
+            let checkpoint = try #require(try await sql.raw("SELECT status, lease_id FROM provider_checkpoints WHERE purpose = 'changes'").first())
+            #expect(try checkpoint.decode(column: "status", as: String.self) == "ready")
+            #expect(try checkpoint.decode(column: "lease_id", as: UUID?.self) == nil)
+
+            // A later pass neither accepts the discarded page nor asks the provider again.
+            let collected = try await worker.run(connectionID: prepared.connection.id, now: Date().addingTimeInterval(120))
+            #expect(!collected)
+            #expect(await upstream.requests == 1)
+            #expect(try await sql.raw("SELECT id FROM clinical_events").all().isEmpty)
+        }
+    }
+
     /// Each provider audit record names the service's registration and targets the connection, or its link intent or
     /// checkpoint, that holds the authorizing remote account; the linking participant is the actor or the worker's initiator.
     @Test
