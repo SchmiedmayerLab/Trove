@@ -13,6 +13,14 @@ import SQLKit
 
 /// Operational scheduling state never grants access to clinical data; ingestion rechecks its own authority under locks.
 struct ProviderWorkerStore: Sendable {
+    /// Which due passes of several pages go before the waiting feeds.
+    enum Continuation: Sendable {
+        /// Every pass that can still continue.
+        case all
+        /// A pass whose offset expires soon, during its first hours.
+        case expiring
+    }
+
     /// One due checkpoint. A connection without a feed has no checkpoint yet.
     struct Work: Sendable, Equatable {
         let purpose: ProviderCheckpoint.Purpose
@@ -22,6 +30,13 @@ struct ProviderWorkerStore: Sendable {
 
     /// Every fourth dispatch offers history first, so that current data cannot starve it.
     static let historyShare = 4
+    /// On every second dispatch a pass goes first only when its offset expires soon, so that long passes cannot starve the other feeds.
+    static let waitingShare = 2
+    /// Half of the time in which a page can be requested. Later the page could miss its time while many passes are open.
+    static let expiryLead = ProviderCheckpoint.maximumPageDelay / 2
+    /// After this time an unfinished pass loses the precedence of an expiring offset. Otherwise many endless passes would
+    /// take every dispatch.
+    static let maximumPrecedence: TimeInterval = 7200
     /// Every sixtieth dispatch offers the renewal of an idle link first, so that data requests cannot starve it.
     static let renewalShare = 60
 
@@ -29,10 +44,12 @@ struct ProviderWorkerStore: Sendable {
     let registrationIDs: Set<UUID>
     let minimumDispatchInterval: TimeInterval
 
-    /// Reads due checkpoints without a lock. A pass that can still continue goes first, because its offset
-    /// expires. A pass that has to start again waits its turn. Then the feed that has waited longest follows, so under load the
-    /// interval grows equally for every connection. History alternates between connections, newest first.
-    func due(_ purpose: ProviderCheckpoint.Purpose, provider: ConnectedProvider, now: Date) async throws -> [Work] {
+    /// Reads due checkpoints without a lock. The given continuing passes go first, because their offsets expire. A pass that
+    /// has to start again waits its turn. Then the feed that has waited longest follows,
+    /// so under load the interval grows equally for every connection. History alternates between connections, newest first.
+    func due(
+        _ purpose: ProviderCheckpoint.Purpose, provider: ConnectedProvider, now: Date, first: Continuation = .all
+    ) async throws -> [Work] {
         guard !registrationIDs.isEmpty else {
             return []
         }
@@ -44,12 +61,19 @@ struct ProviderWorkerStore: Sendable {
             AND c.registration_id IN (\(binds: registrationIDs.sorted { $0.uuidString < $1.uuidString }))
             """
         let isDue: SQLQueryString = "p.next_attempt <= \(bind: now) AND (p.lease_until IS NULL OR p.lease_until <= \(bind: now))"
+        let goesFirst: SQLQueryString = switch first {
+        case .all: "p.continue_until > \(bind: now)"
+        case .expiring: """
+            p.continue_until > \(bind: now) AND p.continue_until <= \(bind: now.addingTimeInterval(Self.expiryLead))
+            AND p.query_as_of > \(bind: now.addingTimeInterval(-Self.maximumPrecedence))
+            """
+        }
         let query: SQLQueryString = switch purpose {
         case .changes: """
             SELECT c.id AS connection_id, p.id AS checkpoint_id FROM \(connections)
             LEFT JOIN provider_checkpoints p ON p.connection_id = c.id AND p.purpose = 'changes'
             WHERE \(selected) AND (p.id IS NULL OR (\(isDue)))
-            ORDER BY CASE WHEN p.continue_until > \(bind: now) THEN 0 ELSE 1 END, COALESCE(p.next_attempt, c.created_at), c.id LIMIT 32
+            ORDER BY CASE WHEN \(goesFirst) THEN 0 ELSE 1 END, COALESCE(p.next_attempt, c.created_at), c.id LIMIT 32
             """
         case .history: """
             SELECT c.id AS connection_id, p.id AS checkpoint_id FROM \(connections)

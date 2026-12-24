@@ -27,8 +27,11 @@ enum ProviderFixture {
         var duringRefresh: (@Sendable () async throws -> Void)?
         var accountID = "123"
         var credentialLifetime: TimeInterval = 600
+        /// Gives each account its own access token, so that a transport can tell the accounts apart.
+        private var hasAccountTokens = false
 
         func setAccount(_ id: String) { accountID = id }
+        func useAccountTokens() { hasAccountTokens = true }
         func setCredentialLifetime(_ seconds: TimeInterval) { credentialLifetime = seconds }
         func setExchangeFailure() { failExchange = true }
         func setRefreshFailure(_ failure: (any Error)?) { refreshFailure = failure }
@@ -51,7 +54,7 @@ enum ProviderFixture {
 
         private func credentials(registration: ProviderRegistration, accountID: String) -> ProviderCredentials {
             .init(
-                accessToken: "synthetic-access",
+                accessToken: hasAccountTokens ? accountID : "synthetic-access",
                 refreshToken: "synthetic-refresh",
                 expiresAt: Date().addingTimeInterval(credentialLifetime),
                 scopes: registration.scopes,

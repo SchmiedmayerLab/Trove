@@ -26,7 +26,9 @@ struct ProviderWorkerService: Sendable {
                 return true
             }
             let isHistoryFirst = slot.isMultiple(of: Int64(ProviderWorkerStore.historyShare))
-            for work in isHistoryFirst ? history + changes : changes + history {
+            let first: ProviderWorkerStore.Continuation = slot.isMultiple(of: Int64(ProviderWorkerStore.waitingShare)) ? .all : .expiring
+            let current = try await store.due(.changes, provider: provider, now: now, first: first)
+            for work in isHistoryFirst ? history + current : current + history {
                 try Task.checkCancellation()
                 do {
                     guard try await worker.perform(work, now: now) else { continue }
