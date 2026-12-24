@@ -354,10 +354,33 @@ def applied_root_spec(root):
     return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
 
 
+def given_up_sync(app):
+    """How the last sync of the current source ended when it failed and Argo CD does not retry it, otherwise None."""
+    status = app.get("status", {})
+    # The operation stays while Argo CD retries. A failure of an earlier source says nothing about the current one, and a
+    # failure that names no source counts.
+    if app.get("operation"):
+        return None
+    state = status.get("operationState") or {}
+    if state.get("phase") in ("Failed", "Error") and (
+            set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)):
+        return state["phase"]
+    # The condition belongs to the source that Argo CD compared last.
+    compared = status.get("sync", {}).get("comparedTo", {}).get("source")
+    current = compared is None or setup.normalize_source(compared) == setup.normalize_source(app["spec"]["source"])
+    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError"), None)
+
+
+def require_no_given_up_sync(name, app):
+    result = given_up_sync(app)
+    require(result is None, f"Argo CD gave up the sync of the Application {name}: {result}. Correct the cause and sync it again.")
+
+
 def observed_application(app):
     """What this check reads of an Application. Argo CD raises the resource version every few minutes without a change."""
-    status = app.get("status", {})
-    return app["spec"], app.get("operation"), status.get("sync"), status.get("health", {}).get("status")
+    metadata, status = app["metadata"], app.get("status", {})
+    return ([metadata.get(key) for key in ("uid", "name", "namespace", "deletionTimestamp")], app["spec"], app.get("operation"),
+            status.get("sync"), status.get("health", {}).get("status"), given_up_sync(app))
 
 
 def applications(operator, state, apps, stage, phase):
@@ -407,6 +430,8 @@ def applications(operator, state, apps, stage, phase):
             and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
             "Live root identity or applied specification differs.")
     settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
+    if phase == "verify":
+        require_no_given_up_sync("root-aws", root)
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected_source = setup.configured_root_source(e.revision)
     if staged:
@@ -439,6 +464,7 @@ def applications(operator, state, apps, stage, phase):
             compared = sync.get("comparedTo", {}).get("source")
             settled(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
                     f"Argo CD has not compared the current source of the Application {name}.")
+            require_no_given_up_sync(name, app)
             settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
                     f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
                     f"{'operation running' if app.get('operation') else 'no operation'}.")
@@ -555,6 +581,10 @@ def verify_images(e, selected, nodes):
                 require(source == e.revision, "Runtime source differs from the reviewed candidate.")
         if first:
             publication_record(e, first[0], architectures, blobs)
+    except urllib.error.HTTPError as error:
+        error.close()
+        settled(error.code < 500 and error.code != 429, f"The image registry answered with HTTP {error.code}.")
+        raise Stop(f"The image registry refused a pinned image (HTTP {error.code}).") from None
     except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
         raise Settling("The image registry did not answer.") from error
     except (deploy_function.Refused, OSError, LookupError, TypeError, ValueError, AttributeError,
@@ -1145,10 +1175,10 @@ def main(argv=None):
         print(json.dumps(result, allow_nan=False))
         return 0
     except Stop as error:
-        print(str(error), file=sys.stderr)
+        print(setup.REFUSED + " ".join(str(error).split()), file=sys.stderr)
         return error.code
     except (OSError, LookupError, TypeError, ValueError, AttributeError, argparse.ArgumentTypeError):
-        print("Invalid or unavailable runtime evidence.", file=sys.stderr)
+        print(setup.REFUSED + "Invalid or unavailable runtime evidence.", file=sys.stderr)
     return 1
 
 

@@ -41,9 +41,14 @@ OPERATOR = INFRA / "aws/account/aws-operator.sh"
 RUNTIME_CHECK = TOOLS / "check_aws_environment_runtime.py"
 # Seconds that the check after an apply waits for the cluster to settle, and between two observations. The longest sync of
 # the root on the development environment took 873 s, the first one with all operators; later ones took up to 110 s, and
-# Keycloak 121 s to become ready. The limit leaves time for a retried sync and stays well within the one-hour role session.
+# Keycloak 121 s to become ready. The limit leaves time for a retried sync, and one stage stays within the one-hour role
+# session that each plan and apply obtains.
 SETTLE_LIMIT = 1200
 SETTLE_INTERVAL = 15
+# Seconds for one observation and for one Kubernetes request, so that a lost connection cannot hold the wait. The public
+# site takes about 75 commands and 32 registry requests, and a command took up to 2 s against the development environment.
+OBSERVATION_LIMIT = 420
+REQUEST_TIMEOUT = 30
 # A publisher Job ends after 110 seconds at the latest (activeDeadlineSeconds), and the next one starts every two minutes.
 PUBLISHER_LIMIT = 180
 RUNTIME_PLAN = TOOLS / "verify_aws_runtime_plan.py"
@@ -81,6 +86,11 @@ PROVIDERS = {
          "object_class", "result_fields"},
     ),
 }
+
+
+# Marks the reason of the runtime observer among the lines of its standard error.
+REFUSED = "Refused: "
+INVALID = "Invalid configuration, evidence or operator command result."
 
 
 class Stop(RuntimeError):
@@ -557,11 +567,17 @@ class Commands:
         self.env.update(TF_IN_AUTOMATION="1", TF_INPUT="0", TF_WORKSPACE="default",
                         TF_CLI_CONFIG_FILE=os.devnull, AWS_PAGER="")
 
-    def run(self, *args, env=None, foreground=False, stdin=None):
-        result = subprocess.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
-                                capture_output=not foreground, check=False)
+    def run(self, *args, env=None, foreground=False, stdin=None, timeout=None):
+        name = f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
+        if args[0] == "kubectl" and not any(arg.startswith("--request-timeout") for arg in args):
+            args = (args[0], f"--request-timeout={REQUEST_TIMEOUT}s", *args[1:])
+        try:
+            result = subprocess.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
+                                    capture_output=not foreground, check=False, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Settling(f"{name} did not finish within {timeout} seconds.") from None
         if result.returncode != 0:
-            message = f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed (exit {result.returncode})."
+            message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
                 # A lost connection. The AWS CLI repeats its requests itself.
                 raise Settling(message)
@@ -1495,6 +1511,16 @@ class Setup:
 
     def runtime_check(self, stage, kubeconfig=None, *, phase="prepare", first_use_job_uid=None):
         """Run the independently reviewed read-only runtime check and bind concrete live evidence."""
+        if phase == "prepare":
+            return self.checked_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
+        try:
+            return self.checked_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
+        except (Stop, OSError, ValueError, LookupError, TypeError) as error:
+            reason = str(error) if isinstance(error, Stop) else INVALID
+            raise Stop(f"{reason} The change of {stage} is applied; AWS.md, Planning and Applying, describes how to "
+                       "complete the stage.") from error
+
+    def checked_runtime(self, stage, kubeconfig, *, phase, first_use_job_uid):
         require(not self.e.data["runtime_lifecycle"]["runtime_access_fenced"],
                 "Ordinary setup is blocked by the runtime access fence; independent closed recovery is required.")
         if kubeconfig and stage not in CLUSTER_STAGES and self.e.private_api:
@@ -1522,9 +1548,7 @@ class Setup:
             except waits as error:
                 elapsed = self.clock.monotonic() - start
                 if elapsed >= limit:
-                    raise Stop(f"{stage} did not settle within {limit // 60} minutes. Last reason: {error}" + (
-                        " The change is applied; AWS.md, Planning and Applying, describes how to complete the stage."
-                        if phase == "verify" else "")) from None
+                    raise Stop(f"{stage} did not settle within {limit // 60} minutes. Last reason: {error}") from None
                 print(f"Waiting for {stage}, {elapsed:.0f} of {limit} s: {error}", flush=True)
                 self.clock.sleep(min(SETTLE_INTERVAL, limit - elapsed))
 
@@ -1551,14 +1575,13 @@ class Setup:
         elif kubeconfig:
             require(kubeconfig == self.e.work / "kubeconfig.json", "Unexpected scoped kubeconfig for runtime observation.")
         try:
-            answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args))
+            answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
         except CommandFailed as error:
-            # The observer prints one line of its own for a refusal, and never the output of a command.
-            reason = error.diagnostic.decode(errors="replace").strip()
-            kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode)
-            if kind is None or not reason or "\n" in reason:
-                raise
-            raise kind(reason) from None
+            # Only the marked line is the observer's own reason. Python and its libraries can print warnings around it.
+            reasons = [line.removeprefix(REFUSED) for line in error.diagnostic.decode(errors="replace").splitlines()
+                       if line.startswith(REFUSED)]
+            kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode, Stop)
+            raise kind(reasons[-1] if reasons else str(error)) from None
         expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
                     "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
                     "candidate_sha256": self.e.data["candidate_sha256"]}
@@ -2486,6 +2509,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (Stop, OSError, ValueError, KeyError, TypeError, argparse.ArgumentTypeError, EOFError) as error:
-        sys.exit(str(error) if isinstance(error, Stop) else "Invalid configuration, evidence or operator command result.")
+        sys.exit(str(error) if isinstance(error, Stop) else INVALID)
     except KeyboardInterrupt:
         sys.exit("Operator stopped setup.")

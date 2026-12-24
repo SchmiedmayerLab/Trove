@@ -4,13 +4,14 @@
 
 """In-memory operator fixtures. No command, file creation or credential lookup."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
@@ -78,9 +79,10 @@ class Clock:
 
 
 class RuntimeTests(unittest.TestCase):
+    directory = Path("/runtime-fixture")
+
     def setUp(self):
         self.files, self.archiving, self.archiving_queries = {}, {}, []
-        self.directory = Path("/runtime-fixture")
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
         self.oci = test_runtime_images.RuntimeImages()
@@ -94,7 +96,7 @@ class RuntimeTests(unittest.TestCase):
 
         def read(path):
             if path not in self.files:
-                raise FileNotFoundError
+                return self.read_other(path)
             return self.files[path]
 
         def record(directory, name, value=None):
@@ -139,6 +141,9 @@ class RuntimeTests(unittest.TestCase):
         self.proof = {"schema_version": 1, **{key: self.e.data[key] for key in runtime.SITE},
                       "credential_mode": "initialize", "keyrings": self.operator.credential_versions(setup.write_aws_secrets.KEYRINGS)}
         self.pin_proof()
+
+    def read_other(self, path):
+        raise FileNotFoundError
 
     def registry_read(self, request, timeout):
         self.assertEqual(timeout, runtime.deploy_function.TIMEOUT)
@@ -1374,10 +1379,9 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(setup.Stop, "another archive generation"):
                 runtime.activation(self.operator, self.config, False)
 
-    def wait(self, stage, *changes, phase="verify"):
-        """Run setup's runtime check with the real observer process interface and return its clock, output and refusal."""
-        clock = self.operator.clock = Clock(*changes)
-
+    @contextmanager
+    def observer_process(self):
+        """Run the real observer behind setup's command interface, with its exit code and its output."""
         def process(args, **_):
             with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
                 code = runtime.main(args[2:])
@@ -1386,15 +1390,23 @@ class RuntimeTests(unittest.TestCase):
         def run(*args, **kwargs):
             if args[0] == "git":
                 return b"tracked"
+            if args[-1] == "--raw=/readyz":
+                return b"ok"
             if args[:2] == (sys.executable, str(setup.RUNTIME_CHECK)):
                 with patch("subprocess.run", side_effect=process):
                     return setup.Commands.run(self.commands, *args)
             return self.run_read(*args, **kwargs)
 
-        refusal = None
         with patch.object(self.commands, "run", side_effect=run), patch.object(setup, "Environment", return_value=self.e), \
              patch.object(runtime, "Observations", return_value=self.commands), \
-             patch.object(setup, "Setup", return_value=self.operator), redirect_stdout(io.StringIO()) as out:
+             patch.object(setup, "Setup", return_value=self.operator):
+            yield
+
+    def wait(self, stage, *changes, phase="verify"):
+        """Run setup's runtime check with the real observer and return its clock, output and refusal."""
+        clock = self.operator.clock = Clock(*changes)
+        refusal = None
+        with self.observer_process(), redirect_stdout(io.StringIO()) as out:
             try:
                 self.operator.runtime_check(stage, self.config, phase=phase)
             except setup.Stop as error:
@@ -1519,7 +1531,8 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(len(clock.waits), 1)
         with patch.object(self.operator, "verify_certificate", side_effect=setup.Stop("The certificate differs.")):
             clock, _, refusal = self.wait("cluster")
-        self.assertEqual((refusal, clock.waits), ("The certificate differs.", []))
+        self.assertRegex(refusal, "^The certificate differs. The change of cluster is applied; AWS.md, Planning and Applying")
+        self.assertEqual(clock.waits, [])
         with patch.object(self.operator, "cluster_uid", side_effect=[fixtures.CLUSTER_UID] * 2 + [JOB_UID] * 9):
             clock, _, refusal = self.wait("cluster")
         self.assertRegex(refusal, "Cluster changed|another target")
@@ -1532,7 +1545,7 @@ class RuntimeTests(unittest.TestCase):
         clock, output, refusal = self.wait("candidate-staging")
         self.assertEqual(clock.now, setup.SETTLE_LIMIT)
         self.assertEqual(output.count("Waiting for"), setup.SETTLE_LIMIT // setup.SETTLE_INTERVAL)
-        for text in ("20 minutes", "Last reason: The Application infrastructure has not reconciled: OutOfSync", "The change is applied"):
+        for text in ("20 minutes", "Last reason: The Application infrastructure has not reconciled: OutOfSync", "The change of candidate-staging is applied"):
             self.assertIn(text, refusal)
         # The rerun is an ordinary stage once the cluster has settled, and refuses before that without a wait.
         clock, _, refusal = self.wait("candidate-staging", phase="prepare")
@@ -1587,11 +1600,136 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(self.wait("candidate-staging", phase=phase)[2], None)
             for values, change in ((live["spec"], {"project": "default"}), (live, {"operation": {"sync": {}}}),
                                    (live["status"]["sync"], {"status": "OutOfSync"}), (live["status"]["sync"], {"revision": "b" * 40}),
-                                   (live["status"], {"health": {"status": "Degraded"}})):
+                                   (live["status"], {"health": {"status": "Degraded"}}),
+                                   # A deletion that starts between the first and the last read.
+                                   (live["metadata"], {"deletionTimestamp": "2026-01-01T00:04:00Z"}),
+                                   (live["status"], {"operationState": {"phase": "Failed", "operation": {"sync": {
+                                       "source": deepcopy(live["spec"]["source"])}}}}),
+                                   (live["status"], {"conditions": [{"type": "SyncError"}],
+                                                     "sync": {**live["status"]["sync"], "comparedTo": {"source": live["spec"]["source"]}}})):
                 with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Settling, "Live root changed"):
                     self.observe("candidate-staging")
             with patch.dict(live["metadata"], uid=JOB_UID), self.assertRaisesRegex(setup.Stop, "replaced"):
                 self.observe("candidate-staging")
+
+    def test_every_refusal_after_an_apply_says_how_to_complete_the_stage(self):
+        self.ready_runtime()
+        for error, reason in ((setup.Stop("Final."), "Final."), (ValueError("raw marker"), setup.INVALID), (KeyError("raw marker"), setup.INVALID)):
+            with patch.object(self.operator, "runtime_observation", side_effect=error):
+                with self.assertRaises(setup.Stop) as refusal:
+                    self.operator.runtime_check("cluster", self.config, phase="verify")
+                self.assertRegex(str(refusal.exception), f"^{reason} The change of cluster is applied; AWS.md")
+                self.assertNotIn("marker", str(refusal.exception))
+                with self.assertRaises(type(error)) as refusal:
+                    self.operator.runtime_check("cluster", self.config)
+                self.assertNotIn("is applied", str(refusal.exception))
+
+    def test_an_observation_and_a_request_are_bounded(self):
+        self.ready_runtime()
+        self.operator.clock = Clock()
+        limits, run = [], self.commands.run.side_effect
+
+        def hang(*args, timeout=None, **kwargs):
+            if args[0] == "git":
+                return b"tracked"
+            if args[:2] == (sys.executable, str(setup.RUNTIME_CHECK)):
+                limits.append(timeout)
+                with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(args, timeout, stderr=b"secret marker")):
+                    return setup.Commands.run(self.commands, *args, timeout=timeout)
+            return run(*args, **kwargs)
+
+        with patch.object(self.commands, "run", side_effect=hang), redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(setup.Stop, f"did not settle.* did not finish within {setup.OBSERVATION_LIMIT} seconds") as refusal:
+            self.operator.runtime_check("cluster", self.config, phase="verify")
+        self.assertEqual(set(limits), {setup.OBSERVATION_LIMIT})
+        self.assertGreater(len(limits), 1)
+        self.assertNotIn("marker", str(refusal.exception))
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as process:
+            setup.Commands.run(self.commands, "kubectl", "get", "pods")
+            setup.Commands.run(self.commands, "kubectl", "--request-timeout=15s", "get", "pods")
+            setup.Commands.run(self.commands, "aws", "sts")
+        self.assertEqual([call.args[0] for call in process.call_args_list], [
+            ("kubectl", f"--request-timeout={setup.REQUEST_TIMEOUT}s", "get", "pods"), ("kubectl", "--request-timeout=15s", "get", "pods"),
+            ("aws", "sts")])
+
+    def operation(self, app, phase, revision=None):
+        """The finished operation of an Application as Argo CD reports it: a copy of the source that it synchronized."""
+        source = deepcopy(app["spec"]["source"])
+        source["targetRevision"] = revision or source["targetRevision"]
+        app["status"].update(operationState={
+            "phase": phase, "message": "one or more synchronization tasks completed unsuccessfully", "startedAt": "2026-01-01T00:00:00Z",
+            "finishedAt": "2026-01-01T00:01:00Z", "operation": {"sync": {"revision": source["targetRevision"], "source": source}},
+            "syncResult": {"revision": source["targetRevision"], "source": source}})
+        app["status"]["sync"]["comparedTo"] = {"source": deepcopy(app["spec"]["source"])}
+
+    def test_a_sync_that_argo_cd_gave_up_is_final(self):
+        self.ready_runtime()
+        error = [{"type": "SyncError", "message": "Failed sync attempt"}]
+        for app in self.objects["applications"][:3]:
+            name = app["metadata"]["name"]
+            with self.subTest(name=name), patch.dict(app, status=deepcopy(app["status"])):
+                self.operation(app, "Succeeded")
+                self.assertIsNone(self.wait("cluster")[2])
+                for phase in ("Failed", "Error"):
+                    self.operation(app, phase)
+                    for sync in ("Synced", "OutOfSync"):
+                        app["status"]["sync"]["status"] = sync
+                        clock, _, refusal = self.wait("cluster")
+                        self.assertIn(f"gave up the sync of the Application {name}: {phase}", refusal)
+                        self.assertEqual(clock.waits, [])
+                    app["status"]["sync"]["status"] = "Synced"
+                    # A failure of an earlier revision, or of an earlier configuration of this one, does not count.
+                    self.operation(app, phase, "b" * 40)
+                    self.assertIsNone(self.wait("cluster")[2])
+                    self.operation(app, phase)
+                    app["status"]["operationState"]["operation"]["sync"]["source"]["kustomize"] = {"images": ["earlier"]}
+                    self.assertIsNone(self.wait("cluster")[2])
+                self.operation(app, "Succeeded")
+                app["status"]["conditions"] = [{"type": "OrphanedResourceWarning"}]
+                self.assertIsNone(self.wait("cluster")[2])
+                app["status"]["conditions"] = error
+                clock, _, refusal = self.wait("cluster")
+                self.assertIn(f"{name}: SyncError", refusal)
+                self.assertEqual(clock.waits, [])
+                # The condition of the source before the apply disappears with the next comparison.
+                app["status"]["sync"]["comparedTo"]["source"]["targetRevision"] = "b" * 40
+                clock, _, refusal = self.wait("cluster", lambda: (app["status"].pop("conditions"), self.operation(app, "Succeeded")))
+                self.assertEqual((refusal, len(clock.waits)), (None, 1))
+                # Without a source it is unknown what failed.
+                for unknown in ({"operationState": {"phase": "Failed"}}, {"conditions": error}):
+                    with patch.dict(app, status={"sync": {"status": "Synced", "revision": self.e.revision}, "health": {"status": "Healthy"}, **unknown}):
+                        self.assertIn("gave up the sync", self.wait("cluster")[2])
+                # While Argo CD retries, the operation stays.
+                self.operation(app, "Running")
+                app["operation"] = {"sync": {}, "retry": {"limit": 5}}
+                app["status"]["operationState"]["retryCount"] = 2
+                app["status"]["conditions"] = error
+                clock, _, refusal = self.wait("cluster", lambda: (app.pop("operation"), app["status"].pop("conditions"),
+                                                                  self.operation(app, "Succeeded")))
+                self.assertEqual((refusal, len(clock.waits)), (None, 1))
+
+    def test_a_closed_root_whose_sync_failed_is_refused_after_its_apply(self):
+        self.staged(inactive=True)
+        self.operation(self.fake.root, "Failed")
+        clock, _, refusal = self.wait("cluster-closed")
+        self.assertIn("gave up the sync of the Application root-aws", refusal)
+        self.assertEqual(clock.waits, [])
+        # Another candidate can be the correction, so it may still be staged.
+        self.assertIsNone(self.wait("candidate-staging", phase="prepare")[2])
+
+    def test_a_refusal_of_the_registry_is_final(self):
+        self.ready_runtime()
+        read = self.requests.side_effect
+        for code in (401, 403, 404):
+            self.requests.side_effect = runtime.urllib.error.HTTPError("https://ghcr.io/x", code, "secret marker", {}, io.BytesIO(b""))
+            clock, _, refusal = self.wait("cluster")
+            self.assertRegex(refusal, rf"^The image registry refused a pinned image \(HTTP {code}\)")
+            self.assertEqual(clock.waits, [])
+        for code in (429, 500, 503):
+            self.requests.side_effect = runtime.urllib.error.HTTPError("https://ghcr.io/x", code, "secret marker", {}, io.BytesIO(b""))
+            clock, output, refusal = self.wait("cluster", lambda: setattr(self.requests, "side_effect", read))
+            self.assertEqual((refusal, len(clock.waits)), (None, 1))
+            self.assertIn(f"HTTP {code}", output)
 
     def test_an_unanswered_registry_is_asked_again(self):
         self.ready_runtime()
@@ -1602,13 +1740,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("registry did not answer", output)
 
     def test_only_messages_of_the_observer_are_shown(self):
-        for code, diagnostic, shown in ((1, b"A refusal.\n", "A refusal."), (1, b"Traceback\nsecret marker", None), (1, b"", None),
-                                        (2, b"secret marker", None)):
+        warning = b"/tool.py:1: DeprecationWarning: secret marker\n  import tool\n"
+        for code, diagnostic, shown in ((1, b"Refused: A refusal.\n", "A refusal."), (1, b"Traceback\nsecret marker", None), (1, b"", None),
+                                        (2, b"secret marker", None), (1, warning + b"Refused: A refusal.\n" + warning, "A refusal."),
+                                        (75, warning + b"Refused: A rollout.\n" + warning, "A rollout."), (75, warning, None),
+                                        (76, warning + b"Refused: A publication.\n", "A publication.")):
             failure = setup.CommandFailed("python3 observer failed.", code, diagnostic)
-            with self.subTest(diagnostic=diagnostic), patch.object(self.commands, "run", side_effect=[b"tracked", failure]), \
+            with self.subTest(code=code, diagnostic=diagnostic), patch.object(self.commands, "run", side_effect=[b"tracked", failure]), \
                  self.assertRaises(setup.Stop) as refusal:
-                self.operator.runtime_check("cluster", self.config, phase="verify")
+                self.operator.runtime_observation("cluster", self.config, phase="verify", first_use_job_uid=None)
             self.assertEqual(str(refusal.exception), shown or "python3 observer failed.")
+            self.assertIs(type(refusal.exception), {75: setup.Settling, 76: setup.Publishing}.get(code, setup.Stop))
         for tool, kind in (("kubectl", setup.Settling), ("python3", setup.CommandFailed), ("aws", setup.CommandFailed)):
             with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, b"", b"secret marker")), \
                  self.assertRaises(setup.Stop) as refusal:
@@ -1622,6 +1764,104 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.main(["--descriptor", "unused", "--stage", "refresh", "--phase", "verify"]), 1)
         self.assertEqual(out.getvalue(), "")
         self.assertNotIn("raw marker", error.getvalue())
+
+
+class CompletionTests(unittest.TestCase):
+    """Setup plans, applies and observes in real directories. Only the cluster, AWS and OpenTofu are simulated."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        read = Path.read_bytes
+        self.fixture = fixture = RuntimeTests()
+        fixture.directory = Path(temporary.name).resolve()
+        fixture.read_other = read
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.ready_runtime()
+        self.operator, self.e, self.fake = fixture.operator, fixture.e, fixture.fake
+        self.e.ledger()
+        for path, data in fixture.files.items():
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(data)
+        fixture.files.clear()
+        self.e.activation_record["certificate"].update(leaf_sha256=fixtures.CERT_FINGERPRINT)
+        self.fake.versions.update({name: name[0] * 32 for name in setup.write_aws_secrets.NAMES
+                                   if name not in setup.write_aws_secrets.KEYRINGS})
+        self.fake.current_plan = fixtures.plan(fixtures.initial_change(), fixtures.root_change(
+            ["update"], before=self.fake.root, after=self.fake.root,
+            before_manifest=self.manifest(), after_manifest=self.manifest()))
+        fixture.commands.tofu = self.tofu
+        fixture.commands.verified_tofu = lambda root, action, path, *args, **options: (
+            fixtures.FakeCommands.verified_tofu(self, root, action, path, *args, **options))
+        self.verified_calls, self.marker, self.applies = [], ["update"], []
+
+    def manifest(self):
+        return fixtures.root_document(self.e.revision)
+
+    def tofu(self, root, *args):
+        if args[0] == "apply":
+            self.applies.append([item["address"] for item in self.fake.current_plan["resource_changes"]
+                                 if item["change"]["actions"] != ["no-op"]])
+            if self.applies[-1]:
+                self.fake.state_versions["aws-cluster"] = "applied"
+                self.on_apply()
+            return b""
+        answer = self.fake.tofu(root, *args)
+        if args[0] == "plan":
+            marker = self.fake.current_plan["resource_changes"][-1]
+            self.assertEqual(marker["address"], "terraform_data.certificate_activation[0]")
+            marker["change"]["actions"] = self.marker
+        return answer
+
+    def stage(self, name, *changes):
+        """Plan and apply the cluster stage with a new record. Return the record, the waits and the refusal."""
+        record = self.e.work / name
+        record.mkdir(mode=0o700)
+        clock = self.operator.clock = Clock(*changes)
+        refusal = None
+        with self.fixture.observer_process(), redirect_stdout(io.StringIO()):
+            self.operator.plan("cluster", record)
+            self.assertEqual(clock.waits, [])
+            try:
+                self.operator.apply("cluster", record, setup.sha((record / "approval.json").read_bytes()))
+            except setup.Stop as error:
+                refusal = str(error)
+        return record, clock, refusal
+
+    def test_a_cluster_stage_that_did_not_settle_is_completed_without_a_change(self):
+        service, = self.fixture.objects["services"]
+        address = service["status"]
+        # The site is already public before the first plan. Its apply takes the address of the load balancer away.
+        self.on_apply = lambda: service.update(status={"loadBalancer": {}})
+        first, clock, refusal = self.stage("first")
+        self.assertEqual(clock.now, setup.SETTLE_LIMIT)
+        self.assertRegex(refusal, "did not settle.*load balancer.*has no address.*The change of cluster is applied; AWS.md")
+        self.assertTrue((first / "apply-started").exists())
+        self.assertFalse((first / "apply-completed").exists())
+        # Nothing starts while the reason remains, and a used approval stays used.
+        with self.assertRaisesRegex(setup.Stop, "has no address"):
+            self.stage("early")
+        with self.fixture.observer_process(), self.assertRaisesRegex(setup.Stop, "already used"):
+            self.operator.apply("cluster", first, setup.sha((first / "approval.json").read_bytes()))
+        service["status"] = address
+        for change in self.fake.current_plan["resource_changes"]:
+            change["change"]["actions"] = ["no-op"]
+        self.marker = ["no-op"]
+        second, clock, refusal = self.stage("second")
+        self.assertEqual((refusal, clock.waits), (None, []))
+        self.assertTrue((second / "apply-completed").exists())
+        self.assertEqual(setup.read_object((second / "approval.json").read_bytes())["changes"], [])
+        self.assertEqual(self.applies, [["kubernetes_manifest.root", "terraform_data.certificate_activation[0]"], []])
+        self.assertEqual(self.fake.state_versions["aws-cluster"], "applied")
+
+    def test_a_cluster_stage_completes_when_the_site_settles_during_the_wait(self):
+        service, = self.fixture.objects["services"]
+        address = service["status"]
+        self.on_apply = lambda: service.update(status={"loadBalancer": {}})
+        record, clock, refusal = self.stage("first", lambda: None, lambda: service.update(status=address))
+        self.assertEqual((refusal, len(clock.waits)), (None, 2))
+        self.assertTrue((record / "apply-completed").exists())
 
 
 if __name__ == "__main__":
