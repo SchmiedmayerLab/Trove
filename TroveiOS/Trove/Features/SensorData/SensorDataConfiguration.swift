@@ -8,11 +8,55 @@
 
 import Foundation
 import GroveSensorKit
+import TroveAPIClient
 import TroveSensorKit
 
 
 /// Deployment selection is narrower than the adapter inventory and must match the signed sensor grants.
 enum SensorDataConfiguration {
+    typealias Stop = @MainActor @Sendable (SensorKitCollectionSource, @MainActor @Sendable () throws -> Void) async throws -> Void
+
+    struct Recording: Sendable {
+        static let system = Self(configured: { sources }, stop: { try await stopAuthorizedSensor($0, checkSession: $1) })
+
+        var configured: @MainActor @Sendable () -> [SensorKitCollectionSource]
+        var stop: Stop
+
+        @MainActor
+        func unpermitted(retaining snapshot: ParticipantCollectionSnapshot?) throws -> [SensorKitCollectionSource] {
+            let active = try snapshot?.active()
+            return configured().filter { source in active.map { source.isPermitted(by: $0) } != true }
+        }
+
+        @MainActor
+        func stopUnpermitted(
+            retaining snapshot: ParticipantCollectionSnapshot? = nil,
+            checkSession: @MainActor @Sendable () throws -> Void
+        ) async throws {
+            if let failure = try await attemptStops(unpermitted(retaining: snapshot), checkSession: checkSession) {
+                throw failure
+            }
+        }
+
+        @MainActor
+        func attemptStops(
+            _ sensors: [SensorKitCollectionSource], checkSession: @MainActor @Sendable () throws -> Void
+        ) async throws -> (any Error)? {
+            try checkSession()
+            var failure: (any Error)?
+            for source in sensors {
+                do { try await stop(source, checkSession) } catch {
+                    try checkSession()
+                    if error is CancellationError { throw error }
+                    failure = failure ?? error
+                    continue
+                }
+                try checkSession()
+            }
+            return failure
+        }
+    }
+
     static var sources: [SensorKitCollectionSource] { sources(in: .main) }
 
     static func sources(in bundle: Bundle) -> [SensorKitCollectionSource] {
@@ -40,11 +84,26 @@ enum SensorDataConfiguration {
     }
 
     @MainActor
-    static func stopRecording() async throws {
-        var failure: (any Error)?
-        for source in sources where source.sensor?.authorizationStatus == .authorized {
-            do { try await source.sensor?.stopRecording() } catch { failure = failure ?? error }
+    static func stopRecording(
+        configured: [SensorKitCollectionSource] = sources,
+        retaining selected: [SensorKitCollectionSource] = [],
+        sourceRevoked: Bool = false,
+        checkSession: @MainActor @Sendable () throws -> Void = { try Task.checkCancellation() },
+        stop: @escaping Stop = Recording.system.stop
+    ) async throws {
+        let targets = configured.filter { sourceRevoked || !selected.contains($0) }
+        let recording = Recording(configured: { [] }, stop: stop)
+        if let failure = try await recording.attemptStops(targets, checkSession: checkSession) {
+            throw failure
         }
-        if let failure { throw failure }
+    }
+
+    @MainActor
+    private static func stopAuthorizedSensor(
+        _ source: SensorKitCollectionSource, checkSession: @MainActor @Sendable () throws -> Void
+    ) async throws {
+        if let sensor = source.sensor, sensor.authorizationStatus == .authorized {
+            try await sensor.stopRecording(checking: checkSession)
+        }
     }
 }

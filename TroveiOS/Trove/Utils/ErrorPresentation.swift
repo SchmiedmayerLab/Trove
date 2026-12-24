@@ -15,12 +15,16 @@ enum ErrorPresentation: Equatable, Sendable {
     case unexpectedFailure
     case notSignedIn
     case authenticationFailed
+    case logoutNotPersisted
+    case logoutCleanupPending
     case clientUnavailable
     case profileFetchFailed
     case profileUpdateFailed
     case deletionUnsupported
     case enrollmentUnavailable
     case enrollmentMutationInProgress
+    case taskClosed
+    case taskLanguageUnavailable
     case networkUnavailable
 
     var message: LocalizedStringResource {
@@ -28,12 +32,16 @@ enum ErrorPresentation: Equatable, Sendable {
         case .unexpectedFailure: "Something went wrong. Please try again."
         case .notSignedIn: "You are not signed in."
         case .authenticationFailed: "Could not authenticate. Please sign in again."
+        case .logoutNotPersisted: "Sign-out could not be saved. Your previous session may return if you reopen the app."
+        case .logoutCleanupPending: "You are signed out. Local session cleanup is pending."
         case .clientUnavailable: "Trove API client is not ready."
         case .profileFetchFailed: "Could not load your profile."
         case .profileUpdateFailed: "Could not save your profile."
         case .deletionUnsupported: "Account deletion is not supported."
         case .enrollmentUnavailable: "Enrollment status must be loaded before it can be changed."
         case .enrollmentMutationInProgress: "Another enrollment change is already in progress."
+        case .taskClosed: "This task is closed. Return to Study Tasks to check for updates."
+        case .taskLanguageUnavailable: "This questionnaire is unavailable in the selected language."
         case .networkUnavailable: "Could not connect. Check your connection and try again."
         }
     }
@@ -52,6 +60,10 @@ enum ErrorPresentation: Equatable, Sendable {
             self = Self.account(error)
         case let error as KeycloakAccountError:
             self = Self.authentication(error)
+        case TroveAPIModule.ParticipantTasksError.assignmentClosed:
+            self = .taskClosed
+        case TroveAPIModule.ParticipantTasksError.unavailableLanguage:
+            self = .taskLanguageUnavailable
         case is URLError:
             self = .networkUnavailable
         default:
@@ -74,6 +86,8 @@ enum ErrorPresentation: Equatable, Sendable {
         switch error {
         case .notSignedIn: .notSignedIn
         case .deletionUnsupported: .deletionUnsupported
+        case .logoutNotPersisted: .logoutNotPersisted
+        case .logoutCleanupPending: .logoutCleanupPending
         case .couldNotStartSession, .invalidCallback, .tokenRefreshFailed, .missingIDToken, .authenticationFailed:
             .authenticationFailed
         }

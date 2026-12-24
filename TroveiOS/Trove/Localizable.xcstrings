@@ -1,6 +1,526 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Sign-out could not be saved. Your previous session may return if you reopen the app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-out could not be saved. Your previous session may return if you reopen the app."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abmeldung konnte nicht gespeichert werden. Wenn Sie die App erneut öffnen, kann Ihre vorherige Sitzung wiederhergestellt werden."
+          }
+        }
+      }
+    },
+    "You are signed out. Local session cleanup is pending.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are signed out. Local session cleanup is pending."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie sind abgemeldet. Die lokalen Sitzungsdaten müssen noch bereinigt werden."
+          }
+        }
+      }
+    },
+    "Account Characteristics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account Characteristics"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontomerkmale"
+          }
+        }
+      }
+    },
+    "Account characteristics could not be saved. Check your connection and review access again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account characteristics could not be saved. Check your connection and review access again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Kontomerkmale konnten nicht gespeichert werden. Prüfen Sie Ihre Verbindung und den Zugriff erneut."
+          }
+        }
+      }
+    },
+    "Available Health characteristics were saved to your account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available Health characteristics were saved to your account."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die verfügbaren Gesundheitsmerkmale wurden in Ihrem Konto gespeichert."
+          }
+        }
+      }
+    },
+    "No permitted Health characteristics were available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No permitted Health characteristics were available."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es waren keine freigegebenen Gesundheitsmerkmale verfügbar."
+          }
+        }
+      }
+    },
+    "Review Access and Save": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review Access and Save"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriff prüfen und speichern"
+          }
+        }
+      }
+    },
+    "Save biological sex, blood type, birth date, skin type and wheelchair use from Health to your account. You choose which types Health may share. Saving also retries earlier readings from this device for each type you allow Health to share now. Your account keeps earlier values unless the server is configured to expire them. A study can see a characteristic only while you are enrolled and have agreed to share it. Withdrawing ends that study’s access.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save biological sex, blood type, birth date, skin type and wheelchair use from Health to your account. You choose which types Health may share. Saving also retries earlier readings from this device for each type you allow Health to share now. Your account keeps earlier values unless the server is configured to expire them. A study can see a characteristic only while you are enrolled and have agreed to share it. Withdrawing ends that study’s access."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speichern Sie biologisches Geschlecht, Blutgruppe, Geburtsdatum, Hauttyp und Rollstuhlnutzung aus Health in Ihrem Konto. Sie wählen, welche Merkmale Health freigeben darf. Beim Speichern werden frühere Messwerte von diesem Gerät für die aktuell freigegebenen Merkmale erneut übertragen, sofern sie noch ausstehen. Ihr Konto behält frühere Werte, sofern auf dem Server keine Aufbewahrungsfrist festgelegt ist. Eine Studie kann ein Merkmal nur einsehen, solange Sie teilnehmen und der Weitergabe zugestimmt haben. Wenn Sie austreten, endet der Zugriff für diese Studie."
+          }
+        }
+      }
+    },
+    "Some observations could not be saved. Check the device time and review access again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some observations could not be saved. Check the device time and review access again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einige Beobachtungen konnten nicht gespeichert werden. Prüfen Sie die Gerätezeit und den Zugriff erneut."
+          }
+        }
+      }
+    },
+    "Health access for this installation was revoked. Its pending account readings were cleared. Saved readings stay in your account subject to its retention settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Health access for this installation was revoked. Its pending account readings were cleared. Saved readings stay in your account subject to its retention settings."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Health-Zugriff für diese Installation wurde widerrufen. Ihre ausstehenden Kontomesswerte wurden gelöscht. Gespeicherte Messwerte bleiben gemäß den Aufbewahrungseinstellungen in Ihrem Konto."
+          }
+        }
+      }
+    },
+    "Loading your profile…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihr Profil wird geladen…"
+          }
+        }
+      }
+    },
+    "Retry loading profile": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profil erneut laden"
+          }
+        }
+      }
+    },
+    "Your profile has not loaded yet. Check your connection and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihr Profil wurde noch nicht geladen. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
+          }
+        }
+      }
+    },
+    "Report an incomplete task?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine nicht abgeschlossene Aufgabe melden?"
+          }
+        }
+      }
+    },
+    "Report Incomplete": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als nicht abgeschlossen melden"
+          }
+        }
+      }
+    },
+    "The study will receive an incomplete outcome for this attempt.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Studie wird dieser Versuch als nicht abgeschlossen gemeldet."
+          }
+        }
+      }
+    },
+    "Unable to Complete": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufgabe kann nicht abgeschlossen werden"
+          }
+        }
+      }
+    },
+    "Allow Trove notifications in Settings to receive task reminders.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erlauben Sie Trove-Mitteilungen in den Einstellungen, um Aufgabenerinnerungen zu erhalten."
+          }
+        }
+      }
+    },
+    "Enable Task Reminders": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufgabenerinnerungen aktivieren"
+          }
+        }
+      }
+    },
+    "Trove Reminder": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trove-Erinnerung"
+          }
+        }
+      }
+    },
+    "Open Trove to check your tasks.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnen Sie Trove, um Ihre Aufgaben anzusehen."
+          }
+        }
+      }
+    },
+    "Study Tasks": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Studienaufgaben"
+          }
+        }
+      }
+    },
+    "Questionnaire": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fragebogen"
+          }
+        }
+      }
+    },
+    "Saved Tasks Unavailable": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Aufgaben nicht verfügbar"
+          }
+        }
+      }
+    },
+    "No Saved Tasks": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine gespeicherten Aufgaben"
+          }
+        }
+      }
+    },
+    "Open Study Tasks from a study while connected to save them here.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnen Sie die Aufgaben einer Studie bei bestehender Internetverbindung, um sie hier zu speichern."
+          }
+        }
+      }
+    },
+    "Showing saved tasks. Pull to refresh when you reconnect.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Aufgaben werden angezeigt. Ziehen Sie zum Aktualisieren nach unten, sobald Sie wieder online sind."
+          }
+        }
+      }
+    },
+    "No Tasks": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Aufgaben"
+          }
+        }
+      }
+    },
+    "Tasks Unavailable": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aufgaben nicht verfügbar"
+          }
+        }
+      }
+    },
+    "Saved on this device": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf diesem Gerät gespeichert"
+          }
+        }
+      }
+    },
+    "The study has recorded an outcome.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat ein Ergebnis erfasst."
+          }
+        }
+      }
+    },
+    "This task is closed.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Aufgabe ist geschlossen."
+          }
+        }
+      }
+    },
+    "Upload Now": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jetzt hochladen"
+          }
+        }
+      }
+    },
+    "The study did not accept this submission": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat diese Einreichung nicht angenommen"
+          }
+        }
+      }
+    },
+    "Accepted by the study": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Von der Studie angenommen"
+          }
+        }
+      }
+    },
+    "This task is closed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Aufgabe ist geschlossen"
+          }
+        }
+      }
+    },
+    "This questionnaire couldn’t be loaded.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Fragebogen konnte nicht geladen werden."
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erneut versuchen"
+          }
+        }
+      }
+    },
+    "Questionnaire language": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprache des Fragebogens"
+          }
+        }
+      }
+    },
+    "Choose a language": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprache auswählen"
+          }
+        }
+      }
+    },
+    "Start Questionnaire": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fragebogen starten"
+          }
+        }
+      }
+    },
+    "Resume Questionnaire": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fragebogen fortsetzen"
+          }
+        }
+      }
+    },
+    "This questionnaire is outside its available time window.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Fragebogen ist zu diesem Zeitpunkt nicht verfügbar."
+          }
+        }
+      }
+    },
+    "This task is closed. Return to Study Tasks to check for updates.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Aufgabe ist geschlossen. Prüfen Sie unter Studienaufgaben, ob es Aktualisierungen gibt."
+          }
+        }
+      }
+    },
+    "This questionnaire is unavailable in the selected language.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Fragebogen ist in der ausgewählten Sprache nicht verfügbar."
+          }
+        }
+      }
+    },
     "Review Health Documents": {
       "extractionState": "manual",
       "localizations": {
@@ -238,7 +758,14 @@
     "After setup, approved data can be collected offline and sent when you reconnect. Changes made elsewhere are checked when this app connects." : {},
     "Health Data" : { "comment" : "Participant tab and screen title for device data collection." },
     "Heart Rate" : { "comment" : "The measurement collected by the initial device integration." },
-    "Working…" : { "comment" : "Progress indicator for a foreground health data operation." },
+    "Working…" : {
+      "comment" : "Progress indicator for a foreground health data operation.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : { "state" : "translated", "value" : "Wird verarbeitet …" }
+        }
+      }
+    },
     "Set Up This Device" : { "comment" : "Explicitly creates local collection state and registers this device." },
     "Review Health Access" : { "comment" : "Requests the system HealthKit read-access prompt." },
     "Sync Available Data" : { "comment" : "Runs one bounded foreground collection and delivery pass." },

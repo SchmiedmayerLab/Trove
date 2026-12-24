@@ -28,13 +28,16 @@ struct SensorDataSession {
         let active = try state.snapshot?.active()
         let requested = active.map { snapshot in SensorKitCollectionSource.allCases.filter { $0.isPermitted(by: snapshot) } } ?? []
         let selected = requested.filter { SensorDataConfiguration.sources.contains($0) }
-        let sources = try await journal.sourceSetups().filter {
-            $0.binding?.source.repositoryKind == .sensorkit || (try? SensorKitSourceDefinition(encoded: $0.queryDefinition)) != nil
-        }
+        let sources = try await Self.sources(in: journal)
+        try checkSession()
         guard sources.count <= 1 else { throw EventDeliveryJournal.JournalError.sourceConflict }
-        if !sources.isEmpty {
-            for source in SensorDataConfiguration.sources where !selected.contains(source) && source.sensor?.authorizationStatus == .authorized {
-                try await source.sensor?.stopRecording()
+        if action == .refreshPlans {
+            return try await refreshExistingSource(sources.first, selected: selected, journal: journal)
+        }
+        if action != .sync, let source = sources.first {
+            try await stopUnpermittedSensors(revoked: source.isRevoked, selected: selected)
+            if source.isRevoked {
+                return .revoked
             }
         }
         guard !selected.isEmpty else {
@@ -51,11 +54,52 @@ struct SensorDataSession {
             return .notSetUp
         }
         source = try await refreshedSource(existing, action: action, journal: journal)
-        guard source?.binding != nil, source?.binding?.isRevoked != true else {
+        if source?.isRevoked == true {
+            try await stopUnpermittedSensors(revoked: true, selected: selected)
+        }
+        guard source?.binding != nil, source?.isRevoked != true else {
             return .revoked
         }
         let result = try await collect(action, selected: selected, localID: existing.localID, journal: journal)
         return result == .ready && selected.count != requested.count ? .sensorConfigurationRequired : result
+    }
+
+    private func stopUnpermittedSensors(revoked: Bool, selected: [SensorKitCollectionSource]) async throws {
+        // The journal's durable revocation remains authority even if a stop is interrupted.
+        try await SensorDataConfiguration.stopRecording(retaining: selected, sourceRevoked: revoked, checkSession: { try checkSession() })
+    }
+
+    private func refreshExistingSource(
+        _ source: EventDeliveryJournal.SourceSetup?, selected: [SensorKitCollectionSource], journal: EventDeliveryJournal
+    ) async throws -> HealthDataStatus? {
+        guard let source else {
+            return nil
+        }
+        if source.isRevoked {
+            return .revoked
+        }
+        let status = try await refreshAuthority(source, journal: journal)
+        if status == .revoked {
+            try await SensorDataConfiguration.stopRecording(configured: selected, checkSession: { try checkSession() })
+        }
+        return status
+    }
+
+    private func refreshAuthority(_ source: EventDeliveryJournal.SourceSetup, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
+        guard source.binding != nil else {
+            return nil
+        }
+        do {
+            let current = try await synchronize(source.localID, journal: journal)
+            try checkSession()
+            return current.isRevoked ? .revoked : .ready
+        } catch SourceRegistration.RegistrationError.unavailable {
+            try checkSession()
+            return .unavailable
+        } catch SourceRegistration.RegistrationError.rejected(let status) where status == 429 || status >= 500 {
+            try checkSession()
+            return .unavailable
+        }
     }
 
     private func collect(
@@ -102,12 +146,13 @@ struct SensorDataSession {
         guard action == .setUp || action == .sync else {
             return source
         }
+        let tolerant = action == .sync
         do {
             return try await synchronize(source.localID, journal: journal)
-        } catch SourceRegistration.RegistrationError.unavailable where action == .sync {
+        } catch SourceRegistration.RegistrationError.unavailable where tolerant {
             try checkSession()
             return source
-        } catch SourceRegistration.RegistrationError.rejected(let status) where action == .sync && (status == 429 || status >= 500) {
+        } catch SourceRegistration.RegistrationError.rejected(let status) where tolerant && (status == 429 || status >= 500) {
             try checkSession()
             return source
         }
@@ -125,7 +170,34 @@ struct SensorDataSession {
     }
 
     private func checkSession() throws {
-        try Task.checkCancellation()
+        try CollectionRefreshDeadline.check()
         try api.validateSession(session)
+    }
+}
+
+
+extension SensorDataSession {
+    struct RecordingRestrictions {
+        let revoked: Bool
+        let sensors: [SensorKitCollectionSource]
+    }
+
+    static func recordingRestrictions(
+        in journal: EventDeliveryJournal,
+        recording: SensorDataConfiguration.Recording,
+        includeUnpermitted: Bool = false
+    ) async throws -> RecordingRestrictions {
+        if try await sources(in: journal).contains(where: \.isRevoked) {
+            return .init(revoked: true, sensors: recording.configured())
+        }
+        let state = try await journal.collectionState()
+        let restrict = includeUnpermitted || !state.stoppedEnrollmentIDs.isEmpty
+        return try .init(revoked: false, sensors: restrict ? recording.unpermitted(retaining: state.snapshot) : [])
+    }
+
+    private static func sources(in journal: EventDeliveryJournal) async throws -> [EventDeliveryJournal.SourceSetup] {
+        try await journal.sourceSetups().filter {
+            $0.binding?.source.repositoryKind == .sensorkit || (try? SensorKitSourceDefinition(encoded: $0.queryDefinition)) != nil
+        }
     }
 }

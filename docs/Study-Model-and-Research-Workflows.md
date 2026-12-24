@@ -34,7 +34,7 @@ The study-definition schema, the FHIR package set and the published study revisi
 
 A change to one does not silently update the others. This distinction lets software evolve while preserving the meaning of historical consent and collected data.
 
-Each publication records these separately: the Grove study definition schema version of its participant bundle, the version and source revision of the Grove FHIR IG package that validated it, the validator identity and the execution capability, next to its revision number. A collection policy written by an earlier release stays readable; policies of version 6, which have no requirement levels, read every requirement as required.
+Each publication records these separately: the Grove study definition schema version of its participant bundle, the version and source revision of the Grove FHIR IG package that validated it, the validator identity and the execution capability, next to its revision number. Only collection policies of the current schema version 7, which records requirement levels and unavailable optional requirements, are read.
 
 ### Publication Readiness
 

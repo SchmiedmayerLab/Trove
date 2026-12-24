@@ -526,8 +526,9 @@ Query definitions for profiles that permit both points and intervals, such as he
 rate, use version 7 with the overlap rule; other streams use version 6. A stored
 definition with another version for its stream is refused.
 
-Published collection-policy schema 6 records whether the revision's study receives
-device unit identifiers and includes the explicit enrollment period: an
+Published collection-policy schema 7 records requirement levels, the unavailable
+optional requirements, whether the revision's study receives device unit identifiers
+and the explicit enrollment period: an
 optional Gregorian calendar duration from enrollment, a fixed closing date, or
 both (earliest wins). Neither means ongoing enrollment. Creation resolves the
 rule from the database's stored enrollment timestamp and retains `endsAt` in the

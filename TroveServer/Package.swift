@@ -11,6 +11,13 @@ import class Foundation.ProcessInfo
 import PackageDescription
 
 
+// The participant reader is Apple-only. Keep the cross-package regression opt-in for server builds.
+#if os(macOS)
+let testParticipantArchive = ProcessInfo.processInfo.environment["TROVE_TEST_PARTICIPANT_ARCHIVE"] == "1"
+#else
+let testParticipantArchive = false
+#endif
+
 let package = Package(
     name: "TroveServer",
     platforms: [
@@ -40,7 +47,7 @@ let package = Package(
         .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "eb32d098419760ac6925d67f68915f28192ab0c3"),
         .package(url: "https://github.com/soto-project/soto.git", from: "7.0.0"),
         .package(url: "https://github.com/apple/FHIRModels.git", .upToNextMinor(from: "0.9.4"))
-    ] + swiftLintPackage(),
+    ] + swiftLintPackage() + (testParticipantArchive ? [.package(path: "../TroveParticipant")] : []),
     targets: [
         .executableTarget(
             name: "TroveServer",
@@ -107,7 +114,7 @@ let package = Package(
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
                 .product(name: "JWTKit", package: "jwt-kit"),
                 .product(name: "SotoSTS", package: "soto")
-            ],
+            ] + (testParticipantArchive ? [.product(name: "TroveParticipant", package: "TroveParticipant")] : []),
             exclude: [
                 "Resources/ImmutablePointEvent.json.license", "Resources/HealthKitPointEvent.json.license",
                 "Resources/HealthKitSleepEvent.json.license", "Resources/HealthKitWorkoutEvent.json.license",
@@ -121,7 +128,7 @@ let package = Package(
                 .copy("Resources/HealthKitComponentEvents"), .copy("Resources/HealthKitClinicalDocuments"),
                 .copy("Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json")
             ],
-            swiftSettings: swiftSettings,
+            swiftSettings: swiftSettings + (testParticipantArchive ? [.define("TROVE_TEST_PARTICIPANT_ARCHIVE")] : []),
             plugins: [] + swiftLintPlugin()
         )
     ]

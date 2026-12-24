@@ -8,6 +8,7 @@ path = [
     "TroveServer/tools/bruno/**",
     "TroveAPI/Package.resolved",
     "TroveServer/Package.resolved",
+    "TroveParticipant/Package.resolved",
     "TroveServer/Tests/TroveServerTests/Resources/HealthKitClinicalDocuments/**",
     "TroveServer/Tests/TroveServerTests/Resources/HealthKitComponentEvents/**",
     "docs/images/**/*.png",
@@ -26,6 +27,7 @@ path = [
     "TroveiOS/Trove.xcodeproj/**",
     "TroveiOS/Trove/Assets.xcassets/**",
     "TroveiOS/Trove/*.xcstrings",
+    "TroveParticipant/Sources/TroveParticipantUI/Resources/Localizable.xcstrings",
 ]
 SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)"
 SPDX-License-Identifier = "MIT"

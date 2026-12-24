@@ -5,9 +5,15 @@
 <plist version="1.0">
 <dict>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
-    <array><string>org.trove.sensorkit.collection</string></array>
+    <array>
+        <string>org.trove.sensorkit.collection</string>
+        <string>org.trove.collection.refresh</string>
+    </array>
     <key>UIBackgroundModes</key>
-    <array><string>processing</string></array>
+    <array>
+        <string>processing</string>
+        <string>remote-notification</string>
+    </array>
     <key>TroveSensorKitEnabled</key>
     <string>$(TROVE_SENSORKIT_ENABLED)</string>
     <key>TroveSensorKitSources</key>
@@ -37,7 +43,7 @@
 	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
 	<string>Trove reads the clinical records you authorize to share with your enrolled research studies.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes.</string>
+	<string>Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes. You can also choose to save characteristics from Health to your Trove account.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

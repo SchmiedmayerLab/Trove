@@ -9,10 +9,8 @@
 import CryptoKit
 import Foundation
 import GroveConsent
-import OpenAPIRuntime
 import Testing
 @testable import Trove
-@testable import struct Trove.PendingConsentCommand
 import TroveAPIClient
 
 
@@ -20,24 +18,24 @@ import TroveAPIClient
 @Suite(.timeLimit(.minutes(1)))
 struct ConsentModelTests {
     @Test
-    func uncertainRetryKeepsExactEvidenceAndCannotSwitchStudy() async throws {
+    func uncertainRetryKeepsExactEvidenceAfterSwitchingStudies() async throws {
         let fixture = Fixture()
         fixture.submissionError = .outcomeUnknown
         let model = fixture.model()
         await fixture.open(model)
-        #expect(model.phase == .reviewing)
         await model.submit()
         #expect(model.phase == .retryRequired)
-        await model.open(enrollmentID: "another", revision: 2, locale: "de-DE")
-        #expect(model.matches(enrollmentID: fixture.enrollmentID, revision: 1, locale: "en-US"))
-        #expect(fixture.presentationLoads == 1)
+        let original = try #require(fixture.commands.first)
+        let other = TroveAPIModule.SavedTaskStudy(study: UUID(), enrollment: UUID(), title: "Another study")
+        await model.open(study: other, revision: 1, locale: "en-US")
+        #expect(model.phase == .reviewing && model.matches(enrollment: other.enrollment))
+        await model.open(study: fixture.study)
+        #expect(model.phase == .retryRequired)
         fixture.submissionError = nil
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(model.phase == .accepted)
         #expect(fixture.exports == 1)
-        #expect(fixture.commands.count == 2)
-        #expect(fixture.commands.first == fixture.commands.last)
-        #expect(model.document == nil)
+        #expect(fixture.commands == [original, original])
     }
 
     @Test
@@ -48,7 +46,7 @@ struct ConsentModelTests {
         await fixture.open(model)
         await model.submit()
         #expect(model.phase == .reviewRequired)
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(fixture.commands.count == 1)
         await fixture.open(model)
         #expect(model.phase == .reviewing)
@@ -56,7 +54,7 @@ struct ConsentModelTests {
         fixture.submissionError = nil
         await model.submit()
         #expect(fixture.commands.count == 2)
-        #expect(fixture.commands.first?.commandID != fixture.commands.last?.commandID)
+        #expect(fixture.commands.first?.evidence.commandID != fixture.commands.last?.evidence.commandID)
     }
 
     @Test(arguments: ["en-US", "de-DE"])
@@ -65,23 +63,22 @@ struct ConsentModelTests {
         fixture.value.revision = 2
         fixture.submissionError = .outcomeUnknown
         let model = fixture.model()
-        await model.open(enrollmentID: fixture.enrollmentID, revision: 2, locale: "en-US")
+        await model.open(study: fixture.study, revision: 2, locale: "en-US", offer: try fixture.forwardSelection())
         await model.submit()
         let original = try #require(fixture.commands.first)
-        // Current enrollment remains at 1 while the latest publication advances to 3.
         fixture.value.revision = 3
-        await model.open(enrollmentID: fixture.enrollmentID, revision: 1, locale: locale)
-        await model.open(enrollmentID: fixture.enrollmentID, revision: 3, locale: locale)
+        await model.open(study: fixture.study, revision: 1, locale: locale)
+        await model.open(study: fixture.study, revision: 3, locale: locale)
         let pending = try #require(model.pendingReview)
         #expect(pending.enrollmentID == fixture.enrollmentID)
         #expect(pending.revision == 2)
         #expect(pending.locale == "en-US")
-        await model.open(enrollmentID: pending.enrollmentID, revision: pending.revision, locale: pending.locale)
-        #expect(model.matches(enrollmentID: pending.enrollmentID, revision: 2, locale: "en-US"))
+        await model.open(study: fixture.study)
+        #expect(model.reviewContext == pending)
         #expect(model.phase == .retryRequired)
         #expect(fixture.requestedRevisions == [2])
         fixture.submissionError = nil
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(model.phase == .accepted)
         #expect(fixture.commands == [original, original])
         #expect(fixture.exports == 1)
@@ -102,7 +99,7 @@ struct ConsentModelTests {
         #expect(model.pendingReview == nil)
         #expect(model.phase == .idle)
         model.synchronizeSession()
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(model.pendingReview == nil)
         #expect(fixture.commands.count == 1)
     }
@@ -120,6 +117,9 @@ struct ConsentModelTests {
         await model.submit()
         #expect(model.pendingReview == nil)
         #expect(fixture.commands.count == 1)
+        #expect(fixture.commands.first?.evidence.reviewedBundleSHA256 == nil)
+        #expect(model.confirmedSubmission == model.receipt)
+        #expect(fixture.refreshes.count == 1)
     }
 
     @Test(arguments: [false, true])
@@ -138,8 +138,10 @@ struct ConsentModelTests {
         await model.submit()
         #expect(model.phase == .idle)
         #expect(model.receipt == nil)
+        #expect(fixture.retained.count == 1)
+        #expect(fixture.refreshes.isEmpty)
         model.synchronizeSession()
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(fixture.commands.count == 1)
         #expect(model.document == nil)
     }
@@ -174,6 +176,8 @@ struct ConsentModelTests {
         await fixture.open(restored)
         #expect(restored.phase == .accepted)
         #expect(restored.receipt == original.receipt)
+        #expect(restored.confirmedSubmission == nil)
+        #expect(fixture.refreshes.count == 1)
         #expect(fixture.commands.count == 1)
         #expect(fixture.exports == 1)
         #expect(fixture.presentationLoads == 1)
@@ -215,17 +219,19 @@ struct ConsentModelTests {
         fixture.value.enrollmentETag = "\"enrollment-5\""
         let reviewed = fixture.value
         let model = fixture.model()
-        await model.open(enrollmentID: fixture.enrollmentID, revision: 2, locale: "en-US")
+        let selection = try fixture.forwardSelection()
+        await model.open(study: fixture.study, revision: 2, locale: "en-US", offer: selection)
         #expect(model.phase == .reviewing)
-        // Publication can advance while the participant reviews the selected revision.
         fixture.value.revision = 3
         await model.submit()
         let command = try #require(fixture.commands.first)
-        #expect(command.reviewedRevision == 2)
-        #expect(command.reviewedBundleSHA256 == Fixture.offeredBundle)
-        #expect(command.presentation == reviewed.presentation)
-        #expect(command.expectedEnrollmentVersion == 5)
-        #expect(command.enrollmentETag == reviewed.enrollmentETag)
+        #expect(command.evidence.reviewedRevision == 2)
+        #expect(command.evidence.presentation == reviewed.presentation)
+        #expect(command.evidence.expectedEnrollmentVersion == 5)
+        #expect(command.evidence.enrollmentETag == reviewed.enrollmentETag)
+        #expect(command.evidence.reviewedBundleSHA256 == selection.bundleSHA256)
+        #expect(command.evidence.clientCapabilities == selection.clientCapabilities)
+        #expect(model.confirmedSubmission == model.receipt)
         #expect(model.receipt?.revision == 2)
         #expect(fixture.requestedRevisions == [2])
     }
@@ -240,7 +246,7 @@ struct ConsentModelTests {
         #expect(model.phase == .retryRequired)
         #expect(model.receipt == nil)
         fixture.alterReceipt = false
-        await model.retry()
+        await model.retry(for: fixture.enrollment)
         #expect(model.phase == .accepted)
         #expect(fixture.commands.first == fixture.commands.last)
     }
@@ -248,53 +254,95 @@ struct ConsentModelTests {
 
 
 extension ConsentModelTests {
-    @Test
-    func consentSendsTheReviewedBundleOnlyForANewerRevision() async throws {
-        let cases: [(revision: Int, digest: String?)] = [(1, nil), (2, Fixture.offeredBundle)]
-        for (revision, digest) in cases {
-            let fixture = Fixture()
-            fixture.value.revision = revision
-            let model = fixture.model()
-            await model.open(enrollmentID: fixture.enrollmentID, revision: revision, locale: "en-US")
-            await model.submit()
-            #expect(model.phase == .accepted)
-            let command = try #require(fixture.commands.first)
-            guard case .multipartForm(let form) = command.input().body else {
-                Issue.record("The consent is not sent as a multipart form.")
-                return
-            }
-            var sentDigest: String?
-            var sentCapabilities: Components.Schemas.ClientCapabilities?
-            for try await part in form {
-                switch part {
-                case .reviewedBundleSha256(let payload): sentDigest = try await String(collecting: payload.payload.body, upTo: 64)
-                case .clientCapabilities(let payload): sentCapabilities = payload.payload.body
-                default: break
-                }
-            }
-            #expect(sentDigest == digest)
-            #expect(sentCapabilities == PendingConsentCommand.clientCapabilities)
-        }
-    }
-
-    /// The offer changed after the presentation was read, or the participant does not qualify for the revision.
-    @Test(arguments: ["state", "revision", "eligibility"])
-    func newerRevisionWithoutAMatchingOfferIsNotReviewed(field: String) async {
+    @Test(arguments: [false, true])
+    func restartReplaysLostRequestOrResponse(responseLost: Bool) async throws {
         let fixture = Fixture()
         fixture.value.revision = 2
-        fixture.alterOffer = { offer in
-            switch field {
-            case "state": offer.enrollmentStateVersion += 1
-            case "revision": offer.offeredRevision = 3
-            default: (offer.offeredRevision, offer.offeredBundleSha256) = (nil, nil)
-            }
-        }
-        let model = fixture.model()
-        await model.open(enrollmentID: fixture.enrollmentID, revision: 2, locale: "en-US")
-        #expect(model.phase == .failed)
-        #expect(model.document == nil)
-        await model.submit()
+        fixture.dropAcknowledgement = responseLost
+        fixture.submissionError = responseLost ? nil : .outcomeUnknown
+        let before = fixture.model()
+        await before.open(study: fixture.study, revision: 2, locale: "en-US", offer: try fixture.forwardSelection())
+        await before.submit()
+        let original = try #require(fixture.commands.first)
+        #expect(fixture.retained.first?.1 == original)
+        #expect(fixture.refreshes.isEmpty)
+        fixture.submissionError = nil
+        fixture.value.revision = 3
+
+        let after = fixture.model()
+        await after.open(study: fixture.study, revision: 3, locale: "de-DE")
+        #expect(after.pendingReview?.revision == 2)
+        #expect(after.pendingReview?.locale == "en-US")
+        await after.retry(for: fixture.enrollment)
+
+        #expect(fixture.commands == [original, original])
+        #expect(fixture.exports == 1)
+        #expect(fixture.presentationLoads == 1)
+        #expect(fixture.retained.isEmpty)
+        #expect(fixture.refreshes == (after.receipt.map { [$0] } ?? []))
+        if responseLost { #expect(fixture.serverReceipt == after.receipt) }
+    }
+
+    @Test
+    func restartAfterStagingReplaysBeforeAnyRequestWasSent() async throws {
+        let fixture = Fixture()
+        let account = try #require(fixture.session)
+        fixture.onStage = { fixture.session = nil }
+        let before = fixture.model()
+        await fixture.open(before)
+        await before.submit()
+        let retained = try #require(fixture.retained.first?.1)
         #expect(fixture.commands.isEmpty)
+
+        fixture.session = .init(generation: UUID(), issuer: account.issuer, subject: account.subject)
+        let after = fixture.model()
+        await after.open(study: fixture.study)
+        await after.retry(for: fixture.enrollment)
+        #expect(fixture.commands == [retained])
+        #expect(after.phase == .accepted)
+        #expect(fixture.exports == 1)
+    }
+
+    @Test(arguments: ["backend", "issuer", "subject", "enrollment"])
+    func unauthorizedWaitsForTheOriginalAuthorityAndEnrollment(scopeChange: String) async throws {
+        let fixture = Fixture()
+        let account = try #require(fixture.session)
+        let backend = fixture.backend
+        fixture.submissionError = .signInRequired
+        let before = fixture.model()
+        await fixture.open(before)
+        await before.submit()
+        let original = try #require(fixture.commands.first)
+        #expect(fixture.session == nil)
+        await before.retry(for: fixture.enrollment)
+        #expect(fixture.commands == [original])
+
+        let wrongIssuer = try #require(URL(string: "https://other-issuer.example.test"))
+        fixture.session = .init(
+            generation: UUID(),
+            issuer: scopeChange == "issuer" ? wrongIssuer : account.issuer,
+            subject: scopeChange == "subject" ? "another" : account.subject
+        )
+        if scopeChange == "backend" { fixture.backend = "https://other-backend.example.test" }
+        let wrongStudy = TroveAPIModule.SavedTaskStudy(study: fixture.studyID, enrollment: UUID(), title: "Synthetic study")
+        let after = fixture.model()
+        await after.open(study: scopeChange == "enrollment" ? wrongStudy : fixture.study)
+        await after.retry(for: fixture.enrollment)
+        #expect(after.pendingReview == nil)
+        #expect(fixture.commands == [original])
+        #expect(fixture.retained.count == 1)
+        #expect(fixture.refreshes.isEmpty)
+
+        fixture.backend = backend
+        fixture.session = .init(generation: UUID(), issuer: account.issuer, subject: account.subject)
+        fixture.submissionError = nil
+        await after.open(study: fixture.study)
+        await after.retry(for: fixture.enrollment)
+        #expect(after.phase == .accepted)
+        #expect(fixture.commands == [original, original])
+        #expect(fixture.exports == 1)
+        #expect(fixture.refreshes.count == 1)
+        #expect(fixture.retained.isEmpty)
     }
 }
 
@@ -302,9 +350,16 @@ extension ConsentModelTests {
 extension ConsentModelTests {
     @MainActor
     private final class Fixture {
-        static let offeredBundle = String(repeating: "b", count: 64)
-
-        let enrollmentID = UUID().uuidString
+        let enrollment = UUID()
+        var enrollmentID: String { enrollment.uuidString }
+        let studyID = UUID()
+        var study: TroveAPIModule.SavedTaskStudy { .init(study: studyID, enrollment: enrollment, title: "Synthetic study") }
+        var backend = "https://trove.example.test"
+        var retained: [(DeliveryScope, PendingConsentCommand)] = []
+        var refreshes: [Components.Schemas.ConsentRecordResponse] = []
+        var serverReceipt: Components.Schemas.ConsentRecordResponse?
+        var dropAcknowledgement = false
+        var onStage: (() -> Void)?
         var session: KeycloakSessionSnapshot? = .init(
             generation: UUID(), issuer: URL(string: "https://identity.example.test/realm")!, subject: "participant"
         )
@@ -315,10 +370,16 @@ extension ConsentModelTests {
         var presentationError: ConsentFailure?
         var onSubmit: (() -> Void)?
         var alterReceipt = false
-        var alterOffer: ((inout Components.Schemas.RevisionOffer) -> Void)?
         var exports = 0
         var presentationLoads = 0
         var requestedRevisions: [Int] = []
+
+        var requirements: Components.Schemas.RevisionCapabilities {
+            .init(
+                definitionSchemaVersion: RevisionOfferModel.clientCapabilities.definitionSchemaVersions[0],
+                executionCapability: "grove-questionnaire-core-v2"
+            )
+        }
 
         init() {
             let markdown = "Review this study."
@@ -336,27 +397,70 @@ extension ConsentModelTests {
         }
 
         func open(_ model: ConsentModel) async {
-            await model.open(enrollmentID: enrollmentID, revision: 1, locale: "en-US")
+            await model.open(study: study, revision: 1, locale: "en-US")
         }
 
-        /// The enrollment stays at revision 1; the presentation's revision is offered when it is newer.
-        func offer() -> Components.Schemas.RevisionOffer {
-            var offer = Components.Schemas.RevisionOffer(
+        func forwardSelection() throws -> RevisionOfferModel.Selection {
+            .init(
+                session: try #require(session),
+                enrollmentID: enrollmentID,
+                studyID: studyID,
+                currentRevision: 1,
+                revision: 2,
+                bundleSHA256: String(repeating: "b", count: 64),
+                stateVersion: value.enrollmentStateVersion,
+                stateTag: value.enrollmentETag,
+                requirements: requirements,
+                clientCapabilities: RevisionOfferModel.clientCapabilities
+            )
+        }
+
+        private func submit(
+            _ command: PendingConsentCommand, _ session: KeycloakSessionSnapshot
+        ) throws -> Components.Schemas.ConsentRecordResponse {
+            let scope = try scope(for: session)
+            #expect(retained.contains { $0 == (scope, command) })
+            commands.append(command)
+            onSubmit?()
+            if let error = submissionError { throw error }
+            if let receipt = serverReceipt {
+                return receipt
+            }
+            let receipt = Components.Schemas.ConsentRecordResponse(
+                id: UUID().uuidString,
+                enrollmentId: command.evidence.enrollmentID.uuidString,
+                revision: command.evidence.reviewedRevision,
+                userResponses: command.evidence.responses,
+                presentation: command.evidence.presentation,
+                acceptedEnrollmentVersion: alterReceipt ? 99 : command.evidence.expectedEnrollmentVersion + 1,
+                createdAt: Date()
+            )
+            if dropAcknowledgement {
+                serverReceipt = receipt
+                throw ConsentFailure.outcomeUnknown
+            }
+            return receipt
+        }
+
+        func scope(for session: KeycloakSessionSnapshot) throws -> DeliveryScope {
+            guard self.session == session else { throw CancellationError() }
+            return .init(backend: backend, issuer: session.issuer.absoluteString, subject: session.subject)
+        }
+
+        func model() -> ConsentModel {
+            let offer = Components.Schemas.RevisionOffer(
                 enrollmentId: enrollmentID,
                 currentRevision: 1,
                 currentBundleSha256: String(repeating: "a", count: 64),
                 enrollmentStateVersion: value.enrollmentStateVersion,
                 enrollmentETag: value.enrollmentETag,
-                offeredRevision: value.revision > 1 ? value.revision : nil,
-                offeredBundleSha256: value.revision > 1 ? Self.offeredBundle : nil,
-                reconsentRequired: value.revision > 1
+                offeredRevision: 2,
+                offeredBundleSha256: String(repeating: "b", count: 64),
+                reconsentRequired: true,
+                eligibility: .eligible,
+                capabilities: requirements
             )
-            alterOffer?(&offer)
-            return offer
-        }
-
-        func model() -> ConsentModel {
-            ConsentModel(transport: .init(
+            return ConsentModel(transport: .init(
                 session: { self.session },
                 receipts: { _, _ in self.records },
                 presentation: { _, _, revision, _ in
@@ -365,25 +469,31 @@ extension ConsentModelTests {
                     if let error = self.presentationError { throw error }
                     return self.value
                 },
-                offer: { _, _ in self.offer() },
-                submit: { command in
-                    self.commands.append(command)
-                    self.onSubmit?()
-                    if let error = self.submissionError { throw error }
-                    return .init(
-                        id: UUID().uuidString,
-                        enrollmentId: command.enrollmentID,
-                        revision: command.reviewedRevision,
-                        userResponses: command.responses,
-                        presentation: command.presentation,
-                        acceptedEnrollmentVersion: self.alterReceipt ? 99 : command.expectedEnrollmentVersion + 1,
-                        createdAt: Date()
-                    )
+                submit: submit,
+                loadPending: { enrollment, session in
+                    let scope = try self.scope(for: session)
+                    return self.retained.first { $0.0 == scope && $0.1.evidence.enrollmentID == enrollment }?.1
+                },
+                stage: { command, session in
+                    let scope = try self.scope(for: session)
+                    self.retained.append((scope, command))
+                    self.onStage?()
+                },
+                resolve: { command, receipt, session in
+                    let scope = try self.scope(for: session)
+                    self.retained.removeAll { $0.0 == scope && $0.1.evidence.commandID == command.evidence.commandID }
+                    if let receipt { self.refreshes.append(receipt) }
+                },
+                requireReauthentication: { session in
+                    _ = try self.scope(for: session)
+                    self.session = nil
                 },
                 export: { _ in
                     self.exports += 1
                     return .init(responses: .init(), pdf: Data("%PDF-synthetic-\(self.exports)".utf8))
-                }
+                },
+                offer: { _, _ in offer },
+                verifyBundle: { _, _, _ in }
             ))
         }
     }

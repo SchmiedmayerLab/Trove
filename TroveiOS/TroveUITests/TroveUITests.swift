@@ -191,6 +191,11 @@ final class TroveUITests: XCTestCase {
         app.buttons["Done"].tap()
         if !currentRevision.exists { app.swipeDown() }
         XCTAssertTrue(currentRevision.exists, "Dismissing a review must not adopt its revision.")
+        // A restart before submission keeps the acknowledged revision and offers the newer one again.
+        reopenStudy(app)
+        XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Restart must restore the acknowledged revision.")
+        if !review.isHittable { app.swipeUp() }
+        XCTAssertTrue(review.waitForExistence(timeout: 10), "Restart must restore the server's revision offer.")
         reviewAndSubmitConsent(app, revision: 2)
         let adoptedRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch
         if !adoptedRevision.exists { app.swipeDown() }

@@ -10,12 +10,34 @@ import SwiftUI
 
 
 struct EnrollmentConsentSection: View {
+    private struct OfferKey: Hashable {
+        let enrollmentID: String
+        let revision: Int
+        let stateVersion: Int64
+        let reviewIsOpen: Bool
+    }
+
+    private struct PendingKey: Equatable {
+        let session: KeycloakSessionSnapshot?
+        let enrollment: UUID
+        let phase: ConsentModel.Phase
+    }
+
     let enrollment: Trove.Enrollment
-    let latestRevision: Int
+    let study: TroveAPIModule.SavedTaskStudy
     let locale: String?
     let isEnabled: Bool
     @Binding var review: ConsentReviewView.Request?
+    @Environment(TroveAPIModule.self) private var api
     @Environment(ConsentModel.self) private var consent
+    @Environment(RevisionOfferModel.self) private var offers
+    @Environment(EnrollmentModel.self) private var enrollments
+
+    @State private var pendingKey: PendingKey?
+
+    private var currentPendingKey: PendingKey {
+        .init(session: api.sessionSnapshot, enrollment: study.enrollment, phase: consent.phase)
+    }
 
     private var canAcceptConsent: Bool {
         enrollment.withdrawnAt == nil && (enrollment.endsAt.map { Date() < $0 } ?? true)
@@ -23,14 +45,9 @@ struct EnrollmentConsentSection: View {
 
     var body: some View {
         Section("Consent") {
-            if let pending = consent.pendingReview, pending.enrollmentID == enrollment.id {
+            if pendingKey == currentPendingKey || consent.pendingReview?.enrollmentID == study.enrollment.uuidString {
                 Button {
-                    review = .init(
-                        enrollmentID: pending.enrollmentID,
-                        revision: pending.revision,
-                        locale: pending.locale,
-                        adoptsRevision: pending.revision > enrollment.currentRevision
-                    )
+                    review = .init(study: study)
                 } label: {
                     Text("Resume Pending Consent", comment: "Reopen the original consent submission whose result is not yet confirmed.")
                 }
@@ -38,22 +55,65 @@ struct EnrollmentConsentSection: View {
             if let locale, !locale.isEmpty {
                 // A withdrawn or ended enrollment still restores its recorded receipt; only new submissions stop.
                 Button("Review Consent") {
-                    review = .init(enrollmentID: enrollment.id, revision: enrollment.currentRevision, locale: locale)
+                    review = .init(study: study, selection: .init(revision: enrollment.currentRevision, locale: locale))
                 }
                 .disabled(!isEnabled)
-                if canAcceptConsent, latestRevision > enrollment.currentRevision {
-                    Button("Review Revision \(latestRevision)") {
-                        review = .init(enrollmentID: enrollment.id, revision: latestRevision, locale: locale, adoptsRevision: true)
-                    }
-                    .disabled(!isEnabled)
-                    Text("A newer revision is available. Your enrollment changes only after you review and submit its consent.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                if canAcceptConsent {
+                    offer(locale: locale)
                 }
             } else {
                 Text("Set your preferred language in your profile before reviewing consent.")
                     .foregroundStyle(.secondary)
             }
+        }
+        .task(id: currentPendingKey) {
+            let key = currentPendingKey
+            guard let session = key.session else {
+                return
+            }
+            let exists = (try? await api.hasPendingConsent(enrollment: key.enrollment, for: session)) == true
+            guard !Task.isCancelled, currentPendingKey == key else {
+                return
+            }
+            pendingKey = exists ? key : nil
+        }
+        .task(id: OfferKey(
+            enrollmentID: enrollment.id,
+            revision: enrollment.currentRevision,
+            stateVersion: enrollment.stateVersion,
+            reviewIsOpen: review != nil
+        )) {
+            guard canAcceptConsent, review == nil else {
+                return
+            }
+            await offers.reconcile(enrollment) { await enrollments.refresh() }
+        }
+    }
+
+    @ViewBuilder
+    private func offer(locale: String) -> some View {
+        switch offers.availability(for: enrollment) {
+        case .adoptable(let revision):
+            Button("Review Revision \(revision)") {
+                guard let selection = offers.selection(for: enrollment), selection.revision == revision else {
+                    return
+                }
+                review = .init(study: study, selection: .init(revision: revision, locale: locale, offer: selection))
+            }
+            .disabled(!isEnabled)
+            Text("A newer revision is available. Your enrollment changes only after you review and submit its consent.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        case .unsupported(let revision):
+            Text("This version of the app cannot run revision \(revision). Your enrollment stays at revision \(enrollment.currentRevision).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        case .notEligible(let revision):
+            Text("You do not meet the requirements of revision \(revision). Your enrollment stays at revision \(enrollment.currentRevision).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        case nil:
+            EmptyView()
         }
     }
 }
