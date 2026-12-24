@@ -73,6 +73,7 @@ extension SensorKitAcquisition {
             }
         }
         var preparedByteCount = 0
+        var sourceRecordIDs: [UUID] = []
         var payloads: [EventDeliveryJournal.Payload] = []
         var declarations: [[Components.Schemas.RecordingTransferDeclaration]] = []
         try await exporter.export(
@@ -94,11 +95,12 @@ extension SensorKitAcquisition {
                     throw EventDeliveryJournal.JournalError.capacityExceeded
                 }
                 preparedByteCount += size
+                sourceRecordIDs.append(result.source.uuid)
                 payloads.append(prepared.payload)
                 declarations.append(prepared.declarations)
             }
         }
-        return PreparedPage(payloads: payloads, declarations: declarations)
+        return PreparedPage(sourceRecordIDs: sourceRecordIDs, payloads: payloads, declarations: declarations)
     }
 
     private static func selection(for input: Input, snapshot: ParticipantCollectionSnapshot) throws -> ConsentSelection? {
