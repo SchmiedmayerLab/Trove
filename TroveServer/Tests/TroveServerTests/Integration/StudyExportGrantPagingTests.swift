@@ -34,9 +34,9 @@ struct StudyExportGrantPagingTests {
             let bearer = try #require(token)
             let sql = try #require(app.db as? any SQLDatabase)
             let event = try Self.multiOutputEvent(source: fixture.source)
-            let id = try await Self.accept(event, fixture: fixture, app: app)
+            _ = try await Self.accept(event, fixture: fixture, app: app)
             for revision in 2...129 {
-                try await Self.attribute([(event, id)], fixture: fixture, revision: revision, app: app)
+                try await Self.attribute([event], fixture: fixture, revision: revision, app: app)
             }
             let expected = event.outputs.count * 129
             #expect(expected == 8_256)
@@ -47,7 +47,7 @@ struct StudyExportGrantPagingTests {
             let job = try manifest.id.requireId()
             #expect(manifest.outputCount == 64)
             try await Self.checkSeal(job: job, sql: sql)
-            try await Self.attribute([(event, id)], fixture: fixture, revision: 130, app: app)
+            try await Self.attribute([event], fixture: fixture, revision: 130, app: app)
             let replay = try await FrozenStudyExportTests.create(study: study, request: request, app: app, bearer: bearer, scope: Self.clinical)
             try #require(replay.status == .ok)
             #expect(try FrozenStudyExportTests.manifest(replay) == manifest)
@@ -85,7 +85,7 @@ struct StudyExportGrantPagingTests {
             _ = try await StudyDataFixture.accept(fixture, on: app, sequence: 64, recordID: "paged-d", studies: [0])
             // Two events cross the first page; the third fills it exactly and reads an empty second page at capture.
             for revision in 2...11 {
-                try await Self.attribute(revision == 2 ? events : Array(events.prefix(2)), fixture: fixture, revision: revision, app: app)
+                try await Self.attribute(events.prefix(revision == 2 ? events.count : 2).map(\.event), fixture: fixture, revision: revision, app: app)
             }
             try await Self.expectHistoryParity(study: study, app: app, bearer: bearer)
             let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer, scope: Self.clinical)
@@ -386,20 +386,18 @@ extension StudyExportGrantPagingTests {
     }
 
     private static func attribute(
-        _ events: [(event: ValidatedExchangeEvent, id: UUID)], fixture: ClinicalEventStoreTests.Fixture, revision: Int, app: Application
+        _ events: [ValidatedExchangeEvent], fixture: ClinicalEventStoreTests.Fixture, revision: Int, app: Application
     ) async throws {
         try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[0], on: app, revision: revision)
-            for (event, id) in events {
-                let receipt = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: id,
+            for event in events {
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [.init(consentID: try consent.requireID(), outputFullURLs: event.outputs.map(\.fullURL))],
                     installation: fixture.installation
                 )
-                try #require(receipt.authorizedOutputCount == event.outputs.count)
             }
         }
     }

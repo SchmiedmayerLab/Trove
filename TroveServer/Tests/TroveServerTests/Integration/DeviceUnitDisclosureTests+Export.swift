@@ -24,16 +24,15 @@ extension DeviceUnitDisclosureTests {
         _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, through last: Int, app: Application
     ) async throws {
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            let receipt = try await ClinicalEventStore(database: app.db).accept(
+            _ = try await ClinicalEventStore(database: app.db).accept(
                 event, sourceID: fixture.source.id, targets: fixture.targets(for: event, studies: [0]), installation: fixture.installation
             )
             for revision in 2...last {
                 try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
                 let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[0], on: app, revision: revision)
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [.init(consentID: try consent.requireID(), outputFullURLs: event.outputs.map(\.fullURL))],
                     installation: fixture.installation
                 )

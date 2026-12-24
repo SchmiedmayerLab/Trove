@@ -116,22 +116,20 @@ extension StudyDataWalkTests {
     /// Returns the adopted consent.
     static func grantTwice(fixture: ClinicalEventStoreTests.Fixture, events: Int, on app: Application) async throws -> UUID {
         let store = ClinicalEventStore(database: app.db)
-        var receipts: [ClinicalEventReceipt] = []
+        var admitted: [ValidatedExchangeEvent] = []
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             for index in 0..<events {
                 let event = try ClinicalEventStoreTests.event(source: fixture.source, sequence: 100 + index)
-                receipts.append(
-                    try await store.accept(event, sourceID: fixture.source.id, targets: [fixture.targets[0]], installation: fixture.installation)
-                )
+                admitted.append(event)
+                _ = try await store.accept(event, sourceID: fixture.source.id, targets: [fixture.targets[0]], installation: fixture.installation)
             }
         }
         let consent = try await StudyDataQueryTests.adoptLookBackRevision(fixture: fixture, on: app)
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            for receipt in receipts {
-                _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                    eventID: receipt.eventID,
+            for event in admitted {
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event,
                     sourceID: fixture.source.id,
-                    commandID: UUID(),
                     targets: [.init(consentID: consent, outputFullURLs: ["urn:uuid:point"])],
                     installation: fixture.installation
                 )

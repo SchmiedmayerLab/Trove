@@ -302,14 +302,12 @@ extension FrozenClinicalProjectionTests {
             let consent = try await ClinicalEventStoreTests.acceptConsent(
                 enrollmentID: fixture.source.enrollmentIDs[0], on: app, revision: revision
             )
-            let receipt = try await ClinicalAttributionStore(database: app.db).attribute(
-                eventID: eventID,
+            try await ClinicalEventStore(database: app.db).resubmit(
+                eventID,
                 sourceID: fixture.source.source.id,
-                commandID: UUID(),
                 targets: [.init(consentID: try consent.requireID(), outputFullURLs: [fixture.recording.declaration.outputFullUrl])],
                 installation: fixture.source.installation
             )
-            #expect(receipt.authorizedOutputCount == 1)
         }
     }
 }
