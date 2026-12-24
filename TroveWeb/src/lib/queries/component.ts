@@ -48,6 +48,7 @@ import type { ComponentType } from "../api/types";
 import { draftSnapshotQueryOptions, readDraftSnapshot } from "./draft";
 import {
   createMutationHook,
+  draftReads,
   onMutationError,
   useInvalidateFn,
 } from "./mutationCallbacks";
@@ -281,9 +282,7 @@ export const useCreateHealthDataMutation = createMutationHook(
 export const useUpdateInformationalMutation = createMutationHook(
   putStudiesByStudyIdComponentsInformationalByComponentIdMutation,
   "Error updating component",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponents",
-  "getStudiesByStudyIdComponentsInformationalByComponentId",
+  ...draftReads,
 );
 
 // Only a questionnaire PUT registers its request signal here. Observe a real
@@ -296,9 +295,11 @@ client.interceptors.response.use((response, request, { signal }) => {
 });
 
 export const useUpdateQuestionnaireMutation = (onConflict: () => void) => {
+  // The editor reads its own questionnaire back after a save, see refreshQuestionnaireDraft.
   const invalidate = useInvalidateFn(
-    "getStudiesByStudyId",
-    "getStudiesByStudyIdComponents",
+    ...draftReads.filter(
+      (id) => id !== "getStudiesByStudyIdComponentsQuestionnaireByComponentId",
+    ),
   );
   const reportError = onMutationError("Error updating component");
   return useMutation({
@@ -349,9 +350,7 @@ export const useUpdateQuestionnaireMutation = (onConflict: () => void) => {
 export const useUpdateHealthDataMutation = createMutationHook(
   putStudiesByStudyIdComponentsHealthDataByComponentIdMutation,
   "Error updating component",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponents",
-  "getStudiesByStudyIdComponentsHealthDataByComponentId",
+  ...draftReads,
 );
 
 // --- Schedule mutations ---
@@ -359,22 +358,19 @@ export const useUpdateHealthDataMutation = createMutationHook(
 export const useCreateScheduleMutation = createMutationHook(
   postStudiesByStudyIdComponentsByComponentIdSchedulesMutation,
   "Error creating schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useUpdateScheduleMutation = createMutationHook(
   putStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
   "Error updating schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useDeleteScheduleMutation = createMutationHook(
   deleteStudiesByStudyIdComponentsByComponentIdSchedulesByScheduleIdMutation,
   "Error deleting schedule",
-  "getStudiesByStudyId",
-  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+  ...draftReads,
 );
 
 export const useApproveLanguage = createMutationHook(

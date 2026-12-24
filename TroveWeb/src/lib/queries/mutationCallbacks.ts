@@ -32,6 +32,19 @@ type OperationId =
   | "getStudiesByStudyIdComponentsHealthDataByComponentId"
   | "getStudiesByStudyIdComponentsByComponentIdSchedules";
 
+/**
+ * Reads that hold the revision of a study draft for a form. Every edit changes that revision,
+ * so an edit in one form refreshes the reads of all others that are open.
+ */
+export const draftReads = [
+  "getStudiesByStudyId",
+  "getStudiesByStudyIdComponents",
+  "getStudiesByStudyIdComponentsInformationalByComponentId",
+  "getStudiesByStudyIdComponentsQuestionnaireByComponentId",
+  "getStudiesByStudyIdComponentsHealthDataByComponentId",
+  "getStudiesByStudyIdComponentsByComponentIdSchedules",
+] as const satisfies OperationId[];
+
 const getErrorDescription = (error: unknown): string | undefined => {
   if (typeof error !== "object" || error === null) return undefined;
   if ("detail" in error && typeof error.detail === "string")
