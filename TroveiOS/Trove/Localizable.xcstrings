@@ -803,7 +803,77 @@
     "Review data access before syncing data from this device." : {},
     "Only data covered by your study consents is shared. One sample can support more than one study without being uploaded twice." : {},
     "Health does not tell apps whether read access was denied. An empty sync does not confirm permission or complete data delivery." : {},
-    "After device setup and Health access review, collection can resume when Health notifies this app. Open the app to continue pending uploads. Background updates depend on the system and are not guaranteed." : {}
+    "After device setup and Health access review, collection can resume when Health notifies this app. Open the app to continue pending uploads. Background updates depend on the system and are not guaranteed." : {},
+    "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App-Version unterstützt Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "You do not meet the requirements of revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie erfüllen die Voraussetzungen von Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "Submitting this consent will update your enrollment to revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit dem Absenden dieser Einwilligung wird Ihre Teilnahme auf Revision %lld aktualisiert."
+          }
+        }
+      }
+    },
+    "Region" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Region"
+          }
+        }
+      }
+    },
+    "Language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache"
+          }
+        }
+      }
+    },
+    "Study" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Studie"
+          }
+        }
+      }
+    },
+    "Due %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fällig am %@"
+          }
+        }
+      }
+    }
   },
   "version" : "1.0"
 }
