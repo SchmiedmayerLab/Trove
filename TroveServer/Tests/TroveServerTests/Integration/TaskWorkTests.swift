@@ -102,7 +102,7 @@ struct TaskWorkTests {
     }
 
     @Test(arguments: Move.allCases)
-    func aLateConfirmedSessionRemovesTheWorkAtItsNewDueTime(move: Move) async throws {
+    func aLateConfirmedSessionAnswersTheOriginalDueTimeOnly(move: Move) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Self.assign(move, app: app, researcher: researcher)
             let task = assignment.task
@@ -110,9 +110,25 @@ struct TaskWorkTests {
             try await Reissue.asParticipant {
                 let startedAt = try TaskOccurrenceStore.microseconds(Date())
                 _ = try await Reissue.adopt(task, revision: task.revision + 1, on: app)
-                #expect(try await Self.work(move, of: task, on: app).count == 1)
-                _ = try await Reissue.confirm(task, startedAt: startedAt, on: app)
+                let work = try await Self.work(move, of: task, on: app)
+                let moved = try #require(work.first)
+                #expect(work.count == 1)
+                // The session and its answer stay with the original due time and are refused for the new one.
+                #expect(await Fixture.refuses(.conflict) { try await Reissue.confirm(moved, startedAt: startedAt, on: app) })
+                #expect(try await Fixture.count("task_sessions", on: app) == 0)
+                let session = try await Reissue.confirm(task, startedAt: startedAt, on: app)
                 #expect(try await Self.work(move, of: task, on: app).isEmpty)
+                let bytes = try Fixture.response(for: session, authored: Fixture.authoredTimestamp(at: startedAt))
+                #expect(await Fixture.refuses(.preconditionFailed) {
+                    try await Fixture.complete(moved.id, session: session, bytes: bytes, on: app)
+                })
+                #expect(try await Fixture.count("task_sessions", on: app) == 1)
+                #expect(try await Fixture.count("task_completions", on: app) == 0)
+                let receipt = try await Fixture.complete(task.id, session: session, bytes: bytes, on: app)
+                #expect(receipt.taskId == task.id && receipt.revision == task.revision)
+                let answered = try await Self.work(move, of: task, on: app)
+                #expect(answered.map(\.id) == [task.id] && answered.first?.dueAt == task.dueAt)
+                #expect(answered.first?.state == .completed && answered.first?.resultReferences == [receipt.id])
             }
         }
     }
