@@ -24,12 +24,16 @@ struct InferenceApprovalSchemaTests {
             VALUES (\(bind: connection), \(bind: group), 'Synthetic connection', 'registered')
             """)
             .run()
-        try await (operatorSQL ?? sql).raw("""
-            INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-            VALUES ('registered', 1, 'reviewed', \(bind: Self.evidence), 'synthetic-pool')
+        try await Self.registerRoute(id: UUID(), routeID: "registered", on: operatorSQL ?? sql)
+        return connection
+    }
+
+    private static func registerRoute(id: UUID, routeID: String, on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
+            INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+            VALUES (\(bind: id), \(bind: routeID), 1, 'reviewed', \(bind: Self.evidence), 'synthetic-pool')
             """)
             .run()
-        return connection
     }
 
     private static func insert(
@@ -61,6 +65,77 @@ struct InferenceApprovalSchemaTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         try #require(Bool(false), "Expected the second approval writer to wait on the first")
+    }
+
+    @Test
+    func routeRegistrationIdentityIsUniqueAndValid() async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let id = try #require(UUID(uuidString: "ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF"))
+            try await Self.registerRoute(id: id, routeID: "registered", on: sql)
+            await #expect(throws: (any Error).self) {
+                try await Self.registerRoute(id: id, routeID: "other", on: sql)
+            }
+            let invalidIDs: [SQLQueryString] = ["NULL", "'invalid-uuid'"]
+            for invalidID in invalidIDs {
+                await #expect(throws: (any Error).self) {
+                    try await sql.raw("""
+                        INSERT INTO inference_route_registrations
+                            (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                        VALUES (\(invalidID), 'other', 1, 'reviewed', \(bind: Self.evidence), 'synthetic-pool')
+                        """)
+                        .run()
+                }
+            }
+            if sql.dialect.name == "sqlite" {
+                // SQLite's implicit replacement could otherwise delete the previous route with the same UUID.
+                await #expect(throws: (any Error).self) {
+                    try await sql.raw("""
+                        INSERT OR REPLACE INTO inference_route_registrations
+                            (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                        VALUES (\(bind: id.uuidString.lowercased()), 'other', 1, 'reviewed', \(bind: Self.evidence), 'synthetic-pool')
+                        """)
+                        .run()
+                }
+            }
+            try await Self.registerRoute(id: UUID(), routeID: "other", on: sql)
+            let original = try #require(try await sql.raw("SELECT id FROM inference_route_registrations WHERE route_id = 'registered'").first())
+            #expect(try original.decode(column: "id", as: UUID.self) == id)
+            #expect(try await sql.raw("SELECT route_id FROM inference_route_registrations").all().count == 2)
+        }
+    }
+
+    @Test
+    func routeRegistrationIdentityRemainsImmutableAcrossGenerations() async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let id = try #require(UUID(uuidString: "ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF"))
+            try await Self.registerRoute(id: id, routeID: "registered", on: sql)
+            var refusedChanges: [SQLQueryString] = [
+                "id = \(bind: UUID()), generation = 2",
+                "route_id = 'renamed', generation = 2",
+                "upstream_allowance_id = 'changed', generation = 2"
+            ]
+            if sql.dialect.name == "sqlite" {
+                refusedChanges.append("id = CASE WHEN id COLLATE BINARY = lower(id) THEN upper(id) ELSE lower(id) END, generation = 2")
+            }
+            for change in refusedChanges {
+                await #expect(throws: (any Error).self) {
+                    try await sql.raw("UPDATE inference_route_registrations SET \(change) WHERE route_id = 'registered'").run()
+                }
+            }
+            try await sql.raw("""
+                UPDATE inference_route_registrations SET generation = 2, route_revision = 'reviewed-2' WHERE route_id = 'registered'
+                """)
+                .run()
+            let row = try #require(try await sql.raw("""
+                SELECT id, generation, upstream_allowance_id FROM inference_route_registrations WHERE route_id = 'registered'
+                """)
+                .first())
+            #expect(try row.decode(column: "id", as: UUID.self) == id)
+            #expect(try row.decode(column: "generation", as: Int.self) == 2)
+            #expect(try row.decode(column: "upstream_allowance_id", as: String.self) == "synthetic-pool")
+        }
     }
 
     @Test

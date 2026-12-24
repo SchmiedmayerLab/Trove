@@ -42,7 +42,8 @@ struct HostedAuthoringRoute: Sendable {
     func validate() throws {
         guard endpoint.scheme == "https", endpoint.host != nil, endpoint.user == nil, endpoint.password == nil,
               endpoint.query == nil, endpoint.fragment == nil,
-              !model.isEmpty, (1...2_097_152).contains(maximumWireBytes), timeout > .zero,
+              !model.isEmpty, (1...2_097_152).contains(maximumWireBytes),
+              timeout > .zero, timeout <= .seconds(InferenceLedgerSchema.authoringDispatchWindowSeconds),
               (1...maximumWireBytes).contains(budget.inputBytes), (1...2_097_152).contains(budget.outputBytes),
               tokens.isReservation else {
             throw InferenceConnectionService.Failure.unavailable

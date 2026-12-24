@@ -434,6 +434,8 @@ extension PublicationSnapshotIntegrationTests {
         let grant = DelegationGrant(
             id: grantID,
             studyID: studyID,
+            groupID: try group.requireID(),
+            grantorMembershipID: try await TeamFixtures.membership(of: "grantor", in: group.requireID(), on: app.db),
             grantor: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
             clientID: "trove-draft-editor",
             preset: .editStudyDraft,
@@ -441,6 +443,7 @@ extension PublicationSnapshotIntegrationTests {
             expiresAt: Date().addingTimeInterval(600)
         )
         try await app.db.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
             try await DelegationRepository.create(grant, on: transaction)
         }

@@ -35,6 +35,7 @@ enum RevocableSourceSchema {
                 """)
                 .run()
         }
+        try await protectInsertion(table: table, on: database, sql: sql)
     }
 
     private static func protectPostgres(table: String, condition: String, on sql: any SQLDatabase) async throws {
@@ -63,5 +64,62 @@ enum RevocableSourceSchema {
             FOR EACH STATEMENT EXECUTE FUNCTION \(ident: function)()
             """)
             .run()
+        try await sql.raw("REVOKE ALL ON FUNCTION \(ident: function)() FROM PUBLIC").run()
+        try await sql.raw("ALTER TABLE \(ident: table) ENABLE ALWAYS TRIGGER \(ident: table + "_identity")").run()
+        try await sql.raw("ALTER TABLE \(ident: table) ENABLE ALWAYS TRIGGER \(ident: table + "_no_removal")").run()
+    }
+
+    /// Conditions that refuse a revoked identity, and on SQLite an insert that would replace a retained row.
+    private static func insertionConditions(table: String, schema: SQLQueryString) -> (revoked: SQLQueryString, duplicate: SQLQueryString) {
+        if table == "source_bindings" {
+            return ("""
+                EXISTS (SELECT 1 FROM \(schema)audit_events a WHERE a.action = 'source.revoked'
+                    AND lower(CAST(a.target_id AS TEXT)) = lower(CAST(NEW.id AS TEXT)))
+                """, """
+                EXISTS (SELECT 1 FROM source_bindings WHERE id = NEW.id OR key_id = NEW.key_id
+                    OR (NEW.kind = 'participant-app' AND kind = 'participant-app'
+                        AND participant_id = NEW.participant_id AND repository_kind = NEW.repository_kind))
+                """)
+        }
+        return ("""
+            EXISTS (SELECT 1 FROM \(schema)audit_events a WHERE a.action = 'source.installation.revoked'
+                AND lower(CAST(a.participant_id AS TEXT)) = lower(CAST(NEW.participant_id AS TEXT))
+                AND lower(CAST(a.target_id AS TEXT)) = lower(CAST(NEW.registration_id AS TEXT)))
+            OR EXISTS (SELECT 1 FROM \(schema)source_bindings s WHERE s.id = NEW.source_id AND s.revoked_at IS NOT NULL)
+            """, """
+            EXISTS (SELECT 1 FROM source_installations WHERE lower(CAST(participant_id AS TEXT)) = lower(CAST(NEW.participant_id AS TEXT))
+                AND lower(CAST(registration_id AS TEXT)) = lower(CAST(NEW.registration_id AS TEXT)))
+            """)
+    }
+
+    private static func protectInsertion(table: String, on database: any Database, sql: any SQLDatabase) async throws {
+        let postgres = database is any PostgresDatabase
+        let (revoked, duplicate) = insertionConditions(table: table, schema: postgres ? "public." : "")
+        let trigger = table + "_insert_guard"
+        guard postgres else {
+            try await sql.raw("""
+                CREATE TRIGGER \(ident: trigger) BEFORE INSERT ON \(ident: table) WHEN (\(revoked)) OR (\(duplicate))
+                BEGIN SELECT RAISE(ABORT, 'Source identity is unavailable'); END
+                """)
+                .run()
+            return
+        }
+        let function = "trove_guard_" + table + "_insert"
+        try await sql.raw("""
+            CREATE FUNCTION \(ident: function)() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+            BEGIN
+                IF \(revoked) THEN RAISE EXCEPTION 'Source identity is unavailable' USING ERRCODE = '23514'; END IF;
+                RETURN NEW;
+            END;
+            $$
+            """)
+            .run()
+        try await sql.raw("REVOKE ALL ON FUNCTION \(ident: function)() FROM PUBLIC").run()
+        try await sql.raw("""
+            CREATE TRIGGER \(ident: trigger) BEFORE INSERT ON \(ident: table)
+            FOR EACH ROW EXECUTE FUNCTION \(ident: function)()
+            """)
+            .run()
+        try await sql.raw("ALTER TABLE \(ident: table) ENABLE ALWAYS TRIGGER \(ident: trigger)").run()
     }
 }

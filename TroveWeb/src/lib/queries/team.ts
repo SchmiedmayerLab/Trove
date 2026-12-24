@@ -12,6 +12,7 @@ import {
   type UseMutationOptions,
   useQueryClient,
 } from "@tanstack/react-query";
+import { ApiError } from "../api/client";
 import {
   createTeamInvitationMutation,
   createTeamMutation,
@@ -33,6 +34,8 @@ import {
   listTeamMembers,
 } from "../api/generated/sdk.gen";
 import type {
+  GrantStudyAccessData,
+  StudyGrant,
   Team,
   TeamInvitation,
   TeamMember,
@@ -106,9 +109,29 @@ export const studyAccessGrantsQueryOptions = ({
         signal,
         throwOnError: true,
       });
-      return data.grants;
+      return data;
     },
   });
+
+/** Send the reviewed PI state unchanged, even if a list refetch happened while the confirmation was open. */
+export const studyGrantRequest = (
+  studyId: string,
+  membershipId: string,
+  kind: StudyGrant,
+  principalInvestigatorStateTag?: string,
+): Omit<GrantStudyAccessData, "url"> => {
+  const request = { path: { studyId }, body: { membershipId, kind } };
+  if (kind !== "principal-investigator") return request;
+  if (!principalInvestigatorStateTag)
+    throw new Error("Load the current principal investigator state first.");
+  return {
+    ...request,
+    headers: { "If-Match": principalInvestigatorStateTag },
+  };
+};
+
+export const principalInvestigatorNeedsReview = (error: unknown) =>
+  error instanceof ApiError && (error.status === 409 || error.status === 412);
 
 /** Every team of the deployment, for platform administrators. */
 export const platformTeamsQueryOptions = () =>

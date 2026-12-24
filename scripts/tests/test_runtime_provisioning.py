@@ -85,6 +85,7 @@ esac
             ("missing_schema", "Initialize the database schema before granting runtime access"),
             ("unsafe_role", "Refusing to repurpose an owner, privileged, or member role as the application login"),
             ("reserved_finalization_role", "Finalization principals cannot be provisioned as general runtime logins"),
+            ("exposed_routine", "A routine that the operator cannot revoke is executable by the application login"),
             ("finalization_installed", "The operator configuration does not match the task observation finalization schema"),
         ):
             with self.subTest(condition=condition):
@@ -130,7 +131,7 @@ esac
                 grants.setdefault(table, set()).add(" ".join(granted.split()))
         self.assertEqual(grants, {
             "team_memberships": {
-                "SELECT, INSERT", "UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject)",
+                "SELECT, INSERT", "UPDATE (role, updated_at, version, removed_at, removed_by_issuer, removed_by_subject)",
             },
             "team_invitations": {
                 "SELECT, INSERT",
@@ -142,6 +143,18 @@ esac
             "study_grants": {"SELECT, INSERT", "UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject)"},
             "initial_teams": {"SELECT, INSERT"},
         })
+
+    def test_every_routine_is_revoked_before_the_first_execute_grant(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        revoke = "SELECT format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I', routine.oid::regprocedure, :'runtime_name')"
+        self.assertEqual(source.count(revoke), 1)
+        refusal = source.index("\\if :exposed_routine")
+        self.assertLess(source.index(revoke), refusal)
+        self.assertLess(refusal, source.index("GRANT EXECUTE"))
+        # The refusal looks for the routines that the revoke selects.
+        selected = source[source.index("FROM pg_catalog.pg_proc routine", source.index(revoke)):].split("\\gexec", 1)[0]
+        checked = source[:refusal].rsplit("SELECT 1 FROM pg_catalog.pg_proc routine", 1)[1].rsplit(") AS exposed_routine", 1)[0]
+        self.assertEqual(selected.split()[3:], checked.split())
 
     def test_authoring_runtime_accepts_only_lifecycle_updates(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
@@ -155,7 +168,6 @@ esac
             "SELECT, INSERT",
             "UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until)",
         })
-        self.assertIn('REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";', source)
 
     def test_shared_integration_credential_grants_are_column_scoped(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()

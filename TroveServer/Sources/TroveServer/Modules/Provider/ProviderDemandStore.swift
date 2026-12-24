@@ -52,6 +52,27 @@ enum ProviderDemandStore {
 
     static let maximumDemands = 2048
 
+    /// Consent acceptance and withdrawal take the participant lock held by the caller. Use immutable
+    /// accepted scopes only to exclude unrelated routes. Missing scopes require full validation.
+    private static func mayUseRoute(
+        enrollmentID: UUID, registrationID: UUID, sourceToken: String, on database: any Database
+    ) async throws -> Bool {
+        let records = try await EnrollmentConsent.query(on: database)
+            .filter(\.$enrollment.$id == enrollmentID)
+            .field(\.$collectionScope)
+            .range(..<(ConsentCollectionTimeline.maximumAcceptances + 1))
+            .all()
+        guard records.count <= ConsentCollectionTimeline.maximumAcceptances else { throw ConsentCollectionTimeline.inconsistent }
+        return records.contains { record in
+            guard let scope = record.collectionScope else {
+                return true
+            }
+            return scope.requirements.contains {
+                $0.sourceKind == .serverWorker && $0.providerRegistrationID == registrationID && $0.sourceTypeIdentifier == sourceToken
+            }
+        }
+    }
+
     // Caller holds participant → registration locks before any enrollment lock.
     // The authority kind remains explicit at both dispatch and commit-time checks.
     // swiftlint:disable:next function_parameter_count
@@ -72,7 +93,11 @@ enum ProviderDemandStore {
         let repository = ConsentRepository(database: database)
         var result: [ProviderDemand] = []
         for id in ids {
+            guard try await mayUseRoute(enrollmentID: id, registrationID: registration.id, sourceToken: sourceToken, on: database) else {
+                continue
+            }
             let enrollment = try await repository.lockEnrollment(id: id, on: database)
+            guard enrollment.$participant.id == participantID else { throw ProviderFailure.fenced }
             // Enrollment end stops new acquisition; its bounded consent timeline still governs retained records.
             guard purpose.permits(enrollment, asOf: asOf),
                   try await StudyLifecycle.current(studyID: enrollment.$study.id, on: database).collectsData else { continue }

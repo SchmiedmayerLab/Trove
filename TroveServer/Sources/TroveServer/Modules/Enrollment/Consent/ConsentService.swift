@@ -14,6 +14,11 @@ import TroveAPITypes
 
 
 final class ConsentService: Module, @unchecked Sendable {
+    private enum ConsentDecision: Sendable {
+        case receipt(EnrollmentConsent)
+        case admission(Enrollment, PublishedStudy)
+    }
+
     @Dependency(ConsentRepository.self) var repository
     @Dependency(TaskAssignmentSettings.self) var taskAssignment
     @Dependency(AuthorizationService.self) var authorizationService
@@ -55,26 +60,25 @@ final class ConsentService: Module, @unchecked Sendable {
     func getPresentation(
         enrollmentId: UUID, locale: String, revision: Int? = nil
     ) async throws -> (presentation: ConsentPresentation, enrollmentVersion: Int64) {
-        let enrollment = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
-        guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ Date() < $0 }) ?? true else {
-            throw ServerError.conflict("Cannot review consent for a withdrawn or ended enrollment")
+        try await withReviewEnrollment(enrollmentId) { enrollment, transaction in
+            guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ Date() < $0 }) ?? true else {
+                throw ServerError.conflict("Cannot review consent for a withdrawn or ended enrollment")
+            }
+            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
+            let target = revision ?? enrollment.currentRevision
+            guard target > 0 else {
+                throw ServerError.badRequest("Consent revision must be positive")
+            }
+            guard target >= enrollment.currentRevision else {
+                throw ServerError.conflict("Consent cannot adopt an earlier enrollment revision")
+            }
+            guard let published = try await self.publishedStudyRepository.find(
+                studyId: enrollment.$study.id, revision: target, on: transaction
+            ) else {
+                throw ServerError.notFound("Reviewed study revision not found")
+            }
+            return (try ConsentPresentation(published: published, locale: locale), enrollment.stateVersion)
         }
-        try await StudyLifecycle.current(studyID: enrollment.$study.id, on: repository.database, lock: nil).requireDataCollection()
-        let target = revision ?? enrollment.currentRevision
-        guard target > 0 else {
-            throw ServerError.badRequest("Consent revision must be positive")
-        }
-        guard target >= enrollment.currentRevision else {
-            throw ServerError.conflict("Consent cannot adopt an earlier enrollment revision")
-        }
-        return (try await presentation(for: enrollment, revision: target, locale: locale), enrollment.stateVersion)
-    }
-
-    private func presentation(for enrollment: Enrollment, revision: Int, locale: String) async throws -> ConsentPresentation {
-        guard let published = try await publishedStudyRepository.find(studyId: enrollment.$study.id, revision: revision) else {
-            throw ServerError.notFound("Reviewed study revision not found")
-        }
-        return try ConsentPresentation(published: published, locale: locale)
     }
 
     // The endpoint's explicit command fields are grouped internally after authorization.
@@ -90,8 +94,8 @@ final class ConsentService: Module, @unchecked Sendable {
         reviewedBundleDigest: String? = nil,
         clientCapabilities: Components.Schemas.ClientCapabilities? = nil
     ) async throws -> EnrollmentConsent {
-        let authorizedEnrollment = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
-        let enrollmentUUID = try authorizedEnrollment.requireId()
+        let enrollment = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
+        let enrollmentUUID = try enrollment.requireId()
         let command = ConsentCommand(
             enrollmentID: enrollmentUUID,
             commandID: commandID,
@@ -104,12 +108,13 @@ final class ConsentService: Module, @unchecked Sendable {
             capabilities: clientCapabilities
         )
         try command.validateCapabilities()
-        let participantID = authorizedEnrollment.$participant.id
-        let preparation = try await prepare(command, participantID: participantID)
-        if let receipt = preparation.receipt {
-            return try await discloseReceipt(receipt, enrollment: preparation.enrollment)
+        let actor = try AuthContext.checkIsParticipant().auditContext.actor
+        let decision = try await repository.database.transaction { transaction in
+            try await self.resolve(command, owner: enrollment, actor: actor, on: transaction)
         }
-        let enrollment = preparation.enrollment
+        if case .receipt(let receipt) = decision {
+            return try await discloseReceipt(receipt, enrollment: enrollment)
+        }
         let consentID = UUID()
         let context = try await verifiedStudyContext(enrollment: enrollment)
         let event = AuditEvent(
@@ -133,40 +138,41 @@ final class ConsentService: Module, @unchecked Sendable {
             reviewedBundleDigest: command.reviewedBundleDigest,
             id: consentID
         )
-        let outcome = try await accept(record, command: command, participantID: participantID, event: event, artifact: artifact)
+        let outcome = try await accept(record, command: command, owner: enrollment, event: event, artifact: artifact)
         if outcome.replayed {
             return try await discloseReceipt(outcome.record, enrollment: enrollment)
         }
-        refreshNotifications.participantChanged(participantID)
+        refreshNotifications.participantChanged(enrollment.$participant.id)
         return outcome.record
     }
 
-    private func prepare(_ command: ConsentCommand, participantID: UUID) async throws -> (enrollment: Enrollment, receipt: EnrollmentConsent?) {
-        try await repository.database.transaction { transaction in
-            let participant = try await self.repository.lockParticipant(id: participantID, on: transaction)
-            let enrollment = try await self.repository.lockEnrollment(id: command.enrollmentID, on: transaction)
-            guard enrollment.$participant.id == participantID else {
-                throw ServerError.notFound("Enrollment not found")
-            }
-            // A receipt is historical evidence, not permission to resume participation.
-            if let existing = try await self.repository.findCommand(
-                enrollmentID: command.enrollmentID, commandID: command.commandID, on: transaction
-            ) {
-                return (enrollment, try command.replay(existing))
-            }
-            guard try await self.repository.findConsentRecord(
-                enrollmentId: command.enrollmentID, revision: command.reviewedRevision, on: transaction
-            ) == nil else {
-                throw ServerError.conflict("Consent already exists for this enrollment revision")
-            }
-            try command.validateNewSubmission(for: enrollment)
-            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
-            try await self.validateTarget(command, enrollment: enrollment, participant: participant, on: transaction)
-            return (enrollment, nil)
+    /// Repeat after staging because another request can commit the same command during upload.
+    private func resolve(
+        _ command: ConsentCommand, owner: Enrollment, actor: AuditActor, on transaction: any Database
+    ) async throws -> ConsentDecision {
+        try await TeamRows.useReadCommitted(on: transaction)
+        let participant = try await repository.lockParticipant(id: owner.$participant.id, on: transaction)
+        let enrollment = try await repository.lockEnrollment(id: command.enrollmentID, on: transaction)
+        guard participant.identityProviderIssuer == actor.issuer, participant.identityProviderId == actor.subject,
+              enrollment.$participant.id == owner.$participant.id, enrollment.$study.id == owner.$study.id else {
+            throw ServerError.notFound("Enrollment not found")
         }
+        if let existing = try await repository.findCommand(
+            enrollmentID: command.enrollmentID, commandID: command.commandID, on: transaction
+        ) {
+            return .receipt(try command.replay(existing))
+        }
+        guard try await repository.findConsentRecord(
+            enrollmentId: command.enrollmentID, revision: command.reviewedRevision, on: transaction
+        ) == nil else {
+            throw ServerError.conflict("Consent already exists for this enrollment revision")
+        }
+        try command.validateNewSubmission(for: enrollment)
+        try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
+        let publication = try await validateTarget(command, enrollment: enrollment, participant: participant, on: transaction)
+        return .admission(enrollment, publication)
     }
 
-    @discardableResult
     private func validateTarget(
         _ command: ConsentCommand, enrollment: Enrollment, participant: Participant, on transaction: any Database
     ) async throws -> PublishedStudy {
@@ -194,33 +200,18 @@ final class ConsentService: Module, @unchecked Sendable {
     }
 
     private func accept(
-        _ record: EnrollmentConsent, command: ConsentCommand, participantID: UUID, event: AuditEvent, artifact: ArtifactReference
+        _ record: EnrollmentConsent, command: ConsentCommand, owner: Enrollment, event: AuditEvent, artifact: ArtifactReference
     ) async throws -> (record: EnrollmentConsent, replayed: Bool) {
         let (context, scope) = (event.context, event.scope)
         let horizon = taskAssignment.horizonDays
         do {
             return try await repository.database.transaction { transaction in
-                let participant = try await self.repository.lockParticipant(id: participantID, on: transaction)
-                let enrollment = try await self.repository.lockEnrollment(id: command.enrollmentID, on: transaction)
-                guard enrollment.$participant.id == participantID else {
-                    throw ServerError.notFound("Enrollment not found")
+                switch try await self.resolve(command, owner: owner, actor: event.context.actor, on: transaction) {
+                case .receipt(let receipt):
+                    return (receipt, true)
+                case let .admission(enrollment, publication):
+                    try record.resolveCollectionScope(from: publication, before: enrollment.endsAt)
                 }
-                if let existing = try await self.repository.findCommand(
-                    enrollmentID: command.enrollmentID, commandID: command.commandID, on: transaction
-                ) {
-                    return (try command.replay(existing), true)
-                }
-                guard try await self.repository.findConsentRecord(
-                    enrollmentId: command.enrollmentID, revision: command.reviewedRevision, on: transaction
-                ) == nil else {
-                    throw ServerError.conflict("Consent already exists for this enrollment revision")
-                }
-                try command.validateNewSubmission(for: enrollment)
-                try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireDataCollection()
-                let publication = try await self.validateTarget(
-                    command, enrollment: enrollment, participant: participant, on: transaction
-                )
-                try record.resolveCollectionScope(from: publication, before: enrollment.endsAt)
                 record.acceptedEnrollmentVersion = try await self.repository.adoptRevision(
                     id: command.enrollmentID, expectedVersion: command.expectedVersion, revision: command.reviewedRevision, on: transaction
                 )
@@ -268,5 +259,23 @@ final class ConsentService: Module, @unchecked Sendable {
             actor.auditContext,
             .init(studyID: enrollment.$study.id, groupID: study.$group.id)
         )
+    }
+}
+
+
+extension ConsentService {
+    /// Hold the enrollment through revision selection. Historical consent records remain independently readable.
+    func withReviewEnrollment<Value: Sendable>(
+        _ id: UUID, review: @escaping @Sendable (Enrollment, any Database) async throws -> Value
+    ) async throws -> Value {
+        let owner = try await authorizationService.checkParticipantHasEnrollmentAccess(id: id)
+        return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            let enrollment = try await self.repository.enrollmentForDisclosure(id: id, on: transaction)
+            guard enrollment.$participant.id == owner.$participant.id, enrollment.$study.id == owner.$study.id else {
+                throw ServerError.notFound("Enrollment not found")
+            }
+            return try await review(enrollment, transaction)
+        }
     }
 }

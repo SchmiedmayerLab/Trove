@@ -18,9 +18,8 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
         }
 
         var source: HTTPBody.AsyncIterator
-        let descriptor: StudyExportArchiveStorage.Descriptor
         let downloads: StudyExportBrowserDownloads
-        let id: UUID
+        let transfer: StudyExportBrowserDownloads.Redemption
         let authorizeTail: @Sendable () async throws -> Void
         var digest = SHA256()
         var remaining: UInt64
@@ -34,9 +33,9 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                     self.pendingWrite = nil
                     switch pendingWrite {
                     case .prefix(let count):
-                        try await downloads.sent(count, id: id)
+                        try await downloads.sent(count, id: transfer.id)
                     case .tail:
-                        try await downloads.finishSending(descriptor.byteCount, id: id)
+                        try await downloads.finishSending(transfer.descriptor.byteCount, id: transfer.id)
                         return nil
                     }
                 }
@@ -47,18 +46,20 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                 guard remaining > 0 else {
                     return nil
                 }
-                try await downloads.checkStreaming(id)
+                try await downloads.checkStreaming(transfer.id)
                 guard let chunk = try await source.next(), !chunk.isEmpty, chunk.count <= remaining else {
                     throw StudyExportArchiveStorage.Failure.integrityMismatch
                 }
-                try await downloads.checkStreaming(id)
+                // The session must be live for every chunk. Redemption checked the token, which a large download outlives.
+                try await downloads.verifySession(transfer.session)
+                try await downloads.checkStreaming(transfer.id)
                 digest.update(data: chunk)
                 remaining -= UInt64(chunk.count)
                 if remaining > 0 {
                     pendingWrite = .prefix(chunk.count)
                     return chunk
                 }
-                guard digest.finalize().map({ String(format: "%02x", $0) }).joined() == descriptor.contentSHA256,
+                guard digest.finalize().map({ String(format: "%02x", $0) }).joined() == transfer.descriptor.contentSHA256,
                       try await source.next() == nil else {
                     throw StudyExportArchiveStorage.Failure.integrityMismatch
                 }
@@ -72,14 +73,15 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                 pendingWrite = .prefix(prefix.count)
                 return prefix
             } catch {
-                await downloads.fail(id)
+                await downloads.fail(transfer.id)
                 throw error
             }
         }
 
         private mutating func releaseTail(_ chunk: Element) async throws -> Element {
-            try await downloads.waitForRelease(id: id)
+            try await downloads.waitForRelease(transfer.id)
             try await authorizeTail()
+            try await downloads.verifySession(transfer.session)
             try Task.checkCancellation()
             pendingWrite = .tail
             return chunk
@@ -87,9 +89,8 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
     }
 
     let source: HTTPBody
-    let descriptor: StudyExportArchiveStorage.Descriptor
     let downloads: StudyExportBrowserDownloads
-    let id: UUID
+    let transfer: StudyExportBrowserDownloads.Redemption
     let authorizeTail: @Sendable () async throws -> Void
 
     var body: HTTPBody { HTTPBody(self, length: source.length, iterationBehavior: .single) }
@@ -97,11 +98,10 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
     func makeAsyncIterator() -> AsyncIterator {
         AsyncIterator(
             source: source.makeAsyncIterator(),
-            descriptor: descriptor,
             downloads: downloads,
-            id: id,
+            transfer: transfer,
             authorizeTail: authorizeTail,
-            remaining: descriptor.byteCount
+            remaining: transfer.descriptor.byteCount
         )
     }
 }

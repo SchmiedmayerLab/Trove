@@ -276,3 +276,28 @@ struct ParticipantTaskTests {
         }
     }
 }
+
+
+extension ParticipantTaskTests {
+    /// Withdrawal ends the open assignments at the recorded withdrawal time.
+    @Test
+    func withdrawalInvalidatesOpenTasksAtItsOwnTime() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 0)
+            let id = fixture.enrollmentIDs[0]
+            let daily = Self.plan(.repeated(.daily(hour: 12), offset: .init(day: 1)))
+            try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: fixture.studyIDs[0], revision: 2, taskSchedules: [daily])
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                _ = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: id, on: app, revision: 2)
+                _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: id)
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let tasks = try await sql.raw("""
+                SELECT CASE WHEN t.invalidated_at = e.withdrawn_at THEN 1 ELSE 0 END AS closed
+                FROM task_occurrences t JOIN enrollments e ON e.id = t.enrollment_id WHERE e.id = \(bind: id)
+                """)
+                .all(decodingColumn: "closed", as: Int.self)
+            #expect(!tasks.isEmpty && tasks.allSatisfy { $0 == 1 })
+        }
+    }
+}

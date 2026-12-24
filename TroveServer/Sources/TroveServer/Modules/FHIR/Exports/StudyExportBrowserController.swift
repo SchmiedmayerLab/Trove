@@ -84,9 +84,8 @@ extension Controller {
             try await browserDownloads.checkStreaming(redemption.id)
             let archive = StudyExportBrowserBody(
                 source: download.body,
-                descriptor: descriptor,
                 downloads: browserDownloads,
-                id: redemption.id,
+                transfer: redemption,
                 authorizeTail: download.authorizeSegment
             )
             return .ok(.init(headers: .init(
@@ -161,7 +160,6 @@ extension Controller {
             requester: redemption.session.actor,
             clientID: redemption.session.client,
             using: studyService.authorizationService.grantorAuthority,
-            tokenExpiry: redemption.tokenExpiry,
             sessionID: redemption.session.id
         )
     }

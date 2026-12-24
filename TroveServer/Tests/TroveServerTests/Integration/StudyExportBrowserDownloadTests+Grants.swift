@@ -67,3 +67,43 @@ extension StudyExportBrowserDownloadTests {
         }
     }
 }
+
+
+extension StudyExportBrowserDownloadTests {
+    @Test
+    func reaperCommitsTheRemovalOfExpiredSessionsOnly() async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let retained = String(repeating: "b", count: 64)
+            for (key, expiry) in [(String(repeating: "a", count: 64), 0), (retained, Date().timeIntervalSince1970 + 3600)] {
+                try await sql.raw("""
+                    INSERT INTO browser_export_session_fences (session_key, closed, expires_at) VALUES (\(bind: key), true, \(bind: expiry))
+                    """)
+                    .run()
+            }
+            try await StudyExportBrowserDownloads.reap(on: app.db)
+            #expect(try await sql.raw("SELECT session_key FROM browser_export_session_fences")
+                .all(decodingColumn: "session_key", as: String.self) == [retained])
+        }
+    }
+
+    /// The sessions cannot be read after the first deletion, so that deletion must not remain on its own.
+    @Test
+    func reaperKeepsTransfersWhenTheirSessionsCannotBeRemoved() async throws {
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(), browserDownloads: Self.configuration(Sessions())
+        ) { app, researcher in
+            let owner = try await Self.token(session: UUID())
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let transfer = try await Self.transfer(on: app, export: export, owner: owner)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("UPDATE browser_export_transfers SET expires_at = 0 WHERE id = \(bind: transfer.download)").run()
+            try await sql.raw("ALTER TABLE browser_export_session_fences RENAME TO unavailable_fences").run()
+            await #expect(throws: (any Error).self) { try await StudyExportBrowserDownloads.reap(on: app.db) }
+            #expect(try await transfer.persisted(on: app) == ("awaiting", 0))
+            try await sql.raw("ALTER TABLE unavailable_fences RENAME TO browser_export_session_fences").run()
+            try await StudyExportBrowserDownloads.reap(on: app.db)
+            #expect(try await sql.raw("SELECT id FROM browser_export_transfers").all().isEmpty)
+        }
+    }
+}

@@ -228,3 +228,9 @@ export const teamProblemMessage = (error: unknown, fallback: string) => {
   if (error.detail) return sentence(error.detail);
   return fallback;
 };
+
+/** A stale assignment (412) needs a new review. A removed membership (409) keeps the server's reason. */
+export const principalInvestigatorProblemMessage = (error: unknown) =>
+  error instanceof ApiError && error.status === 412 ?
+    "The principal investigator changed. Review the current access."
+  : teamProblemMessage(error, "The access could not be granted.");

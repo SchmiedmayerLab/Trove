@@ -144,6 +144,7 @@ extension InferenceConnectionService {
             let current = try await authorization.refreshInferenceConnectionAccess(access)
             _ = try await authorization.authorizeInferenceConnection(current, permission: .checkConnection, groupID: groupID, on: transaction)
             guard try intent.credential.matches(active.get()) else { throw Failure.unavailable }
+            try await InferenceConnectionCheckSchema.requireDispatch(intent.auditID, on: sql)
             try await handoff()
         }
     }
@@ -160,7 +161,7 @@ extension InferenceConnectionService {
         let evidence = await runCheck(intent, groupID: groupID, connectionID: connectionID)
         switch evidence {
         case .unknown:
-            // A lost response, worker, or commit leaves the upstream allowance fenced.
+            // The attempt stays open. It is charged in full and blocks the allowance's checks for a limited time.
             return .failed
         case let .uncertainOverrun(input, output):
             try await settleCheck(intent, result: "uncertain", input: input, output: output)

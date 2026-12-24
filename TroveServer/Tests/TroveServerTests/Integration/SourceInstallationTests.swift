@@ -7,6 +7,7 @@
 //
 
 import Crypto
+import Fluent
 import Foundation
 import SQLKit
 import Testing
@@ -70,6 +71,42 @@ struct SourceInstallationTests {
             }
             await #expect { try await service.register(registrationID: UUID(), repositoryKind: .healthKit, credential: proof) } throws: {
                 ($0 as? ServerError)?.status.code == 409
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let events = try await sql.raw("""
+                SELECT source_binding_id, target_id FROM audit_events WHERE action = 'source.installation.revoked'
+                """)
+                .all()
+            #expect(events.count == 1)
+            #expect(try events.first?.decode(column: "source_binding_id", as: UUID.self) == first.source.id)
+            #expect(try events.first?.decode(column: "target_id", as: UUID.self) == firstID)
+        }
+    }
+
+    /// The database refuses a new installation of a revoked source and a second revocation event.
+    @Test
+    func databaseRefusesInstallationsOfARevokedSource() async throws {
+        try await Self.withOwner { app, service in
+            let registration = try await service.register(registrationID: UUID(), repositoryKind: .healthKit, credential: Self.credential())
+            _ = try await SourceBindingService(database: app.db).revoke(id: registration.source.id)
+            let sql = try #require(app.db as? any SQLDatabase)
+            await #expect {
+                try await sql.raw("""
+                    INSERT INTO source_installations (participant_id, source_id, registration_id, credential_verifier, created_at)
+                    VALUES (\(bind: registration.source.participantID), \(bind: registration.source.id), \(bind: UUID()),
+                        \(bind: Data(repeating: 1, count: 32)), \(bind: Date()))
+                    """)
+                    .run()
+            } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
+            await #expect(throws: (any Error).self) {
+                try await app.db.transaction { transaction in
+                    try await AuditRepository.recordMutation(.init(
+                        context: ClinicalEventStoreTests.participant.auditContext,
+                        action: .sourceRevoked,
+                        scope: .participantSource(participantID: registration.source.participantID, sourceBindingID: registration.source.id),
+                        target: .init(id: registration.source.id)
+                    ), on: transaction)
+                }
             }
         }
     }

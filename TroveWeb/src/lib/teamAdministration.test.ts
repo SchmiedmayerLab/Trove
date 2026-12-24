@@ -12,6 +12,7 @@ import {
   manageableStudyGrants,
   personDetail,
   personLabel,
+  principalInvestigatorProblemMessage,
   teamProblemMessage,
 } from "./teamAdministration";
 
@@ -180,6 +181,23 @@ describe("refusals", () => {
         "fallback",
       ),
     ).toBe("A team keeps at least one administrator.");
+  });
+
+  it("tells a changed principal investigator from a removed membership", () => {
+    expect(
+      principalInvestigatorProblemMessage(
+        new ApiError({ title: "Precondition Failed", status: 412 }),
+      ),
+    ).toBe("The principal investigator changed. Review the current access.");
+    expect(
+      principalInvestigatorProblemMessage(
+        new ApiError({
+          title: "Conflict",
+          status: 409,
+          detail: "The membership was removed",
+        }),
+      ),
+    ).toBe("The membership was removed.");
   });
 
   it("explains a generic refusal and keeps a specific one", () => {

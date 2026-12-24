@@ -125,4 +125,4 @@ Consent documents and informational content are separate documents per language-
 
 ## Invitations
 
-Researchers with the `study-editor` or `principal-investigator` grant on the study, and administrators of its team, can create batches of invitation codes for a study, optionally with an expiry, and list or delete them. A revision can restrict enrollment to participants with a valid code for that study; enrollment retains the redeemed code as evidence.
+Researchers with the `study-editor` or `principal-investigator` grant on the study, and administrators of its team, can create batches of invitation codes for a study, optionally with an expiry, and list or delete them. A revision can restrict enrollment to participants with a valid code for that study; the enrollment keeps a reference to the code's record. Redeeming or deleting a code erases it; its record keeps a hash, so the code cannot be used or issued again.

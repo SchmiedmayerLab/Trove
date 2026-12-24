@@ -16,7 +16,7 @@ extension Components.Schemas.InvitationCodeResponse {
         self.init(
             id: try model.requireId().uuidString,
             studyId: model.$study.id.uuidString,
-            code: model.code,
+            code: enrollment == nil ? model.code : nil,
             used: enrollment != nil,
             enrollmentId: enrollment?.id?.uuidString,
             expiresAt: model.expiresAt

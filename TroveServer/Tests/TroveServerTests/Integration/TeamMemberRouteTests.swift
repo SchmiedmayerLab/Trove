@@ -20,16 +20,27 @@ import VaporTesting
 /// whose audit event cannot be written changes nothing.
 struct TeamMemberRouteTests {
     static func authRequests(
-        group: UUID = dummyUUID, membership: UUID = dummyUUID, study: UUID = dummyUUID, grant: UUID = dummyUUID
+        group: UUID = dummyUUID,
+        membership: UUID = dummyUUID,
+        study: UUID = dummyUUID,
+        grant: UUID = dummyUUID,
+        principalInvestigatorStateTag: String? = nil
     ) -> [AuthRouteRequest] {
         let member = "\(apiBasePath)/groups/\(group.uuidString)/members/\(membership.uuidString)"
         let grants = "\(apiBasePath)/studies/\(study.uuidString)/access-grants"
         return [
             .init(.GET, "\(apiBasePath)/groups/\(group.uuidString)/members"),
-            .init(.PATCH, member, body: Components.Schemas.TeamMemberRoleInput(role: .admin)),
+            .init(
+                .PATCH, member, body: Components.Schemas.TeamMemberRoleInput(role: .admin), stateTag: MembershipTag.make(membership, version: 1)
+            ),
             .init(.POST, "\(member)/remove"),
             .init(.GET, grants),
-            .init(.POST, grants, body: Components.Schemas.StudyAccessGrantInput(membershipId: membership.uuidString, kind: .principalInvestigator)),
+            .init(
+                .POST,
+                grants,
+                body: Components.Schemas.StudyAccessGrantInput(membershipId: membership.uuidString, kind: .principalInvestigator),
+                stateTag: principalInvestigatorStateTag
+            ),
             .init(.POST, "\(grants)/\(grant.uuidString)/revoke")
         ]
     }
@@ -72,8 +83,9 @@ struct TeamMemberRouteTests {
             let membership = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
             try await TeamFixtures.invite("member", identity: "member@example.com", to: team, on: app.db)
             let grant = try #require(try await StudyAccessRepository.active(study: study, on: app.db).first { $0.membershipID == membership })
+            let tag = try await StudyAccessGrantTests.piTag(study: study, token: token, app: app)
             try await TestDatabase.rejectAuditInserts(on: app.db)
-            let requests = Self.authRequests(group: team, membership: membership, study: study, grant: grant.id)
+            let requests = Self.authRequests(group: team, membership: membership, study: study, grant: grant.id, principalInvestigatorStateTag: tag)
             for request in requests where request.method != .GET {
                 let response = try await request.send(on: app, token: token)
                 // The change itself is authorized, so only the failed audit write refuses it.

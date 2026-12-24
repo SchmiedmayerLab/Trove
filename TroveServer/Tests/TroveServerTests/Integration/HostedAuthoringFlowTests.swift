@@ -157,8 +157,8 @@ struct HostedAuthoringFlowTests {
         if !reopening {
             let sql = try #require(operatorSQL ?? (app.db as? any SQLDatabase))
             try await sql.raw("""
-                INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-                VALUES (\(bind: route.id), \(bind: route.generation), \(bind: route.revision),
+                INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                VALUES (\(bind: UUID()), \(bind: route.id), \(bind: route.generation), \(bind: route.revision),
                     \(bind: registration.evidenceSHA256), \(bind: route.upstreamAllowanceID))
                 """)
                 .run()
@@ -354,6 +354,15 @@ extension HostedAuthoringFlowTests {
         #expect(await fixture.vault.sends == 1)
         if fixture.terminalCounters != .complete {
             #expect(generated.status == .serviceUnavailable)
+            try await Self.verifyMissingTerminalUsage(fixture.terminalCounters, target: target, database: app.db)
+            // An attempt without a known outcome refuses another request for its job even when it is no longer charged.
+            try await LedgerFixtures.backdate("hosted_authoring_attempts", by: 2 * 86_400, on: app.db)
+            let now = Int(Date().timeIntervalSince1970)
+            #expect(try await LedgerFixtures.chargedInput(route.upstreamAllowanceID, day: now - now % 86_400, on: app.db) == 0)
+            let second = try await target.hostedRequest().send(on: app, token: token)
+            #expect(second.status == .serviceUnavailable)
+            #expect(await fixture.vault.sends == 1)
+            // The same single attempt remains, open or with its observed overrun.
             try await Self.verifyMissingTerminalUsage(fixture.terminalCounters, target: target, database: app.db)
             return
         }

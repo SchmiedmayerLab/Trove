@@ -66,6 +66,12 @@ The `provision-inference` command applies the deployment's
 It creates the initial teams first, so a deployment's operator step does it before the server
 starts.
 
+When the connection drops or the server stops during an authoring request or a connection check, its
+outcome is unknown. Its full reservation counts against the daily token allowance on the UTC day of the
+reservation, and also on the next day when it was reserved in the last hour of the day. An unknown
+connection check blocks further checks of its allowance for ten minutes. Many dropped requests can still
+use up one day's allowance.
+
 The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `development`. It gives an enabled
 account of the researcher realm a membership with
 `--team <name> --account <user name> --role admin|researcher` and creates the team when no team has

@@ -337,6 +337,7 @@ extension DatabaseRuntimePrivilegesTests {
     ) async throws {
         try await sql.raw("REVOKE TEMPORARY ON DATABASE \(ident: databaseName) FROM PUBLIC").run()
         try await sql.raw("GRANT CONNECT ON DATABASE \(ident: databaseName) TO \(ident: role)").run()
+        try await revokeRoutines(role: role, on: sql)
         try await sql.raw("GRANT USAGE ON SCHEMA public TO \(ident: role)").run()
         if mode == .cleanup {
             try await StudyExportPrivilegesTests.grantCleanup(role: role, on: sql)
@@ -377,7 +378,6 @@ extension DatabaseRuntimePrivilegesTests {
                 TO \(ident: role)
             """)
             .run()
-        try await sql.raw("REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, \(ident: role)").run()
         try await AccountAttributeTests.grantRuntime(role: role, on: sql)
         try await grantAuthoringRuntime(role: role, on: sql)
         try await grantInferenceRuntime(role: role, on: sql)

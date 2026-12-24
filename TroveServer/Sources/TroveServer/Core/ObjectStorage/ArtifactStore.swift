@@ -19,6 +19,14 @@ struct ArtifactStore: Sendable {
         case transactionRequired, operationInsideTransaction, invalidCleanupBatch, unsupportedDatabase
     }
 
+    struct VerifiedRecordingUpload: Sendable {
+        let reference: ArtifactReference
+
+        fileprivate init(reference: ArtifactReference) {
+            self.reference = reference
+        }
+    }
+
     let database: any Database
     let storage: ObjectStorageService
 
@@ -129,15 +137,16 @@ struct ArtifactStore: Sendable {
         _ = try await uploadReserved(HTTPBody(data), reference: reference)
     }
 
-    /// The recording transfer transaction commits this exact recovery row before streaming begins.
-    func uploadReservedRecording(_ body: HTTPBody, reference: ArtifactReference) async throws {
+    /// Keep verified transport bytes in staging until the recording service reauthorizes their receipt.
+    func uploadReservedRecording(_ body: HTTPBody, reference: ArtifactReference) async throws -> VerifiedRecordingUpload {
         guard !database.inTransaction else { throw Failure.operationInsideTransaction }
         guard reference.purpose == .recording,
               try Self.byteCount(of: body, maximumBytes: reference.byteCount) == reference.byteCount,
               try await hasReservation(for: reference) else {
             throw ServerError.conflict("Recording upload reservation is unavailable")
         }
-        _ = try await uploadReserved(body, reference: reference)
+        try await streamAndVerify(body, reference: reference)
+        return .init(reference: reference)
     }
 
     private func hasReservation(for reference: ArtifactReference) async throws -> Bool {
@@ -150,10 +159,7 @@ struct ArtifactStore: Sendable {
     }
 
     private func uploadReserved(_ body: HTTPBody, reference: ArtifactReference) async throws -> ArtifactReference {
-        try Task.checkCancellation()
-        let bounded = try BoundedObjectStorageBody.wrap(body, maximumBytes: reference.byteCount)
-        try await storage.upload(body: bounded, key: reference.key, contentType: reference.purpose.contentType)
-        try await storage.verify(key: reference.key, byteCount: reference.byteCount, digest: reference.digest)
+        try await streamAndVerify(body, reference: reference)
         guard let sql = database as? any SQLDatabase else { throw Failure.unsupportedDatabase }
         let ready = try await sql.raw("""
             UPDATE stored_artifacts SET state = 'ready'
@@ -162,6 +168,13 @@ struct ArtifactStore: Sendable {
             .first()
         guard ready != nil else { throw ServerError.conflict("Artifact staging has expired") }
         return reference
+    }
+
+    private func streamAndVerify(_ body: HTTPBody, reference: ArtifactReference) async throws {
+        try Task.checkCancellation()
+        let bounded = try BoundedObjectStorageBody.wrap(body, maximumBytes: reference.byteCount)
+        try await storage.upload(body: bounded, key: reference.key, contentType: reference.purpose.contentType)
+        try await storage.verify(key: reference.key, byteCount: reference.byteCount, digest: reference.digest)
     }
 
     /// Must commit on the same handle as the referencing record and its audit event.

@@ -147,14 +147,14 @@ struct DelegationAuthorizationTests {
                 )
             })
             let group = try await GroupFixtures.createGroup(on: app.db)
-            if denial != .removedMembership {
-                try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
-            }
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let other = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: try study.requireId(),
+                groupID: try group.requireID(),
+                grantorMembershipID: try await TeamFixtures.membership(of: "grantor", in: group.requireID(), on: app.db),
                 grantor: context(clientAccess: .interactive).auditContext.actor,
                 clientID: "trove-draft-editor",
                 preset: .editStudyDraft,
@@ -166,11 +166,7 @@ struct DelegationAuthorizationTests {
             let repository = app.grove[StudyRepository.self]
             try await persist(grant, study: study, app: app)
             try await Task.sleep(for: .milliseconds(denial == .expired ? 100 : 0))
-            if denial == .readdedMembership {
-                // A delegation ends with the membership that was active when it was created.
-                try await TeamFixtures.removeMembership(from: group.requireId(), on: app.db, of: "grantor")
-                try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
-            }
+            try await updateFixtureMembership(denial, group: group.requireId(), app: app)
             let actor = context(
                 clientAccess: .delegatedDraft,
                 delegationID: grant.id,
@@ -186,6 +182,16 @@ struct DelegationAuthorizationTests {
         } catch {
             try? await TestDatabase.shutdown(app)
             throw error
+        }
+    }
+
+    private func updateFixtureMembership(_ denial: Denial, group: UUID, app: Application) async throws {
+        guard denial == .readdedMembership || denial == .removedMembership else {
+            return
+        }
+        try await TeamFixtures.removeMembership(from: group, on: app.db, of: "grantor")
+        if denial == .readdedMembership {
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
         }
     }
 
@@ -261,6 +267,7 @@ struct DelegationAuthorizationTests {
 extension DelegationAuthorizationTests {
     private func persist(_ grant: DelegationGrant, study: Study, app: Application) async throws {
         try await app.db.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             _ = try await app.grove[StudyRepository.self].lockStudy(id: study.requireId(), on: transaction)
             try await DelegationRepository.create(grant, on: transaction)
             if let revokedAt = grant.revokedAt {

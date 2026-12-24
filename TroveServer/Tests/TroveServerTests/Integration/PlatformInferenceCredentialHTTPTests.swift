@@ -79,8 +79,8 @@ struct PlatformInferenceCredentialHTTPTests {
         try await TestApp.withApp(inferenceConnections: { app in
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("""
-                INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-                VALUES (\(bind: route.routeId), 1, 'reviewed', \(bind: route.evidenceSHA256), 'synthetic-allowance')
+                INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                VALUES (\(bind: UUID()), \(bind: route.routeId), 1, 'reviewed', \(bind: route.evidenceSHA256), 'synthetic-allowance')
                 """)
                 .run()
             let makeVault: InferenceConnectionService.Route.PlatformCredentialVault = { _ in vault }

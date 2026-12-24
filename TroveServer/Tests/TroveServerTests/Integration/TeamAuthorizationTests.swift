@@ -95,7 +95,7 @@ struct TeamAuthorizationTests {
             // Remove only the membership; its grant row stays unrevoked.
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("""
-                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = \(bind: TestApp.researcherIssuer),
+                UPDATE team_memberships SET version = version + 1, removed_at = \(bind: Date()), removed_by_issuer = \(bind: TestApp.researcherIssuer),
                     removed_by_subject = 'test-fixture'
                 WHERE group_id = \(bind: group) AND removed_at IS NULL
                 """)

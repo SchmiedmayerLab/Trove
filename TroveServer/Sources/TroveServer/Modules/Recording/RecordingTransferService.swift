@@ -42,6 +42,13 @@ final class RecordingTransferService: Module, Sendable {
     struct Attempt: Sendable {
         let declarationID: UUID
         let reference: ArtifactReference
+        let registrationID: UUID?
+
+        init(declarationID: UUID, reference: ArtifactReference, registrationID: UUID? = nil) {
+            self.declarationID = declarationID
+            self.reference = reference
+            self.registrationID = registrationID
+        }
     }
 
     enum Reservation: Sendable {
@@ -82,8 +89,11 @@ final class RecordingTransferService: Module, Sendable {
             break // Lost-response retry: no body consumption or additional object upload.
         case .upload(let attempt):
             do {
-                try await ArtifactStore(database: database, storage: storage).uploadReservedRecording(body, reference: attempt.reference)
-                try await complete(attempt, sourceID: sourceID, transferID: transferID, declaration: declaration, installation: installation)
+                let verified = try await ArtifactStore(database: database, storage: storage)
+                    .uploadReservedRecording(body, reference: attempt.reference)
+                try await complete(
+                    attempt, verified: verified, sourceID: sourceID, transferID: transferID, declaration: declaration, installation: installation
+                )
             } catch {
                 // Release a failed attempt for immediate retry. A crash or failed cleanup transaction is bounded by its lease.
                 try? await abandon(attempt)
@@ -108,6 +118,7 @@ final class RecordingTransferService: Module, Sendable {
             throw ServerError(status: .contentTooLarge, title: "Recording Too Large", detail: "Recording exceeds the configured transfer budget")
         }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let source = try await self.authorize(
                 authorization, declaration: declaration, now: now, on: transaction
             )
@@ -139,12 +150,14 @@ final class RecordingTransferService: Module, Sendable {
                 number: (previous?.number ?? 0) + 1,
                 leaseExpiresAt: now.addingTimeInterval(self.limits.leaseDuration)
             )
-            return .upload(.init(declarationID: id, reference: reference))
+            return .upload(.init(declarationID: id, reference: reference, registrationID: installation.registrationID))
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     func complete(
         _ attempt: Attempt,
+        verified: ArtifactStore.VerifiedRecordingUpload,
         sourceID: UUID,
         transferID: UUID,
         declaration: RecordingTransferDeclaration,
@@ -152,8 +165,12 @@ final class RecordingTransferService: Module, Sendable {
         now: Date = Date()
     ) async throws {
         let context = try AuthContext.checkIsParticipant()
+        guard verified.reference == attempt.reference, attempt.registrationID == installation.registrationID else {
+            throw ServerError.conflict("Recording verification does not match the upload attempt")
+        }
         let authorization = Authorization(sourceID: sourceID, installation: installation, context: context)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let source = try await self.authorize(
                 authorization, declaration: declaration, now: now, on: transaction
             )
@@ -170,10 +187,10 @@ final class RecordingTransferService: Module, Sendable {
             if try await store.receipt(sourceID: sourceID, transferID: transferID) != nil {
                 return
             }
-            // A no-op UPDATE locks the storage row against cleanup until this receipt commits.
+            // Promote verified bytes only while the original installation and enrollment fences are held.
             let ready = try await sql.raw("""
-                UPDATE stored_artifacts SET state = state
-                WHERE id = \(bind: attempt.reference.id) AND state = 'ready' AND expires_at > \(bind: now)
+                UPDATE stored_artifacts SET state = 'ready'
+                WHERE id = \(bind: attempt.reference.id) AND state = 'staging' AND expires_at > \(bind: now)
                   AND purpose = 'recording' AND digest = \(bind: declaration.content.storedSHA256)
                   AND byte_count = \(bind: declaration.content.storedByteCount)
                   AND participant_id = \(bind: source.participantID) AND source_binding_id = \(bind: sourceID)

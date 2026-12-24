@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Fluent
 import Foundation
 import Grove
 
@@ -18,6 +19,18 @@ final class InvitationCodeService: Module, @unchecked Sendable {
         let characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         let raw = (0..<8).compactMap { _ in characters.randomElement() }
         return "\(String(raw[0..<4]))-\(String(raw[4..<8]))"
+    }
+
+    /// A redemption is versioned by its enrollment.
+    private static func record(
+        _ action: AuditEvent.Action, code: UUID, study: Study, context: AuditEvent.Context, on transaction: any Database, version: String? = nil
+    ) async throws {
+        try await AuditRepository.recordMutation(.init(
+            context: context,
+            action: action,
+            scope: .study(studyID: study.requireId(), groupID: study.$group.id),
+            target: .init(id: code, version: version)
+        ), on: transaction)
     }
 
     func listCodes(studyId: UUID) async throws -> [InvitationCode] {
@@ -59,29 +72,46 @@ final class InvitationCodeService: Module, @unchecked Sendable {
 
     func deleteCode(studyId: UUID, codeId: UUID) async throws {
         let study = try await authorizationService.checkResearcherHasStudyEditAccess(studyId)
-        let actor = try AuthContext.requireCurrent().auditContext.actor
-
-        guard let code = try await repository.find(id: codeId, studyId: studyId) else {
-            throw ServerError.notFound(resource: "InvitationCode", identifier: codeId.uuidString)
-        }
-
-        if code.enrollment != nil {
-            throw ServerError.conflict("Cannot delete an invitation code that has already been redeemed")
-        }
-
+        let context = try AuthContext.requireCurrent().auditContext
         try await repository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
-            try await AuthorizationService.requireStudyEditAccess(study, of: actor, on: transaction)
-            try await self.repository.delete(code, on: transaction)
+            try await AuthorizationService.requireStudyEditAccess(study, of: context.actor, on: transaction)
+            guard let code = try await self.repository.lock(id: codeId, studyId: studyId, on: transaction) else {
+                throw ServerError.notFound(resource: "InvitationCode", identifier: codeId.uuidString)
+            }
+            guard code.enrollment == nil else {
+                throw ServerError.conflict("Cannot delete an invitation code that has already been redeemed")
+            }
+            guard code.retiredAt == nil else {
+                throw ServerError.notFound(resource: "InvitationCode", identifier: codeId.uuidString)
+            }
+            try await self.repository.retire(code, on: transaction)
+            try await Self.record(.invitationCodeDeleted, code: codeId, study: study, context: context, on: transaction)
         }
     }
 
-    func validateCode(_ code: String, studyId: UUID) async throws -> UUID {
-        try authorizationService.checkIsParticipant()
-        guard let invitationCode = try await repository.findValid(code: code, studyId: studyId) else {
+    /// Locks a code that is neither used, deleted nor expired. The caller creates the enrollment and then calls `redeem`.
+    func lockAvailable(_ code: String, studyId: UUID, on transaction: any Database) async throws -> InvitationCode {
+        guard let invitationCode = try await repository.lock(code: code, studyId: studyId, on: transaction),
+              invitationCode.retiredAt == nil, invitationCode.enrollment == nil,
+              invitationCode.expiresAt.map({ $0 > Date() }) ?? true else {
             throw ServerError.badRequest("Invalid or expired invitation code")
         }
-        return try invitationCode.requireId()
+        return invitationCode
+    }
+
+    func redeem(
+        _ code: InvitationCode, for enrollment: Enrollment, study: Study, context: AuditEvent.Context, on transaction: any Database
+    ) async throws {
+        try await repository.retire(code, on: transaction)
+        try await Self.record(
+            .invitationCodeRedeemed,
+            code: code.requireId(),
+            study: study,
+            context: context,
+            on: transaction,
+            version: enrollment.requireId().uuidString.lowercased()
+        )
     }
 
     private func generateUniqueCode(excluding batchCodes: inout Set<String>) async throws -> String {

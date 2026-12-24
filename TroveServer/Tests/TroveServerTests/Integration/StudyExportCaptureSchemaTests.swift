@@ -133,6 +133,26 @@ struct StudyExportCaptureSchemaTests {
         }
     }
 
+    /// The check that a build commits with its job is deferred, so a build outside a transaction must be refused up front.
+    @Test
+    func captureOutsideATransactionIsRefused() async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let header = try await ExportMembership.Header(
+                studyID: Self.createStudy(on: app.db),
+                id: UUID(),
+                projectionSeed: UUID(),
+                capturedAt: Date(),
+                versions: .current,
+                scope: ExportScope(nil).value
+            )
+            await #expect(throws: AuditError.transactionRequired) {
+                _ = try await StudyExportCaptureStore(sql: sql).begin(header)
+            }
+            #expect(try await sql.raw("SELECT job_id FROM study_export_capture_builds").all().isEmpty)
+        }
+    }
+
     @Test
     func duplicateStudyRequestCannotCommitAnotherCapture() async throws {
         try await TestApp.withApp { app, _ in

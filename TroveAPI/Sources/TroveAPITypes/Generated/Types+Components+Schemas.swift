@@ -1259,6 +1259,8 @@ extension Components {
             case collection_reconciliation_issued = "collection.reconciliation.issued"
             case collection_reconciliation_completed = "collection.reconciliation.completed"
             case enrollment_withdrawn = "enrollment.withdrawn"
+            case study_invitationCode_deleted = "study.invitation-code.deleted"
+            case study_invitationCode_redeemed = "study.invitation-code.redeemed"
             case study_published = "study.published"
             case study_publication_disclosure = "study.publication.disclosure"
             case study_draft_deleted = "study.draft.deleted"
@@ -6896,6 +6898,10 @@ extension Components {
             public var groupId: Swift.String
             /// - Remark: Generated from `#/components/schemas/TeamMember/role`.
             public var role: Components.Schemas.TeamRole
+            /// Strong membership state tag to send unchanged as If-Match when changing roles.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamMember/stateTag`.
+            public var stateTag: Swift.String
             /// - Remark: Generated from `#/components/schemas/TeamMember/person`.
             public var person: Components.Schemas.Person
             /// - Remark: Generated from `#/components/schemas/TeamMember/addedAt`.
@@ -6912,6 +6918,7 @@ extension Components {
             ///   - id:
             ///   - groupId:
             ///   - role:
+            ///   - stateTag: Strong membership state tag to send unchanged as If-Match when changing roles.
             ///   - person:
             ///   - addedAt:
             ///   - invitationId: The invitation whose acceptance added the membership.
@@ -6920,6 +6927,7 @@ extension Components {
                 id: Swift.String,
                 groupId: Swift.String,
                 role: Components.Schemas.TeamRole,
+                stateTag: Swift.String,
                 person: Components.Schemas.Person,
                 addedAt: Foundation.Date,
                 invitationId: Swift.String? = nil,
@@ -6928,6 +6936,7 @@ extension Components {
                 self.id = id
                 self.groupId = groupId
                 self.role = role
+                self.stateTag = stateTag
                 self.person = person
                 self.addedAt = addedAt
                 self.invitationId = invitationId
@@ -6937,6 +6946,7 @@ extension Components {
                 case id
                 case groupId
                 case role
+                case stateTag
                 case person
                 case addedAt
                 case invitationId
@@ -7410,16 +7420,26 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList`.
         public struct StudyAccessGrantList: Codable, Hashable, Sendable {
+            /// Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/principalInvestigatorStateTag`.
+            public var principalInvestigatorStateTag: Swift.String
             /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/grants`.
             public var grants: [Components.Schemas.StudyAccessGrant]
             /// Creates a new `StudyAccessGrantList`.
             ///
             /// - Parameters:
+            ///   - principalInvestigatorStateTag: Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
             ///   - grants:
-            public init(grants: [Components.Schemas.StudyAccessGrant]) {
+            public init(
+                principalInvestigatorStateTag: Swift.String,
+                grants: [Components.Schemas.StudyAccessGrant]
+            ) {
+                self.principalInvestigatorStateTag = principalInvestigatorStateTag
                 self.grants = grants
             }
             public enum CodingKeys: String, CodingKey {
+                case principalInvestigatorStateTag
                 case grants
             }
         }
@@ -10203,8 +10223,10 @@ extension Components {
             public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/studyId`.
             public var studyId: Swift.String
+            /// The available code, omitted after redemption.
+            ///
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/code`.
-            public var code: Swift.String
+            public var code: Swift.String?
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/used`.
             public var used: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/enrollmentId`.
@@ -10216,14 +10238,14 @@ extension Components {
             /// - Parameters:
             ///   - id:
             ///   - studyId:
-            ///   - code:
+            ///   - code: The available code, omitted after redemption.
             ///   - used:
             ///   - enrollmentId:
             ///   - expiresAt:
             public init(
                 id: Swift.String,
                 studyId: Swift.String,
-                code: Swift.String,
+                code: Swift.String? = nil,
                 used: Swift.Bool,
                 enrollmentId: Swift.String? = nil,
                 expiresAt: Foundation.Date? = nil

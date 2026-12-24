@@ -51,6 +51,7 @@ extension ProviderConnectionService {
 
     private func prepare(id: UUID, state: String, actor: AuthContext, now: Date) async throws -> Completion {
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             let sql = try ProviderSQL.sql(transaction)
             guard let row = try await sql.raw("""
@@ -100,12 +101,15 @@ extension ProviderConnectionService {
 
     private func commit(_ credentials: ProviderCredentials, prepared: Prepared, actor: AuthContext) async throws -> Status {
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await ProviderSQL.lockParticipant(prepared.participantID, on: transaction)
             let approved = try await ProviderRegistrationStore.requireApproved(prepared.approved.configuration.id, on: transaction, lock: true)
             guard approved.generation == prepared.approved.generation else { throw ProviderFailure.fenced }
             let sql = try ProviderSQL.sql(transaction)
             guard let row = try await sql.raw("""
                 SELECT id FROM provider_link_intents WHERE id = \(bind: prepared.id) AND status = 'dispatched'
+                    AND participant_id = \(bind: prepared.participantID) AND registration_id = \(bind: approved.configuration.id)
+                    AND registration_generation = \(bind: approved.generation) AND connection_id IS NULL
                 """)
                 .first(), try row.decode(column: "id", as: UUID.self) == prepared.id else { throw ProviderFailure.fenced }
             let connection = try await self.connect(
@@ -131,7 +135,7 @@ extension ProviderConnectionService {
             try await ProviderSQL.lockParticipant(prepared.participantID, on: transaction)
             let row = try await ProviderSQL.sql(transaction)
                 .raw("""
-                    UPDATE provider_link_intents SET status = 'uncertain'
+                    UPDATE provider_link_intents SET status = 'uncertain', verifier_envelope = ''
                     WHERE id = \(bind: prepared.id) AND status = 'dispatched' RETURNING id
                     """)
                 .first()

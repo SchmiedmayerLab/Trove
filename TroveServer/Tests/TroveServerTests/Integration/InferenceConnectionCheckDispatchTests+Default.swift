@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import Fluent
+import FluentPostgresDriver
 import Foundation
 import SQLKit
 import Testing
@@ -117,6 +118,31 @@ extension InferenceConnectionCheckDispatchTests {
         try await current.insertAttempt(on: database)
         let row = try #require(try await sql.raw("SELECT credential_selection_audit_id FROM inference_connection_check_attempts").first())
         #expect(try row.decode(column: "credential_selection_audit_id", as: UUID.self) == current.selection)
+        try await Self.verifyOneAdmissionAfterUnknownOutcome(current, on: database)
+    }
+
+    /// An open check blocks the insert guard for ten minutes. Afterwards the guard admits one new check at a time.
+    private static func verifyOneAdmissionAfterUnknownOutcome(_ check: AssignedDefaultCheck, on database: any Database) async throws {
+        await #expect(throws: (any Error).self) { try await check.insertAttempt(on: database) }
+        try await LedgerFixtures.backdate(
+            "inference_connection_check_attempts", by: InferenceConnectionCheckSchema.unknownOutcomeBlockSeconds + 1, on: database
+        )
+        if database is any PostgresDatabase {
+            let competing = try await database.transaction { transaction in
+                let writer = try #require(transaction as? any SQLDatabase)
+                try await check.insertAttempt(on: transaction)
+                let waiting = Task { try await check.insertAttempt(on: database) }
+                try await Self.waitForAllowanceContention(on: writer)
+                return waiting
+            }
+            await #expect(throws: (any Error).self) { try await competing.value }
+        } else {
+            try await check.insertAttempt(on: database)
+            await #expect(throws: (any Error).self) { try await check.insertAttempt(on: database) }
+        }
+        let sql = try #require(database as? any SQLDatabase)
+        let open = try await sql.raw("SELECT audit_id FROM inference_connection_check_attempts WHERE settled_at IS NULL").all()
+        #expect(open.count == 2)
     }
 
     @Test

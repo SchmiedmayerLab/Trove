@@ -23,10 +23,11 @@ struct TeamMemberTests {
     }
 
     static func setRole(
-        _ role: Components.Schemas.TeamRole, of membership: UUID, in team: UUID, token: String, app: Application
+        _ role: Components.Schemas.TeamRole, of membership: UUID, in team: UUID, token: String, app: Application, version: Int64 = 1
     ) async throws -> TestingHTTPResponse {
         try await app.sendRequest(.PATCH, "\(apiBasePath)/groups/\(team)/members/\(membership)") { request in
             request.bearerAuth(token)
+            request.headers.replaceOrAdd(name: "If-Match", value: MembershipTag.make(membership, version: version))
             try request.encodeJSONBody(Components.Schemas.TeamMemberRoleInput(role: role))
         }
     }
@@ -78,9 +79,11 @@ struct TeamMemberTests {
             #expect(promoted.status == .ok)
             #expect(try promoted.content.decode(Components.Schemas.TeamMember.self).role == .admin)
             #expect(try await TeamAuthority.role(of: .init(issuer: TestApp.researcherIssuer, subject: "member"), in: team, on: app.db) == .admin)
+            #expect(try promoted.content.decode(Components.Schemas.TeamMember.self).stateTag == MembershipTag.make(member, version: 2))
+            #expect(try await Self.setRole(.researcher, of: member, in: team, token: token, app: app).status == .preconditionFailed)
             // Setting the current role changes nothing.
-            #expect(try await Self.setRole(.admin, of: member, in: team, token: token, app: app).status == .ok)
-            #expect(try await Self.setRole(.researcher, of: member, in: team, token: token, app: app).status == .ok)
+            #expect(try await Self.setRole(.admin, of: member, in: team, token: token, app: app, version: 2).status == .ok)
+            #expect(try await Self.setRole(.researcher, of: member, in: team, token: token, app: app, version: 2).status == .ok)
             #expect(try await TeamFixtures.auditRows(on: app.db) == [
                 .init(action: "team.member.role.changed", actor: "administrator", group: team, target: member, version: "admin"),
                 .init(action: "team.member.role.changed", actor: "administrator", group: team, target: member, version: "researcher")

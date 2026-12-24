@@ -14,6 +14,12 @@ import SQLKit
 /// Reads the team roles and study grants that Trove stores for a researcher.
 /// Checks that guard an effect read on the transaction of that effect.
 enum TeamAuthority {
+    struct Membership: Sendable {
+        let id: UUID
+        let role: AuthContext.GroupRole
+        let since: Date
+    }
+
     /// The SQL database of a read. A read on an effect's PostgreSQL transaction requires read committed, so that a
     /// removal, demotion or revocation that committed while the transaction waited for a lock is seen.
     private static func sqlDatabase(_ database: any Database) async throws -> any SQLDatabase {
@@ -62,10 +68,10 @@ enum TeamAuthority {
         of member: AuditActor,
         in group: UUID,
         on database: any Database
-    ) async throws -> (role: AuthContext.GroupRole, since: Date)? {
+    ) async throws -> Membership? {
         let sql = try await sqlDatabase(database)
         let row = try await sql.raw("""
-            SELECT role, created_at FROM team_memberships
+            SELECT id, role, created_at FROM team_memberships
             WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
                 AND removed_at IS NULL
             """)
@@ -74,7 +80,7 @@ enum TeamAuthority {
             guard let role = AuthContext.GroupRole(rawValue: try row.decode(column: "role", as: String.self)) else {
                 throw ServerError.unexpectedError
             }
-            return (role, try row.decode(column: "created_at", as: Date.self))
+            return try .init(id: row.decode(column: "id", as: UUID.self), role: role, since: row.decode(column: "created_at", as: Date.self))
         }
     }
 

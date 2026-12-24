@@ -16,6 +16,10 @@ enum InferenceConnectionCheckSchema {
     }
 
     private static let minimumIntervalSeconds = 60
+    /// Seconds after its reservation in which a check may be sent.
+    private static let checkDispatchWindowSeconds = 60
+    /// Seconds after its reservation in which a check without a known outcome blocks further checks of its allowance.
+    static let unknownOutcomeBlockSeconds = 600
 
     // Round down and block through the cutoff second so rounding cannot shorten the interval.
     private static let postgresClock: SQLQueryString = "FLOOR(EXTRACT(EPOCH FROM statement_timestamp()))::BIGINT"
@@ -219,11 +223,24 @@ enum InferenceConnectionCheckSchema {
         return try row?.decode(column: "available", as: Bool.self) == true
     }
 
-    private static func allowanceFence(allowanceID: SQLQueryString, now: SQLQueryString) -> SQLQueryString {
-        // An unresolved dispatch has no time-based expiry.
+    /// Requires, on the database clock, that the attempt is open and still in its dispatch window.
+    static func requireDispatch(_ auditID: UUID, on sql: any SQLDatabase) async throws {
+        let now = try clock(on: sql)
+        let row = try await sql.raw("""
+            SELECT audit_id FROM inference_connection_check_attempts
+            WHERE audit_id = \(bind: auditID) AND settled_at IS NULL AND reserved_at > \(now) - \(literal: checkDispatchWindowSeconds)
+            """)
+            .first()
+        guard row != nil else { throw InferenceConnectionService.Failure.unavailable }
+    }
+
+    static func allowanceFence(allowanceID: SQLQueryString, now: SQLQueryString) -> SQLQueryString {
+        // An open or uncertain check blocks by its reservation, any other by its settlement.
         """
         EXISTS (SELECT 1 FROM inference_connection_check_attempts
-            WHERE upstream_allowance_id = \(allowanceID) AND (result = 'uncertain' OR settled_at IS NULL OR settled_at >= \(now) - \(literal: minimumIntervalSeconds)))
+            WHERE upstream_allowance_id = \(allowanceID) AND (
+                (result <> 'uncertain' AND settled_at >= \(now) - \(literal: minimumIntervalSeconds))
+                OR ((settled_at IS NULL OR result = 'uncertain') AND reserved_at >= \(now) - \(literal: unknownOutcomeBlockSeconds))))
         """
     }
 
@@ -299,10 +316,6 @@ extension InferenceConnectionCheckSchema {
             .run()
         try await sql.raw("""
             CREATE INDEX inference_check_allowance_settled ON inference_connection_check_attempts (upstream_allowance_id, settled_at)
-            """)
-            .run()
-        try await sql.raw("""
-            CREATE UNIQUE INDEX inference_check_one_unsettled ON inference_connection_check_attempts (upstream_allowance_id) WHERE settled_at IS NULL
             """)
             .run()
         for statement in isPostgres ? postgresGuards : sqliteGuards {

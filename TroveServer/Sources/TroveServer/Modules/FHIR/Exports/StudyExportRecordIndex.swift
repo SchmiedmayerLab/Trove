@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Fluent
 import Foundation
 import SQLKit
 import TroveAPITypes
@@ -33,14 +34,20 @@ final class StudyExportRecordIndex: Sendable {
         try records.append(entry)
     }
 
-    func insert(count: Int, under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
+    /// The deferred reference to the ready export is checked at commit, so the caller must hold the transaction.
+    private func beginBuild(_ lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws -> StudyExportExecution {
+        guard (sql as? any Database)?.inTransaction == true else { throw AuditError.transactionRequired }
         let execution = StudyExportExecution(sql: sql)
         guard try await execution.renew(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
         try await sql.raw("""
             INSERT INTO study_export_index_builds (job_id, attempt_id) VALUES (\(bind: lease.jobID), \(bind: lease.attemptID))
             """)
             .run()
+        return execution
+    }
 
+    func insert(count: Int, under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
+        let execution = try await beginBuild(lease, on: sql)
         _ = try records.rewind()
         let encoder = JSONEncoder()
         // Match the compact API JSON. Members and their outputs contain no Date fields.

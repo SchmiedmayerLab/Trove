@@ -255,9 +255,17 @@ struct InferenceProvisioningTests {
         try await Self.withApp { app in
             let provider = Provider()
             _ = try await Self.provisioning(Self.routeJSON(teams: [Self.lab]), provider: provider, on: app).run()
+            let registrationIDs = try await Self.strings("id", on: app, """
+                SELECT id FROM inference_route_registrations WHERE route_id = 'gateway' AND generation = 1
+                """)
+            let registrationID = try #require(registrationIDs.first)
+            #expect(registrationIDs.count == 1 && UUID(uuidString: registrationID) != nil)
             let next = Self.routeJSON(teams: [Self.lab, Self.sleep], generation: 2, model: "gateway-model-2")
             let report = try await Self.provisioning(next, provider: provider, on: app).run()
             #expect(report.registrations == [.advanced])
+            #expect(try await Self.strings("id", on: app, """
+                SELECT id FROM inference_route_registrations WHERE route_id = 'gateway' AND generation = 2
+                """) == [registrationID])
             #expect(report.credentials == [.carried])
             #expect(report.assignments == 2)
             #expect(report.defaultSelected)

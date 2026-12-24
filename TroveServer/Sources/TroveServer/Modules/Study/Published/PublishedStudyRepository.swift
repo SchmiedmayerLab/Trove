@@ -77,8 +77,8 @@ final class PublishedStudyRepository: Module, Sendable {
     }
 
     /// Lookup: returns the latest published revision for a specific study.
-    func findLatestPublished(forStudyId studyId: UUID) async throws -> PublishedStudy? {
-        try await PublishedStudy.query(on: database)
+    func findLatestPublished(forStudyId studyId: UUID, on transaction: (any Database)? = nil) async throws -> PublishedStudy? {
+        try await PublishedStudy.query(on: transaction ?? database)
             .filter(\.$study.$id == studyId)
             .sort(\.$revision, .descending)
             .first()

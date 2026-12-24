@@ -27,19 +27,22 @@ extension GroupService {
         )
     }
 
-    /// The study's active grants.
-    func listStudyAccess(studyID: UUID) async throws -> [StudyAccessGrantRecord] {
+    /// The study's active grants and the state tag for naming its principal investigator.
+    func listStudyAccess(studyID: UUID) async throws -> (grants: [StudyAccessGrantRecord], tag: PrincipalInvestigatorTag) {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
         return try await repository.database.transaction { transaction in
             _ = try await self.authorizationService.authorizeStudyAccess(access, kind: nil, on: transaction, lock: false)
-            return try await StudyAccessRepository.active(study: studyID, on: transaction)
+            // Read the tag first. A change between the two reads then makes the tag stale instead of covering an unseen grant.
+            let tag = try await StudyAccessRepository.principalInvestigatorTag(study: studyID, on: transaction)
+            return (try await StudyAccessRepository.active(study: studyID, on: transaction), tag)
         }
     }
 
     /// Grants study access to an active member of the study's team; `created` is false when the member already holds
-    /// it. Naming a principal investigator revokes the grant of the current one in the same transaction.
+    /// it. Naming a principal investigator requires the current state tag and revokes the grant of the current one in the
+    /// same transaction.
     func grantStudyAccess(
-        studyID: UUID, membershipID: UUID, kind: AuthContext.StudyGrant
+        studyID: UUID, membershipID: UUID, kind: AuthContext.StudyGrant, expectedPI: PrincipalInvestigatorTag? = nil
     ) async throws -> (grant: StudyAccessGrantRecord, created: Bool) {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
         return try await repository.database.transaction { transaction in
@@ -53,6 +56,14 @@ extension GroupService {
             let holders = try await StudyAccessRepository.lockActive(
                 study: studyID, kind: kind, membership: kind == .principalInvestigator ? nil : membershipID, on: transaction
             )
+            if kind == .principalInvestigator {
+                guard let expectedPI,
+                      try await StudyAccessRepository.principalInvestigatorTag(study: studyID, on: transaction) == expectedPI else {
+                    throw ServerError.preconditionFailed("The principal investigator changed. Reload study access and try again.")
+                }
+            } else if expectedPI != nil {
+                throw ServerError.badRequest("If-Match applies only to principal investigator grants")
+            }
             if let existing = holders.first(where: { $0.membershipID == membershipID }) {
                 return (existing, false)
             }

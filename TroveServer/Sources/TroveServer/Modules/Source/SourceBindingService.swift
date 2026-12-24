@@ -31,8 +31,11 @@ final class SourceBindingService: Module, Sendable {
     func revoke(id: UUID) async throws -> (binding: SourceBinding, changed: Bool) {
         let context = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await Self.lockParticipant(context, on: transaction)
             let binding = try await self.find(id: id, participantID: participantID, on: transaction)
+            // Provider and questionnaire sources end with their connection or enrollment.
+            guard binding.kind == .participantApp else { throw ServerError.notFound("Native source binding not found") }
             guard binding.revokedAt == nil else {
                 return (binding, false)
             }

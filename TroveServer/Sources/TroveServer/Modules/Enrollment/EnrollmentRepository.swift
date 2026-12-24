@@ -42,22 +42,21 @@ final class EnrollmentRepository: Module, Sendable {
             .first()
     }
 
-    func create(_ enrollment: Enrollment, period: EnrollmentPeriod = .ongoing) async throws -> Enrollment {
+    func create(_ enrollment: Enrollment, period: EnrollmentPeriod, on transaction: any Database) async throws -> Enrollment {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
         try period.validate()
-        return try await database.transaction { transaction in
-            // Holds the lifecycle state until the enrollment commits, so a concurrent pause or closure waits for it.
-            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireRecruitment()
-            try await enrollment.save(on: transaction)
-            guard let stored = try await Enrollment.find(enrollment.requireID(), on: transaction), let start = stored.createdAt else {
-                throw ServerError.unexpectedError
-            }
-            if let end = try period.resolve(at: start) {
-                stored.endsAt = end
-                try await stored.save(on: transaction)
-            }
-            guard let result = try await Enrollment.find(stored.requireID(), on: transaction) else { throw ServerError.unexpectedError }
-            return result
+        // Holds the lifecycle state until the enrollment commits, so a concurrent pause or closure waits for it.
+        try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireRecruitment()
+        try await enrollment.save(on: transaction)
+        guard let stored = try await Enrollment.find(enrollment.requireID(), on: transaction), let start = stored.createdAt else {
+            throw ServerError.unexpectedError
         }
+        if let end = try period.resolve(at: start) {
+            stored.endsAt = end
+            try await stored.save(on: transaction)
+        }
+        guard let result = try await Enrollment.find(stored.requireID(), on: transaction) else { throw ServerError.unexpectedError }
+        return result
     }
 
     func update(_ enrollment: Enrollment) async throws -> Enrollment {

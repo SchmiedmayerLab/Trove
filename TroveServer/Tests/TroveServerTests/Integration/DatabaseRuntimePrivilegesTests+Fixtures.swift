@@ -26,6 +26,27 @@ extension DatabaseRuntimePrivilegesTests {
         try await removeRole(group, databaseName: fixture.databaseName, on: fixture.admin)
     }
 
+    /// The revoke of `grant-runtime.sql`: no login may execute a routine that the grants after it do not name.
+    static func revokeRoutines(role: String, on sql: any SQLDatabase) async throws {
+        let statements = try await sql.raw("""
+            SELECT format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I', routine.oid::regprocedure, \(bind: role)::text) AS statement
+            FROM pg_catalog.pg_proc routine
+            WHERE routine.pronamespace = 'public'::regnamespace
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_depend
+                    WHERE classid = 'pg_catalog.pg_proc'::regclass AND objid = routine.oid AND deptype = 'e'
+                )
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))) acl
+                    WHERE acl.grantee IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = \(bind: role)))
+                )
+            """)
+            .all(decodingColumn: "statement", as: String.self)
+        for statement in statements {
+            try await sql.raw("\(unsafeRaw: statement)").run()
+        }
+    }
+
     static func grantExportRuntime(_ role: String, on sql: any SQLDatabase) async throws {
         try await StudyExportPrivilegesTests.grantRuntime(role: role, on: sql)
         try await sql.raw("""

@@ -322,15 +322,20 @@ extension InferenceConnectionCheckDispatchTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let row = try #require(try await sql
                 .raw("""
-                    SELECT measured_input, measured_output FROM inference_connection_check_attempts WHERE result = \(bind: allCounts ? "failed" : "uncertain")
+                    SELECT reserved_at, measured_input, measured_output FROM inference_connection_check_attempts WHERE result = \(bind: allCounts ? "failed" : "uncertain")
                     """)
                 .first())
             #expect(try row.decode(column: "measured_input", as: Int64.self) == 160)
             #expect(try row.decode(column: "measured_output", as: Int64?.self) == (allCounts ? 1 : nil))
-            // A later window keeps the unresolved lower bound. The fully measured receipt ages out.
-            let available = InferenceLedgerSchema.hasCapacity(allowance: "'check-pool'", day: "9223372036854775807", input: "10000", output: "1")
-            let capacity = try #require(try await sql.raw("SELECT \(available) AS fits").first())
-            #expect(try capacity.decode(column: "fits", as: Bool.self) == allCounts)
+            // A day that starts within the hour keeps the observed lower bound of the uncertain check. The measured check ages out.
+            let reservedAt = try Int(row.decode(column: "reserved_at", as: Int64.self))
+            for (delay, input, fits) in [(3600, 9840, true), (3600, 9841, allCounts), (3601, 10_000, true)] {
+                let available = InferenceLedgerSchema.hasCapacity(
+                    allowance: "'check-pool'", day: "\(literal: reservedAt + delay)", input: "\(literal: input)", output: "1"
+                )
+                let capacity = try #require(try await sql.raw("SELECT \(available) AS fits").first())
+                #expect(try capacity.decode(column: "fits", as: Bool.self) == fits)
+            }
         }
     }
 
