@@ -23,9 +23,10 @@ Build with `swift build --package-path TroveAPI --product trove`. Use `trove --h
 and each command's `--help` for arguments. The server URL must include the API
 version path. Except for recording and export downloads, output is one typed JSON
 document on standard output; `trove questionnaire export` writes the stored FHIR
-resource itself. Errors go to
+resource itself, and `trove inference disable` and `trove inference revoke`
+succeed without output. Errors go to
 standard error and exit nonzero without printing credentials or server response
-bodies.
+text; a refusal's validation findings are included.
 
 Run from SwiftPM's product directory with its adjacent resource bundles. Copying
 only the executable can omit resources required by its dependencies. There is no
@@ -91,7 +92,9 @@ on macOS, supply an already-issued access token through
 credential provider. An explicit token option always takes precedence over a
 stored sign-in. Do not place a token in command arguments or environment
 variables. Credential files must be regular, owned by the current user, and
-unreadable by other users (for example mode `0600`). Symlinks, terminal input,
+unreadable by other users (for example mode `0600`). On macOS, a file with an
+access control list is rejected, and so is a file on a volume that cannot report
+access control lists. Symlinks, terminal input,
 oversized credentials and header-control characters are rejected. These tokens
 are held only for the command and are not renewed.
 
@@ -213,8 +216,9 @@ for every download and audits the release.
 The output contains the original bytes described by the attachment, including
 when the server stores a compressed representation. The CLI requests identity HTTP
 encoding and rejects an encoded response before saving any output bytes. Binary HTTP transport
-preserves CSV, JSON, FHIR, CDA and PPG source bytes; the required original-media
-header must name a registered supported type. JSON values and version parameters
+preserves the source bytes of every format. The required original-media header must
+name a media type registered for the recording's format; a `source-file` attachment
+names the type its source declared. JSON values and version parameters
 are not decoded or rewritten. Downloads stream with
 backpressure on macOS and Linux into a private temporary file in the destination
 directory. On macOS, inherited extended ACLs on staging storage are rejected
@@ -489,8 +493,10 @@ Approval is a separate operation.
 A failed command writes one JSON document to standard error, for example
 `{"error":{"code":"conflict","httpStatus":412}}`. The HTTP status is present
 for server rejections.
-Server response bodies and credentials are omitted.
+When the server explains a refusal with validation findings, such as a publication whose collection route became unavailable, `diagnostics` lists them in the form of the validation reports.
+Other server response text and credentials are omitted.
 An uncertain hosted generation can include a `recovery` hint with the job, study and request IDs, also for HTTP 403, 409, 412 and server error responses.
+When `export create` or `export execute` fails while an archive is prepared, the document includes the `exportId`.
 Validation results use the standard-output contract above, including exits 2–4.
 Interactive `login` prints its browser URL to the terminal before any final
 diagnostic. Commands that accept token input require no interactive prompts.
@@ -500,13 +506,15 @@ diagnostic. Commands that accept token input require no interactive prompts.
 | 1 | `request_failed`, `http_error` | Transport or decoding failure, or another HTTP rejection. Verify state before retrying a write. |
 | 1 | `output_failed`, `output_exists`, `recording_too_large` | Output could not be delivered. |
 | 1 | `partial_export_output` | An export download stopped after writing part of the archive to standard output. Discard that output. |
-| 1 | `export_preparation_blocked` | Archive preparation is blocked. The document includes the `exportId`. |
+| 1 | `export_preparation_blocked` | Archive preparation is blocked. |
+| 1 | `export_preparation_pending` | The archive was not ready within the waiting time. |
 | 10 | `unauthenticated` | HTTP 401. |
 | 10 | `login_required` | Sign in for this server and client or supply a token. |
 | 11 | `forbidden` | HTTP 403. |
 | 12 | `conflict` | HTTP 409 or 412. Read the current state before deciding whether to retry. |
 | 69 | `login_unsupported` | Use token input on this platform. |
 | 64 | `invalid_arguments`, `invalid_input`, `invalid_credential`, `invalid_endpoint` | Correct the invocation, input or credential source. Use command help for accepted arguments. |
+| 64 | `terminal_output` | Redirect the standard output of an export download to a file or a pipe. |
 | 64 | `interactive_terminal_required`, `invalid_issuer` | Run sign-in in an interactive terminal with a valid issuer URL. |
 | 1 | `identity_provider_failed`, `callback_unavailable`, `login_timed_out`, `login_denied`, `login_failed`, `credential_store_failed` | Sign-in or credential storage failed. |
 | 1 | `revocation_failed` | The local sign-in was removed. The identity provider did not confirm revocation. |
@@ -549,7 +557,10 @@ trove export download --server "$server" --token-file "$token_file" "$export_id"
 Creation captures current versions by default.
 Use `--history` to include eligible superseded versions.
 Reuse the request ID, scope and version policy when retrying an interrupted capture.
-By default, creation waits for preparation and reports progress on an interactive terminal.
+By default, creation waits up to 60 minutes for preparation and reports progress on an interactive terminal.
+Use `--wait-minutes` to wait between 1 and 1440 minutes.
+Preparation continues on the server when the command stops waiting; `trove export execute` with the reported `exportId` continues it.
+A token from `--token-file` or `--token-stdin` is not renewed, so use a stored sign-in for a wait longer than the token's lifetime.
 Use `--queue-only` to capture the membership, then run `trove export execute <export-id> --study <study-id>` to prepare the archive under a fresh authorization check.
 
 ### Capture Scope
@@ -559,7 +570,7 @@ Use `--no-tasks`, `--no-clinical-documents` or `--no-measurements` to omit a cat
 Repeat `--measurement 'profile-url|source-token'` to select specific measurement types.
 A profile URL without a source token selects all its sources.
 Use `--start` and `--end` with RFC 3339 timestamps for an inclusive start and exclusive end.
-Repeat `--subject` to restrict the export to listed study-scoped subject UUIDs.
+Repeat `--subject` to restrict the export to listed study-scoped subject UUIDs, or use `--no-subjects` to select none.
 A capture includes only task occurrences that had opened by the capture time.
 
 ### Archive
@@ -571,6 +582,6 @@ Completed tasks refer to the accepted QuestionnaireResponse, and retained defini
 The archive includes counts and reasons for retained collection omissions that match the capture scope.
 
 `trove export page` reads the member index in pages of at most 100 entries.
-`trove export download` verifies the archive size and SHA-256 before writing it to stdout.
+`trove export download` verifies the archive size and SHA-256 before writing it to stdout, and refuses to write to a terminal.
 Every download rechecks current access to the captured members.
 A denied member blocks disclosure of the entire archive.

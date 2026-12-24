@@ -75,6 +75,25 @@ struct CLIInputTests {
         #expect(throws: CLIError.invalidCredential) { try CredentialInput.read(file: directory.path, standardInput: false) }
     }
 
+    #if os(macOS)
+    @Test
+    func rejectsTokenFileWithAnExtendedReadGrant() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("trove-cli-acl-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("token")
+        try Data("synthetic-test-credential".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let chmod = Process()
+        chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        chmod.arguments = ["+a", "everyone allow read", file.path]
+        try chmod.run()
+        chmod.waitUntilExit()
+        try #require(chmod.terminationStatus == 0)
+        #expect(throws: CLIError.invalidCredential) { try CredentialInput.read(file: file.path, standardInput: false) }
+    }
+    #endif
+
     @Test
     func refusesEveryRedirect() throws {
         let session = URLSession(configuration: .ephemeral)

@@ -46,15 +46,7 @@ struct InferenceCredentialOptions: ParsableArguments {
               metadata.st_size <= 4096 else {
             throw CLIError.invalidCredential
         }
-        #if os(macOS)
-        if let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) {
-            acl_free(UnsafeMutableRawPointer(acl))
-            throw CLIError.invalidCredential
-        }
-        guard errno == ENOENT else {
-            throw CLIError.invalidCredential
-        }
-        #endif
+        try CredentialInput.rejectExtendedACL(descriptor)
         return try readBytes(FileHandle(fileDescriptor: descriptor, closeOnDealloc: false))
     }
 
