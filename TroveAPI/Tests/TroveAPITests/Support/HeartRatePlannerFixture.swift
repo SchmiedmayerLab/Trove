@@ -77,6 +77,7 @@ enum HeartRatePlannerFixture {
     }
 
     static func ranges(_ plan: HealthKitQueryPlan) -> [Range<Date>] {
-        plan.queries.compactMap { query in query.definition.end.map { query.definition.start..<$0 } }.sorted { $0.lowerBound < $1.lowerBound }
+        plan.queries.compactMap { query in query.definition.end.map { query.definition.start..<$0 } }
+            .sorted { ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound) }
     }
 }
