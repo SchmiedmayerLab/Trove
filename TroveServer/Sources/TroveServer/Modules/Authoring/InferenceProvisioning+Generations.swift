@@ -127,6 +127,21 @@ extension InferenceProvisioning {
         return .previousRevoked
     }
 
+    /// Whether an administrator revoked the previous credential before this run settled the first write of an earlier one.
+    /// That write may have carried the revoked key, so the new credential is revoked too.
+    func settledAfterRevocation(
+        _ route: RouteRegistration, credentialID: UUID, versionID: UUID, on sql: any SQLDatabase
+    ) async throws -> Bool {
+        guard let previous = try await previousCredential(route, on: sql) else {
+            return false
+        }
+        let reviewed = InferenceConnectionService.ReviewedCredentialRoute(
+            id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
+        )
+        let credential = CarriedCredential(route: reviewed, id: credentialID, written: versionID)
+        return try await followPrevious(previous, credential: credential) == .previousRevoked
+    }
+
     /// Reads the key of the previous generation's active version from the vault and checks its binding.
     private func carriedKey(_ previous: PreviousCredential, configured: InferenceConnectionService.Route) async throws -> Data {
         guard let makeVault = configured.platformCredentialVault, let versionID = previous.active,

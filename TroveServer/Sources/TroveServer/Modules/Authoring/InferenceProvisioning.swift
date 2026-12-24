@@ -312,12 +312,18 @@ extension InferenceProvisioning {
             guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
                 return .unconfirmed
             }
+            guard try await !settledAfterRevocation(route, credentialID: credentialID, versionID: pending.id, on: sql) else {
+                return .previousRevoked
+            }
             outcome = .recovered
         } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
             let request = InferenceConnectionService.PlatformCredentialRotationRequest(
                 route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
             )
             try await service.activateConfirmedPlatformCredential(request, access: access)
+            guard try await !settledAfterRevocation(route, credentialID: credentialID, versionID: confirmed.id, on: sql) else {
+                return .previousRevoked
+            }
             outcome = .imported
         } else {
             let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
