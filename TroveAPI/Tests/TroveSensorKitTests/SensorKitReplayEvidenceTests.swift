@@ -64,7 +64,7 @@ struct SensorKitReplayEvidenceTests {
     }
 
     @Test
-    func authorityIsRecordedOnlyWithCompletedStagingAndRemainsTheFirstAuthority() async throws {
+    func consentsAreRecordedOnlyWithCompletedStagingAndAccumulate() async throws {
         let fixture = SensorKitJournalFixture()
         try await fixture.withJournal { journal, _ in
             let batch = try fixture.batch()
@@ -72,17 +72,18 @@ struct SensorKitReplayEvidenceTests {
             let retained = try evidence(batch, receipt: Data("first-facts".utf8))
             try await journal.prepareSensorKitBatch(from: initial, nextCursor: Data("prepared".utf8), evidence: retained)
             let firstPage = try await journal.sensorKitBatchEvidencePage(sourceID: fixture.sourceID, sourceTypeIdentifier: batch.sourceToken)
-            #expect(firstPage.first?.stagedAuthority == nil)
+            #expect(firstPage.first?.stagedConsents.isEmpty == true)
+            let first = UUID(), later = UUID()
             let before = try await journal.checkpoint(for: fixture.sourceID)
             _ = try await journal.stageSensorKitBatch(
-                from: before, nextCursor: Data("staged".utf8), payloads: [], evidence: retained, authority: String(repeating: "a", count: 64)
+                from: before, nextCursor: Data("staged".utf8), payloads: [], evidence: retained, consents: [first]
             )
             let second = try await journal.checkpoint(for: fixture.sourceID)
             _ = try await journal.stageSensorKitBatch(
-                from: second, nextCursor: Data("restaged".utf8), payloads: [], evidence: retained, authority: String(repeating: "b", count: 64)
+                from: second, nextCursor: Data("restaged".utf8), payloads: [], evidence: retained, consents: [first, later]
             )
             let page = try await journal.sensorKitBatchEvidencePage(sourceID: fixture.sourceID, sourceTypeIdentifier: batch.sourceToken)
-            #expect(page.first?.stagedAuthority == String(repeating: "a", count: 64))
+            #expect(page.first?.stagedConsents == [first, later])
             #expect(page.first?.evidence == retained)
         }
     }

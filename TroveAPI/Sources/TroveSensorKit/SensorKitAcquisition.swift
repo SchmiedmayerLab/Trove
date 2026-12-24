@@ -37,6 +37,8 @@ public actor SensorKitAcquisition {
     }
 
     struct PreparedPage: Sendable {
+        /// The SensorKit record of each payload.
+        let sourceRecordIDs: [UUID]
         let payloads: [EventDeliveryJournal.Payload]
         let declarations: [[Components.Schemas.RecordingTransferDeclaration]]
     }
@@ -184,8 +186,9 @@ public actor SensorKitAcquisition {
             nextCursor: receipt.encoded(),
             payloads: prepared.payloads,
             evidence: evidence,
-            authority: snapshot.authorityFingerprint(),
+            consents: snapshot.acceptedConsents,
             recordingDeclarations: prepared.declarations,
+            sourceRecordIDs: prepared.sourceRecordIDs,
             recordingSlices: batch.slicePreparation?.slices ?? []
         )
     }

@@ -69,7 +69,7 @@ struct SensorKitRecordingAcquisitionTests {
                 sourceID: fixture.journal.sourceID, sourceTypeIdentifier: batch.sourceToken, deviceProductType: batch.deviceProductType
             ).first)
             #expect(retained.evidence.coordinate == batch.coordinate)
-            #expect(retained.stagedAuthority == nil)
+            #expect(retained.stagedConsents.isEmpty)
         }
     }
 
@@ -99,7 +99,7 @@ struct SensorKitRecordingAcquisitionTests {
                     nextCursor: Data([2]),
                     payloads: prepared.payloads,
                     evidence: altered,
-                    authority: snapshot.authorityFingerprint(),
+                    consents: snapshot.acceptedConsents,
                     recordingDeclarations: prepared.declarations
                 )
             }
@@ -107,7 +107,7 @@ struct SensorKitRecordingAcquisitionTests {
             #expect(try await journal.checkpoint(for: fixture.journal.sourceID).cursor == checkpoint.cursor)
             #expect(try await journal.sensorKitBatchEvidencePage(
                 sourceID: fixture.journal.sourceID, sourceTypeIdentifier: batch.sourceToken
-            ).first?.stagedAuthority == nil)
+            ).first?.stagedConsents.isEmpty == true)
         }
     }
 

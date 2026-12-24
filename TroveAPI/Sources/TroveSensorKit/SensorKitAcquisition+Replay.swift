@@ -22,13 +22,13 @@ extension SensorKitAcquisition {
         let authority: String
     }
 
-    /// Replay progress is separate from the live cursor and scoped to accepted authority, never to observation time.
-    func replayHistory<Sample: SensorKitSampleProtocol>(
+    /// Reads the retained batches again that a study may receive and that were staged before its consent. `replay` fetches
+    /// one batch from SensorKit. Progress is separate from the live cursor and scoped to accepted authority, never to
+    /// observation time.
+    func replayHistory<Replayed>(
         context: ReplayContext,
-        sensorKit: GroveSensorKit.SensorKit,
-        sensor: Sensor<Sample>,
-        ecgProcessingLimits: SensorKitECGProcessingLimits = .init(),
-        collect: @Sendable (GroveSensorKit.SensorKit.AnchoredBatch<Sample.SafeRepresentation>, UUID) async throws -> Void
+        replay: @Sendable (GroveSensorKit.SensorKit.BatchReplayToken) async throws -> Replayed,
+        collect: @Sendable (Replayed, UUID) async throws -> Void
     ) async throws -> Bool {
         guard let snapshot = context.state.snapshot else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
@@ -46,11 +46,12 @@ extension SensorKitAcquisition {
             for row in rows {
                 try await checkSession()
                 _ = try await journal.collectionCheckpoint(for: context.sourceID, state: context.state, queryID: queryID)
-                if try row.stagedAuthority == context.authority || !snapshot.maySelect(
-                    profile: context.profile,
+                if try !snapshot.hasUnstagedStudy(
+                    for: context.profile,
                     sourceTypeIdentifier: context.sourceToken,
                     effectiveStart: row.evidence.effectiveStart,
-                    effectiveEnd: row.evidence.effectiveEnd
+                    effectiveEnd: row.evidence.effectiveEnd,
+                    staged: row.stagedConsents
                 ) {
                     var receipt = try SensorKitBatchReceipt(encoded: row.evidence.firstReceipt)
                     receipt.phase = .staged
@@ -61,8 +62,7 @@ extension SensorKitAcquisition {
                     guard token.deviceProductType == device, token.acquisitionBatch.stableValue == row.evidence.coordinate else {
                         throw AcquisitionError.retryMismatch
                     }
-                    let batch = try await sensorKit.replay(token, from: sensor, ecgProcessingLimits: ecgProcessingLimits)
-                    try await collect(batch, queryID)
+                    try await collect(try await replay(token), queryID)
                 }
                 remaining -= 1
                 if remaining == 0 {

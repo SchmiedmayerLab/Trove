@@ -20,6 +20,11 @@ extension ParticipantCollectionSnapshot {
         let windows: [Components.Schemas.ConsentCollectionWindow]
     }
 
+    /// Every consent of the saved plans, whatever it covers.
+    public var acceptedConsents: Set<UUID> {
+        Set(plans.flatMap(\.windows).compactMap { UUID(uuidString: $0.consentId) })
+    }
+
     /// Foreground review is offered only for an exact retained CDA source and source-document-date scope.
     public var permitsDocumentReview: Bool {
         acquisitionStreams.contains { $0.timeBasis == .cdaSourceDocumentPeriod }
@@ -80,10 +85,11 @@ extension ParticipantCollectionSnapshot {
             .min()
     }
 
-    /// Conservative batch preflight, never a grant: each output still needs its own `consentIDs` selection.
+    /// Whether a study may receive a part of a retained batch and had no consent for it when the batch was staged. This
+    /// is never a grant: each output still needs its own `consentIDs` selection.
     /// A batch's closed min/max may include points at its final instant, so equality at a window start remains eligible.
-    public func maySelect(
-        profile: CollectionObservationProfile, sourceTypeIdentifier: String, effectiveStart: Date, effectiveEnd: Date
+    public func hasUnstagedStudy(
+        for profile: CollectionObservationProfile, sourceTypeIdentifier: String, effectiveStart: Date, effectiveEnd: Date, staged: Set<UUID>
     ) throws -> Bool {
         guard effectiveStart.timeIntervalSince1970.isFinite, effectiveEnd.timeIntervalSince1970.isFinite,
               effectiveStart <= effectiveEnd else { throw CollectionError.invalidPlan }
@@ -91,15 +97,11 @@ extension ParticipantCollectionSnapshot {
               permitsAcquisition(of: profile, sourceTypeIdentifier: sourceTypeIdentifier) else {
             return false
         }
-        return plans.contains { plan in
-            plan.windows.contains { window in
-                window.requirements.contains { requirement in
-                    requirement.sourceKind == .participantApp && requirement.profile == profile.rawValue
-                        && profile.matchesSource(expected: requirement.sourceTypeIdentifier, actual: sourceTypeIdentifier)
-                        && effectiveEnd >= requirement.start
-                        && (requirement.end.map { $0 > requirement.start && effectiveStart < $0 } ?? true)
-                }
-            }
+        let coverage = StudyCoverage(snapshot: self, known: staged) { requirement in
+            requirement.sourceKind == .participantApp && requirement.profile == profile.rawValue
+                && profile.matchesSource(expected: requirement.sourceTypeIdentifier, actual: sourceTypeIdentifier)
         }
+        let batch = effectiveStart..<Date(timeIntervalSinceReferenceDate: effectiveEnd.timeIntervalSinceReferenceDate.nextUp)
+        return !coverage.missing(in: batch, read: [batch]).isEmpty
     }
 }

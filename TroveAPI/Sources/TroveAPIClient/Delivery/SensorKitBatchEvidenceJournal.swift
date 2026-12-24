@@ -68,7 +68,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         guard rowID >= 0, (1...128).contains(limit) else { throw JournalError.invalidConfiguration }
         try requireSensorKitSource(sourceID)
         return try database.query("""
-            SELECT content, sha256, id, staged_authority FROM sensorkit_batch_evidence
+            SELECT content, sha256, id, staged_consents FROM sensorkit_batch_evidence
             WHERE source_id = ? AND source_type_identifier = ? AND (? IS NULL OR device_product_type = ?) AND id > ? ORDER BY id LIMIT ?
             """, [
                 .text(sourceID.uuidString.lowercased()), .text(sourceTypeIdentifier),
@@ -78,8 +78,8 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 let evidence = try Self.decodeSensorKitEvidence($0)
                 guard evidence.sourceTypeIdentifier == sourceTypeIdentifier,
                       deviceProductType.map({ $0 == evidence.deviceProductType }) ?? true else { throw JournalError.corruptJournal }
-                let authority = sqlite3_column_type($0, 3) == SQLITE_NULL ? nil : try DeliverySQLite.text($0, 3)
-                return SensorKitRetainedBatch(rowID: sqlite3_column_int64($0, 2), evidence: evidence, stagedAuthority: authority)
+                let consents = try JSONDecoder().decode(Set<UUID>.self, from: DeliverySQLite.blob($0, 3))
+                return SensorKitRetainedBatch(rowID: sqlite3_column_int64($0, 2), evidence: evidence, stagedConsents: consents)
         }
     }
 
@@ -88,7 +88,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         try requireSensorKitSource(sourceID)
         let rows = try database.query("""
             SELECT count(*), coalesce(sum(length(content) + length(source_type_identifier)
-                + length(device_product_type) + length(coordinate) + 192), 0)
+                + length(device_product_type) + length(coordinate) + length(staged_consents) + 192), 0)
             FROM sensorkit_batch_evidence WHERE source_id = ?
             """, [.text(sourceID.uuidString.lowercased())]) { (sqlite3_column_int64($0, 0), sqlite3_column_int64($0, 1)) }
         guard let result = rows.first else { throw JournalError.corruptJournal }

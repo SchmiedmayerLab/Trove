@@ -27,7 +27,7 @@ struct HealthKitQueryCoverageTests {
     }
 
     @Test
-    func broaderHistoryFillsBothSidesAndInteriorHolesWithoutReplacingExistingPredicates() async throws {
+    func laterStudyReadsItsWholeWindowBesideExistingPredicates() async throws {
         try await DeliveryFixture.withJournal(query: Fixture.definition()) { journal, _ in
             let first = Fixture.plan(start: -60, end: -30), second = Fixture.plan(start: 0, end: 50)
             let state = try await Fixture.retain([first, second], in: journal)
@@ -35,9 +35,23 @@ struct HealthKitQueryCoverageTests {
             let next = try await Fixture.retain([first, second, Fixture.plan(start: -90)], in: journal)
             let plan = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: next, at: Fixture.liveStart)
             #expect(Fixture.ranges(plan) == [
-                Fixture.date(-90)..<Fixture.date(-60), Fixture.date(-60)..<Fixture.date(-30),
-                Fixture.date(-30)..<Fixture.origin, Fixture.origin..<Fixture.date(50), Fixture.date(50)..<Fixture.liveStart
+                Fixture.date(-90)..<Fixture.liveStart, Fixture.date(-60)..<Fixture.date(-30), Fixture.origin..<Fixture.date(50)
             ])
+        }
+    }
+
+    /// A study keeps the records of its earlier consents, so its new revision reads only the time before them.
+    @Test
+    func newRevisionReadsOnlyTheTimeItsStudyDoesNotHave() async throws {
+        try await DeliveryFixture.withJournal(query: Fixture.definition()) { journal, _ in
+            let study = Fixture.plan(start: 0), other = Fixture.plan(start: -900)
+            let state = try await Fixture.retain([study, other], in: journal)
+            let before = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: state, at: Fixture.liveStart)
+            #expect(Fixture.ranges(before) == [Fixture.date(-900)..<Fixture.liveStart])
+            let next = try await Fixture.retain([Fixture.adopt(study, at: 200, start: -600), other], in: journal)
+            let after = try await journal.healthKitQueryPlan(for: DeliveryFixture.sourceID, state: next, at: Fixture.date(200))
+            // The other study's reads do not count for this one.
+            #expect(Fixture.ranges(after) == [Fixture.date(-900)..<Fixture.liveStart, Fixture.date(-600)..<Fixture.origin])
         }
     }
 
