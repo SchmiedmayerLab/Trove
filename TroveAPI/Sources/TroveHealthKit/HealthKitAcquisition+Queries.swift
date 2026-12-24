@@ -61,6 +61,62 @@ extension HealthKitAcquisition {
         at now: Date = .now,
         query: @Sendable (HealthKitQueryDefinition, QueryAnchor) async throws -> Delta
     ) async throws -> Progress {
+        let (sourceID, state) = try await passAuthority(localID: localID, reviewDocuments: reviewDocuments)
+        var plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
+        let build = "\(application.version)/\(application.build ?? "")"
+        // A participant's own document review always reads.
+        let ended = reviewDocuments ? [] : Self.endedStreams(streams, in: state, at: now)
+        let skipped = includingRecentlyRead ? [] : try await recentlyRead(ended, plan: plan, build: build, at: now)
+        let dueStreams = streams.subtracting(skipped)
+        let isSelected = { (query: HealthKitQueryPlan.Query) in
+            (query.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments
+                && dueStreams.contains(query.definition.stream)
+        }
+        // With many streams, live queries leave half of the pass to history.
+        var liveIDs = plan.liveQueries
+            .filter(isSelected)
+            .prefix(4)
+            .map { $0.checkpoint.queryID }
+        // A stream that fails ends only its own queries; its first failure is reported after the others were read.
+        var failed: Set<HealthKitQueryDefinition.Stream> = []
+        var failure: (any Error)?
+        var pages = 0
+        while pages < 8 {
+            try await checkSession()
+            let nextLive = liveIDs.isEmpty ? nil : liveIDs.removeFirst()
+            let selected = nextLive.flatMap { id in plan.queries.first { $0.checkpoint.queryID == id } }
+                ?? plan.pendingQueries.first { isSelected($0) && !failed.contains($0.definition.stream) }
+            guard let selected else { break }
+            do {
+                _ = try await collect(
+                    localID: localID,
+                    application: application,
+                    host: host,
+                    selection: Selection(queryID: selected.checkpoint.queryID, state: state),
+                    query: query
+                )
+                pages += 1
+            } catch where Self.endsOnlyItsStream(error) {
+                try await checkSession()
+                failed.insert(selected.definition.stream)
+                failure = failure ?? error
+            }
+            plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
+        }
+        try await checkSession()
+        let finished = try await journal.finishHealthKitQuerySweep(
+            plan, state: state, streams: dueStreams.subtracting(failed), reviewDocuments: reviewDocuments
+        )
+        if finished {
+            for stream in ended.subtracting(skipped).subtracting(failed) {
+                try await journal.recordEndedStreamRead(stream.rawValue, sourceID: sourceID, application: build, at: now)
+            }
+        }
+        if let failure { throw failure }
+        return finished ? .caughtUp : .needsAnotherPass
+    }
+
+    private func passAuthority(localID: UUID, reviewDocuments: Bool) async throws -> (sourceID: UUID, state: ParticipantCollectionState) {
         try await checkSession()
         let setup = try await journal.sourceSetup(for: localID)
         guard let binding = setup.binding, !binding.isRevoked, let sourceID = UUID(uuidString: binding.source.id) else {
@@ -72,41 +128,7 @@ extension HealthKitAcquisition {
                 throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
             }
         }
-        var plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
-        let build = "\(application.version)/\(application.build ?? "")"
-        // A participant's own document review always reads.
-        let ended = reviewDocuments ? [] : Self.endedStreams(streams, in: state, at: now)
-        let skipped = includingRecentlyRead ? [] : try await recentlyRead(ended, plan: plan, build: build, at: now)
-        let dueStreams = streams.subtracting(skipped)
-        let isSelected = { (query: HealthKitQueryPlan.Query) in
-            (query.definition.stream.timeBasis == .cdaSourceDocumentPeriod) == reviewDocuments
-                && dueStreams.contains(query.definition.stream)
-        }
-        var liveIDs = plan.liveQueries.filter(isSelected)
-            .map { $0.checkpoint.queryID }
-        for _ in 0..<8 {
-            try await checkSession()
-            let nextLive = liveIDs.isEmpty ? nil : liveIDs.removeFirst()
-            let selected = nextLive.flatMap { id in plan.queries.first { $0.checkpoint.queryID == id } }
-                ?? plan.pendingQueries.first(where: isSelected)
-            guard let selected else { break }
-            _ = try await collect(
-                localID: localID,
-                application: application,
-                host: host,
-                selection: Selection(queryID: selected.checkpoint.queryID, state: state),
-                query: query
-            )
-            plan = try await journal.healthKitQueryPlan(for: sourceID, state: state, at: now)
-        }
-        try await checkSession()
-        guard try await journal.finishHealthKitQuerySweep(plan, state: state, streams: dueStreams, reviewDocuments: reviewDocuments) else {
-            return .needsAnotherPass
-        }
-        for stream in ended.subtracting(skipped) {
-            try await journal.recordEndedStreamRead(stream.rawValue, sourceID: sourceID, application: build, at: now)
-        }
-        return .caughtUp
+        return (sourceID, state)
     }
 
     /// The ended streams that were read to their end within the last day by this build.
@@ -125,6 +147,15 @@ extension HealthKitAcquisition {
 
 
 extension HealthKitAcquisition {
+    /// Cancellation, a closed session, and a full, changed or damaged journal end the whole pass.
+    private static func endsOnlyItsStream(_ error: any Error) -> Bool {
+        switch error {
+        case is CancellationError, AcquisitionError.authenticationRequired, is ParticipantCollectionSnapshot.CollectionError: false
+        case let error as EventDeliveryJournal.JournalError: error == .recordTooLarge
+        default: true
+        }
+    }
+
     private static func endedStreams(
         _ streams: Set<HealthKitQueryDefinition.Stream>, in state: ParticipantCollectionState, at now: Date
     ) -> Set<HealthKitQueryDefinition.Stream> {
