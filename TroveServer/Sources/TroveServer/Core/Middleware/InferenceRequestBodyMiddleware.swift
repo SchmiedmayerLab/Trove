@@ -114,7 +114,7 @@ struct InferenceRequestBodyMiddleware: ServerMiddleware {
             }
             bounded = limit == 0 ? nil : HTTPBody(bytes)
         } catch BoundedRequestBody.ReadError.tooLarge {
-            throw ServerError(status: .contentTooLarge, title: "Request Too Large", detail: "The request exceeds its supported size")
+            throw ServerError.requestTooLarge
         } catch is CancellationError {
             throw CancellationError()
         } catch {

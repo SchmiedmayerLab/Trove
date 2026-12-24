@@ -999,6 +999,29 @@ public enum Operations {
                     }
                 }
             }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/studies/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
             /// Undocumented response.
             ///
             /// A response with a code that is not documented in the OpenAPI document.
@@ -2901,7 +2924,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/exports/post(createStudyExport)/responses/503`.
@@ -3111,7 +3134,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/get(getStudyExport)/responses/503`.
@@ -3321,7 +3344,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/execution/post(executeStudyExport)/responses/503`.
@@ -3554,7 +3577,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/records/get(getStudyExportPage)/responses/503`.
@@ -3764,7 +3787,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/download/get(downloadStudyExport)/responses/503`.
@@ -3995,7 +4018,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/data/get(getStudyData)/responses/503`.
@@ -4245,7 +4268,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/data/recordings/{grantId}/get(getStudyRecording)/responses/503`.
@@ -5760,6 +5783,29 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
                             response: self
                         )
                     }
@@ -11608,6 +11654,29 @@ public enum Operations {
                     }
                 }
             }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/profile/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
             /// Undocumented response.
             ///
             /// A response with a code that is not documented in the OpenAPI document.
@@ -11822,6 +11891,29 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/profile/put/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
                             response: self
                         )
                     }
@@ -12116,6 +12208,29 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/sources/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
                             response: self
                         )
                     }
@@ -12899,6 +13014,29 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/source-installations/{registrationId}/identity/post(recoverParticipantSourceIdentity)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
                             response: self
                         )
                     }
@@ -15219,7 +15357,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/events/{eventId}/attributions/post(attributeParticipantEvent)/responses/503`.
@@ -17060,6 +17198,29 @@ public enum Operations {
                     }
                 }
             }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/notification-registrations/post(registerParticipantNotificationDevice)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
             /// Internal server error
             ///
             /// - Remark: Generated from `#/paths//participant/notification-registrations/post(registerParticipantNotificationDevice)/responses/500`.
@@ -17677,6 +17838,29 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "conflict",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/studies/{studyId}/enrollments/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
                             response: self
                         )
                     }
@@ -18488,7 +18672,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/tasks/get(getParticipantTasks)/responses/503`.
@@ -18762,7 +18946,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/session/post(startTaskSession)/responses/503`.
@@ -18990,7 +19174,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/completion/post(completeParticipantTask)/responses/503`.
@@ -19245,7 +19429,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/tasks/{taskId}/failure/post(failParticipantTask)/responses/503`.
@@ -19758,7 +19942,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/collection-plan/get(getParticipantCollectionPlan)/responses/503`.
@@ -21444,7 +21628,30 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/consents/post/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/consents/post/responses/503`.
@@ -23278,6 +23485,29 @@ public enum Operations {
                     }
                 }
             }
+            /// The request body exceeds the size this operation accepts
+            ///
+            /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/account-attributes/post(observeAccountAttribute)/responses/413`.
+            ///
+            /// HTTP response code: `413 contentTooLarge`.
+            case contentTooLarge(Components.Responses.RequestTooLarge)
+            /// The associated value of the enum case if `self` is `.contentTooLarge`.
+            ///
+            /// - Throws: An error if `self` is not `.contentTooLarge`.
+            /// - SeeAlso: `.contentTooLarge`.
+            public var contentTooLarge: Components.Responses.RequestTooLarge {
+                get throws {
+                    switch self {
+                    case let .contentTooLarge(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "contentTooLarge",
+                            response: self
+                        )
+                    }
+                }
+            }
             /// Internal server error
             ///
             /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/account-attributes/post(observeAccountAttribute)/responses/500`.
@@ -23604,7 +23834,7 @@ public enum Operations {
                     }
                 }
             }
-            /// A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or disclosed. Send the unchanged request again after the time in Retry-After.
+            /// A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again, after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)/responses/503`.

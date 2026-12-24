@@ -137,6 +137,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /studies/{studyId}:
     parameters:
@@ -866,6 +868,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /studies/{studyId}/invitation-codes/{codeId}:
     delete:
@@ -1588,6 +1592,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
     put:
       tags:
@@ -1614,6 +1620,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /participant/sources:
     post:
@@ -1663,6 +1671,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '503':
           $ref: '#/components/responses/OperationFailure'
 
@@ -1778,6 +1788,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '503':
           $ref: '#/components/responses/OperationFailure'
 
@@ -2472,6 +2484,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2555,6 +2569,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
 
   /participant/enrollments/{enrollmentId}/withdraw:
     post:
@@ -3204,12 +3220,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-
         '409':
           $ref: '#/components/responses/Conflict'
-
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '503':
           $ref: '#/components/responses/RecordedTimeNotReached'
 
@@ -3490,6 +3506,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -4509,6 +4527,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    RequestTooLarge:
+      description: The request body exceeds the size this operation accepts
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     InternalServerError:
       description: Internal server error
       content:
@@ -4517,8 +4541,9 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
     RecordedTimeNotReached:
       description: >
-        A recorded consent or measurement time lies slightly ahead of the server's clock. Nothing was admitted or
-        disclosed. Send the unchanged request again after the time in Retry-After.
+        A recorded consent or measurement time lies slightly ahead of the server's clock, or authentication or
+        validation is temporarily unavailable. Nothing was admitted or disclosed. Send the unchanged request again,
+        after the time in Retry-After if the response has one. Only a recorded time sends Retry-After.
       headers:
         Retry-After:
           description: Earliest retry time, as delay seconds or an HTTP date
