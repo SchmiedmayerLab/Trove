@@ -32,9 +32,10 @@ has no validator endpoint, so publishing a Questionnaire fails closed. The scena
 does not establish FHIR validation; the separate validator and receiver checks cover it.
 
 With `TROVE_UI_TEST_BILINGUAL=1`, the launcher passes the pinned validator to the
-server and the seed adds the bilingual Questionnaire with English and German
-approved. The journey then completes the task in German, attaches a screenshot of
-the German question and runs the XCTest accessibility audit on that screen.
+server and the seed adds the bilingual Questionnaire with a daily schedule and with
+English and German approved. The journey then completes the first task in German,
+attaches a screenshot of the German question and runs the XCTest accessibility audit
+on that screen.
 [`scripts/run-bilingual-ui-test.sh`](scripts/run-bilingual-ui-test.sh) starts the
 stack, seeds it, runs the journey on a new iPhone 18 Pro simulator with iOS 27.2,
 checks the result and the consent receipts, and removes the simulator and the stack:

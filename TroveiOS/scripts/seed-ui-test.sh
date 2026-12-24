@@ -172,7 +172,7 @@ if [[ "${TROVE_UI_TEST_BILINGUAL:-0}" == 1 ]]; then
 
     updated_revision="$(draft_revision)"
     jq --null-input '{
-        scheduleDefinition: {type: "once", pattern: {type: "event", event: {type: "enrollment"}}},
+        scheduleDefinition: {type: "repeated", pattern: {type: "daily", hour: 8}},
         completionPolicy: "anytime",
         notification: false
     }' | curl --fail-with-body --silent --show-error \
