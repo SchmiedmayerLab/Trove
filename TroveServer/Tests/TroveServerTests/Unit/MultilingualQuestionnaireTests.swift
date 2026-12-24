@@ -90,6 +90,33 @@ struct MultilingualQuestionnaireTests {
         }
     }
 
+    /// A text option stores its base wording as the answer and displays the translation.
+    @Test
+    func translatedTextOptionsAreAdmittedAndKeepTheirAnswer() async throws {
+        let fixture = try #require(try MultilingualQuestionnaireFixture.all().first)
+        var resource = try #require(try JSONSerialization.jsonObject(with: fixture.bytes()) as? [String: Any])
+        var items = try #require(resource["item"] as? [[String: Any]])
+        let translation = try JSONSerialization.jsonObject(with: Data(Self.translation.utf8))
+        items[1]["type"] = "open-choice"
+        items[1]["answerOption"] = [["valueString": "Water", "_valueString": ["extension": [translation]]]]
+        resource["item"] = items
+        let bytes = try JSONSerialization.data(withJSONObject: resource)
+
+        let evidence = try await Self.service.validate(bytes: bytes, evaluationInstant: Self.instant).evidence
+        #expect(evidence != nil)
+        let decoded = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: bytes)
+        let questionnaire = try GroveQuestionnaire.Questionnaire(decoded, clock: .fixed(at: Self.instant, in: .gmt))
+        let drink = try #require(questionnaire.sections.flatMap(\.tasks).first { $0.id == "drink" })
+        guard case .choice(let config) = drink.kind.variant else {
+            Issue.record("Expected a choice question")
+            return
+        }
+        let option = try #require(config.options.first)
+        #expect(option.title.resolved(in: "en-US") == "Water")
+        #expect(option.title.resolved(in: "de") == "Übersetzung")
+        #expect(option.answerValue == .string("Water"))
+    }
+
     @Test
     func draftLanguagesAreReadWithoutValidation() throws {
         let cases = try MultilingualQuestionnaireFixture.draftLanguageCases()
