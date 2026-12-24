@@ -59,10 +59,25 @@ PUBLISHER = "trove-certificate-publisher"
 COMMAND = ["./TroveServer", "publish-certificate"]
 SERVER_REPOSITORY = "ghcr.io/schmiedmayerlab/trove-server"
 SHA = r"sha256:[0-9a-f]{64}"
+# Per namespace, the controllers that must stop and the admission webhook, with its service account, that may keep
+# running. Argo CD compares the Application infrastructure with a server-side dry run, which fails without the webhooks.
+# Their service accounts cannot write to the namespace trove and have no AWS role.
+LEGACY_OPERATORS = {
+    "cert-manager": (("cert-manager", "cert-manager-cainjector"), "cert-manager-webhook", "cert-manager-webhook"),
+    "external-secrets": (("external-secrets-operator", "external-secrets-operator-cert-controller"),
+                         "external-secrets-operator-webhook", "external-secrets-webhook"),
+}
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def owned(item, kind, uids):
+    """Whether the one owner of the object is its controller and has this kind and one of these UIDs."""
+    refs = item["metadata"].get("ownerReferences", [])
+    return (len(refs) == 1 and refs[0].get("controller") is True and refs[0]["apiVersion"] == "apps/v1"
+            and refs[0]["kind"] == kind and refs[0]["uid"] in uids)
 
 
 def run(command, body=None, *, pass_fds=()):
@@ -472,7 +487,7 @@ class Bootstrap:
     def check_legacy_disarm(self):
         # Removing a Certificate/PushSecret alone does not stop a controller
         # already reconciling it. Pause the dedicated controller applications
-        # and verify the deployments and their pods actually stopped.
+        # and verify that the controllers and their pods actually stopped.
         evidence = {}
         for application in ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator"):
             app = self.kube("get", "application", application, "-n", "argocd", "--ignore-not-found")
@@ -482,13 +497,22 @@ class Bootstrap:
                         and app.get("status", {}).get("operationState", {}).get("phase") not in ("Running", "Terminating"),
                         "Pause legacy controller reconciliation before migration.")
             evidence[application] = app["metadata"]["uid"] if app else None
-        for namespace in ("cert-manager", "external-secrets"):
+        for namespace, (controllers, webhook, account) in LEGACY_OPERATORS.items():
             deployments = self.kube("get", "deployments", "-n", namespace)["items"]
+            replicasets = self.kube("get", "replicasets", "-n", namespace)["items"]
             pods = self.kube("get", "pods", "-n", namespace)["items"]
-            require(all(deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
-                        for deploy in deployments)
-                    and all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed") for pod in pods),
-                    "Stop legacy controller deployments and pods before migration.")
+            webhooks = [deploy for deploy in deployments if deploy["metadata"]["name"] == webhook]
+            require(all(deploy in webhooks or deploy["metadata"]["name"] in controllers
+                        and deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
+                        for deploy in deployments),
+                    "Stop legacy controller deployments before migration. Only the admission webhooks may run.")
+            # A pod belongs to the webhook through its ReplicaSet. Its name and labels prove nothing.
+            revisions = {item["metadata"]["uid"] for item in replicasets
+                         if owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in webhooks})}
+            require(all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed")
+                        or owned(pod, "ReplicaSet", revisions) and pod["spec"].get("serviceAccountName") == account
+                        for pod in pods),
+                    "Stop legacy controller pods before migration. Only the pods of the admission webhooks may run.")
         return evidence
 
     @staticmethod

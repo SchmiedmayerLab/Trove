@@ -50,6 +50,16 @@ ENV = dict(AWS_REGION=REGION, AWS_DEFAULT_REGION=REGION, TROVE_ENVIRONMENT="dev"
            AWS_CONFIG_FILE=os.devnull, AWS_SHARED_CREDENTIALS_FILE=os.devnull)
 
 
+def operator_deployment(name, uid, replicas=1):
+    return {"metadata": {"name": name, "uid": uid}, "spec": {"replicas": replicas}, "status": {"replicas": replicas}}
+
+
+def owned_by(kind, name, uid, owner_uid, **fields):
+    """An object whose controller is the named object of the group apps."""
+    return {"metadata": {"name": f"{name}-5d4f8", "uid": uid, "ownerReferences": [
+        {"apiVersion": "apps/v1", "kind": kind, "name": name, "uid": owner_uid, "controller": True}]}, **fields}
+
+
 def resource(kind, name, uid):
     return {"kind": kind, "apiVersion": "v1", "metadata": {"name": name, "uid": uid, "resourceVersion": "1"}}
 
@@ -97,8 +107,9 @@ class BootstrapTests(unittest.TestCase):
             "kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}},
             "status": {"nodeInfo": {"operatingSystem": "linux", "architecture": "amd64"}}}
         self.custom = {}
-        self.jobs, self.pods, self.deployments = [], [], []
-        self.legacy_pods, self.apps = [], {}
+        self.jobs, self.pods, self.apps = [], [], {}
+        # Deployments, ReplicaSets and pods of the operator namespaces, keyed by namespace.
+        self.deployments, self.replicasets, self.operator_pods = {}, {}, {}
         self.cron = None
         self.lock = None
         self.lock_events = []
@@ -220,9 +231,9 @@ class BootstrapTests(unittest.TestCase):
             if args[1] == "jobs":
                 return {"items": self.jobs}
             if args[1] == "pods":
-                return {"items": self.pods if args[3] == "trove" else self.legacy_pods}
-            if args[1] == "deployments":
-                return {"items": self.deployments}
+                return {"items": self.pods if args[3] == "trove" else self.operator_pods.get(args[3], [])}
+            if args[1] in ("deployments", "replicasets"):
+                return {"items": getattr(self, args[1]).get(args[3], [])}
             if args[1] == "application":
                 return self.apps.get(args[2])
             if args[1] == "node":
@@ -681,12 +692,12 @@ class BootstrapTests(unittest.TestCase):
             self.custom = {kind: [{"metadata": {"name": name}, "spec": {"secretName": tool.SERVING}}]}
             self.call(self.pin, refused=True)
         self.custom = {}
-        self.deployments = [{"spec": {"replicas": 1}}]
+        self.deployments = {"cert-manager": [operator_deployment("cert-manager", OTHER)]}
         self.call(self.pin, refused=True)
-        self.deployments = []
-        self.legacy_pods = [{"status": {"phase": "Running"}}]
+        self.deployments = {}
+        self.operator_pods = {"cert-manager": [owned_by("ReplicaSet", "cert-manager", POD_UID, OTHER, status={"phase": "Running"})]}
         self.call(self.pin, refused=True)
-        self.legacy_pods = []
+        self.operator_pods = {}
         self.apps["root-aws"] = {"metadata": {"uid": OTHER}, "spec": {"syncPolicy": {"automated": {}}}}
         self.call(self.pin, refused=True)
         self.apps = {}
@@ -695,6 +706,72 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse(self.changes)
         self.assertEqual(self.apply(self.pin)[tool.SERVING]["uid"], TARGET)
         self.assertIs(self.resources[tool.SERVING]["data"], self.encoded)
+
+    def run_admission_webhooks(self):
+        """Stop the controllers of both operators and run only their webhooks."""
+        for index, (namespace, (controllers, webhook, account)) in enumerate(tool.LEGACY_OPERATORS.items()):
+            deployment, revision, pod = [f"{index}000000{n}-aaaa-1234-1234-123456789012" for n in range(3)]
+            self.deployments[namespace] = [
+                *(operator_deployment(name, OTHER, 0) for name in controllers), operator_deployment(webhook, deployment)]
+            self.replicasets[namespace] = [owned_by("Deployment", webhook, revision, deployment)]
+            self.operator_pods[namespace] = [owned_by(
+                "ReplicaSet", webhook, pod, revision, spec={"serviceAccountName": account}, status={"phase": "Running"})]
+
+    def test_admission_webhooks_may_run_during_registration(self):
+        self.run_admission_webhooks()
+        self.operator_pods["cert-manager"].append({"metadata": {"name": "completed"}, "status": {"phase": "Succeeded"}})
+        self.assertTrue(self.apply(self.pin)["intent"].startswith("registered:"))
+
+    def test_reconciling_controller_or_unknown_deployment_is_refused(self):
+        self.assertEqual({name for controllers, _, _ in tool.LEGACY_OPERATORS.values() for name in controllers}, {
+            "cert-manager", "cert-manager-cainjector", "external-secrets-operator", "external-secrets-operator-cert-controller"})
+        for namespace, (controllers, webhook, _) in tool.LEGACY_OPERATORS.items():
+            other = next(names[1] for key, names in tool.LEGACY_OPERATORS.items() if key != namespace)
+            for name, replicas, current in ((controllers[0], 1, 1), (controllers[1], 1, 1), (controllers[0], 0, 1),
+                                            ("unknown", 1, 1), ("unknown", 0, 0), (webhook + "-2", 1, 1), (other, 1, 1)):
+                with self.subTest(namespace=namespace, name=name, replicas=replicas, current=current):
+                    self.run_admission_webhooks()
+                    changed = operator_deployment(name, OTHER, replicas)
+                    changed["status"]["replicas"] = current
+                    self.deployments[namespace] = [
+                        item for item in self.deployments[namespace] if item["metadata"]["name"] != name] + [changed]
+                    self.call(self.pin, refused=True)
+        self.assertFalse(self.changes)
+
+    def test_pod_outside_the_admission_webhooks_is_refused(self):
+        for namespace, (controllers, webhook, account) in tool.LEGACY_OPERATORS.items():
+            self.run_admission_webhooks()
+            accepted = self.operator_pods[namespace][0]
+            revision = self.replicasets[namespace][0]["metadata"]["uid"]
+            running = dict(spec={"serviceAccountName": account}, status={"phase": "Running"})
+            unowned = {"metadata": {"name": webhook + "-5d4f8-abcde", "uid": POD_UID}, **running}
+            not_controller = copy.deepcopy(accepted)
+            not_controller["metadata"]["ownerReferences"][0]["controller"] = False
+            stray = {
+                "without an owner": unowned,
+                "of an unknown ReplicaSet": owned_by("ReplicaSet", webhook, POD_UID, OTHER, **running),
+                "of a Job": owned_by("Job", webhook, POD_UID, revision, **running),
+                "without a controller": not_controller,
+                "of another service account": dict(accepted, spec={"serviceAccountName": controllers[0]}),
+                "pending": dict(unowned, status={"phase": "Pending"}),
+            }
+            for name, pod in stray.items():
+                with self.subTest(namespace=namespace, pod=name):
+                    self.run_admission_webhooks()
+                    self.operator_pods[namespace].append(pod)
+                    self.call(self.pin, refused=True)
+            with self.subTest(namespace=namespace, pod="of a ReplicaSet that only has the name"):
+                self.run_admission_webhooks()
+                self.replicasets[namespace][0]["metadata"]["ownerReferences"][0]["uid"] = OTHER
+                self.call(self.pin, refused=True)
+        self.assertFalse(self.changes)
+
+    def test_controller_started_after_the_plan_is_refused(self):
+        self.run_admission_webhooks()
+        approval = self.call(self.pin)["plan_sha256"]
+        self.deployments["cert-manager"][0]["spec"]["replicas"] = 1
+        self.call(self.pin, approval, refused=True)
+        self.assertFalse(self.changes)
 
     def test_interrupted_legacy_annotation_migration_keeps_independent_disarm(self):
         self.resources["trove"] = resource("Namespace", "trove", NAMESPACE)
@@ -713,10 +790,10 @@ class BootstrapTests(unittest.TestCase):
         # Simulate independent reconciliation of the failed apply and its lock.
         self.lock = None
         self.interrupt = lambda event: None
-        self.deployments = [{"spec": {"replicas": 1}}]
+        self.deployments = {"cert-manager": [operator_deployment("cert-manager", OTHER)]}
         self.call(self.resume(self.pin_base), refused=True)
         self.assertNotIn("ServingBootstrap", self.tags)
-        self.deployments = []
+        self.deployments = {}
         record = self.apply(self.resume(self.pin_base))
         self.assertTrue(record["intent"].startswith("registered:"))
         self.assertEqual(record["registration"]["ServingSecretUID"], TARGET)
@@ -731,9 +808,9 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(self.tags[tool.INTENT].startswith("retained:"))
         self.lock = None
         self.interrupt = lambda event: None
-        self.legacy_pods = [{"status": {"phase": "Running"}}]
+        self.operator_pods = {"cert-manager": [owned_by("ReplicaSet", "cert-manager", POD_UID, OTHER, status={"phase": "Running"})]}
         self.call(self.resume(self.pin), refused=True)
-        self.legacy_pods = []
+        self.operator_pods = {}
         self.call(self.pin, refused=True)
         self.call(self.resume(self.pin_base), refused=True)
         self.call(self.pin + ["--resume-intent", "retained:" + "0" * 64], refused=True)
