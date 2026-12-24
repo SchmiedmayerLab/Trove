@@ -738,6 +738,26 @@
       },
     "Your enrollment has ended." : {},
     "Enrollment ends" : {},
+    "The study did not accept your consent. Review it and submit it again." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat Ihre Einwilligung nicht angenommen. Prüfen Sie sie und senden Sie sie erneut."
+          }
+        }
+      }
+    },
+    "Your consent is too large to submit. Please contact the study team." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihre Einwilligung ist zu groß und kann nicht übermittelt werden. Bitte wenden Sie sich an das Studienteam."
+          }
+        }
+      }
+    },
     "Ended" : {},
     "The consent document is larger than 10 MB and cannot be submitted. Please contact the study team." : {
       "localizations": {
