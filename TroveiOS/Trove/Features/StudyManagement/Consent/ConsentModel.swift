@@ -24,6 +24,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
         var session: @MainActor () -> KeycloakSessionSnapshot?
         var receipts: @MainActor (KeycloakSessionSnapshot, String) async throws -> [Components.Schemas.ConsentRecordResponse]
         var presentation: @MainActor (KeycloakSessionSnapshot, String, Int, String) async throws -> Components.Schemas.ConsentPresentationResponse
+        var offer: @MainActor (KeycloakSessionSnapshot, String) async throws -> Components.Schemas.RevisionOffer
         var submit: @MainActor (PendingConsentCommand) async throws -> Components.Schemas.ConsentRecordResponse
         var export: @MainActor (ConsentDocument) throws -> ConsentExport = ConsentExportBridge.export
     }
@@ -42,6 +43,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
     private var storedPhase: Phase = .idle
     private var storedDocument: ConsentDocument?
     private var storedPresentation: Components.Schemas.ConsentPresentationResponse?
+    private var reviewedBundleSHA256: String?
     private var storedDate: Date?
     private var storedReceipt: Components.Schemas.ConsentRecordResponse?
     private var failure: ConsentFailure?
@@ -82,6 +84,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
         storedPhase = .idle
         storedDocument = nil
         storedPresentation = nil
+        reviewedBundleSHA256 = nil
         storedDate = nil
         storedReceipt = nil
         pending = nil
@@ -126,6 +129,11 @@ final class ConsentModel: Module, EnvironmentAccessible {
                 return
             }
             try validate(value, requested: requested)
+            let offer = try await loadOffer(owner, enrollmentID)
+            guard current(owner, operation) else {
+                return
+            }
+            reviewedBundleSHA256 = try offer.reviewedBundleSHA256(for: value)
             try prepareReview(value)
             operationID = nil
         } catch {
@@ -174,6 +182,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
                 enrollmentID: review.enrollmentID,
                 commandID: UUID(),
                 reviewedRevision: presentation.revision,
+                reviewedBundleSHA256: reviewedBundleSHA256,
                 presentation: presentation.presentation,
                 enrollmentETag: presentation.enrollmentETag,
                 expectedEnrollmentVersion: presentation.enrollmentStateVersion,
@@ -274,5 +283,17 @@ final class ConsentModel: Module, EnvironmentAccessible {
         case .contentTooLarge: throw ConsentFailure.pdfTooLarge
         case .serviceUnavailable, .undocumented: throw ConsentFailure.outcomeUnknown
         }
+    }
+}
+
+
+extension ConsentModel {
+    private func loadOffer(_ session: KeycloakSessionSnapshot, _ enrollment: String) async throws -> Components.Schemas.RevisionOffer {
+        if let transport {
+            return try await transport.offer(session, enrollment)
+        }
+        return try await api.requireClient(for: session).getParticipantRevisionOffer(
+            .init(path: .init(enrollmentId: enrollment))
+        ).ok.body.json
     }
 }

@@ -9,6 +9,7 @@
 import CryptoKit
 import Foundation
 import GroveConsent
+import OpenAPIRuntime
 import Testing
 @testable import Trove
 @testable import struct Trove.PendingConsentCommand
@@ -221,6 +222,7 @@ struct ConsentModelTests {
         await model.submit()
         let command = try #require(fixture.commands.first)
         #expect(command.reviewedRevision == 2)
+        #expect(command.reviewedBundleSHA256 == Fixture.offeredBundle)
         #expect(command.presentation == reviewed.presentation)
         #expect(command.expectedEnrollmentVersion == 5)
         #expect(command.enrollmentETag == reviewed.enrollmentETag)
@@ -246,8 +248,62 @@ struct ConsentModelTests {
 
 
 extension ConsentModelTests {
+    @Test
+    func consentSendsTheReviewedBundleOnlyForANewerRevision() async throws {
+        let cases: [(revision: Int, digest: String?)] = [(1, nil), (2, Fixture.offeredBundle)]
+        for (revision, digest) in cases {
+            let fixture = Fixture()
+            fixture.value.revision = revision
+            let model = fixture.model()
+            await model.open(enrollmentID: fixture.enrollmentID, revision: revision, locale: "en-US")
+            await model.submit()
+            #expect(model.phase == .accepted)
+            let command = try #require(fixture.commands.first)
+            guard case .multipartForm(let form) = command.input().body else {
+                Issue.record("The consent is not sent as a multipart form.")
+                return
+            }
+            var sentDigest: String?
+            var sentCapabilities: Components.Schemas.ClientCapabilities?
+            for try await part in form {
+                switch part {
+                case .reviewedBundleSha256(let payload): sentDigest = try await String(collecting: payload.payload.body, upTo: 64)
+                case .clientCapabilities(let payload): sentCapabilities = payload.payload.body
+                default: break
+                }
+            }
+            #expect(sentDigest == digest)
+            #expect(sentCapabilities == PendingConsentCommand.clientCapabilities)
+        }
+    }
+
+    /// The offer changed after the presentation was read, or the participant does not qualify for the revision.
+    @Test(arguments: ["state", "revision", "eligibility"])
+    func newerRevisionWithoutAMatchingOfferIsNotReviewed(field: String) async {
+        let fixture = Fixture()
+        fixture.value.revision = 2
+        fixture.alterOffer = { offer in
+            switch field {
+            case "state": offer.enrollmentStateVersion += 1
+            case "revision": offer.offeredRevision = 3
+            default: (offer.offeredRevision, offer.offeredBundleSha256) = (nil, nil)
+            }
+        }
+        let model = fixture.model()
+        await model.open(enrollmentID: fixture.enrollmentID, revision: 2, locale: "en-US")
+        #expect(model.phase == .failed)
+        #expect(model.document == nil)
+        await model.submit()
+        #expect(fixture.commands.isEmpty)
+    }
+}
+
+
+extension ConsentModelTests {
     @MainActor
     private final class Fixture {
+        static let offeredBundle = String(repeating: "b", count: 64)
+
         let enrollmentID = UUID().uuidString
         var session: KeycloakSessionSnapshot? = .init(
             generation: UUID(), issuer: URL(string: "https://identity.example.test/realm")!, subject: "participant"
@@ -259,6 +315,7 @@ extension ConsentModelTests {
         var presentationError: ConsentFailure?
         var onSubmit: (() -> Void)?
         var alterReceipt = false
+        var alterOffer: ((inout Components.Schemas.RevisionOffer) -> Void)?
         var exports = 0
         var presentationLoads = 0
         var requestedRevisions: [Int] = []
@@ -282,6 +339,22 @@ extension ConsentModelTests {
             await model.open(enrollmentID: enrollmentID, revision: 1, locale: "en-US")
         }
 
+        /// The enrollment stays at revision 1; the presentation's revision is offered when it is newer.
+        func offer() -> Components.Schemas.RevisionOffer {
+            var offer = Components.Schemas.RevisionOffer(
+                enrollmentId: enrollmentID,
+                currentRevision: 1,
+                currentBundleSha256: String(repeating: "a", count: 64),
+                enrollmentStateVersion: value.enrollmentStateVersion,
+                enrollmentETag: value.enrollmentETag,
+                offeredRevision: value.revision > 1 ? value.revision : nil,
+                offeredBundleSha256: value.revision > 1 ? Self.offeredBundle : nil,
+                reconsentRequired: value.revision > 1
+            )
+            alterOffer?(&offer)
+            return offer
+        }
+
         func model() -> ConsentModel {
             ConsentModel(transport: .init(
                 session: { self.session },
@@ -292,6 +365,7 @@ extension ConsentModelTests {
                     if let error = self.presentationError { throw error }
                     return self.value
                 },
+                offer: { _, _ in self.offer() },
                 submit: { command in
                     self.commands.append(command)
                     self.onSubmit?()
