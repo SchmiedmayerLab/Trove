@@ -55,6 +55,7 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
     @ObservationIgnored @Dependency(HealthDataModel.self) private var healthData
     @ObservationIgnored private let transport: Transport?
     @ObservationIgnored private var pendingStop: PendingStop?
+    @ObservationIgnored private var sentWithdrawals: [String: Task<Trove.Enrollment, any Error>] = [:]
 
     private var storedState: LoadingState<[Trove.Enrollment]> = .idle
     private var storedCollectionStops: Set<String> = []
@@ -88,6 +89,8 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
         storedCollectionStops = []
         pendingStop?.task.cancel()
         pendingStop = nil
+        sentWithdrawals.values.forEach { $0.cancel() }
+        sentWithdrawals = [:]
         refreshID = nil
         mutationID = nil
     }
@@ -104,6 +107,13 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
             if refreshID == identifier { refreshID = nil }
         }
         do {
+            // Read before the listing, so a stop recorded meanwhile for a closed or withdrawn enrollment is never
+            // taken for the participant's own withdrawal.
+            let stopped = try await stoppedEnrollments(for: session)
+            guard isCurrent(session), refreshID == identifier else {
+                return
+            }
+            storedCollectionStops.formUnion(stopped)
             let enrollments: [Trove.Enrollment]
             if let transport {
                 enrollments = try await transport.list(session)
@@ -116,16 +126,12 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
             guard isCurrent(session), refreshID == identifier else {
                 return
             }
-            let stopped = try await stoppedEnrollments(for: session)
-            guard isCurrent(session), refreshID == identifier else {
-                return
-            }
             guard !Task.isCancelled else {
                 storedState.cancelLoading()
                 return
             }
-            storedCollectionStops.formUnion(stopped)
             resolveEnrollments(enrollments)
+            await resendWithdrawals(stopped, for: session)
         } catch {
             guard isCurrent(session), refreshID == identifier else {
                 return
@@ -174,12 +180,7 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
                 return completed
             }
             try Task.checkCancellation()
-            if let transport = self.transport {
-                return try await transport.withdraw(session, enrollmentId)
-            }
-            return try await self.api.requireClient(for: session).postParticipantEnrollmentsEnrollmentIdWithdraw(
-                .init(path: .init(enrollmentId: enrollmentId))
-            ).ok.body.json
+            return try await self.sendWithdrawal(enrollmentId: enrollmentId, for: session)
         }
     }
 
@@ -316,6 +317,46 @@ final class EnrollmentModel: Module, EnvironmentAccessible {
 
 
 extension EnrollmentModel {
+    /// The participant's withdrawal and one that is sent again share one request, because the server refuses the second.
+    private func sendWithdrawal(enrollmentId: String, for session: KeycloakSessionSnapshot) async throws -> Trove.Enrollment {
+        let enrollmentID = enrollmentId.lowercased()
+        if let sent = sentWithdrawals[enrollmentID] {
+            return try await sent.value
+        }
+        let task = Task { @MainActor in
+            if let transport {
+                return try await transport.withdraw(session, enrollmentId)
+            }
+            return try await api.requireClient(for: session).postParticipantEnrollmentsEnrollmentIdWithdraw(
+                .init(path: .init(enrollmentId: enrollmentId))
+            ).ok.body.json
+        }
+        sentWithdrawals[enrollmentID] = task
+        defer {
+            if sentWithdrawals[enrollmentID] == task { sentWithdrawals[enrollmentID] = nil }
+        }
+        return try await task.value
+    }
+
+    /// A local stop without a confirmed closure or withdrawal is a withdrawal the participant requested and the server
+    /// has not confirmed. A failed attempt leaves it pending for the next refresh. Other actions stay available meanwhile.
+    private func resendWithdrawals(_ stopped: Set<String>, for session: KeycloakSessionSnapshot) async {
+        for enrollment in storedState.value ?? [] where stopped.contains(enrollment.id.lowercased()) && isWithdrawalPending(for: enrollment) {
+            guard isCurrent(session), !Task.isCancelled else {
+                return
+            }
+            let confirmed = try? await sendWithdrawal(enrollmentId: enrollment.id, for: session)
+            guard isCurrent(session) else {
+                return
+            }
+            if let confirmed {
+                // A listing requested before the confirmation can still show the enrollment as active.
+                refreshID = nil
+                store(confirmed)
+            }
+        }
+    }
+
     private func stoppedEnrollments(for session: KeycloakSessionSnapshot) async throws -> Set<String> {
         if let transport {
             return try await transport.stoppedEnrollments(session)

@@ -186,6 +186,7 @@ struct EnrollmentModelTests {
         #expect(model.state.value?.first?.withdrawnAt == nil)
         #expect(fixture.locallyStopped == ["enrollment"])
         #expect(model.isWithdrawalPending(for: Self.enrollment()))
+        fixture.isWithdrawalOffline = true
         let reopened = fixture.model()
         await fixture.load(reopened, with: [Self.enrollment()])
         #expect(reopened.isWithdrawalPending(for: Self.enrollment()))
@@ -339,6 +340,7 @@ extension EnrollmentModelTests {
         var locallyStopped: [String] = []
         var stopRequests: [String] = []
         var stopFailure = false
+        var isWithdrawalOffline = false
         var stopReplies: Replies<Void>?
         var onStop: (() -> Void)?
 
@@ -364,6 +366,7 @@ extension EnrollmentModelTests {
                 withdraw: { session, enrollmentID in
                     #expect(self.locallyStopped.contains(enrollmentID))
                     self.requestedSessions.append(session)
+                    if self.isWithdrawalOffline { throw URLError(.notConnectedToInternet) }
                     return try await self.withdrawals.request()
                 }
             ))

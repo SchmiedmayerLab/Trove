@@ -77,6 +77,86 @@ extension EnrollmentModelTests {
     }
 
     @Test
+    func anotherLaunchDoesNotRepeatTheStopOfAClosedEnrollment() async {
+        let fixture = Fixture()
+        defer { fixture.cancelAll() }
+        var closed = Self.enrollment()
+        closed.studyExecution = .closed
+        fixture.locallyStopped = [closed.id]
+        let model = fixture.model()
+        await fixture.load(model, with: [closed])
+        #expect(fixture.stopRequests.isEmpty)
+        #expect(model.isCollectionStopped(enrollmentId: closed.id))
+        #expect(fixture.withdrawals.started == 0)
+    }
+
+    @Test
+    func aWithdrawalTheServerNeverReceivedIsSentAgainAfterRestart() async throws {
+        let fixture = Fixture()
+        defer { fixture.cancelAll() }
+        fixture.locallyStopped = ["enrollment"]
+        var other = Self.enrollment(study: "other-study")
+        other.id = "other-enrollment"
+        let model = fixture.model()
+        let refresh = Task { await model.refresh() }
+        try await fixture.lists.waitForCount(1)
+        fixture.lists.finish([Self.enrollment(), other])
+        try await fixture.withdrawals.waitForCount(1)
+        let confirmed = Self.enrollment(version: 2, withdrawn: true)
+        fixture.withdrawals.finish(confirmed)
+        await refresh.value
+        #expect(fixture.withdrawals.started == 1)
+        #expect(model.state.value == [confirmed, other])
+        #expect(!model.isMutating)
+    }
+
+    @Test
+    func aWithdrawalSentAgainLeavesOtherActionsAvailable() async throws {
+        let fixture = Fixture()
+        defer { fixture.cancelAll() }
+        fixture.locallyStopped = ["enrollment"]
+        let model = fixture.model()
+        let refresh = Task { await model.refresh() }
+        try await fixture.lists.waitForCount(1)
+        fixture.lists.finish([Self.enrollment()])
+        try await fixture.withdrawals.waitForCount(1)
+        #expect(!model.isMutating)
+        #expect(model.state.isLoaded)
+
+        var other = Self.enrollment(study: "other-study")
+        other.id = "other-enrollment"
+        let enroll = Task { try await model.enroll(studyId: "other-study") }
+        try await fixture.enrollments.waitForCount(1)
+        fixture.enrollments.finish(other)
+        try await enroll.value
+
+        // The participant's own withdrawal joins the request that is on its way.
+        let withdraw = Task { try await model.withdraw(enrollmentId: "enrollment") }
+        while fixture.stopRequests.isEmpty { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        let confirmed = Self.enrollment(version: 2, withdrawn: true)
+        fixture.withdrawals.finish(confirmed)
+        try await withdraw.value
+        await refresh.value
+        #expect(fixture.withdrawals.started == 1)
+        #expect(model.state.value == [confirmed, other])
+    }
+
+    /// A closure stop that is recorded while the listing is on its way must not turn into a withdrawal.
+    @Test
+    func aStopRecordedDuringTheListingIsNotSentAsAWithdrawal() async throws {
+        let fixture = Fixture()
+        defer { fixture.cancelAll() }
+        let model = fixture.model()
+        let refresh = Task { await model.refresh() }
+        try await fixture.lists.waitForCount(1)
+        fixture.locallyStopped = ["enrollment"]
+        fixture.lists.finish([Self.enrollment()])
+        await refresh.value
+        #expect(fixture.withdrawals.started == 0)
+    }
+
+    @Test
     func closureAndWithdrawalAreBothVisibleWithOrWithoutASavedPlan() async {
         let fixture = Fixture()
         defer { fixture.cancelAll() }
@@ -252,6 +332,7 @@ extension EnrollmentModelTests {
         #expect(model.collectionStatus(for: open, at: now) == .active)
         #expect(model.collectionStatus(for: Self.collection(for: open, stopped: true), at: now) == .locallyStopped)
         fixture.locallyStopped = ["enrollment"]
+        fixture.isWithdrawalOffline = true
         await fixture.load(model, with: [open])
         #expect(model.collectionStatus(for: open, at: now) == .locallyStopped)
         #expect(model.isWithdrawalPending(for: open))
