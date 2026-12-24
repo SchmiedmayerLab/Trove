@@ -71,13 +71,10 @@ struct SyntheticStudyExportCLI {
         return try await operation(directory)
     }
 
-    private static func process(
-        _ executable: URL, _ args: [String], bearer: String?, output: URL?, directory: URL? = nil
-    ) async throws {
+    private static func process(_ executable: URL, _ args: [String], bearer: String?, output: URL?) async throws {
         let child = Process()
         child.executableURL = executable
         child.arguments = args
-        child.currentDirectoryURL = directory
         child.standardError = bearer == nil ? FileHandle.standardError : FileHandle.nullDevice
         let input = bearer.map { _ in Pipe() }
         child.standardInput = input as Any? ?? FileHandle.nullDevice
@@ -202,26 +199,5 @@ struct SyntheticStudyExportCLI {
             "--allow-insecure-loopback", "--token-stdin"
         ]
         try await Self.process(executable, args + connection, bearer: bearer, output: output)
-    }
-
-    func verifyDocumentAuthoring(
-        in repository: URL, fingerprint: String, bearer: String, target: (study: UUID, component: UUID)? = nil
-    ) async throws {
-        try await Self.withOutputDirectory { directory in
-            let output = directory.appending(path: "authoring.txt")
-            let existing = target.map { ["--existing-study", $0.study.uuidString, $0.component.uuidString] } ?? []
-            try await Self.process(
-                URL(filePath: "/usr/bin/env"),
-                [
-                    "SERVER_URL=http://127.0.0.1:\(port)/\(apiBasePath)", "AUTHORING_EXTRACTOR_SHA256=\(fingerprint)",
-                    "/bin/bash", "TroveInfrastructure/authoring/verify-stack.sh", executable.path, "--token-stdin"
-                ] + existing,
-                bearer: bearer,
-                output: output,
-                directory: repository
-            )
-            let transcript = try String(contentsOf: output, encoding: .utf8)
-            try #require(transcript.contains("a stale apply returned 412"))
-        }
     }
 }

@@ -17,7 +17,6 @@ extension SyntheticStudyScenarioTests {
         storage configuration: S3ObjectStorageConfiguration,
         authority: GrantorAuthorityProvider,
         registration: ProviderRegistration? = nil,
-        authoringWorkerSocket: String? = nil,
         _ operation: (Application, String) async throws -> Value
     ) async throws -> Value {
         try #require(Environment.get("DATABASE_HOST") == "127.0.0.1")
@@ -46,7 +45,6 @@ extension SyntheticStudyScenarioTests {
                 sourceKeyring: keyring,
                 grantorAuthority: authority,
                 studyCanonicalBase: TestApp.studyCanonicalBase,
-                authoringExtractor: authoringWorkerSocket.map { AuthoringExtractor(client: app.http.client.shared, socket: $0) },
                 providerRuntime: runtime
             )
             let keys = try await TestApp.configureTransport(for: app)

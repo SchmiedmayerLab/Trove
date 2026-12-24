@@ -7,34 +7,15 @@
 # through a running development stack with this directory's Compose and validator
 # overlays. The CLI creates and extracts both jobs, then submits and applies the
 # Word candidate. Run from the repository root with the CLI path
-# as the first argument, or with trove on PATH. Append --token-stdin to
-# use an already issued fixture token with the isolated test server.
-# TROVE_VERIFY_PUBLICATION=1 also validates and publishes its synthetic study and writes a fixture receipt.
-# Append --existing-study STUDY COMPONENT to run extraction and review in a preseeded synthetic draft.
+# as the first argument, or with trove on PATH.
 set -euo pipefail
 trove="${1:-trove}"
-auth="${2:-}"
-existing_study=
-existing_component=
-uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
-if [[ $# == 5 && "$auth" == --token-stdin && "$3" == --existing-study &&
-    "$4" =~ $uuid_pattern && "$5" =~ $uuid_pattern &&
-    "${TROVE_VERIFY_PUBLICATION:-0}" != 1 ]]; then
-    existing_study=$4
-    existing_component=$5
-elif [[ $# -gt 2 || ( -n "$auth" && "$auth" != --token-stdin ) ]]; then
-    echo "Usage: $0 [CLI [--token-stdin [--existing-study STUDY COMPONENT]]]" >&2
+if [[ $# -gt 1 ]]; then
+    echo "Usage: $0 [CLI]" >&2
     exit 2
 fi
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080/api/v0}"
-if [[ "${TROVE_VERIFY_PUBLICATION:-0}" == 1 ]] &&
-    [[ "$auth" != --token-stdin || ! "${FHIR_VALIDATOR_IDENTITY:-}" =~ ^sha256:[0-9a-f]{64}$ ||
-        ! "${AUTHORING_EXTRACTOR_SHA256:-}" =~ ^[0-9a-f]{64}$ || "${TROVE_VERIFY_PUBLICATION_RECEIPT:-}" != /* ||
-        -e "${TROVE_VERIFY_PUBLICATION_RECEIPT:-}" || -L "${TROVE_VERIFY_PUBLICATION_RECEIPT:-}" ]]; then
-    echo "Publication verification requires fixture authentication, both worker identities, and a receipt path." >&2
-    exit 2
-fi
 REALM="${KEYCLOAK_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_USER="${KEYCLOAK_DEV_USER:-leland@example.com}"
@@ -59,16 +40,10 @@ sha256() {
 }
 
 unset token
-if [[ "$auth" == --token-stdin ]]; then
-    [[ "$SERVER_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/api/v0$ ]]
-    IFS= read -r token
-    [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]]
-else
-    token="$(printf '%s' "$authoring_dev_password" | curl --fail --silent --show-error --request POST \
-        "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
-        --data-urlencode grant_type=password --data-urlencode "client_id=$DEV_CLIENT" \
-        --data-urlencode "username=$DEV_USER" --data-urlencode 'password@-' | jq --exit-status --raw-output '.access_token')"
-fi
+token="$(printf '%s' "$authoring_dev_password" | curl --fail --silent --show-error --request POST \
+    "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
+    --data-urlencode grant_type=password --data-urlencode "client_id=$DEV_CLIENT" \
+    --data-urlencode "username=$DEV_USER" --data-urlencode 'password@-' | jq --exit-status --raw-output '.access_token')"
 export -n token
 unset authoring_dev_password
 
@@ -125,58 +100,19 @@ verify_extraction() {
     echo "ok: the CLI and restricted worker verified $format passages and retained source identity"
 }
 
-if [[ -n "$existing_study" ]]; then
-    study=$existing_study
-    call GET "/studies/$study" "$work/study.json"
-    jq --exit-status '.details.content.en.title == "Test Study"' "$work/study.json" > /dev/null
-    existing_revision="$(jq --exit-status --raw-output '.draftRevision' "$work/study.json")"
-    call GET "/studies/$study/published" "$work/published-list.json"
-    jq --exit-status '. == []' "$work/published-list.json" > /dev/null
-else
-    call GET /groups "$work/groups.json"
-    group="$(jq --exit-status --raw-output '.[0].id' "$work/groups.json")"
-    jq --null-input '{title: "Authoring verification", sourceLanguage: "en-US", icon: "doc"}' > "$work/create.json"
-    call POST "/groups/$group/studies" "$work/created.json" --data-binary "@$work/create.json"
-    study="$(jq --exit-status --raw-output '.id' "$work/created.json")"
-fi
-
-if [[ "${TROVE_VERIFY_PUBLICATION:-0}" == 1 ]]; then
-    jq --null-input '{readinessFacts: {
-        content: {"en-US": {
-            aims: "Verify publication of a synthetic document-derived questionnaire.",
-            population: "Synthetic fixtures only.",
-            procedures: "Review and publish the bilingual questionnaire.",
-            burden: "No people participate in this verification.",
-            retention: "Disposable test data is removed after verification.",
-            withdrawal: "No people are enrolled.",
-            concernRoute: "Contact the fixture coordinator.",
-            coverage: "The fixture coordinator monitors this test.",
-            coEnrollment: "No people are enrolled in this or another fixture."
-        }},
-        contacts: [{name: "Fixture Coordinator", role: "Coordinator", email: "fixture@example.test"}]
-    }}' > "$work/readiness.json"
-    cli study edit "$study" --revision "$(revision)" --file "$work/readiness.json" > /dev/null
-fi
+call GET /groups "$work/groups.json"
+group="$(jq --exit-status --raw-output '.[0].id' "$work/groups.json")"
+jq --null-input '{title: "Authoring verification", sourceLanguage: "en-US", icon: "doc"}' > "$work/create.json"
+call POST "/groups/$group/studies" "$work/created.json" --data-binary "@$work/create.json"
+study="$(jq --exit-status --raw-output '.id' "$work/created.json")"
 
 jq '.instrument | .name = "Placeholder"
     | .data.questionnaire |= (fromjson | .title = "Unreviewed placeholder" | tojson)' \
     "$fixtures/weekly.json" > "$work/component.json"
-if [[ -n "$existing_component" ]]; then
-    component=$existing_component
-    path="/studies/$study/components/questionnaire/$component"
-    call GET "$path" "$work/original-component.json"
-    jq --exit-status --slurpfile proposal "$fixtures/weekly.json" \
-        '.data == $proposal[0].instrument.data and .administrationLanguages == $proposal[0].instrument.administrationLanguages' \
-        "$work/original-component.json" > /dev/null
-    call PUT "$path" "$work/component-created.json" --header "If-Match: \"$existing_revision\"" --data-binary "@$work/component.json"
-    base="$(jq --exit-status --raw-output '.draftRevision' "$work/component-created.json")"
-    [[ "$base" != "$existing_revision" ]]
-else
-    call POST "/studies/$study/components/questionnaire" "$work/component-created.json" \
-        --header "If-Match: \"$(revision)\"" --data-binary "@$work/component.json"
-    component="$(jq --exit-status --raw-output '.id' "$work/component-created.json")"
-    base="$(revision)"
-fi
+call POST "/studies/$study/components/questionnaire" "$work/component-created.json" \
+    --header "If-Match: \"$(revision)\"" --data-binary "@$work/component.json"
+component="$(jq --exit-status --raw-output '.id' "$work/component-created.json")"
+base="$(revision)"
 jq --exit-status --slurpfile proposal "$fixtures/weekly.json" \
     '.data.questionnaire != $proposal[0].instrument.data.questionnaire' "$work/component-created.json" > /dev/null
 
@@ -222,53 +158,3 @@ jq --exit-status --arg revision "$applied_revision" \
     --arg extractor "sha256:$fingerprint" --arg digest "$source_digest" \
     '.appliedRevision == $revision and .extractorIdentity == $extractor and .sourceDigest == $digest' "$work/final.json" > /dev/null
 echo "ok: the reviewed candidate applied once at its revision and a stale apply returned 412"
-
-if [[ "${TROVE_VERIFY_PUBLICATION:-0}" != 1 ]]; then exit 0; fi
-cli questionnaire export --study "$study" --component "$component" > "$work/questionnaire.json"
-jq --exit-status --join-output '.instrument.data.questionnaire' "$work/proposal.json" | cmp - "$work/questionnaire.json"
-[[ "$(sha256 "$work/questionnaire.json")" == "$questionnaire_digest" ]]
-for language in en-US de; do
-    cli study approve-language "$study" --component "$component" --sha256 "$questionnaire_digest" --language "$language" > "$work/$language-approval.json"
-done
-[[ "$(revision)" == "$applied_revision" ]]
-if ! cli study validate "$study" --revision "$applied_revision" > "$work/validated.json"; then
-    jq -c '{status, blockers}' "$work/validated.json" >&2
-    exit 1
-fi
-validation="$(jq --exit-status --raw-output --arg draft "$applied_revision" --arg component "$component" \
-    --slurpfile english "$work/en-US-approval.json" --slurpfile german "$work/de-approval.json" \
-    --arg digest "$questionnaire_digest" --arg identity "$FHIR_VALIDATOR_IDENTITY" '
-    ([$english[0], $german[0]] | map({language, approvalId: .id}) | sort_by(.language)) as $approvals
-    | select(.status == "valid" and .draftRevision == $draft and .blockers == [])
-    | select(.questionnaires | length == 1 and all(.[];
-          .componentId == $component and .sha256 == $digest and .status == "valid"
-          and ([.administrationLanguages[] | {language, approvalId}] | sort_by(.language)) == $approvals
-          and all(.administrationLanguages[]; .approved and .translationComplete)))
-    | .candidate | select(.validatorIdentity == $identity and .publicationRevision == 1) | .id
-' "$work/validated.json")"
-cli study publish "$study" --revision "$applied_revision" --validation "$validation" > "$work/published.json"
-jq --exit-status --slurpfile validation "$work/validated.json" --arg study "$study" --arg component "$component" \
-    --slurpfile english "$work/en-US-approval.json" --slurpfile german "$work/de-approval.json" \
-    --arg digest "$questionnaire_digest" '
-    $validation[0].candidate as $candidate
-    | ([$english[0], $german[0]] | map({language, approvalId: .id}) | sort_by(.language)) as $approvals
-    | .id == $candidate.id and .studyId == $study and .revision == $candidate.publicationRevision
-      and .validatorIdentity == $candidate.validatorIdentity and .contractRevision == $candidate.contractRevision
-      and (.instruments | length == 1 and all(.[];
-          .componentId == $component and .sha256 == $digest
-          and ([.administrationLanguages[] | {language, approvalId}] | sort_by(.language)) == $approvals))
-' "$work/published.json" > /dev/null
-cli study publish "$study" --revision "$applied_revision" --validation "$validation" > "$work/publication-retry.json"
-cmp "$work/published.json" "$work/publication-retry.json"
-call GET "/studies/$study/published" "$work/published-list.json"
-jq --exit-status --slurpfile published "$work/published.json" 'length == 1 and .[0] == $published[0]' "$work/published-list.json" > /dev/null
-(
-    umask 077
-    set -o noclobber
-    jq --exit-status --arg digest "$questionnaire_digest" --slurpfile validation "$work/validated.json" '
-        {publicationId: .id, studyId, revision, validatorIdentity, contractRevision, questionnaireSha256: $digest,
-         languages: [.instruments[0].administrationLanguages[].language] | sort,
-         bundleSha256: $validation[0].candidate.bundleSha256, retryMatched: true}
-    ' "$work/published.json" > "$TROVE_VERIFY_PUBLICATION_RECEIPT"
-)
-echo "ok: the exact bilingual Questionnaire was published once and its publication retry matched"
