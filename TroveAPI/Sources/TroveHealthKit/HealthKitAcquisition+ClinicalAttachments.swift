@@ -75,7 +75,7 @@ extension HealthKitAcquisition {
             // `CollectionOmission.maximumReasons`; one is kept for the exporter's own warning.
             let stageable = copies.filter { (1...maximumByteCount).contains($0.byteCount) }.count
             guard stageable <= Self.maximumStagedFiles, copies.count - stageable < CollectionOmission.maximumReasons else {
-                throw EventDeliveryJournal.JournalError.capacityExceeded
+                throw EventDeliveryJournal.JournalError.recordTooLarge
             }
             var staged: [Staged] = []
             var omissions: [CollectionOmission.Reason] = []
@@ -169,7 +169,7 @@ extension HealthKitAcquisition {
         snapshot: ParticipantCollectionSnapshot,
         nativeConsents: Set<UUID>
     ) throws -> (payload: EventDeliveryJournal.Payload, declarations: [Components.Schemas.RecordingTransferDeclaration])? {
-        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         guard let attachmentProfile = Profile.healthkitClinicalRecordAttachment.value?.url.absoluteString else {
             throw AcquisitionError.unsupportedDelta
         }

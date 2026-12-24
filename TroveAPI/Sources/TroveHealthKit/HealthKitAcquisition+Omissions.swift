@@ -80,7 +80,7 @@ extension HealthKitAcquisition {
             return reason
         })
         .sorted { ($0.code, $0.location) < ($1.code, $1.location) }
-        guard omittedFiles.count < CollectionOmission.maximumReasons else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard omittedFiles.count < CollectionOmission.maximumReasons else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         var remainingBytes = CollectionOmission.maximumReasonBytes - omittedFiles.reduce(0) { $0 + byteCount(of: $1) }
         var kept: [CollectionOmission.Reason] = []
         for reason in reasons.prefix(min(32, CollectionOmission.maximumReasons - omittedFiles.count)) {
