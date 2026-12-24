@@ -1,0 +1,71 @@
+#!/bin/bash
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Runs the disposable local stack with synthetic data for `fastlane screenshots`.
+# `prepare` provides Keycloak, Java and the server once. Every walk enrolls the participant,
+# so `start` and `stop` give each walk a fresh stack.
+
+set -euo pipefail
+
+command="${1:-}"
+work="${2:-}"
+if [[ ! "$command" =~ ^(prepare|start|stop)$ ]] || [ ! -d "$work" ]; then
+    echo "Usage: $0 {prepare|start|stop} <work directory>" >&2
+    exit 2
+fi
+cd "$(dirname "$0")/../.."
+
+prepare() {
+    if [ -z "${KEYCLOAK_HOME:-}" ]; then
+        # Build and Test owns the pinned Keycloak release.
+        workflow=.github/workflows/build-and-test.yml
+        version="$(sed -n 's/^ *KEYCLOAK_VERSION: //p' "$workflow")"
+        checksum="$(sed -n 's/^ *KEYCLOAK_SHA256: //p' "$workflow")"
+        curl --fail --location --silent --show-error --retry 3 --output "$work/keycloak.tar.gz" \
+            "https://github.com/keycloak/keycloak/releases/download/$version/keycloak-$version.tar.gz"
+        echo "$checksum  $work/keycloak.tar.gz" | shasum --algorithm 256 --check
+        tar --extract --gzip --file "$work/keycloak.tar.gz" --directory "$work"
+        KEYCLOAK_HOME="$work/keycloak-$version"
+    fi
+    if [ -z "${JAVA_HOME:-}" ]; then
+        if ! brew list --versions openjdk@21 > /dev/null; then
+            echo "Keycloak needs Java 21. Set JAVA_HOME or run: brew install openjdk@21" >&2
+            exit 1
+        fi
+        JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
+    fi
+    if [ -z "${TROVE_UI_TEST_SERVER_BINARY:-}" ]; then
+        swift build --package-path TroveServer --force-resolved-versions --product TroveServer
+        TROVE_UI_TEST_SERVER_BINARY="$(swift build --package-path TroveServer --show-bin-path)/TroveServer"
+    fi
+    printf 'export %s=%q\n' KEYCLOAK_HOME "$KEYCLOAK_HOME" JAVA_HOME "$JAVA_HOME" \
+        TROVE_UI_TEST_SERVER_BINARY "$TROVE_UI_TEST_SERVER_BINARY" > "$work/tools"
+}
+
+start() {
+    # shellcheck disable=SC1091  # written by prepare
+    . "$work/tools"
+    for _ in {1..60}; do
+        ! python3 TroveiOS/scripts/check-ui-test-ports.py 2> /dev/null || break
+        sleep 1
+    done
+    GITHUB_ENV="$work/environment" RUNNER_TEMP="$work" bash TroveiOS/scripts/start-ui-test-stack.sh
+    password="$(jq --raw-output '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
+    env -u GITHUB_OUTPUT TROVE_UI_TEST_STUDY_TITLE="Daily Activity Study" KEYCLOAK_DEV_PASSWORD="$password" \
+        bash TroveiOS/scripts/seed-ui-test.sh
+}
+
+stop() {
+    [ -f "$work/environment" ] || return 0
+    # shellcheck disable=SC1091  # written by start-ui-test-stack.sh
+    (set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
+    rm -f "$work/environment"
+}
+
+"$command"

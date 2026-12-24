@@ -10,47 +10,63 @@ import XCTest
 
 
 extension TroveUITests {
-    /// Attaches the screens that `scripts/capture-store-screenshots.sh` exports for the App Store.
+    /// Shows the screens that `fastlane screenshots` captures for the App Store.
     @MainActor
     func testStoreScreenshots() throws {
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["TROVE_STORE_SCREENSHOTS"] == "1",
-            "The capture script runs this walk with its own study."
-        )
-        XCUIDevice.shared.orientation = .portrait
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["TROVE_STORE_SCREENSHOTS"] else {
+            throw XCTSkip("Run fastlane screenshots.")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        XCUIDevice.shared.orientation = environment["TROVE_STORE_ORIENTATION"] == "landscape" ? .landscapeLeft : .portrait
         let app = launchAndSignIn()
 
         let study = app.buttons.matching(identifier: "Daily Activity Study").firstMatch
         XCTAssertTrue(study.waitForExistence(timeout: 20))
-        attachScreenshot(named: "01-Studies")
+        try capture("01-Studies", in: directory)
 
         study.tap()
-        let enroll = app.buttons["Enroll"]
-        XCTAssertTrue(enroll.waitForExistence(timeout: 10))
-        attachScreenshot(named: "02-Study")
+        XCTAssertTrue(app.navigationBars["Daily Activity Study"].waitForExistence(timeout: 10))
+        try capture("02-Study", in: directory)
 
+        let enroll = app.buttons["Enroll"]
+        reveal(enroll, in: app)
         enroll.tap()
+        let withdraw = app.buttons["Withdraw from Study"]
+        XCTAssertTrue(withdraw.waitForExistence(timeout: 20))
         let review = app.buttons["Review Consent"]
-        XCTAssertTrue(review.waitForExistence(timeout: 20))
-        if !review.isHittable { app.swipeUp() }
+        reveal(review, in: app)
         review.tap()
         XCTAssertTrue(app.switches["ConsentForm:agree"].waitForExistence(timeout: 20))
-        attachScreenshot(named: "03-Consent")
+        try capture("03-Consent", in: directory)
 
         app.buttons["Done"].tap()
-        // The iPad shows the same tabs above the content instead of in a tab bar.
+        // A regular-width window shows the same tabs above the content instead of in a tab bar.
         let healthData = app.buttons["Health Data"].firstMatch
         XCTAssertTrue(healthData.waitForExistence(timeout: 10))
         healthData.tap()
         XCTAssertTrue(app.buttons["Set Up This Device"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
-        attachScreenshot(named: "04-Health-Data")
+        try capture("04-Health-Data", in: directory)
     }
 
+    /// A form creates its rows while scrolling, so a short display does not have all of them at first.
     @MainActor
-    private func attachScreenshot(named name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot(), quality: .original)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        _ = element.waitForExistence(timeout: 5)
+        for _ in 0..<5 where !(element.exists && element.isHittable) { app.swipeUp() }
+        for _ in 0..<10 where !(element.exists && element.isHittable) { app.swipeDown() }
+        XCTAssertTrue(element.exists && element.isHittable, "The screen does not offer \(element).")
+    }
+
+    /// The lane writes the image when it finds the marker. The screen stays as it is until then.
+    @MainActor
+    private func capture(_ name: String, in directory: URL) throws {
+        // Lets the navigation and scroll indicators settle.
+        sleep(2)
+        try Data().write(to: directory.appendingPathComponent("\(name).ready"))
+        let image = directory.appendingPathComponent("\(name).png")
+        let written = NSPredicate { _, _ in FileManager.default.fileExists(atPath: image.path) }
+        let expectation = XCTNSPredicateExpectation(predicate: written, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 60), .completed, "The lane did not capture \(name).")
     }
 }

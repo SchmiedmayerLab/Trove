@@ -87,33 +87,58 @@ candidate does not deploy it.
 
 ## iOS Distribution
 
-The iOS Distribution workflow (`.github/workflows/ios-distribution.yml`) is started by
-hand on `main` and runs one operation of `TroveiOS/fastlane/Fastfile`:
+The iOS Distribution workflow (`.github/workflows/ios-distribution.yml`) runs the lanes
+of `TroveiOS/fastlane/Fastfile`. A push to `main` that changes the app, its API contract
+or the workflow archives the Release build without secrets and checks its identifier,
+version, hostname setting, privacy manifest and icon. This dry run does not cover
+signing, export and upload.
+
+Every job that signs or uploads is skipped unless the repository variable
+`TESTFLIGHT_ENABLED` is exactly `true`. The run summary names a skipped release. With the
+variable set, a push also continues to the TestFlight upload. A manual start on `main`
+runs one operation:
 
 | Operation | Result |
 | --- | --- |
+| `dry-run` | Archives and checks the app without signing. It needs no activation and runs on any branch. |
 | `rehearsal` | Archives, signs, exports and inspects the app without uploading it. |
 | `testflight` | Also uploads the build, waits for Apple's processing and assigns it to the internal group. |
-| `screenshots` | Captures the App Store screenshots with synthetic data as a workflow artifact. |
 | `upload-metadata` | Uploads the text in `TroveiOS/fastlane/metadata` to the App Store listing. |
-| `upload-screenshots` | Replaces all screenshots of the listing with the reviewed images committed in `TroveiOS/fastlane/screenshots`. |
+| `upload-screenshots` | Replaces all screenshots of the listing with the images committed in `TroveiOS/fastlane/screenshots`. |
 
-Starting a run needs write access. Before a job can read signing or upload
-credentials, the release gate requires successful checks on that exact commit, and a
-reviewer of the `testflight` or `app-store-listing` environment approves the job. Both
-environments accept only the branch `main`, and administrators cannot bypass their
-protection; the gate refuses an environment with other settings. The run summary shows
-the reviewer the commit and version, with the build number and hostname of a build or
-the text of a listing upload. After a build it records the Xcode and fastlane versions,
-the entitlements, the SHA-256 digest of the exported file and Apple's processing result.
+Before a job can read signing or upload credentials, the release gate waits for the
+required checks and requires their success on that exact commit, and a reviewer of the
+`testflight` or `app-store-listing` environment approves the job. A commit whose checks
+were cancelled by a newer push is not uploaded. The run summary shows the reviewer the
+commit and version, with the build number and hostname of a build or the text of a
+listing upload. After a build it records the Xcode and fastlane versions, the
+entitlements, the SHA-256 digest of the exported file and Apple's processing result.
 
 Run a rehearsal before the first upload and after a change to signing, entitlements or
 the Xcode version. The app version is `MARKETING_VERSION` in the project. The build
-number is the run number of the workflow. Every operation takes a number, so TestFlight
-build numbers increase with gaps, and repeating a run keeps its number.
+number is the run number of the workflow, so TestFlight build numbers increase with
+gaps, and repeating a run keeps its number. No operation submits anything for review.
 
-Distributed builds are marked for internal testing only, so Apple refuses them for
-external testers and the App Store. No operation submits anything for review.
+### Activation
+
+TestFlight needs these Apple records of the project's developer team:
+
+- the App ID `edu.stanford.trove` with HealthKit, including clinical records;
+- an Apple Distribution certificate and an App Store profile for this App ID;
+- an app record with an internal testing group in App Store Connect;
+- an App Store Connect API key.
+
+GitHub needs two environments. Each has a required reviewer, accepts only the branch
+`main` and does not let administrators bypass its protection. The gate refuses other
+settings.
+
+| Environment | Secrets |
+| --- | --- |
+| `testflight` | `BUILD_CERTIFICATE_BASE64`, `P12_PASSWORD`, `BUILD_PROVISION_PROFILE_BASE64`, `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_BASE64` |
+| `app-store-listing` | `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_BASE64` |
+
+Repository variables name the deployment host (`TROVE_APP_HOSTNAME`) and the internal
+group (`TESTFLIGHT_GROUP`). `TESTFLIGHT_ENABLED` is set to `true` last.
 
 ### Failed Uploads
 
@@ -127,12 +152,17 @@ external testers and the App Store. No operation submits anything for review.
 
 ### External Testing and App Store Review
 
-External TestFlight groups and the App Store need a separate approval and a build
-without the internal-testing mark. External testing also needs a beta description, a
-feedback address, review contact details, a demo account and Apple's beta review. The
-App Store also needs a privacy policy URL, the privacy answers, an age rating,
-screenshots and App Review. The privacy answers must match
-`TroveiOS/Trove/PrivacyInfo.xcprivacy`.
+Both need a separate approval and an export without `testFlightInternalTestingOnly`,
+which the archive lane sets so that Apple refuses the build for external testers and the
+App Store.
+
+- External testing also needs a beta description, a feedback address, review contact
+  details, a demo account and Apple's beta review.
+- An App Store release also needs a confirmed app name, a privacy policy URL, the privacy
+  answers, an age rating, review contact details, a demo account, a build selected for
+  the version, and its submission to App Review in App Store Connect. The listing text
+  and the screenshots come from the upload operations. The privacy answers must match
+  `TroveiOS/Trove/PrivacyInfo.xcprivacy`.
 
 ## Local Development and Deployment
 

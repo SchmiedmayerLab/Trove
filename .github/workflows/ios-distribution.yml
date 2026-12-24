@@ -7,45 +7,95 @@
 #
 
 name: iOS Distribution
-run-name: "iOS Distribution: ${{ inputs.operation }}"
+run-name: "iOS Distribution: ${{ inputs.operation || 'main' }}"
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "TroveiOS/**"
+      - "!TroveiOS/**/*.md"
+      - "TroveAPI/**"
+      - "scripts/check-release-gate.py"
+      - "scripts/check-xcode.sh"
+      - ".github/workflows/ios-distribution.yml"
   workflow_dispatch:
     inputs:
       operation:
         description: |
-          rehearsal archives, signs and exports without an upload; testflight also uploads to the internal group.
-          screenshots captures images as an artifact; the upload operations change the App Store listing without a review submission.
+          dry-run archives without signing. rehearsal signs and exports without an upload; testflight also uploads to the internal group.
+          The upload operations change the App Store listing without a review submission. All except dry-run need TESTFLIGHT_ENABLED.
         required: true
-        default: rehearsal
+        default: dry-run
         type: choice
         options:
+          - dry-run
           - rehearsal
           - testflight
-          - screenshots
           - upload-metadata
           - upload-screenshots
-
-# Releases share one group, so uploads and their build numbers stay in order. Screenshot runs do not hold them up.
-concurrency:
-  group: ios-distribution-${{ inputs.operation == 'screenshots' && 'screenshots' || 'release' }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  # The only place that reads the switch. Expressions compare strings without case, so a shell compares it exactly.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - name: Select the operation
+        id: plan
+        env:
+          ENABLED: ${{ vars.TESTFLIGHT_ENABLED }}
+          OPERATION: ${{ github.event_name == 'push' && 'testflight' || inputs.operation }}
+        run: |
+          if [ "$OPERATION" = dry-run ]; then
+            release=none
+            echo "Dry run: signing, export and upload are not part of this run." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ENABLED" = true ]; then
+            release="$OPERATION"
+          else
+            release=none
+            echo "The repository variable TESTFLIGHT_ENABLED is not set to true, so signing, export and upload were skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  # Uses no secret and no environment.
+  dry-run:
+    name: Dry Run
+    if: github.event_name == 'push' || inputs.operation == 'dry-run'
+    concurrency:
+      group: ios-distribution-dry-run-${{ github.ref }}
+      cancel-in-progress: true
+    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Unsigned Release Archive (without Signing, Export and Upload)
+      path: TroveiOS
+      runsonlabels: '["xcode-27"]'
+      xcodeversion: '27.2'
+      fastlanelane: dry_run build_number:${{ github.run_number }}
+
   # Runs without secrets. The jobs that name an environment wait for it and then for the environment's reviewer.
   gate:
     name: Release Gate
-    if: inputs.operation != 'screenshots'
+    needs: plan
+    if: needs.plan.outputs.release != 'none'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The Swift code scan of a push takes up to two hours.
+    timeout-minutes: 240
     permissions:
       actions: read
       checks: read
       contents: read
     outputs:
+      ready: ${{ steps.checks.outputs.ready }}
       hostname: ${{ steps.configuration.outputs.hostname }}
       group: ${{ steps.configuration.outputs.group }}
     steps:
@@ -58,24 +108,42 @@ jobs:
         with:
           persist-credentials: false
       - name: Require the checks on this commit and the approval boundary
+        id: checks
         env:
           GH_TOKEN: ${{ github.token }}
-          ENVIRONMENT: ${{ startsWith(inputs.operation, 'upload-') && 'app-store-listing' || 'testflight' }}
+          ENVIRONMENT: ${{ startsWith(needs.plan.outputs.release, 'upload-') && 'app-store-listing' || 'testflight' }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
           gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
           gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
-          python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
-            --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json" \
-            --branch-policies "$RUNNER_TEMP/policies.json"
+          while true; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+            result=0
+            python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
+              --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json" \
+              --branch-policies "$RUNNER_TEMP/policies.json" || result=$?
+            # 3 means that a required check has not finished.
+            [ "$result" = 3 ] || break
+            sleep 120
+          done
+          if [ "$result" = 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A newer push cancels the checks of this commit.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "A newer commit on main replaced this one before its checks passed. Nothing is uploaded for this commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1
       - name: Validate and show what the reviewer approves
         id: configuration
+        if: steps.checks.outputs.ready == 'true'
         env:
           HOSTNAME_VALUE: ${{ vars.TROVE_APP_HOSTNAME }}
           GROUP_VALUE: ${{ vars.TESTFLIGHT_GROUP }}
-          OPERATION: ${{ inputs.operation }}
+          OPERATION: ${{ needs.plan.outputs.release }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^.*MARKETING_VERSION = \(.*\);$/\1/p' TroveiOS/Trove.xcodeproj/project.pbxproj | sort -u)"
@@ -132,8 +200,8 @@ jobs:
 
   rehearsal:
     name: Rehearsal
-    needs: gate
-    if: inputs.operation == 'rehearsal'
+    needs: [plan, gate]
+    if: needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'rehearsal'
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -157,8 +225,12 @@ jobs:
 
   testflight:
     name: TestFlight
-    needs: gate
-    if: inputs.operation == 'testflight'
+    needs: [plan, gate]
+    if: needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'testflight'
+    # Uploads run one after the other.
+    concurrency:
+      group: ios-distribution-upload
+      cancel-in-progress: false
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -183,8 +255,12 @@ jobs:
 
   listing:
     name: App Store Listing
-    needs: gate
-    if: startsWith(inputs.operation, 'upload-')
+    needs: [plan, gate]
+    if: needs.gate.outputs.ready == 'true' && startsWith(needs.plan.outputs.release, 'upload-')
+    # Uploads run one after the other.
+    concurrency:
+      group: ios-distribution-upload
+      cancel-in-progress: false
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -196,23 +272,8 @@ jobs:
       environment: app-store-listing
       command: >-
         test "$RUNNER_ENVIRONMENT" = github-hosted
-        && fastlane ${{ inputs.operation == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
+        && fastlane ${{ needs.plan.outputs.release == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
     secrets:
       APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
       APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
       APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-
-  screenshots:
-    name: Screenshots
-    if: inputs.operation == 'screenshots'
-    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
-    permissions:
-      contents: read
-    with:
-      job_name: Capture
-      # fastlane also runs from its own folder, and the artifact name cannot contain a path.
-      path: TroveiOS/fastlane
-      artifactname: screenshots
-      runsonlabels: '["xcode-27"]'
-      xcodeversion: '27.2'
-      fastlanelane: screenshots

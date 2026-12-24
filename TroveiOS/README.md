@@ -133,18 +133,30 @@ Distributed builds sign with `Trove.entitlements` without the SensorKit entitlem
 and SensorKit is disabled. They do not use `TroveProvider.entitlements`, so connecting a
 new wearable service is unavailable in them.
 
-Install fastlane, xcbeautify, `openjdk@21` and the selected Xcode with its simulators.
-From `TroveiOS`:
+Install fastlane, xcbeautify and the selected Xcode with its simulators. From `TroveiOS`:
 
 ```sh
-fastlane screenshots
+fastlane dry_run build_number:1
 fastlane archive build_number:1 hostname:study.example.org
 ```
 
-`screenshots` builds the server and starts its own stack on ports 8080, 8180 and 9000.
-It captures on an iPhone 18 Pro Max and an iPad Pro 13-inch (M5) with iOS 27.2 and
-refuses other image sizes. `archive` needs the distribution certificate and the App
-Store profile of `edu.stanford.trove` on the Mac.
+`dry_run` checks an unsigned Release archive. `archive` needs the distribution
+certificate and the App Store profile of `edu.stanford.trove` on the Mac.
+
+### App Store screenshots
+
+```sh
+fastlane screenshots
+```
+
+The lane captures the study list, a study, its consent and Health Data on an iPhone 18
+Pro Max, an iPad Pro 13-inch (M5) and both displays of an iPhone Duo. It creates its own
+simulators, builds the server and starts a stack with synthetic data on ports 8080, 8180
+and 9000. [RocketSim](https://www.rocketsim.app) poses the iPhone Duo and has to be
+running with its command-line tool installed. Keycloak needs `openjdk@21`.
+
+The lane replaces the images in `fastlane/screenshots`. Review every image before
+committing it. The repository checks require the complete set in the exact sizes.
 
 ## HealthKit collection after an enrollment ends
 

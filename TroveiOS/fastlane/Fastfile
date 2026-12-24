@@ -7,6 +7,8 @@
 #
 
 require "digest"
+require "json"
+require "open3"
 require "plist"
 require "tmpdir"
 
@@ -18,6 +20,14 @@ PROJECT = File.expand_path("../Trove.xcodeproj", __dir__).freeze
 BUILD_DIRECTORY = File.expand_path("../build", __dir__).freeze
 SCREENSHOTS_DIRECTORY = File.expand_path("screenshots", __dir__).freeze
 SENSORKIT_ENTITLEMENT = "com.apple.developer.sensorkit.reader.allow".freeze
+# The study walk captures these screens on every display. Each display has its pixel size.
+SCREENSHOT_NAMES = %w[01-Studies 02-Study 03-Consent 04-Health-Data].freeze
+SCREENSHOT_DEVICES = {
+  "iPhone 18 Pro Max" => { "portrait" => [1320, 2868] },
+  "iPad Pro 13-inch (M5)" => { "landscape" => [2752, 2064] },
+  "iPhone Duo" => { "outer" => [1398, 2034], "inner" => [2853, 2007] }
+}.freeze
+SCREENSHOT_STATUS_BAR_TIME = "2026-01-09T09:41:00.000-08:00".freeze
 
 def required_option(options, name, format)
   value = options[name].to_s
@@ -55,21 +65,49 @@ def write_distribution_entitlements(profile)
   [path, entitlements]
 end
 
+def property_list(path)
+  Plist.parse_xml(sh("plutil", "-convert", "xml1", "-o", "-", path, log: false))
+end
+
+# The facts and required resources of a built app, signed or not.
+def inspect_app(app)
+  info = property_list(File.join(app, "Info.plist"))
+  manifest = File.join(app, "PrivacyInfo.xcprivacy")
+  unless File.exist?(manifest) && property_list(manifest) == property_list(File.expand_path("../Trove/PrivacyInfo.xcprivacy", __dir__))
+    UI.user_error!("The app does not contain its privacy manifest.")
+  end
+  icon = info.dig("CFBundleIcons", "CFBundlePrimaryIcon", "CFBundleIconName")
+  UI.user_error!("The app has no icon.") unless icon && File.exist?(File.join(app, "Assets.car"))
+  {
+    "Bundle identifier" => info["CFBundleIdentifier"],
+    "Version" => info["CFBundleShortVersionString"],
+    "Build number" => info["CFBundleVersion"],
+    "Hostname" => info["TroveHostname"],
+    "Icon" => icon,
+    "Xcode" => "#{info['DTXcode']} (#{info['DTXcodeBuild']})",
+    "fastlane" => Fastlane::VERSION
+  }
+end
+
+def require_values(facts, build_number, hostname)
+  expected = {
+    "Bundle identifier" => APP_IDENTIFIER,
+    "Version" => get_version_number(xcodeproj: PROJECT, target: "Trove"),
+    "Build number" => build_number,
+    "Hostname" => hostname
+  }
+  UI.user_error!("The app differs from the expected values: #{expected}") unless facts.slice(*expected.keys) == expected
+end
+
 # Reads the facts from the exported file, so that the record describes what is uploaded.
 def inspect_ipa(ipa)
   Dir.mktmpdir do |directory|
     sh("unzip", "-q", ipa, "-d", directory, log: false)
     app = Dir.glob(File.join(directory, "Payload", "*.app")).first
-    info = Plist.parse_xml(sh("plutil", "-convert", "xml1", "-o", "-", File.join(app, "Info.plist"), log: false))
     signature = sh("codesign", "--display", "--entitlements", "-", "--xml", app, log: false)
     entitlements = Plist.parse_xml(signature[/<\?xml.*<\/plist>/m])
     facts = {
-      "Bundle identifier" => info["CFBundleIdentifier"],
-      "Version" => info["CFBundleShortVersionString"],
-      "Build number" => info["CFBundleVersion"],
-      "Hostname" => info["TroveHostname"],
-      "Xcode" => "#{info['DTXcode']} (#{info['DTXcodeBuild']})",
-      "fastlane" => Fastlane::VERSION,
+      **inspect_app(app),
       "Entitlements" => entitlements.keys.sort.join(", "),
       "SHA-256" => Digest::SHA256.file(ipa).hexdigest
     }
@@ -83,6 +121,62 @@ def record(title, facts)
 
   rows = facts.map { |name, value| "| #{name} | #{value} |" }
   File.write(ENV["GITHUB_STEP_SUMMARY"], ["### #{title}", "", "| | |", "| --- | --- |", *rows, "", ""].join("\n"), mode: "a")
+end
+
+def rocketsim_response(*arguments)
+  stdout, stderr, status = Open3.capture3("rocketsim", *arguments)
+  result = JSON.parse(stdout.empty? ? stderr : stdout)
+  if !status.success? || result["error"]
+    reason = result.dig("error", "context", "reason")
+    # The requested transition can finish after the command's confirmation timeout.
+    return {} if arguments[0, 2] == %w[duo pose] && reason == "pose_confirmation_timeout"
+
+    UI.user_error!("RocketSim failed (#{[result.dig('error', 'code'), reason].compact.join(', ')}).")
+  end
+  result["data"] || result
+rescue Errno::ENOENT, JSON::ParserError
+  UI.user_error!("Install RocketSim with its command-line tool. It poses the iPhone Duo.")
+end
+
+def set_duo_display(device, display)
+  target, state = display == "outer" ? %w[closed closed] : %w[open openFlat]
+  rocketsim_response("duo", "pose", target, "--udid", device)
+  20.times do
+    return if rocketsim_response("duo", "hinge", "--udid", device)["hinge_state"] == state
+
+    sleep 0.5
+  end
+  UI.user_error!("The iPhone Duo did not reach the #{target} pose.")
+end
+
+# XCTest can return the inactive outer display or round pixels off the inner one. The walk
+# pauses on each screen until simctl has written the native framebuffer of the display.
+def capture_walk(device, display, captures)
+  screen = { "outer" => "primary", "inner" => "primary-1" }[display]
+  walk = Thread.new { yield }
+  walk.report_on_exception = false
+  SCREENSHOT_NAMES.each do |name|
+    marker = File.join(captures, "#{name}.ready")
+    sleep 0.2 while !File.exist?(marker) && walk.alive?
+    break unless File.exist?(marker)
+
+    pending = File.join(captures, "#{name}.partial")
+    sh("xcrun", "simctl", "io", device, "screenshot", *(screen ? ["--display", screen] : []), "--type=png", pending, log: false)
+    File.rename(pending, File.join(captures, "#{name}.png"))
+  end
+  walk.value
+ensure
+  walk&.join
+end
+
+# App Store Connect accepts exact sizes only and no alpha channel.
+def convert_screenshot(png, jpeg, size)
+  sh("sips", "-s", "format", "jpeg", "-s", "formatOptions", "100", png, "--out", jpeg, log: false)
+  properties = sh("sips", "-g", "pixelWidth", "-g", "pixelHeight", "-g", "hasAlpha", jpeg, log: false)
+  actual = %w[pixelWidth pixelHeight].map { |key| properties[/#{key}: (\d+)/, 1].to_i }
+  return if actual == size && properties.include?("hasAlpha: no")
+
+  UI.user_error!("Expected an opaque #{size.join('x')} image for #{File.basename(jpeg)}: #{properties}")
 end
 
 def sign_in_to_app_store_connect
@@ -167,10 +261,35 @@ platform :ios do
     ipa = lane_context[SharedValues::IPA_OUTPUT_PATH]
     facts, signed_entitlements = inspect_ipa(ipa)
     record("Signed Build", { "Commit" => commit, "Distribution" => "Internal testing only", **facts })
-    expected = { "Bundle identifier" => APP_IDENTIFIER, "Build number" => build_number, "Hostname" => hostname }
-    UI.user_error!("The exported app differs from the approved values.") unless facts.slice(*expected.keys) == expected
+    require_values(facts, build_number, hostname)
     UI.user_error!("The app is signed with other entitlements.") unless signed_entitlements.slice(*entitlements.keys) == entitlements
     { ipa: ipa, commit: commit, version: facts["Version"], build_number: build_number }
+  end
+
+  desc "Archive the Release build without signing, export or upload"
+  lane :dry_run do |options|
+    build_number = required_option(options, :build_number, /\A[1-9]\d*\z/)
+    # A reserved name shows that the build setting reaches the app. This build is never distributed.
+    hostname = "study.example.org"
+    sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
+    archive_path = File.join(BUILD_DIRECTORY, "Unsigned.xcarchive")
+    build_app(
+      project: PROJECT,
+      scheme: "Trove",
+      configuration: "Release",
+      destination: "generic/platform=iOS",
+      archive_path: archive_path,
+      derived_data_path: options[:derived_data] || ".derivedData",
+      skip_codesigning: true,
+      skip_package_ipa: true,
+      skip_profile_detection: true,
+      disable_package_automatic_updates: true,
+      xcargs: "-skipPackagePluginValidation -skipMacroValidation " \
+              "CURRENT_PROJECT_VERSION=#{build_number} TROVE_HOSTNAME=#{hostname}"
+    )
+    facts = inspect_app(File.join(archive_path, "Products", "Applications", "Trove.app"))
+    record("Unsigned Release Archive", { "Commit" => sh("git", "rev-parse", "HEAD", log: false).strip, **facts })
+    require_values(facts, build_number, hostname)
   end
 
   desc "Upload a signed build to an internal TestFlight group"
@@ -209,8 +328,73 @@ platform :ios do
   end
 
   desc "Capture the App Store screenshots with synthetic data"
-  lane :screenshots do
-    sh("bash", File.expand_path("../scripts/capture-store-screenshots.sh", __dir__))
+  lane :screenshots do |options|
+    sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
+    status = rocketsim_response("status")
+    UI.user_error!("Start RocketSim first.") unless status["rocket_sim_running"] && status["ipc_reachable"]
+    sdk = sh("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version", log: false).strip
+    runtimes = JSON.parse(sh("xcrun", "simctl", "list", "runtimes", "--json", log: false)).fetch("runtimes")
+    runtime_ids = SCREENSHOT_DEVICES.keys.to_h do |model|
+      runtime = runtimes.find do |entry|
+        entry["isAvailable"] && entry["version"] == sdk && entry["supportedDeviceTypes"].any? { |type| type["name"] == model }
+      end
+      UI.user_error!("Install the iOS #{sdk} simulator runtime for #{model}.") unless runtime
+      [model, runtime.fetch("identifier")]
+    end
+
+    stack = File.expand_path("../scripts/store-screenshot-stack.sh", __dir__)
+    build = [
+      "xcodebuild", "-project", PROJECT, "-scheme", "Trove", "-onlyUsePackageVersionsFromResolvedFile",
+      "-derivedDataPath", File.expand_path(options[:derived_data] || "../.derivedData", __dir__),
+      "-skipPackagePluginValidation", "-skipMacroValidation", "-enableCodeCoverage", "NO", "-quiet",
+      "CODE_SIGNING_ALLOWED=YES", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=-"
+    ]
+    test_action = "test"
+    Dir.mktmpdir("trove-store-screenshots") do |work|
+      images = File.join(work, "images")
+      FileUtils.mkdir_p(images)
+      sh("bash", stack, "prepare", work)
+      SCREENSHOT_DEVICES.each do |model, displays|
+        device = sh("xcrun", "simctl", "create", "Trove Screenshots (#{model})", model, runtime_ids.fetch(model), log: false).strip
+        begin
+          sh("xcrun", "simctl", "bootstatus", device, "-b")
+          sh("xcrun", "simctl", "ui", device, "appearance", "light")
+          sh("xcrun", "simctl", "status_bar", device, "override", "--time", SCREENSHOT_STATUS_BAR_TIME, "--dataNetwork", "wifi",
+             "--wifiMode", "active", "--wifiBars", "3", "--cellularBars", "4", "--operatorName", "",
+             "--batteryState", "discharging", "--batteryLevel", "100")
+          displays.each do |display, size|
+            duo = model == "iPhone Duo"
+            set_duo_display(device, display) if duo
+            label = duo ? "#{model} #{display.capitalize}" : model
+            captures = File.join(work, label)
+            FileUtils.mkdir_p(captures)
+            begin
+              sh("bash", stack, "start", work)
+              capture_walk(device, display, captures) do
+                sh("env", "TEST_RUNNER_TROVE_STORE_SCREENSHOTS=#{captures}",
+                   "TEST_RUNNER_TROVE_STORE_ORIENTATION=#{size.first > size.last ? 'landscape' : 'portrait'}",
+                   *build, "-destination", "platform=iOS Simulator,id=#{device}", "-parallel-testing-enabled", "NO",
+                   "-testLanguage", "en", "-testRegion", "US", "-only-testing:TroveUITests/TroveUITests/testStoreScreenshots", test_action)
+              end
+            ensure
+              sh("bash", stack, "stop", work)
+            end
+            test_action = "test-without-building"
+            SCREENSHOT_NAMES.each do |name|
+              convert_screenshot(File.join(captures, "#{name}.png"), File.join(images, "#{label}-#{name}.jpg"), size)
+            end
+          end
+        ensure
+          sh("xcrun", "simctl", "delete", device)
+        end
+      end
+      # Replaces the committed images only after every capture succeeded.
+      output = File.join(SCREENSHOTS_DIRECTORY, "en-US")
+      FileUtils.rm_rf(output)
+      FileUtils.mkdir_p(SCREENSHOTS_DIRECTORY)
+      FileUtils.cp_r(images, output)
+    end
+    UI.success("Review every image before committing it: #{SCREENSHOTS_DIRECTORY}")
   end
 
   desc "Upload the App Store listing text without submitting it for review"

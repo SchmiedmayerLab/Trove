@@ -14,6 +14,10 @@ from pathlib import Path
 import sys
 
 
+class PendingChecks(ValueError):
+    """The result can still change, so the caller may ask again."""
+
+
 def required_checks(rules: object) -> set[str]:
     """The check names that the rules of the default branch require."""
     if not isinstance(rules, list):
@@ -33,16 +37,20 @@ def verify_checks(names: set[str], pages: object, commit: str) -> None:
     if not isinstance(pages, list):
         raise ValueError("Check runs must be a list of pages")
     if {page["total_count"] for page in pages} != {sum(len(page["check_runs"]) for page in pages)}:
-        raise ValueError("The list of check runs is incomplete")
+        raise PendingChecks("The list of check runs is incomplete")
     latest: dict[str, dict[str, object]] = {}
     for run in (run for page in pages for run in page["check_runs"]):
         if run["head_sha"] != commit:
             raise ValueError("Check runs belong to another commit")
         if run["app"]["slug"] == "github-actions" and (run["name"] not in latest or run["id"] > latest[run["name"]]["id"]):
             latest[run["name"]] = run
-    failed = sorted(name for name in names if latest.get(name, {}).get("conclusion") != "success")
+    conclusions = {name: latest.get(name, {}).get("conclusion") for name in names}
+    failed = sorted(name for name, conclusion in conclusions.items() if conclusion not in (None, "success"))
     if failed:
         raise ValueError("Required checks without success on this commit: " + ", ".join(failed))
+    pending = sorted(name for name, conclusion in conclusions.items() if conclusion is None)
+    if pending:
+        raise PendingChecks("Required checks that have not finished: " + ", ".join(pending))
 
 
 def verify_environment(environment: object, policies: object, name: str) -> None:
@@ -72,9 +80,12 @@ def main() -> int:
     arguments = parser.parse_args()
     try:
         names = required_checks(json.loads(arguments.rules.read_text()))
-        verify_checks(names, json.loads(arguments.checks.read_text()), arguments.commit)
         policies = json.loads(arguments.branch_policies.read_text())
         verify_environment(json.loads(arguments.environment.read_text()), policies, arguments.environment_name)
+        verify_checks(names, json.loads(arguments.checks.read_text()), arguments.commit)
+    except PendingChecks as error:
+        print(f"Release gate waits: {error}")
+        return 3
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Release gate failed: {error}", file=sys.stderr)
         return 1
