@@ -126,7 +126,7 @@ let package = Package(
         .testTarget(
             name: "TroveCLITests",
             dependencies: [.target(name: "TroveCLI")],
-            resources: [.copy("Fixtures/recording-server.py")],
+            resources: [.copy("Fixtures/recording-server.py"), .copy("Fixtures/credential-provider.py")],
             plugins: [] + swiftLintPlugin()
         ),
         .executableTarget(

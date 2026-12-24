@@ -17,7 +17,7 @@ import Testing
 private final class RecordingServer {
     let directory: URL
     let port: String
-    private let process: Process
+    private let process: ChildProcess
 
     init() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -31,8 +31,10 @@ private final class RecordingServer {
         ]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        var child: ChildProcess?
         do {
-            try process.run()
+            let launched = try ChildProcess(launching: process)
+            child = launched
             var line = Data()
             while let byte = try pipe.fileHandleForReading.read(upToCount: 1), !byte.isEmpty, byte != Data([10]) {
                 line.append(byte)
@@ -41,12 +43,9 @@ private final class RecordingServer {
             #expect(Int(port) != nil)
             self.directory = directory
             self.port = port
-            self.process = process
+            self.process = launched
         } catch {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
+            child?.stop()
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
@@ -70,8 +69,7 @@ private final class RecordingServer {
     }
 
     deinit {
-        process.terminate()
-        process.waitUntilExit()
+        process.stop()
         try? FileManager.default.removeItem(at: directory)
     }
 }
@@ -83,7 +81,7 @@ struct RecordingDownloadIntegrationTests {
         let server = try RecordingServer()
         let options = try server.options(mode: "small")
         let destination = server.directory.appendingPathComponent("recording.csv")
-        try await options.withRecordingClient { client in
+        try await options.withStreamingClient { client in
             let output = try RecordingOutput(path: destination.path)
             let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
             try await output.save(body, maximumByteCount: 1024)
@@ -93,7 +91,7 @@ struct RecordingDownloadIntegrationTests {
         #expect(try server.log().contains("\"identity_encoding\": true"))
         let redirect = try server.options(mode: "redirect")
         await #expect(throws: CLIError.httpStatus(302)) {
-            try await redirect.withRecordingClient { client in
+            try await redirect.withStreamingClient { client in
                 _ = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
             }
         }
@@ -104,7 +102,7 @@ struct RecordingDownloadIntegrationTests {
     func pausedConsumerDoesNotBufferCompleteNetworkResponse() async throws {
         let server = try RecordingServer()
         let options = try server.options(mode: "large")
-        try await options.withRecordingClient { client in
+        try await options.withStreamingClient { client in
             let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
             var iterator = body.makeAsyncIterator()
             #expect(try await iterator.next() != nil)
@@ -119,7 +117,7 @@ struct RecordingDownloadIntegrationTests {
         let server = try RecordingServer()
         let options = try server.options(mode: mode)
         await #expect(throws: CLIError.recordingTooLarge) {
-            try await options.withRecordingClient { client in
+            try await options.withStreamingClient { client in
                 let output = try RecordingOutput(path: server.directory.appendingPathComponent("output.csv").path)
                 let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
                 try await output.save(body, maximumByteCount: 64 * 1024)
@@ -135,7 +133,7 @@ struct RecordingDownloadIntegrationTests {
         let options = try server.options(mode: "slow")
         let destination = server.directory.appendingPathComponent("output.csv")
         let task = Task {
-            try await options.withRecordingClient { client in
+            try await options.withStreamingClient { client in
                 let output = try RecordingOutput(path: destination.path)
                 let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
                 try await output.save(body, maximumByteCount: 16 * 1024 * 1024)

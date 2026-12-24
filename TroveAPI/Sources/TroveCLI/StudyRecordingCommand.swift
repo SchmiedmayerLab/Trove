@@ -32,7 +32,7 @@ struct GetStudyRecording: AsyncParsableCommand {
 
     mutating func run() async throws {
         let destination = try RecordingOutput(path: output)
-        try await connection.withRecordingClient { client in
+        try await connection.withStreamingClient { client in
             let body = try await client.getStudyRecording(study, grant: grant, versions: history ? .history : .current)
             try await destination.save(body, maximumByteCount: maxBytes)
         }

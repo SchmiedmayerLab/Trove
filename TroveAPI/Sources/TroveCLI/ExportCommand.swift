@@ -2,10 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 import ArgumentParser
-import Crypto
 import Foundation
-import OpenAPIRuntime
 import TroveAPIClient
+
+
+#if canImport(Darwin)
+import Darwin
+
+
+#else
+import Glibc
+
+
+#endif
 
 
 struct ExportCommand: AsyncParsableCommand {
@@ -17,27 +26,24 @@ struct ExportCommand: AsyncParsableCommand {
 
     struct Create: AsyncParsableCommand {
         @OptionGroup var connection: ConnectionOptions
+        @OptionGroup var capture: ExportCaptureOptions
         @Option(transform: CLIInput.uuid) var study: UUID
         @Option(transform: CLIInput.uuid) var requestId: UUID
         @Flag var history = false
-        @Flag(help: "Capture membership and leave execution queued.") var queueOnly = false
+        @Flag(help: "Capture membership without requesting preparation.") var queueOnly = false
 
         func run() async throws {
-            let session = try connection.client()
-            let job = try await session.request(revision: nil) { client in
-                try await client.createStudyExport(.init(
-                    path: .init(studyId: study.uuidString),
-                    body: .json(.init(requestId: requestId.uuidString, versions: history ? .history : .current))
-                )).ok.body.json
-            }
-            guard UUID(uuidString: job.studyId) == study, let id = UUID(uuidString: job.id) else { throw CLIError.requestFailed }
-            if queueOnly || job.status == .ready {
-                try CLIInput.write(job)
-            } else {
-                let ready = try await session.request(revision: nil) { client in
-                    try await client.executeStudyExport(.init(path: .init(studyId: study.uuidString, exportId: id.uuidString))).ok.body.json
+            let scope = try capture.value()
+            try await connection.withStreamingClient { client in
+                let (job, id) = try await client.createStudyExport(
+                    study, requestID: requestId, versions: history ? .history : .current, scope: scope
+                )
+                if queueOnly || job.status == .ready {
+                    try CLIInput.write(job)
+                } else {
+                    let ready = try await client.prepareStudyExport(study, export: id, captured: job, report: ExportCommand.report)
+                    try CLIInput.write(ready)
                 }
-                try CLIInput.write(ready)
             }
         }
     }
@@ -46,12 +52,10 @@ struct ExportCommand: AsyncParsableCommand {
         @OptionGroup var options: Options
 
         func run() async throws {
-            let result = try await options.connection.client().request(revision: nil) { client in
-                try await client.getStudyExport(.init(
-                    path: .init(studyId: options.study.uuidString, exportId: options.export.uuidString)
-                )).ok.body.json
+            try await options.connection.withStreamingClient { client in
+                let job = try await client.getStudyExport(options.study, export: options.export)
+                try CLIInput.write(job)
             }
-            try CLIInput.write(result)
         }
     }
 
@@ -59,12 +63,13 @@ struct ExportCommand: AsyncParsableCommand {
         @OptionGroup var options: Options
 
         func run() async throws {
-            let result = try await options.connection.client().request(revision: nil) { client in
-                try await client.executeStudyExport(.init(
-                    path: .init(studyId: options.study.uuidString, exportId: options.export.uuidString)
-                )).ok.body.json
+            try await options.connection.withStreamingClient { client in
+                let captured = try await client.getStudyExport(options.study, export: options.export)
+                let ready = try await client.prepareStudyExport(
+                    options.study, export: options.export, captured: captured, report: ExportCommand.report
+                )
+                try CLIInput.write(ready)
             }
-            try CLIInput.write(result)
         }
     }
 
@@ -75,41 +80,163 @@ struct ExportCommand: AsyncParsableCommand {
 
         func run() async throws {
             guard offset >= 0, (1...100).contains(limit) else { throw CLIError.invalidInput }
-            let result = try await options.connection.client().request(revision: nil) { client in
-                try await client.getStudyExportPage(.init(
-                    path: .init(studyId: options.study.uuidString, exportId: options.export.uuidString),
-                    query: .init(offset: offset, limit: limit)
-                )).ok.body.json
+            try await options.connection.withStreamingClient { client in
+                let page = try await client.getStudyExportPage(options.study, export: options.export, offset: offset, limit: limit)
+                try CLIInput.write(page)
             }
-            try CLIInput.write(result)
         }
     }
 
     struct Download: AsyncParsableCommand {
         @OptionGroup var options: Options
 
-        func run() async throws {
-            let data = try await options.connection.client().request(revision: nil) { client in
-                let manifest = try await client.getStudyExport(.init(
-                    path: .init(studyId: options.study.uuidString, exportId: options.export.uuidString)
-                )).ok.body.json
-                guard UUID(uuidString: manifest.studyId) == options.study, UUID(uuidString: manifest.id) == options.export,
-                      manifest.status == .ready, let size = manifest.byteCount, (0...96 * 1024 * 1024).contains(size),
-                      let checksum = manifest.sha256 else { throw CLIError.requestFailed }
-                let body = try await client.downloadStudyExport(.init(
-                    path: .init(studyId: options.study.uuidString, exportId: options.export.uuidString)
-                )).ok.body.binary
-                let bytes = try await Data(collecting: body, upTo: size)
-                guard bytes.count == size, SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == checksum else {
-                    throw CLIError.requestFailed
-                }
-                return bytes
+        static func writeArchive(
+            study: UUID,
+            export: UUID,
+            using session: AuthoringClient,
+            temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+            writeChunk: (Data) throws -> Void
+        ) async throws {
+            let manifest = try await session.getStudyExport(study, export: export)
+            guard manifest.status == .ready, let size = manifest.byteCount, size >= 0,
+                  let checksum = manifest.sha256, checksum.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else {
+                throw CLIError.requestFailed
             }
-            try CLIInput.writeExact(data)
+            try await session.request(revision: nil) { client in
+                let body = try await client.downloadStudyExport(.init(
+                    path: .init(studyId: study.uuidString, exportId: export.uuidString)
+                )).ok.body.binary
+                try await ExportArchiveOutput.write(body, size: size, checksum: checksum, in: temporaryDirectory, writeChunk: writeChunk)
+            }
+        }
+
+        func run() async throws {
+            // Let a closed stdout pipe surface as a write error.
+            _ = signal(SIGPIPE, SIG_IGN)
+            try await options.connection.withStreamingClient { session in
+                try await Self.writeArchive(study: options.study, export: options.export, using: session) { bytes in
+                    try FileHandle.standardOutput.write(contentsOf: bytes)
+                }
+            }
         }
     }
 
     static let configuration = CommandConfiguration(
         commandName: "export", subcommands: [Create.self, Get.self, Execute.self, Page.self, Download.self]
     )
+
+    private static func report(_ state: Components.Schemas.FrozenExportPreparation) {
+        guard isatty(STDERR_FILENO) != 0 else {
+            return
+        }
+        let message: String
+        switch state {
+        case .queued: message = "Export preparation queued."
+        case .preparing: message = "Preparing export archive."
+        case .awaiting, .blocked: return
+        }
+        try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
+    }
+}
+
+
+extension AuthoringClient {
+    private static func checkedExport(
+        _ job: Components.Schemas.FrozenExport, study: UUID, export: UUID
+    ) throws -> Components.Schemas.FrozenExport {
+        guard UUID(uuidString: job.studyId) == study, UUID(uuidString: job.id) == export else {
+            throw CLIError.requestFailed
+        }
+        return job
+    }
+
+    func createStudyExport(
+        _ study: UUID,
+        requestID: UUID,
+        versions: Components.Schemas.StudyDataVersions,
+        scope: Components.Schemas.FrozenExportScope? = nil
+    ) async throws -> (job: Components.Schemas.FrozenExport, id: UUID) {
+        try await request(revision: nil) { client in
+            let job = try await client.createStudyExport(.init(
+                path: .init(studyId: study.uuidString),
+                body: .json(.init(requestId: requestID.uuidString, versions: versions, scope: scope))
+            )).ok.body.json
+            guard UUID(uuidString: job.studyId) == study, let id = UUID(uuidString: job.id), job.versions == versions,
+                  ExportCaptureOptions.confirms(job.scope, requested: scope) else {
+                throw CLIError.requestFailed
+            }
+            return (job, id)
+        }
+    }
+
+    private func submitStudyExport(_ study: UUID, export: UUID) async throws -> Components.Schemas.FrozenExport {
+        try await request(revision: nil) { client in
+            let job = try await client.executeStudyExport(.init(
+                path: .init(studyId: study.uuidString, exportId: export.uuidString),
+                query: .init(background: true)
+            )).ok.body.json
+            return try Self.checkedExport(job, study: study, export: export)
+        }
+    }
+
+    func prepareStudyExport(
+        _ study: UUID,
+        export: UUID,
+        captured: Components.Schemas.FrozenExport,
+        wait: () async throws -> Void = { try await Task.sleep(for: .seconds(10)) },
+        report: (Components.Schemas.FrozenExportPreparation) -> Void
+    ) async throws -> Components.Schemas.FrozenExport {
+        try Task.checkCancellation()
+        var manifest = try await submitStudyExport(study, export: export)
+        var previous: Components.Schemas.FrozenExportPreparation?
+        while true {
+            try Task.checkCancellation()
+            guard manifest.versions == captured.versions, ExportCaptureOptions.confirms(manifest.scope, requested: captured.scope) else {
+                throw CLIError.requestFailed
+            }
+            if manifest.status == .ready {
+                guard manifest.preparation == nil else { throw CLIError.requestFailed }
+                return manifest
+            }
+            switch manifest.preparation {
+            case .blocked:
+                throw CLIError.exportPreparationBlocked(export)
+            case .queued, .preparing:
+                if let state = manifest.preparation, state != previous {
+                    report(state)
+                    previous = state
+                }
+            case .awaiting, nil:
+                throw CLIError.requestFailed
+            }
+            try await wait()
+            try Task.checkCancellation()
+            manifest = try await getStudyExport(study, export: export)
+        }
+    }
+
+    func getStudyExport(_ study: UUID, export: UUID) async throws -> Components.Schemas.FrozenExport {
+        try await request(revision: nil) { client in
+            let job = try await client.getStudyExport(.init(
+                path: .init(studyId: study.uuidString, exportId: export.uuidString)
+            )).ok.body.json
+            return try Self.checkedExport(job, study: study, export: export)
+        }
+    }
+
+    func getStudyExportPage(_ study: UUID, export: UUID, offset: Int, limit: Int) async throws -> Components.Schemas.FrozenExportPage {
+        try await request(revision: nil) { client in
+            let page = try await client.getStudyExportPage(.init(
+                path: .init(studyId: study.uuidString, exportId: export.uuidString),
+                query: .init(offset: offset, limit: limit)
+            )).ok.body.json
+            guard UUID(uuidString: page.exportId) == export, page.members.count <= limit else {
+                throw CLIError.requestFailed
+            }
+            if let next = page.nextOffset, page.members.isEmpty || next < page.members.count || next - page.members.count != offset {
+                throw CLIError.requestFailed
+            }
+            return page
+        }
+    }
 }
