@@ -38,11 +38,13 @@ struct ParticipantQuestionnaireTask: View {
     let study: UUID
 
     @Environment(TroveAPIModule.self) private var api
+    @Environment(ConsentModel.self) private var consent
     @State private var preparation: Preparation?
     @State private var selection: String?
     @State private var presentation: Presentation?
     @State private var current: Components.Schemas.ParticipantTaskOccurrence?
     @State private var outcome: TaskOutcomeStatus?
+    @State private var awaitsConsent = false
     @State private var statusRead: UUID?
     @State private var statusLoaded = false
     @State private var statusFailed = false
@@ -56,6 +58,9 @@ struct ParticipantQuestionnaireTask: View {
         )
         .task(id: api.sessionSnapshot) { await reloadStatus() }
         .task(id: current?.version) { await prepare() }
+        .task(id: awaitsConsent) {
+            if awaitsConsent { catchingTask { await sendPendingConsent() } }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .participantTasksDidChange)) { _ in
             catchingTask { await reloadStatus() }
         }
@@ -95,6 +100,9 @@ struct ParticipantQuestionnaireTask: View {
         if statusLoaded && current?.state != .assigned {
             return .closed
         }
+        if awaitsConsent {
+            return .awaitingConsent
+        }
         if let preparation, let current {
             return .ready(
                 languages: preparation.languages,
@@ -108,7 +116,9 @@ struct ParticipantQuestionnaireTask: View {
     private func act(_ action: ParticipantTaskForm.Action) {
         switch action {
         case .retry:
-            if statusFailed {
+            if awaitsConsent {
+                catchingTask { await sendPendingConsent(again: true) }
+            } else if statusFailed {
                 catchingTask { await reloadStatus() }
             } else {
                 catchingTask { await prepare() }
@@ -117,7 +127,13 @@ struct ParticipantQuestionnaireTask: View {
             guard let preparation else {
                 return
             }
-            catchingTask { try await open(preparation) }
+            catchingTask {
+                do {
+                    try await open(preparation)
+                } catch DeliveryJournalError.consentPending {
+                    await reloadStatus()
+                }
+            }
         case .upload:
             guard case .pending(let command) = outcome else {
                 return
@@ -156,6 +172,7 @@ struct ParticipantQuestionnaireTask: View {
             }
             current = status.assignment
             outcome = status.outcome
+            awaitsConsent = status.awaitsConsent
             statusLoaded = true
             statusFailed = false
             if outcome != nil || current?.state != .assigned {
@@ -179,6 +196,14 @@ struct ParticipantQuestionnaireTask: View {
             }
             statusFailed = true
         }
+    }
+
+    private func sendPendingConsent(again: Bool = false) async {
+        guard let enrollment = UUID(uuidString: assignment.enrollmentId) else {
+            return
+        }
+        await consent.resume(enrollment: enrollment, again: again)
+        await reloadStatus()
     }
 
     private func canApplyStatus(_ read: UUID, for account: KeycloakSessionSnapshot) -> Bool {

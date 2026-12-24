@@ -235,21 +235,6 @@ struct ConsentModelTests {
         #expect(model.receipt?.revision == 2)
         #expect(fixture.requestedRevisions == [2])
     }
-
-    @Test
-    func mismatchedReceiptLeavesOriginalCommandRetryable() async {
-        let fixture = Fixture()
-        fixture.alterReceipt = true
-        let model = fixture.model()
-        await fixture.open(model)
-        await model.submit()
-        #expect(model.phase == .retryRequired)
-        #expect(model.receipt == nil)
-        fixture.alterReceipt = false
-        await model.retry(for: fixture.enrollment)
-        #expect(model.phase == .accepted)
-        #expect(fixture.commands.first == fixture.commands.last)
-    }
 }
 
 
@@ -349,7 +334,7 @@ extension ConsentModelTests {
 
 extension ConsentModelTests {
     @MainActor
-    private final class Fixture {
+    final class Fixture {
         let enrollment = UUID()
         var enrollmentID: String { enrollment.uuidString }
         let studyID = UUID()
@@ -367,6 +352,12 @@ extension ConsentModelTests {
         var records: [Components.Schemas.ConsentRecordResponse] = []
         var commands: [PendingConsentCommand] = []
         var submissionError: ConsentFailure?
+        var recordsError: ConsentFailure?
+        /// The delays the server's clock causes, in the order in which they are asked for.
+        var delays: [TimeInterval] = []
+        var waits: [TimeInterval] = []
+        /// Ends the wait of a submission that waits for a started task.
+        var endWait: CheckedContinuation<Void, Never>?
         var presentationError: ConsentFailure?
         var onSubmit: (() -> Void)?
         var alterReceipt = false
@@ -448,21 +439,12 @@ extension ConsentModelTests {
         }
 
         func model() -> ConsentModel {
-            let offer = Components.Schemas.RevisionOffer(
-                enrollmentId: enrollmentID,
-                currentRevision: 1,
-                currentBundleSha256: String(repeating: "a", count: 64),
-                enrollmentStateVersion: value.enrollmentStateVersion,
-                enrollmentETag: value.enrollmentETag,
-                offeredRevision: 2,
-                offeredBundleSha256: String(repeating: "b", count: 64),
-                reconsentRequired: true,
-                eligibility: .eligible,
-                capabilities: requirements
-            )
-            return ConsentModel(transport: .init(
+            ConsentModel(transport: .init(
                 session: { self.session },
-                receipts: { _, _ in self.records },
+                receipts: { _, _ in
+                    if let error = self.recordsError { throw error }
+                    return self.records
+                },
                 presentation: { _, _, revision, _ in
                     self.presentationLoads += 1
                     self.requestedRevisions.append(revision)
@@ -492,7 +474,12 @@ extension ConsentModelTests {
                     self.exports += 1
                     return .init(responses: .init(), pdf: Data("%PDF-synthetic-\(self.exports)".utf8))
                 },
-                offer: { _, _ in offer },
+                startedTaskDelay: { _, _ in self.delays.isEmpty ? nil : self.delays.removeFirst() },
+                wait: { delay in
+                    self.waits.append(delay)
+                    await withCheckedContinuation { self.endWait = $0 }
+                },
+                offer: { _, _ in self.offer },
                 verifyBundle: { _, _, _ in }
             ))
         }

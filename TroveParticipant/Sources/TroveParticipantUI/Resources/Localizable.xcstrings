@@ -210,6 +210,26 @@
           }
         }
       }
+    },
+    "Your consent is still being sent" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Einwilligung wird noch gesendet"
+          }
+        }
+      }
+    },
+    "You can start this task once the study has received your consent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie können diese Aufgabe beginnen, sobald die Studie Ihre Einwilligung erhalten hat."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

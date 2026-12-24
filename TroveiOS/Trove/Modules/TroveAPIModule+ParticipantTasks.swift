@@ -16,6 +16,13 @@ extension Notification.Name {
 
 
 extension TroveAPIModule {
+    struct ParticipantTaskStatus {
+        let assignment: Components.Schemas.ParticipantTaskOccurrence?
+        let outcome: TaskOutcomeStatus?
+        /// Whether the task can start only after the enrollment's pending consent is answered.
+        let awaitsConsent: Bool
+    }
+
     func savedTaskStudies(for session: KeycloakSessionSnapshot) async throws -> [SavedTaskStudy] {
         try validateSession(session)
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
@@ -311,7 +318,7 @@ extension TroveAPIModule {
 
     func cachedParticipantTaskStatus(
         id: String, enrollmentID: String, for session: KeycloakSessionSnapshot
-    ) async throws -> (assignment: Components.Schemas.ParticipantTaskOccurrence?, outcome: TaskOutcomeStatus?) {
+    ) async throws -> ParticipantTaskStatus {
         guard let enrollment = UUID(uuidString: enrollmentID) else {
             throw ParticipantTaskRuntime.Failure.invalidAssignment
         }
@@ -319,7 +326,10 @@ extension TroveAPIModule {
             let outcome = try await journal.taskOutcomeStatus(id: id, enrollment: enrollment, expectedScope: scope)
             let file = try participantTaskCache(enrollment: enrollment, scope: scope, root: root)
             let assignment = try ParticipantTaskSnapshot.read(from: file)?.items.first { $0.id == id }
-            return (assignment, outcome)
+            // A session that already started continues while the enrollment's consent is being sent.
+            let isStarted = try await journal.startedTaskSession(id: id, enrollment: enrollment, expectedScope: scope)
+            let hasPendingConsent = try await journal.pendingConsentIdentity(for: enrollment, expectedScope: scope) != nil
+            return .init(assignment: assignment, outcome: outcome, awaitsConsent: !isStarted && hasPendingConsent)
         }
     }
 

@@ -76,6 +76,9 @@ struct ConsentReviewView: View {
         case .submitting:
             ProgressView("Submitting Consent…")
             Text("You can close this view. Reopen it to check the result before submitting again.")
+        case .waiting:
+            ProgressView("Submitting Consent…")
+            Text("Your consent is saved and still being sent. This can take a few minutes. The app sends it for you, and you can close this view.")
         case .retryRequired:
             message
             Text("The result is not yet confirmed. Retry sends the same signed document without creating a new consent.")

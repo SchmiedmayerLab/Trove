@@ -19,6 +19,8 @@ public struct ParticipantTaskForm: View {
         case loading
         case unavailable
         case closed
+        /// The enrollment's consent is still being sent, so the task cannot start yet.
+        case awaitingConsent
         case pending(PendingStatus)
         case accepted
         case rejected
@@ -64,6 +66,11 @@ public struct ParticipantTaskForm: View {
             Button { onAction(.retry) } label: { Text("Try Again", bundle: .module) }
         case .closed:
             statusLabel("This task is closed", image: "exclamationmark.circle")
+        case .awaitingConsent:
+            statusLabel("Your consent is still being sent", image: "clock")
+            Text("You can start this task once the study has received your consent.", bundle: .module)
+            Button { onAction(.retry) } label: { Text("Try Again", bundle: .module) }
+                .disabled(isBusy)
         case .pending(let pending):
             pendingOutcome(pending)
         case .accepted:

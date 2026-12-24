@@ -25,6 +25,19 @@ extension TroveAPIModule {
         try await withParticipantJournal(for: session) { journal, scope, _ in
             try await journal.stageConsent(command, expectedScope: scope)
         }
+        NotificationCenter.default.post(name: .participantTasksDidChange, object: nil)
+    }
+
+    func startedTaskDelay(before command: PendingConsentCommand, for session: KeycloakSessionSnapshot) async throws -> TimeInterval? {
+        try await withParticipantJournal(for: session) { journal, scope, _ in
+            let transport = OfflineTaskTransport(client: try requireClient(for: session), scope: scope) { checked in
+                guard checked == scope else { throw DeliveryJournalError.wrongScope }
+                try await self.validateSession(session)
+            }
+            return try await transport.startedTaskDelay(
+                enrollment: command.evidence.enrollmentID, study: command.evidence.studyID, from: journal, at: Date()
+            )
+        }
     }
 
     // Seed foreground recovery before clearing the command. A crash at either write leaves the
@@ -53,6 +66,7 @@ extension TroveAPIModule {
             )
             return needsRefresh
         }
+        NotificationCenter.default.post(name: .participantTasksDidChange, object: nil)
         if needsRefresh {
             try? await reconcileParticipantTaskReminders(for: session)
             try? await refreshParticipantTasks(study: study, for: session)

@@ -16,6 +16,10 @@ public struct OfflineTaskTransport: Sendable {
 
     private struct ServerSuperseded: Error {}
 
+    /// The largest difference between device and server time that the server accepts for a recorded start.
+    private static let clockTolerance: TimeInterval = 300
+    private static let confirmationInterval: TimeInterval = 15
+
     private let client: any APIProtocol
     private let scope: DeliveryScope
     private let checkScope: @Sendable (DeliveryScope) async throws -> Void
@@ -51,6 +55,33 @@ public struct OfflineTaskTransport: Sendable {
         } catch is ServerSuperseded {
             throw Failure.sessionSuperseded
         }
+    }
+
+    /// How long a consent for the enrollment waits so that sessions already started keep their place before it.
+    ///
+    /// The server applies a consent at its own time. A device clock can run ahead, and a session that started before the
+    /// consent on the device would then start after it on the server, which refuses its answers for good. The server
+    /// confirms a session only once its own time has reached the start. A session that is refused for another reason
+    /// holds nothing back, and no session holds the consent back for longer than the accepted clock difference.
+    /// - Returns: The seconds until this can be asked again, or nil when the consent can be sent.
+    public func startedTaskDelay(
+        enrollment: UUID, study: UUID, from journal: EventDeliveryJournal, at now: Date
+    ) async throws -> TimeInterval? {
+        let period = now.addingTimeInterval(-Self.clockTolerance)..<now.addingTimeInterval(Self.clockTolerance)
+        for session in try await journal.taskSessions(enrollment: enrollment, startedIn: period, expectedScope: scope) {
+            do {
+                _ = try await confirm(session, study: study)
+            } catch Failure.sessionSuperseded, Failure.invalidReceipt {
+                continue
+            } catch Failure.rejected(let status) where (400..<500).contains(status) && ![401, 408, 409, 429].contains(status) {
+                continue
+            } catch {
+                try await checkScope(scope)
+                try Task.checkCancellation()
+                return max(1, min(Self.confirmationInterval, session.startedAt.timeIntervalSince(now) + Self.clockTolerance))
+            }
+        }
+        return nil
     }
 
     private func confirmSession(_ pending: OfflineTaskSession, study: UUID) async throws -> Components.Schemas.TaskSession {

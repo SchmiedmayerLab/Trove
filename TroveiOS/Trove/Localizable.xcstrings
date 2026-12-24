@@ -804,6 +804,16 @@
     "Only data covered by your study consents is shared. One sample can support more than one study without being uploaded twice." : {},
     "Health does not tell apps whether read access was denied. An empty sync does not confirm permission or complete data delivery." : {},
     "After device setup and Health access review, collection can resume when Health notifies this app. Open the app to continue pending uploads. Background updates depend on the system and are not guaranteed." : {},
+    "Your consent is saved and still being sent. This can take a few minutes. The app sends it for you, and you can close this view." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Einwilligung ist gespeichert und wird noch gesendet. Das kann einige Minuten dauern. Die App sendet sie für Sie, und Sie können diese Ansicht schließen."
+          }
+        }
+      }
+    },
     "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
       "localizations" : {
         "de" : {

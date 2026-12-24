@@ -76,6 +76,15 @@ struct EnrollmentConsentSection: View {
                 return
             }
             pendingKey = exists ? key : nil
+            guard exists else {
+                return
+            }
+            // A view that disappears does not interrupt the submission.
+            await Task { await consent.resume(enrollment: key.enrollment) }.value
+            let isPending = (try? await api.hasPendingConsent(enrollment: key.enrollment, for: session)) == true
+            if !Task.isCancelled, currentPendingKey == key, !isPending {
+                pendingKey = nil
+            }
         }
         .task(id: OfferKey(
             enrollmentID: enrollment.id,
