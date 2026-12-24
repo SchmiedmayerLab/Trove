@@ -185,6 +185,11 @@ def verify_certificate_publisher_plan(plan, planned, prior, changes, *, enabled)
         if role_address in prior:
             identity = prior[role_address]["values"]
             change = changes.get(role_address, {})
+            # A removal that stopped has already cleared the output. The state still identifies the role that is left,
+            # and the operator compares it with the live role.
+            if (applied_role_id is None and plan["output_changes"]["runtime_enabled"].get("before") is False and
+                    not any(resource["address"] == role_address for resource in plan.get("resource_drift", []))):
+                applied_role_id = identity.get("unique_id")
             if (not re.fullmatch(ROLE_ID_PATTERN, applied_role_id or "") or identity.get("unique_id") != applied_role_id
                     or change.get("actions") != ["delete"] or change.get("before") != identity):
                 raise ValueError("Removing an existing publisher identity requires separate fenced reconciliation.")
@@ -1202,8 +1207,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             return
         if managed_addresses(planned) != PERSISTENT_INSTANCES:
             raise ValueError("Runtime removal must retain exactly the existing persistent resource inventory.")
-        if before["runtime_enabled"] is False and managed_addresses(prior) != PERSISTENT_INSTANCES:
-            raise ValueError("A disabled runtime cannot retain managed runtime instances.")
+        # Applies again to what a removal that stopped has left. Its outputs already describe the disabled runtime.
         deleted = set()
         for resource in resource_changes:
             if resource["mode"] == "managed" and resource["address"] not in PERSISTENT_INSTANCES:
@@ -2005,7 +2009,9 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
         values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
         policies[name] = (values["bucket"], strict_json(values["policy"]))
     fence = live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)
-    if certificate_persistence_enabled(plan) and outputs.get("runtime_enabled"):
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    if certificate_persistence_enabled(plan) and (
+            outputs.get("runtime_enabled") or 'aws_iam_role.workload["certificate-publisher"]' in prior):
         fence["publisher"] = publisher_removal_identity(plan, outputs, binding["identity"])
     cluster = directory.parent / "aws-cluster"
     cluster_env = peer_environment(cluster_data_dir)
@@ -2019,9 +2025,12 @@ def publisher_removal_identity(plan, outputs, identity):
     prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
     role = prior.get(role_address, {}).get("values", {})
     name, role_id, arn = role.get("name"), role.get("unique_id"), role.get("arn")
+    applied = outputs.get("certificate_publisher_role_arn"), outputs.get("certificate_publisher_role_id")
+    # A removal that stopped has already cleared both outputs.
+    expected = (None, None) if outputs.get("runtime_enabled") is False else (arn, role_id)
     if (not isinstance(name, str) or not name or not re.fullmatch(ROLE_ID_PATTERN, role_id or "")
             or arn != f"arn:aws:iam::{identity['account']}:role/{name}"
-            or (arn, role_id) != (outputs.get("certificate_publisher_role_arn"), outputs.get("certificate_publisher_role_id"))):
+            or applied != expected):
         raise ValueError("The applied certificate publisher differs from the reviewed removal identity.")
     live = command_json(["aws", "--region", identity["region"], "--output", "json", "iam", "get-role", "--role-name", name])["Role"]
     if (live.get("RoleName"), live.get("RoleId"), live.get("Arn")) != (name, role_id, arn):

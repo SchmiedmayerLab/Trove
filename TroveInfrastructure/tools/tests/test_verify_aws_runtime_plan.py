@@ -254,6 +254,37 @@ def spend_limit_plan(missing=None):
     return plan
 
 
+def stopped_removal_plan():
+    """The outputs of a removal that stopped are those of a disabled runtime, while the state keeps what is left."""
+    plan = removal_plan()
+    plan["output_changes"]["runtime_enabled"]["before"] = False
+    for name in RUNTIME_OUTPUTS:
+        plan["output_changes"].pop(name)
+    for address in ("aws_vpc.this", "aws_subnet.private[1]", "aws_security_group.endpoints", 'aws_iam_role.workload["server"]'):
+        values = {"id": address}
+        plan["prior_state"]["values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+        plan["resource_changes"].append({"address": address, "mode": "managed", "change": {
+            "actions": ["delete"], "before": values, "after": None}})
+    return plan
+
+
+def add_remaining_publisher(plan):
+    """Add the publisher role that a stopped removal has left, whose applied outputs are already null."""
+    source = add_certificate_publisher_creation(restoration_plan())
+    for name in ("certificate_secret_arn", "certificate_publisher_generation"):
+        plan["variables"][name] = source["variables"][name]
+        value = source["variables"][name]["value"]
+        plan["planned_values"]["outputs"][name] = {"value": value}
+        plan["output_changes"][name] = {"before": value, "after": value, "after_unknown": False}
+    store = next(resource for resource in source["planned_values"]["root_module"]["resources"]
+                 if resource["address"] == "data.aws_secretsmanager_secret.certificate[0]")
+    values = {"name": "fixture-publisher", "unique_id": "AROA" + "1" * 17, "arn": f"arn:aws:iam::{ACCOUNT}:role/fixture-publisher"}
+    role = {"address": 'aws_iam_role.workload["certificate-publisher"]', "mode": "managed"}
+    plan["prior_state"]["values"]["root_module"]["resources"] += [store, role | {"values": values}]
+    plan["resource_changes"].append(role | {"change": {"actions": ["delete"], "before": values, "after": None}})
+    return plan
+
+
 def reopening_plan():
     plan = restoration_plan()
     set_flag(plan, "runtime_enabled", True, True)
@@ -1236,6 +1267,53 @@ class RuntimePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the persistent and runtime resource inventory"):
             validator.verify_runtime_plan(plan)
 
+    def test_stopped_removal_continues_with_only_the_remaining_runtime(self):
+        validator.verify_runtime_plan(stopped_removal_plan())
+        for defect, message in (("kept", "account for every existing"), ("updated", "only delete known"),
+                                ("recreated", "only delete known"), ("persistent", "protected or unknown"),
+                                ("persistent drift", "free of drift"), ("persistent update", "cannot add, remove or change"),
+                                ("unknown", "outside the persistent and runtime"), ("planned", "retain exactly")):
+            plan = stopped_removal_plan()
+            last = plan["resource_changes"][-1]
+            if defect == "kept":
+                plan["resource_changes"].pop()
+            elif defect == "updated":
+                last["change"]["actions"] = ["update"]
+            elif defect == "recreated":
+                last["change"]["actions"] = ["delete", "create"]
+            elif defect == "persistent":
+                plan_change(plan, "aws_s3_bucket.backups")["actions"] = ["delete"]
+            elif defect == "persistent drift":
+                plan["resource_drift"] = [{"address": "aws_s3_bucket.artifacts", "mode": "managed", "change": {"actions": ["delete"]}}]
+            elif defect == "persistent update":
+                plan_change(plan, 'aws_secretsmanager_secret.deployment["server-credentials"]')["actions"] = ["update"]
+            elif defect == "unknown":
+                plan["prior_state"]["values"]["root_module"]["resources"].append(
+                    {"address": "aws_iam_user.extra", "mode": "managed", "values": {}})
+            else:
+                plan["planned_values"]["root_module"]["resources"].append(
+                    {"address": "aws_vpc.this", "mode": "managed", "values": {"id": "aws_vpc.this"}})
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, message):
+                validator.verify_runtime_plan(plan)
+
+    def test_stopped_removal_deletes_a_remaining_publisher_role(self):
+        address = 'aws_iam_role.workload["certificate-publisher"]'
+        validator.verify_runtime_plan(add_remaining_publisher(stopped_removal_plan()))
+        for defect in ("open store", "recreated role", "kept", "first removal"):
+            plan = add_remaining_publisher(stopped_removal_plan())
+            if defect == "open store":
+                store = next(item for item in plan["prior_state"]["values"]["root_module"]["resources"]
+                             if item["address"] == "data.aws_secretsmanager_secret.certificate[0]")
+                store["values"]["policy"] = json.dumps(validator.retained_policy(store["values"]["arn"], "dev", "AROA" + "1" * 17))
+            elif defect == "recreated role":
+                plan["resource_drift"] = [{"address": address, "mode": "managed", "change": {"actions": ["update"]}}]
+            elif defect == "kept":
+                plan["resource_changes"].pop()
+            else:
+                plan["output_changes"]["runtime_enabled"]["before"] = True
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "fence"):
+                validator.verify_runtime_plan(plan)
+
     def test_fenced_restoration_preserves_exact_inventory(self):
         validator.verify_runtime_plan(restoration_plan())
         for defect in ("missing", "unexpected", "change", "changed-values", "move", "drift"):
@@ -1525,6 +1603,7 @@ class RuntimePlanTests(unittest.TestCase):
         prior = {role_address: {"mode": "managed", "values": dict(identity)}}
         changes = {role_address: {"actions": ["delete"], "before": dict(identity)}}
         plan["output_changes"]["certificate_publisher_role_id"] = {"before": role_id, "after": None}
+        plan["output_changes"]["runtime_enabled"]["before"] = True
         validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=False)
         for changed_id in (None, "", "AROA" + "2" * 17):
             with self.subTest(changed_id=changed_id):
@@ -1557,7 +1636,16 @@ class RuntimePlanTests(unittest.TestCase):
         with patch.object(validator, "command_json") as read:
             with self.assertRaisesRegex(ValueError, "applied certificate publisher differs"):
                 validator.publisher_removal_identity(plan, outputs | {"certificate_publisher_role_id": None}, identity)
+            with self.assertRaisesRegex(ValueError, "applied certificate publisher differs"):
+                validator.publisher_removal_identity(plan, outputs | {"runtime_enabled": False}, identity)
             read.assert_not_called()
+        # After a removal that stopped, the state identifies the role and the live role must still be the same.
+        with patch.object(validator, "command_json", return_value={"Role": live}):
+            self.assertEqual(validator.publisher_removal_identity(plan, {"runtime_enabled": False}, identity),
+                             {"arn": arn, "role_id": role_id})
+        with patch.object(validator, "command_json", return_value={"Role": live | {"RoleId": "AROA" + "2" * 17}}):
+            with self.assertRaisesRegex(ValueError, "live certificate publisher differs"):
+                validator.publisher_removal_identity(plan, {"runtime_enabled": False}, identity)
 
     def test_publisher_creation_accepts_a_closed_store_with_a_pinned_previous_generation(self):
         plan = add_certificate_publisher_creation(restoration_plan())
@@ -2210,6 +2298,25 @@ fi
             self.assertEqual(calls.read_text(), "")
             receipt.write_bytes(replacement)
             run(["apply", "fixture.tfplan"])
+            # A removal that stopped continues. The operator compares the remaining publisher role with the live one.
+            stopped = add_remaining_publisher(stopped_removal_plan())
+            certificate = {name: item["value"] for name, item in stopped["planned_values"]["outputs"].items()
+                           if name.startswith("certificate_")}
+            disabled = {name: value for name, value in applied_outputs.items() if name not in RUNTIME_OUTPUTS}
+            state_file.write_text(json.dumps(applied_state | {"outputs": {
+                name: {"value": value} for name, value in (disabled | certificate | {"runtime_enabled": False}).items()}}))
+            role = stopped["resource_changes"][-1]["change"]["before"]
+            observations = Path(directory) / "remaining-publisher.json"
+            stopped_env = env | {"PUBLISHER_OBSERVATIONS": str(observations), "CLOSED_CERTIFICATE_POLICY": json.dumps(
+                validator.retained_policy(certificate["certificate_secret_arn"], "dev"))}
+            live_role = {"RoleName": role["name"], "RoleId": role["unique_id"], "Arn": role["arn"]}
+            observations.write_text(json.dumps({"get-role": {"Role": live_role | {"RoleId": "AROA" + "2" * 17}}}))
+            generate(stopped, expected=1, environment=stopped_env)
+            observations.write_text(json.dumps({"get-role": {"Role": live_role}}))
+            generate(stopped, environment=stopped_env)
+            self.assertEqual(json.loads(receipt.read_text())["removal_fence"]["fence"]["publisher"]["role_id"], role["unique_id"])
+            run(["apply", "fixture.tfplan"], environment=stopped_env)
+            state_file.write_text(json.dumps(applied_state))
             # Setup validates detailed-exitcode and refresh plans in the same way.
             implicit = config / "terraform.tfvars"
             implicit.write_text("synthetic")
