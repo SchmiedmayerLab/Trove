@@ -41,7 +41,9 @@ enum DeliveryJournalSchema {
         coalesce(CAST(nullif(substr(collection_stop.content, 1, 36), zeroblob(36)) AS TEXT), collection_state.revision)
         """
     static let version: Int64 = 29
+    /// Encoding may escape every slash of the Base64 signatures, which doubles their size.
     static let maximumConsentMetadataBytes = 1_048_576
+        + 2 * PendingConsentCommand.maximumSignatures * PendingConsentCommand.maximumSignatureLength
 
     static func checkByteLimit(_ database: DeliverySQLite, maximumBytes: Int) throws {
         let sizes = try database.query("""

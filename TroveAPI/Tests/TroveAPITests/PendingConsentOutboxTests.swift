@@ -70,7 +70,35 @@ struct PendingConsentOutboxTests {
         await journal.close()
     }
 
-    private func command(enrollment: UUID = UUID(), pdf: Data = Data([0, 255, 82, 10])) -> PendingConsentCommand {
+    /// The drawings consist of slashes, which the encoder escapes, so they take the most space a signature can.
+    @Test
+    func largestSignaturesAndDocumentAreRetained() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("delivery.sqlite")
+        let journal = try EventDeliveryJournal(url: url, scope: scope, mode: .createNew)
+        let signature = Components.Schemas.SignatureData(
+            name: .init(givenName: "Test", familyName: "Participant"),
+            signature: String(repeating: "/", count: PendingConsentCommand.maximumSignatureLength),
+            size: [200, 100]
+        )
+        let signatures = Dictionary(uniqueKeysWithValues: (1...PendingConsentCommand.maximumSignatures).map { ("signature-\($0)", signature) })
+        let largest = command(
+            pdf: Data(repeating: 5, count: PendingConsentCommand.maximumPDFBytes),
+            responses: .init(signatures: .init(additionalProperties: signatures))
+        )
+        try await journal.stageConsent(largest, expectedScope: scope)
+        let retained = try await journal.pendingConsent(for: largest.evidence.enrollmentID, expectedScope: scope)
+        let isRetained = retained == largest
+        #expect(isRetained)
+        await journal.close()
+    }
+
+    private func command(
+        enrollment: UUID = UUID(),
+        pdf: Data = Data([0, 255, 82, 10]),
+        responses: Components.Schemas.UserResponses = .init(selects: .init(additionalProperties: ["language": "Deutsch"]))
+    ) -> PendingConsentCommand {
         .init(evidence: .init(
             enrollmentID: enrollment,
             commandID: UUID(),
@@ -82,7 +110,7 @@ struct PendingConsentOutboxTests {
             presentation: .init(presentationId: UUID().uuidString, locale: "de-DE", digest: String(repeating: "b", count: 64)),
             enrollmentETag: "\"enrollment-\(enrollment.uuidString)-v1\"",
             expectedEnrollmentVersion: 1,
-            responses: .init(selects: .init(additionalProperties: ["language": "Deutsch"]))
+            responses: responses
         ), pdf: pdf)
     }
 

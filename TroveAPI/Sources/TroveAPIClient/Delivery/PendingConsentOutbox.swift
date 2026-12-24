@@ -54,6 +54,9 @@ public struct PendingConsentCommand: Equatable, Sendable {
     }
 
     public static let maximumPDFBytes = 10_000_000
+    public static let maximumSignatures = 8
+    /// The characters of one drawing in Base64, as the contract bounds them.
+    public static let maximumSignatureLength = 524_288
 
     public let evidence: Evidence
     public let pdf: Data
