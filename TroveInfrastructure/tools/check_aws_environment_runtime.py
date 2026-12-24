@@ -354,6 +354,12 @@ def applied_root_spec(root):
     return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
 
 
+def observed_application(app):
+    """What this check reads of an Application. Argo CD raises the resource version every few minutes without a change."""
+    status = app.get("status", {})
+    return app["spec"], app.get("operation"), status.get("sync"), status.get("health", {}).get("status")
+
+
 def applications(operator, state, apps, stage, phase):
     """Compare the applied root with live Applications, including deployment-owned inputs."""
     e = operator.e
@@ -1037,7 +1043,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
         live = operator.live_root(path)
         require((root is None and live is None) or root and live and live["metadata"]["uid"] == root["metadata"]["uid"],
                 "Live root was replaced during inspection.")
-        settled(root is None or live["metadata"]["resourceVersion"] == root["metadata"]["resourceVersion"],
+        settled(root is None or observed_application(live) == observed_application(root),
                 "Live root changed during inspection.")
         result["root_uid"] = root["metadata"]["uid"] if root else None
     require(operator.cluster_uid(path) == uid, "Cluster changed during inspection.")

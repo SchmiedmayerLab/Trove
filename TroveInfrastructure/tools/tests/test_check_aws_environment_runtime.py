@@ -1576,6 +1576,23 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(clock.waits, [])
             finish()
 
+    def test_a_refresh_of_the_root_is_no_change(self):
+        self.staged()
+        root = self.fake.root
+        live = deepcopy(root)
+        live["metadata"].update(resourceVersion="8", generation=9)
+        live["status"]["reconciledAt"] = "2026-01-01T00:04:00Z"
+        with patch.object(self.operator, "live_root", side_effect=lambda _: live):
+            for phase in ("prepare", "verify"):
+                self.assertEqual(self.wait("candidate-staging", phase=phase)[2], None)
+            for values, change in ((live["spec"], {"project": "default"}), (live, {"operation": {"sync": {}}}),
+                                   (live["status"]["sync"], {"status": "OutOfSync"}), (live["status"]["sync"], {"revision": "b" * 40}),
+                                   (live["status"], {"health": {"status": "Degraded"}})):
+                with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Settling, "Live root changed"):
+                    self.observe("candidate-staging")
+            with patch.dict(live["metadata"], uid=JOB_UID), self.assertRaisesRegex(setup.Stop, "replaced"):
+                self.observe("candidate-staging")
+
     def test_an_unanswered_registry_is_asked_again(self):
         self.ready_runtime()
         read = self.requests.side_effect
