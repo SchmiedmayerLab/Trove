@@ -14,6 +14,9 @@ import Vapor
 
 /// Serving and cleanup credentials cannot act as the schema owner or reach protected data through another role.
 /// Operators provision privileges; application startup only checks them.
+///
+/// Startup refuses excess privileges on the protected relations, and a serving credential that lacks a required one there.
+/// It does not check whether privileges on other tables are missing. Such an operation fails with a database error.
 enum DatabaseRuntimePrivileges {
     enum Mode: Sendable {
         case serving
