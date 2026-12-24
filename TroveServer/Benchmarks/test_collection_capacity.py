@@ -48,6 +48,15 @@ class CollectionCapacityTests(unittest.TestCase):
         self.assertIn('environment["TROVE_TEST_LARGE_BACKLOG"] == "1"', source)
         self.assertIn(f'print("{BACKLOG.marker}', source)
 
+    def test_the_event_maxima_run_in_separate_processes(self):
+        source = (Path(__file__).resolve().parents[2] / "TroveAPI/Tests/TroveAPITests/EventMaximaWorkloadTests.swift").read_text()
+        for shape in ("record", "batch"):
+            workload = WORKLOADS[f"{shape}-maximum"]
+            self.assertEqual(workload.environment, {"TROVE_TEST_EVENT_MAXIMUM": shape})
+            self.assertIn(f"case {shape}\n", source)
+            self.assertIn(f"func {workload.test.split('/')[1]}()", source)
+            self.assertIn(f'print("{workload.marker}', source)
+
     def test_failed_workload_records_its_log_and_no_result(self):
         command = [sys.executable, "-c", "print('fixture build output', flush=True); raise SystemExit(1)"]
         with tempfile.TemporaryDirectory() as directory, patch.object(collection_capacity, "test_command", return_value=command):

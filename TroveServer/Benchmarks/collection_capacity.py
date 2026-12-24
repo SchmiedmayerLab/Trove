@@ -50,6 +50,17 @@ WORKLOADS = {
             "recovered after reopening and drained through the generated client against a synthetic peer"
         ),
     ),
+    **{
+        f"{shape}-maximum": Workload(
+            name=f"{shape}-maximum",
+            package="TroveAPI",
+            test="EventMaximaWorkloadTests/oneRequestAtTheLargestSettingsDeliversEveryRecord",
+            environment={"TROVE_TEST_EVENT_MAXIMUM": shape},
+            marker="TROVE_EVENT_MAXIMUM_WORKLOAD ",
+            description=f"{content} in one request at the largest record, Bundle, envelope and batch settings",
+        )
+        for shape, content in (("record", "One 16 MiB record"), ("batch", "Sixteen 1 MiB records"))
+    },
 }
 
 

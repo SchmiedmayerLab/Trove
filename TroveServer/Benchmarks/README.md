@@ -264,7 +264,10 @@ the run. The `large-backlog` workload runs
 `CollectionBacklogWorkloadTests.pendingHistoryAbove64MiBCoexistsWithLiveCaptureAndRecoversReceiptsAfterRestart`
 with `TROVE_TEST_LARGE_BACKLOG=1`; the
 [API collection capacity guide](../../TroveAPI/README.md#collection-capacity)
-describes the workload and records its measurement.
+describes the workload and records its measurement. The `record-maximum` and
+`batch-maximum` workloads each deliver one request at the largest record, Bundle,
+envelope and batch settings, in a process of its own so that the peak memory
+belongs to that request.
 
 The [Collection Capacity](../../.github/workflows/collection-capacity.yml) workflow
 runs the large-backlog workload every week and on manual dispatch in the pinned

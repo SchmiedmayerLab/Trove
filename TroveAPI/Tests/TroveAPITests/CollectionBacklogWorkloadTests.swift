@@ -296,7 +296,7 @@ struct CollectionBacklogWorkloadTests {
 
 
 extension CollectionBacklogWorkloadTests {
-    private static func peakResidentBytes() throws -> Int {
+    static func peakResidentBytes() throws -> Int {
         #if canImport(Darwin)
         var usage = rusage()
         try #require(getrusage(RUSAGE_SELF, &usage) == 0)
