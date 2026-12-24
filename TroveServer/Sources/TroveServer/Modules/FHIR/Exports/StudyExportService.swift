@@ -200,10 +200,10 @@ extension StudyService {
     }
 
     func loadExport(
-        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase
+        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase, lease: StudyExportExecution.Lease? = nil
     ) async throws -> AuthorizedExport {
         let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
-        return try await authorizeExport(receipt, actor: actor, on: database, sql: sql)
+        return try await authorizeExport(receipt, actor: actor, on: database, sql: sql, lease: lease)
     }
 
     nonisolated(nonsending) func authorizeExport(
@@ -211,13 +211,14 @@ extension StudyService {
         actor: AuthContext,
         on database: any Database,
         sql: any SQLDatabase,
+        lease: StudyExportExecution.Lease? = nil,
         consumer: ClinicalGrantConsumer = { _, _, _, _ in }
     ) async throws -> AuthorizedExport {
         let header = receipt.header
         let scope = try ExportScope(header.scope)
         let studyID = header.studyID
         let query = StudyDataQuery(database: database)
-        let store = StudyExportCaptureStore(sql: sql)
+        let store = StudyExportCaptureStore(sql: sql, lease: lease)
         try await query.lockFrozenOwners(header, scope: scope)
         let study = try await repository.lockStudy(id: studyID, on: database)
         try await Self.exportAuthority(study, actor: actor, on: database)
@@ -298,7 +299,7 @@ extension StudyService {
             }
             // The group has joined both children, including any in-flight renewal.
             // Publication renews inside its own transaction after the heartbeat has stopped.
-            return try await publishExport(ready, studyID: studyID, id: id, discloseManifest: discloseManifest)
+            return try await publishExport(ready, studyID: studyID, lease: render.lease, discloseManifest: discloseManifest)
         } catch {
             // Both workers have stopped. The locator survives cancellation, ambiguous commits and late PUTs.
             try? await execution.release(render.lease)
@@ -368,11 +369,11 @@ extension StudyService {
     }
 
     private func publishExport(
-        _ ready: PreparedExport, studyID: UUID, id: UUID, discloseManifest: Bool
+        _ ready: PreparedExport, studyID: UUID, lease: StudyExportExecution.Lease, discloseManifest: Bool
     ) async throws -> Components.Schemas.FrozenExport {
         try Task.checkCancellation()
         return try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
-            let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
+            let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql, lease: lease)
             try Task.checkCancellation()
             try await ready.file.insert(content: ready.content, on: database)
             // The ready row is still private. A requester who lost access while the index

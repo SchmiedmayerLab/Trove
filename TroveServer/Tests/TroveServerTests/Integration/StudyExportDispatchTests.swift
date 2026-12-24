@@ -379,6 +379,48 @@ extension StudyExportDispatchTests {
 
 
 extension StudyExportDispatchTests {
+    /// The database's clock, `seconds` from now.
+    private static func databaseTime(in seconds: Int, on sql: any SQLDatabase) -> SQLQueryString {
+        sql.dialect.name == "sqlite"
+            ? "\(StudyExportExecution.sqliteClock) + \(literal: seconds) / 86400.0"
+            : "\(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: seconds))"
+    }
+
+    /// The heartbeat has stopped when publication authorizes the captured pages again, which can take longer than the lease.
+    @Test
+    func publicationRenewsTheLeaseWhileItReadsTheCapturedPages() async throws {
+        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, token in
+            let job = try await Self.create(app: app, token: token)
+            let service = app.grove[StudyService.self]
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT study_id FROM study_export_jobs WHERE id = \(bind: job.id)").first())
+            let study = try row.decode(column: "study_id", as: UUID.self)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
+            let load: @Sendable (StudyExportExecution.Lease?) async throws -> Void = { lease in
+                _ = try await service.exportTransaction(studyID: study) { actor, database, sql, _ in
+                    try await service.loadExport(studyID: study, id: job.id, actor: actor, on: database, sql: sql, lease: lease).outputCount
+                }
+            }
+            try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
+                for renews in [false, true] {
+                    try await sql.raw("""
+                        UPDATE study_export_executions SET lease_expires_at = \(Self.databaseTime(in: 60, on: sql)) WHERE id = \(bind: job.id)
+                        """)
+                        .run()
+                    try await load(renews ? lease : nil)
+                    let renewed = try await sql.raw("""
+                        SELECT id FROM study_export_executions
+                        WHERE id = \(bind: job.id) AND lease_expires_at > \(Self.databaseTime(in: 120, on: sql))
+                        """)
+                        .first()
+                    #expect((renewed != nil) == renews)
+                }
+                // Another worker's attempt replaced the lease.
+                await #expect(throws: ServerError.self) { try await load(.init(jobID: job.id, attemptID: UUID())) }
+            }
+        }
+    }
+
     /// The deferral is raised before the export runs; the worker handles it like one from the consent history.
     @Test
     func aClockDeferralKeepsTheJobForTheNextAttempt() async throws {

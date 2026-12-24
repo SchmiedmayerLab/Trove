@@ -205,6 +205,8 @@ struct StudyExportCaptureStore: Sendable {
     static let grantsPerPage = 128
 
     let sql: any SQLDatabase
+    /// Publication reads every captured page again before it writes, after the heartbeat has stopped. Reading then renews this lease.
+    var lease: StudyExportExecution.Lease?
 
     private static func decode<Value: Decodable>(_ type: Value.Type, from bytes: Data, using decoder: JSONDecoder) throws -> Value {
         do {
@@ -403,9 +405,17 @@ extension StudyExportCaptureStore {
         }
         let limit = kind == .event ? 16 : 64
         let filter: SQLQueryString = revision.map { "AND task_revision = \(bind: $0)" } ?? ""
+        let clock = ContinuousClock()
+        var renewAfter = clock.now
         var cursor: Int64 = 0
         while cursor < count {
             try Task.checkCancellation()
+            if let lease, clock.now >= renewAfter {
+                guard try await StudyExportExecution(sql: sql).renew(lease) else {
+                    throw ServerError.conflict("Export execution lease expired or was replaced")
+                }
+                renewAfter = clock.now + .seconds(30)
+            }
             let rows = try await sql.raw("""
                 SELECT ordinal, participant_id, enrollment_id, member, task_revision FROM study_export_capture_members
                 WHERE job_id = \(bind: receipt.header.id) AND kind = \(bind: kind.rawValue) AND ordinal > \(bind: cursor) \(filter)
