@@ -78,7 +78,7 @@ extension DatabaseRuntimePrivilegesTests {
             TO \(ident: role)
             """,
             """
-            GRANT INSERT (id, owner_group_id, adapter, target, target_revision, operation, label, creation_audit_id)
+            GRANT INSERT (id, adapter, target, target_revision, operation, label, creation_audit_id)
             ON public.integration_credentials TO \(ident: role)
             """,
             "GRANT UPDATE (revocation_audit_id) ON public.integration_credentials TO \(ident: role)",

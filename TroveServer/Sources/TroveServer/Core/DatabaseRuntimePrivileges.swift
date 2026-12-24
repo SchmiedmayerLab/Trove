@@ -239,7 +239,7 @@ extension DatabaseRuntimePrivileges {
                         'credential_selection_audit_id', 'route_id', 'route_generation',
                         'allowance_id', 'reserved_at', 'reserved_input', 'reserved_output', 'settlement_digest')
                     WHEN 'integration_credentials' THEN column_info.attname IN (
-                        'id', 'owner_group_id', 'adapter', 'target', 'target_revision', 'operation', 'label', 'creation_audit_id')
+                        'id', 'adapter', 'target', 'target_revision', 'operation', 'label', 'creation_audit_id')
                     WHEN 'integration_credential_versions' THEN column_info.attname IN (
                         'id', 'credential_id', 'secret_resource', 'state', 'key_id', 'credential_mac')
                     WHEN 'integration_credential_assignments' THEN column_info.attname IN ('id', 'credential_id', 'group_id', 'grant_audit_id')
