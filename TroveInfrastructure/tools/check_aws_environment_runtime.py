@@ -777,10 +777,11 @@ def publication_record(e, pod, architectures, blobs):
         raw = path.read_bytes()
         require(setup.sha(raw) == digest and raw == blobs[manifest], "Independent runtime manifest differs.")
     else:
-        # The common verifier already checked the complete imageID and repository.
+        # The common verifier already checked the complete imageID and repository, and that the index leads to this manifest.
         # A config ID also needs the independently reviewed runtime manifest.
         image_id = pod["status"]["containerStatuses"][0]["imageID"]
-        require(image_id.endswith(manifest), "First-use config identity requires independent manifest evidence.")
+        index = read_object(e.candidate_bytes)["images"]["server"]["digest"]
+        require(image_id.endswith((manifest, "@" + index)), "First-use config identity requires independent manifest evidence.")
 
 
 def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, role_arn, closed_root=False, first_use_job_uid=None):

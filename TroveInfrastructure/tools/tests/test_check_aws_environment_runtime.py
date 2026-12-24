@@ -1001,7 +1001,7 @@ class RuntimeTests(unittest.TestCase):
                                   first_use_job_uid=job["metadata"]["uid"])
         job["status"] = {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}
         result = {"name": "publish-certificate", "restartCount": 0, "state": {"terminated": {"exitCode": 0}},
-                  "imageID": manifest}
+                  "imageID": runtime.image(self.e)}
         pod = self.live_publisher(job)
         pod["spec"]["nodeName"] = "one"
         pod["status"] = {"phase": "Succeeded", "containerStatuses": [result]}
@@ -1011,6 +1011,8 @@ class RuntimeTests(unittest.TestCase):
             verify.assert_not_called()
             plan.assert_called_once_with("certificate-ready", self.config)
             self.assertEqual(self.requests.call_count, 8)
+            with patch.dict(result, imageID=manifest):
+                self.observe("certificate-ready")
             with patch.dict(result, imageID=config):
                 with self.assertRaisesRegex(setup.Stop, "independent manifest"):
                     self.observe("certificate-ready")
