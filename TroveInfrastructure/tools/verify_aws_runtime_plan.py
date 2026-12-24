@@ -274,16 +274,44 @@ def with_known_data(plan, planned):
     return {address: resource for address, resource in prior.items() if resource["mode"] == "data"} | planned
 
 
+def refreshes_only(plan):
+    """Whether this is a refresh-only plan.
+
+    OpenTofu 1.13.9 writes neither resource changes nor planned resources for one. An ordinary infrastructure plan has
+    both, because it keeps the persistent resources, so any other combination is an incomplete plan.
+    """
+    changes, planned = plan.get("resource_changes"), root_resources(plan["planned_values"])
+    if bool(changes) != bool(planned):
+        raise ValueError("The plan is neither a complete ordinary plan nor a refresh-only plan.")
+    return not changes
+
+
+def planned_resources(plan):
+    """The resources that the state holds after the plan. A refresh-only plan records the refreshed prior state."""
+    if not refreshes_only(plan):
+        return root_resources(plan["planned_values"])
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    return {address: resource for address, resource in prior.items() if resource["mode"] == "managed"}
+
+
+def runtime_flag(plan, name):
+    """A planned boolean variable. OpenTofu records a value from the command line or environment as its text."""
+    value = plan["variables"][name]["value"]
+    if type(value) is str:
+        value = {"true": True, "false": False}.get(value)
+    if type(value) is not bool:
+        raise ValueError(f"The {name} variable must be true or false.")
+    return value
+
+
 def verify_retained_inventory(prior, planned, by_address, drift, *, refresh_only, changing_fence=False):
     for resources in (prior, planned):
         managed = managed_addresses(resources)
         if managed & PERSISTENT_INSTANCES != PERSISTENT_INSTANCES or not managed <= PERSISTENT_INSTANCES | RUNTIME_INSTANCES:
             raise ValueError("The fenced plan must retain exactly the existing persistent resource inventory and known runtime resources.")
     for address in sorted(PERSISTENT_INSTANCES - (BUCKET_POLICIES if changing_fence else set())):
-        if refresh_only:
-            if prior[address]["values"] != planned[address]["values"]:
-                raise ValueError(f"Refresh cannot change the protected inventory: {address}.")
-        else:
+        # A refresh-only plan has no changes. The drift below shows what it would record.
+        if not refresh_only:
             change = by_address.get(address, {})
             if (change.get("actions") != ["no-op"] or change.get("before") is None or
                     change.get("before") != change.get("after") or
@@ -605,10 +633,7 @@ def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial,
             "lifecycle_rule" in configured[0]["expressions"] or
             any(item["address"] == BACKUP_BUCKET for item in drift)):
         raise ValueError("The backup bucket must have no competing inline lifecycle configuration and be free of drift.")
-    if refresh_only:
-        if inline != previous_inline:
-            raise ValueError("Refresh cannot change the backup bucket's inline lifecycle readback.")
-    else:
+    if not refresh_only:
         unknown = bucket_change.get("after_unknown", {})
         if (not bucket_change or not isinstance(unknown, dict) or
                 (bucket_change.get("before") or {}).get("lifecycle_rule") != previous_inline or
@@ -634,8 +659,6 @@ def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial,
         raise ValueError("The protected backup lifecycle must retain its address and bucket without drift.")
     verify_backup_rules(values.get("rule"))
     if refresh_only:
-        if previous != values:
-            raise ValueError("Refresh cannot change the backup lifecycle.")
         return
     action = "create" if initial else "update" if transition else "no-op"
     unknown = change.get("after_unknown", {})
@@ -1056,7 +1079,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
     for name in ("runtime_enabled", "runtime_access_fenced"):
         value = outputs[name]["value"]
         if (type(value) is not bool or changes[name].get("after_unknown") is not False or
-                changes[name]["after"] is not value or plan["variables"][name]["value"] is not value):
+                changes[name]["after"] is not value or runtime_flag(plan, name) is not value):
             raise ValueError(f"The planned {name} value is missing, unknown or inconsistent.")
         flags[name] = value
         # OpenTofu's prior_state contains refreshed outputs. output_changes.before
@@ -1066,7 +1089,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             raise ValueError(f"The previously applied {name} value is invalid.")
         before[name] = previous
 
-    planned = root_resources(plan["planned_values"])
+    planned = planned_resources(plan)
     prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
     resource_changes = plan.get("resource_changes", [])
     by_address = {resource["address"]: resource["change"] for resource in resource_changes}
@@ -1081,9 +1104,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
         raise ValueError("The enabled runtime requires the complete expected runtime certificate publisher inventory.")
     if certificate_enabled:
         verify_certificate_publisher_plan(plan, planned, prior, by_address, enabled=flags["runtime_enabled"])
-    # OpenTofu 1.13.9 omits resource_changes for a saved refresh-only plan;
-    # ordinary AWS plans include no-op entries for the protected inventory.
-    refresh_only = not resource_changes
+    refresh_only = refreshes_only(plan)
     # Ordinary setup has no authority to configure lifecycle or replication for
     # any bucket except the already reviewed backup lifecycle resource.
     for address in set(planned) | set(prior) | set(by_address) | {resource["address"] for resource in drift}:
@@ -1400,9 +1421,9 @@ def variable_inputs(directory, explicit):
 
 
 def archive_binding(plan, directory):
-    if not plan["variables"]["runtime_enabled"]["value"]:
+    if not runtime_flag(plan, "runtime_enabled"):
         return None
-    planned = root_resources(plan["planned_values"])
+    planned = planned_resources(plan)
     address = "aws_lambda_function.deploy"
     values = planned[address]["values"]
     filename = values.get("filename")
@@ -1615,7 +1636,7 @@ def verify_infrastructure_identity(plan, binding, environment):
     identity = binding["identity"]
     outputs = plan["planned_values"]["outputs"]
     caller_address = "data.aws_caller_identity.current"
-    resources = with_known_data(plan, root_resources(plan["planned_values"]))
+    resources = with_known_data(plan, planned_resources(plan))
     caller = resources[caller_address]["values"]
     for resource in plan.get("resource_changes", []):
         if resource["address"] == caller_address and resource["change"]["actions"] != ["no-op"]:
@@ -1857,7 +1878,7 @@ def runtime_backup_evidence(plan, directory, binding, environment):
         raise ValueError("Recovery policy review requires stable applied infrastructure.")
     replaced = next((resource["change"]["before"]["policy"] for resource in plan.get("resource_changes", [])
                      if resource["address"] == BACKUP_POLICY and resource["change"]["actions"] == ["update"]), None)
-    evidence = live_backup_evidence(current, identity, environment, root_resources(plan["planned_values"]),
+    evidence = live_backup_evidence(current, identity, environment, planned_resources(plan),
                                     replaced_policy=replaced)
     if state_digest(command_json(state)) != state_digest(current):
         raise ValueError("Applied infrastructure changed during backup inspection.")
@@ -1926,7 +1947,7 @@ def peer_environment(data_dir):
 
 
 def publisher_creation_evidence(plan, binding, environment):
-    if not certificate_persistence_enabled(plan) or not plan["variables"]["runtime_enabled"]["value"]:
+    if not certificate_persistence_enabled(plan) or not runtime_flag(plan, "runtime_enabled"):
         return None
     role_address = 'aws_iam_role.workload["certificate-publisher"]'
     if not any(resource["address"] == role_address and resource["change"]["actions"] == ["create"]
@@ -1934,7 +1955,7 @@ def publisher_creation_evidence(plan, binding, environment):
         return None
     arn = plan["variables"]["certificate_secret_arn"]["value"]
     generation = plan["variables"]["certificate_publisher_generation"]["value"]
-    store = with_known_data(plan, root_resources(plan["planned_values"]))["data.aws_secretsmanager_secret.certificate[0]"]["values"]
+    store = with_known_data(plan, planned_resources(plan))["data.aws_secretsmanager_secret.certificate[0]"]["values"]
     aws = ["aws", "--region", binding["identity"]["region"], "--output", "json"]
     info = command_json(aws + ["secretsmanager", "describe-secret", "--secret-id", arn])
     tags = info["Tags"]
@@ -1999,8 +2020,8 @@ def reopening_evidence(plan, directory, binding, environment, *, cluster_data_di
 
 
 def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_data_dir=None):
-    if plan["variables"]["runtime_enabled"]["value"]:
-        if not plan["variables"]["runtime_access_fenced"]["value"] and (
+    if runtime_flag(plan, "runtime_enabled"):
+        if not runtime_flag(plan, "runtime_access_fenced") and (
                 plan["output_changes"]["runtime_access_fenced"].get("before") is True):
             return reopening_evidence(plan, directory, binding, environment, cluster_data_dir=cluster_data_dir)
         if cluster_data_dir is not None:
@@ -2024,7 +2045,7 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
     for name in names:
         if name not in changes or changes[name].get("before") != outputs.get(name):
             raise ValueError("The applied runtime access identities differ from the reviewed removal plan.")
-    resources = root_resources(plan["planned_values"])
+    resources = planned_resources(plan)
     policies = {}
     for name in PERSISTENT_BUCKETS:
         values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
@@ -2292,7 +2313,7 @@ def operator_plan_locked(args, directory, plan_file):
     if cluster:
         record["infrastructure"] = cluster_evidence(plan)
     else:
-        if expected_refresh != (not plan.get("resource_changes")):
+        if expected_refresh != refreshes_only(plan):
             raise ValueError("The saved plan refresh mode does not match the planning invocation.")
         verify_infrastructure_identity(plan, binding, environment)
         verify_runtime_plan(plan, setup=args.mode == "setup", policy_change=args.mode == "policy-change",
