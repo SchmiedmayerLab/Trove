@@ -39,6 +39,9 @@ enum ConsentExportBridge {
         let encoded = try JSONEncoder().encode(responses)
         let converted = try JSONDecoder().decode(Components.Schemas.UserResponses.self, from: encoded)
         for signature in converted.signatures?.additionalProperties.values ?? [:].values {
+            guard signature.signature.utf8.count <= PendingConsentCommand.maximumSignatureLength else {
+                throw ConsentFailure.signatureTooLarge
+            }
             guard signature.size.count == 2, signature.size.allSatisfy({ $0.isFinite && $0 > 0 }),
                   let bytes = Data(base64Encoded: signature.signature), !bytes.isEmpty,
                   !(signature.name.givenName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

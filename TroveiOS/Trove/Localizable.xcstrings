@@ -739,6 +739,26 @@
     "Your enrollment has ended." : {},
     "Enrollment ends" : {},
     "Ended" : {},
+    "The consent document is larger than 10 MB and cannot be submitted. Please contact the study team." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Einwilligungsdokument ist größer als 10 MB und kann nicht übermittelt werden. Bitte wenden Sie sich an das Studienteam."
+          }
+        }
+      }
+    },
+    "A signature contains too much drawing data. Clear it and sign again." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Unterschrift enthält zu viele Zeichendaten. Löschen Sie sie und unterschreiben Sie erneut."
+          }
+        }
+      }
+    },
     "Enrollment has ended. Previously collected data can still be sent." : {},
     "No saved collection settings on this device." : {},
     "Collection has stopped on this device." : {},
