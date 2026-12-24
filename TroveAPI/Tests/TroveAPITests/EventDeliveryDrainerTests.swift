@@ -246,15 +246,11 @@ struct EventDeliveryDrainerTests {
         }
     }
 
-    @Test
-    func unsupportedRetryDateFallsBackToBoundedBackoff() async throws {
+    /// Both dates can be read, but an HTTP date has a year of four digits and an hour of two.
+    @Test(arguments: ["Sat, 01 Jan 10000 00:00:00 GMT", "Fri, 15 Jan 2027 8:02:00 GMT"])
+    func unsupportedRetryDateFallsBackToBoundedBackoff(header: String) async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             _ = try await DeliveryFixture.stage(journal, changes: ["add:a"])
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-            let header = formatter.string(from: Date(timeIntervalSince1970: 253_402_300_800))
             let transport = DeliveryTransport()
             await transport.configure(.unavailable(retryAfter: header))
             let results = try await Self.drainer(journal, transport: transport).drain()
