@@ -181,12 +181,22 @@ extension TroveAPIModule {
         var refreshToken: UUID?
         var invalidatedForRevision: Int?
 
+        /// A snapshot this version cannot decode counts as empty, so the next refresh replaces it and other studies are not
+        /// affected. The study is kept, because recovery finds its saved responses through it.
         static func read(from file: URL) throws -> Self? {
+            struct Identity: Decodable { let study: SavedTaskStudy }
+
+            let bytes: Data
             do {
-                return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+                bytes = try Data(contentsOf: file)
             } catch CocoaError.fileReadNoSuchFile {
                 return nil
             }
+            let decoder = JSONDecoder()
+            if let snapshot = try? decoder.decode(Self.self, from: bytes) {
+                return snapshot
+            }
+            return (try? decoder.decode(Identity.self, from: bytes)).map { Self(version: 0, items: [], study: $0.study) }
         }
     }
 
