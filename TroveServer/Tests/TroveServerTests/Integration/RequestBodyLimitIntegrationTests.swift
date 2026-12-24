@@ -54,6 +54,8 @@ struct RequestBodyLimitIntegrationTests {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let groupID = try group.requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: groupID)
+            let studyID = try study.requireId()
             let limit = RequestBodyLimitMiddleware.limit
 
             for (count, status) in [(limit, HTTPResponseStatus.created), (limit + 1, .payloadTooLarge)] {
@@ -65,7 +67,17 @@ struct RequestBodyLimitIntegrationTests {
                     #expect(response.status == status)
                 }
             }
-            #expect(try await Study.query(on: app.db).count() == 1)
+            #expect(try await Study.query(on: app.db).count() == 2)
+
+            // Questionnaires have a larger limit, applied by an earlier middleware.
+            try await app.test(.POST, "\(apiBasePath)/studies/\(studyID)/components/questionnaire", beforeRequest: { request in
+                request.bearerAuth(token)
+                request.headers.contentType = .json
+                request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+                request.body = try Self.padded(["name": "Large", "data": ["questionnaire": "{}"]], to: limit + 1)
+            }) { response in
+                #expect(response.status == .created)
+            }
         }
     }
 

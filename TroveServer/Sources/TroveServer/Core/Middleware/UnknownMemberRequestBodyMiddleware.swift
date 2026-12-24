@@ -56,7 +56,7 @@ struct UnknownMemberRequestBodyMiddleware: ServerMiddleware {
         do {
             bytes = try await BoundedRequestBody.collect(body, upTo: Self.limit)
         } catch BoundedRequestBody.ReadError.tooLarge {
-            throw ServerError(status: .contentTooLarge, title: "Request Too Large", detail: "The request exceeds its supported size")
+            throw ServerError.requestTooLarge
         } catch is CancellationError {
             throw CancellationError()
         } catch {
