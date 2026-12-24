@@ -91,7 +91,7 @@ enum CollectionCoverageMatrix {
 
     private static let characteristic = Note(
         coverage: .notCollected,
-        owner: .trove(148),
+        owner: .trove(184),
         detail: "A characteristic describes the account, not a sample; the pinned Grove converter does not convert it."
     )
 
@@ -260,7 +260,7 @@ extension CollectionCoverageMatrix {
         case .structured, .nativeRecording:
             let owner: Owner = switch source.provider {
             case .googleHealthAPI, .oura: .trove(357)
-            case .withings: .trove(63)
+            case .withings: .trove(383)
             }
             return (.notCollected, Note(
                 coverage: nil, owner: owner, detail: "Grove converts this source; the server has no acquisition client for it."
