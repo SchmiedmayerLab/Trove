@@ -279,13 +279,18 @@ class Checkpoint:
         for filename in ("grant-runtime.sh", "grant-runtime.sql"):
             self.run(["docker", "cp", str(ROOT / "TroveInfrastructure/database-operator" / filename),
                       self.pg_container + ":" + self.container_scripts + "/" + filename])
+        self.env.update(self.provision_database_login(self.name, self.runtime_password))
+
+    def provision_database_login(self, username: str, password: str, *, cleanup: bool = False) -> dict[str, str]:
+        credentials = {"DATABASE_USERNAME": username, "DATABASE_PASSWORD": password}
         command = ["docker", "exec", "-i"]
         for key, value in {"PGHOST": "127.0.0.1", "PGPORT": "5432", "PGDATABASE": self.name,
                            "PGUSER": "trove_test", "PGPASSWORD": "trove_test",
-                           "DATABASE_USERNAME": self.name, "DATABASE_PASSWORD": self.runtime_password}.items():
+                           "DATABASE_RUNTIME_CLEANUP": str(cleanup).lower(), **credentials}.items():
             command += ["--env", f"{key}={value}"]
-        self.run(command + [self.pg_container, "bash", self.container_scripts + "/grant-runtime.sh"], log="grants.log")
-        self.env.update(DATABASE_USERNAME=self.name, DATABASE_PASSWORD=self.runtime_password)
+        self.run(command + [self.pg_container, "bash", self.container_scripts + "/grant-runtime.sh"],
+                 log="cleanup-grants.log" if cleanup else "grants.log")
+        return credentials
 
     def postgres_arguments(self) -> tuple[list[str], list[str]]:
         return ["--memory", "2g", "--cpus", "2", "--tmpfs", "/pgdata:size=1g,mode=0700"], []

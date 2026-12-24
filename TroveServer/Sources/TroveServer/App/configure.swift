@@ -29,7 +29,9 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
         app.logger.info("Configuring PostgreSQL database connection...")
         try DatabaseConfiguration.postgres.configure(for: app)
         if !app.environment.isDatabaseMigration {
-            try await DatabaseRuntimePrivileges.validate(on: app.db)
+            try await DatabaseRuntimePrivileges.validate(
+                on: app.db, mode: app.environment.isArtifactCleanup ? .cleanup : .serving
+            )
         }
         try await DatabaseConfiguration.postgres.validatePrerequisites(for: app, runtime: !app.environment.isDatabaseMigration)
     }
