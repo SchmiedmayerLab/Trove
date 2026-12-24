@@ -149,7 +149,7 @@ prepare_clone() {
     socket="$directory/clone-sock"
     mkdir "$socket"
     [ ! -e "$source" ] || fail 'Source data still accessible'
-    [ ! -e "$clone/standby.signal" ] && [ ! -e "$clone/recovery.signal" ] || fail 'Unexpected backup recovery configuration'
+    if [ -e "$clone/standby.signal" ] || [ -e "$clone/recovery.signal" ]; then fail 'Unexpected backup recovery configuration'; fi
     cat >> "$clone/postgresql.conf" <<CONFIG
 unix_socket_directories = '$socket'
 archive_mode = off
@@ -263,7 +263,7 @@ restore_target() {
     target="paired_${kind}_target"
     target_lsn=$(cat "$directory/target-lsn")
     target_segment=$(cat "$directory/target-segment")
-    [ ! -e "$root/application/source" ] && [ ! -e "$root/realm/source" ] || fail 'Source data still accessible'
+    if [ -e "$root/application/source" ] || [ -e "$root/realm/source" ]; then fail 'Source data still accessible'; fi
     prepare_clone
     cat >> "$clone/postgresql.conf" <<CONFIG
 recovery_target_name = '$target'
