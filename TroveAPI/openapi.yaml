@@ -3501,6 +3501,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/RecordedTimeNotReached'
   /studies/{studyId}/authoring-jobs:
     post:
       operationId: createAuthoringJob

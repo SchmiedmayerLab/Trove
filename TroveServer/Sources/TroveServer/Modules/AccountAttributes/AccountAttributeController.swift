@@ -88,8 +88,10 @@ extension StudyService {
             let lifecycle = try await StudyLifecycle.current(studyID: studyID, on: transaction, lock: .share, requireStored: true)
             let now = Date()
             guard lifecycle.collectsData, enrollment.withdrawnAt == nil,
-                  enrollment.endsAt.map({ now < $0 }) ?? true,
-                  let consent = try await consents.findConsentRecord(enrollmentId: enrollmentID, revision: enrollment.currentRevision),
+                  enrollment.endsAt.map({ now < $0 }) ?? true else { throw unavailable }
+            // Defers the read while the current consent lies ahead of this server's clock.
+            _ = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: transaction, asOf: now)
+            guard let consent = try await consents.findConsentRecord(enrollmentId: enrollmentID, revision: enrollment.currentRevision),
                   Self.permits(attribute, toggles: consent.userResponses.toggles, studyID: studyID, birthDateStudies: birthDateStudies),
                   let current = try await AccountAttributeStore.current(participantID: participantID, attribute: attribute, at: now, on: sql)
             else { throw unavailable }
