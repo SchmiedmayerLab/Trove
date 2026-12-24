@@ -52,7 +52,7 @@ def listed_suites(path: Path) -> set[str]:
         match = TEST.fullmatch(line)
         # XCTest methods and ambiguous names have another form, which the shard filter would not select.
         if match is None:
-            raise ValueError(f"Unsupported test identity: {line}")
+            raise ValueError(f"Unsupported test identity, put the test in a suite or rename the overload: {line}")
         suites.add(match[1])
     return suites
 

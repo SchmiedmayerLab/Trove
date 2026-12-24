@@ -93,7 +93,7 @@ class ServerTestShardTests(unittest.TestCase):
                      "TroveServerTests.AuditTests/same()/Fixture.swift:1:2"):
             with self.subTest(line=line):
                 self.write_tests(line)
-                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                with self.assertRaisesRegex(ValueError, "put the test in a suite or rename the overload"):
                     SHARDS.listed_suites(self.tests)
 
     def test_merged_coverage_adds_up_the_counts_of_each_line(self):
@@ -168,8 +168,29 @@ class ServerTestShardTests(unittest.TestCase):
         report = jobs["postgres-report"]
         self.assertEqual(report["name"], "PostgreSQL, Timescale and Full Validator Tests")
         self.assertEqual(report["needs"], ["real-store-build", "postgres"])
-        self.assertEqual(report["if"], "${{ !cancelled() && inputs.path == 'TroveServer' }}")
+        self.assertEqual(report["if"], "always() && inputs.path == 'TroveServer'")
         self.assertEqual(report["steps"][0]["run"], 'test "$RESULTS" = "success success"')
+
+    def test_every_shard_requires_both_binaries_and_only_the_first_runs_the_extra_checks(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())["jobs"]
+        steps = jobs["postgres"]["steps"]
+        self.assertEqual([step["name"] for step in steps if step.get("if") == "matrix.shard == 1"],
+                         ["Check resources that need unpinned packages with the offline validator",
+                          "Check the recovered artifact query on PostgreSQL"])
+        for step in steps:
+            if step.get("if") == "matrix.shard == 1":
+                self.assertIn("if grep -q 'skipped'", step["run"])
+        self.assertEqual(jobs["real-store-build"]["strategy"]["matrix"]["product"], ["tests", "cli"])
+        required = next(step for step in steps if step.get("name") == "Require the binaries of both builds")
+        binaries = self.root / "binaries"
+        for product, status in (("tests", 1), ("cli", 0)):
+            archive = binaries / f"TroveServer-real-store-binaries-{product}/binaries.tar.zst"
+            archive.parent.mkdir(parents=True)
+            archive.touch()
+            result = subprocess.run(["bash", "-e", "-c", required["run"]], capture_output=True, text=True, check=False,
+                                    env={**os.environ, "RUNNER_TEMP": str(self.root)})
+            self.assertEqual(result.returncode, status, result.stdout)
+            self.assertEqual("binaries expired, re-run all jobs" in result.stdout, status == 1)
 
 
 if __name__ == "__main__":
