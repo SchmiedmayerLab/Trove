@@ -4,6 +4,7 @@
 
 import HTTPTypes
 import OpenAPIRuntime
+import Synchronization
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -23,12 +24,15 @@ struct RequestBodyLimitTests {
 
     private static func received(_ middleware: any ServerMiddleware, body: HTTPBody, operationID: String) async throws -> Int? {
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            var length: Int?
+            let length = Mutex<Int?>(nil)
             _ = try await middleware.intercept(request, body: body, metadata: .init(), operationID: operationID) { _, body, _ in
-                if let body { length = try await BoundedRequestBody.collect(body, upTo: .max).count }
+                if let body {
+                    let count = try await BoundedRequestBody.collect(body, upTo: .max).count
+                    length.withLock { $0 = count }
+                }
                 return (.init(status: .ok), nil)
             }
-            return length
+            return length.withLock { $0 }
         }
     }
 
