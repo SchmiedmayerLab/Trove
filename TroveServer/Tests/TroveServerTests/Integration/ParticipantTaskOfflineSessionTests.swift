@@ -194,6 +194,11 @@ struct ParticipantTaskOfflineSessionTests {
                 let adoption = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment, on: app, revision: task.revision + 1)
                 let adoptedAt = try #require(adoption.createdAt)
                 try #require(confirmation < adoptedAt && adoptedAt < session.startedAt)
+                // This session cannot finish, so the participant receives the work under the new revision.
+                let repeated = try await Fixture.drain(service, enrollment: enrollment, from: nil).items.filter {
+                    $0.scheduleId == task.scheduleId && $0.dueAt == task.dueAt
+                }
+                #expect(repeated.map(\.revision) == [task.revision + 1])
 
                 try await Self.checkConfirmedSessionOutcome(session, tag: tag, reportFailure: reportFailure, on: app)
                 #expect(try await Fixture.count("task_sessions", on: app) == 1)
@@ -277,33 +282,6 @@ struct ParticipantTaskOfflineSessionTests {
 
 
 extension ParticipantTaskOfflineSessionTests {
-    @Test
-    func firstConfirmationWhoseEnrollmentEndsBeforeAdmissionIsRefused() async throws {
-        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
-            let task = assignment.task
-            let end = try #require(task.cutoffAt)
-            let before = end.addingTimeInterval(-60)
-            let service = app.grove[ConsentService.self]
-            let language = try #require(LanguageTag(rawValue: "en-US"))
-            let session = UUID()
-            let auditCount = try await Fixture.count("audit_events", on: app)
-            // The lock and evidence checks see an open enrollment. Admission sees the exclusive end.
-            let clock = AdvancingTaskClock(before: before, after: end, earlierReads: 2)
-            await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                await TaskClock.$now.withValue({ clock.read() }) {
-                    await #expect {
-                        try await service.startTaskSession(
-                            task: task.id, tag: "\"\(task.version)\"", session: session, language: language, startedAt: before
-                        )
-                    } throws: { ($0 as? TroveServer.ServerError)?.detail == "The enrollment is closed" }
-                }
-            }
-            #expect(try await Fixture.count("task_sessions", on: app) == 0)
-            #expect(try await Fixture.count("audit_events", on: app) == auditCount)
-        }
-    }
-
     @Test(arguments: [false, true])
     func maximumSkewOutcomeCanBeRetriedAfterStartWithUnchangedConsent(reportFailure: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in

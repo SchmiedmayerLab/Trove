@@ -12,54 +12,76 @@ import SQLKit
 
 
 extension ProviderConnectionService {
-    struct CollectionAttempt: Sendable {
+    /// The last outcome of the connection's change feed, which covers every source of the account.
+    struct Attempt: Sendable, Equatable {
         enum Outcome: String, Sendable {
-            case scheduled
-            case deferred
+            case waiting
             case accepted
             case noCurrentDemand = "no-current-demand"
             case transientFailure = "transient-failure"
-            case capacityBlocked = "capacity-blocked"
-            case sourceBlocked = "source-blocked"
+            case capacityExceeded = "capacity-exceeded"
+            case sourceFailure = "source-failure"
             case authorizationChanged = "authorization-changed"
         }
 
-        let sourceTypeIdentifier: String
         let outcome: Outcome
         let nextAttempt: Date
-    }
 
-    /// Reports one exact source's latest attempt, never a claim that every source on the account is caught up.
-    static func collectionAttempt(_ connection: ProviderConnection, on database: any Database) async throws -> CollectionAttempt? {
-        try await collectionAttempt(connectionID: connection.id, nextAttempt: connection.nextAttempt, on: database)
-    }
-
-    static func collectionAttempt(connectionID: UUID, nextAttempt: Date, on database: any Database) async throws -> CollectionAttempt? {
-        guard let row = try await ProviderSQL.sql(database)
-            .raw("""
-                SELECT last_source_token, outcome, failure_kind FROM provider_worker_states WHERE connection_id = \(bind: connectionID)
-                """)
-            .first() else { return nil }
-        let source = try row.decode(column: "last_source_token", as: String.self)
-        let outcome: CollectionAttempt.Outcome
-        switch try row.decode(column: "outcome", as: String.self) {
-        case "scheduled": outcome = .scheduled
-        case "deferred": outcome = .deferred
-        case "accepted": outcome = .accepted
-        case "idle": outcome = .noCurrentDemand
-        case "failed": outcome = try failureOutcome(row.decode(column: "failure_kind", as: String.self))
-        default: throw ProviderFailure.unavailable
+        init(outcome: Outcome, nextAttempt: Date) {
+            self.outcome = outcome
+            self.nextAttempt = nextAttempt
         }
-        return .init(sourceTypeIdentifier: source, outcome: outcome, nextAttempt: nextAttempt)
+
+        init(_ feed: ProviderCheckpoint) {
+            nextAttempt = feed.nextAttempt
+            outcome = switch feed.failureKind {
+            case .transient: .transientFailure
+            case .capacity: .capacityExceeded
+            case .source: .sourceFailure
+            case .authority: .authorizationChanged
+            case nil where feed.coverage.selections.isEmpty: .noCurrentDemand
+            case nil: feed.acceptedThrough == nil ? .waiting : .accepted
+            }
+        }
     }
 
-    private static func failureOutcome(_ kind: String) throws -> CollectionAttempt.Outcome {
-        switch kind {
-        case "transient": .transientFailure
-        case "capacity": .capacityBlocked
-        case "source": .sourceBlocked
-        case "authority": .authorizationChanged
-        default: throw ProviderFailure.unavailable
+    static func attempt(connectionID: UUID, on database: any Database) async throws -> Attempt? {
+        try await ProviderCheckpointStore(connectionID: connectionID, sql: ProviderSQL.sql(database)).feed().map(Attempt.init)
+    }
+
+    /// What is accepted for the participant's current consents: current data and the history before it are separate facts.
+    static func progress(
+        _ connection: ProviderConnection, on database: any Database, now: Date = Date()
+    ) async throws -> (acceptedThrough: Date?, history: ProviderHistoryState?)? {
+        do {
+            guard database.inTransaction else {
+                return try await database.transaction { try await readProgress(connection, now: now, on: $0) }
+            }
+            return try await readProgress(connection, now: now, on: database)
+        } catch is ProviderFailure {
+            return nil
+        } catch is ServerError {
+            // The consents cannot be resolved at this moment. The connection itself is still reported.
+            return nil
         }
+    }
+
+    private static func readProgress(
+        _ connection: ProviderConnection, now: Date, on database: any Database
+    ) async throws -> (acceptedThrough: Date?, history: ProviderHistoryState?) {
+        let sql = try ProviderSQL.sql(database)
+        try await ProviderSQL.lockParticipant(connection.participantID, on: database)
+        guard let row = try await sql.raw("""
+            SELECT configuration FROM provider_registrations WHERE id = \(bind: connection.registrationID)
+            """)
+            .first() else { throw ProviderFailure.fenced }
+        let registration: ProviderRegistration = try ProviderSQL.decode(row.decode(column: "configuration", as: String.self))
+        let demands = try await ProviderDemandStore.load(
+            participantID: connection.participantID, registration: registration, now: now, on: database
+        )
+        let store = ProviderCheckpointStore(connectionID: connection.id, sql: sql)
+        let history = try await store.history(demands)
+        // Nothing loads or retries until the participant connects or authorizes again.
+        return (try await store.acceptedThrough(demands), connection.canCollect || history == .complete ? history : nil)
     }
 }

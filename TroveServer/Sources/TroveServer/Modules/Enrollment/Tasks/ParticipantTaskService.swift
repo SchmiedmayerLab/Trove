@@ -14,8 +14,7 @@ import TroveAPIServer
 
 extension ConsentService {
     /// Returns one page of the enrollment's task changes, reconciling first unless the cursor continues an earlier page.
-    /// - Parameter now: The reconciliation clock, given by tests. It also decides whether the enrollment has ended, sets and checks
-    ///   sync cursor expiry and deletes expired cursors.
+    /// - Parameter now: The reconciliation clock, given by tests. It also sets and checks sync cursor expiry and deletes expired cursors.
     func taskPage(
         enrollmentID: UUID, cursor: UUID?, limit: Int, now instant: Date? = nil
     ) async throws -> Components.Schemas.ParticipantTaskPage {
@@ -35,7 +34,7 @@ extension ConsentService {
                 scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID),
                 horizonDays: self.taskAssignment.horizonDays
             )
-            let active = enrollment.withdrawnAt == nil && (enrollment.endsAt.map { now < $0 } ?? true)
+            let active = enrollment.withdrawnAt == nil
             let position = try await store.position(cursor: cursor, active: active, now: now)
             let version: Int64
             if let upper = position.upper { version = upper } else { version = try await store.reconcile(now: now) }

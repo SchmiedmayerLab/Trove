@@ -53,6 +53,7 @@ final class PublishedStudyService: Module, @unchecked Sendable {
             try await StudyLifecycle.current(studyID: studyId, on: transaction).requireDataCollection()
             try candidate.requireCurrentEvidence(validatorIdentity: self.validationService.validator.expectedIdentity, now: Date())
             try await StudyValidationService.requireApprovals(candidate.snapshot.instruments, on: transaction)
+            try await StudyValidationService.requireCurrentQuestionnaireItems(candidate, on: transaction)
             guard try await StudyValidationService.nextPublicationRevision(studyID: studyId, on: transaction) == candidate.publicationRevision else {
                 throw ServerError.conflict("A publication was accepted after validation; validate the draft again")
             }

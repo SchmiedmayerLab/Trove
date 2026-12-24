@@ -113,10 +113,18 @@ enum CollectionScopePresentation {
                     + "The complete original document is collected and may describe care outside this window."
         case .cdaSourceDocumentPeriod:
             german
-                ? "- Der Zeitraum bezieht sich auf die vom Ersteller zugewiesenen Dokumentdaten, nicht auf Behandlungs- oder Downloaddaten. "
-                    + "Das vollständige CDA-Originaldokument wird nach der separaten Dokumentfreigabe erfasst."
-                : "- The window refers to document dates assigned by the creator, not care or download dates. "
-                    + "The complete original CDA document is collected after its separate document authorization."
+                ? "- Der Zeitraum bezieht sich auf den im CDA-Dokument angegebenen Zeitpunkt (effectiveTime), den HealthKit speichert. "
+                    + "Eine Zeitangabe ohne Zeitzonenversatz interpretiert HealthKit als UTC. "
+                    + "Kann HealthKit den Dokumentzeitpunkt nicht lesen, verwendet es die Datumsangaben der erstellenden App. "
+                    + "Die Dokumentdaten geben keinen Behandlungs- oder Downloadzeitpunkt an. "
+                    + "Das vollständige CDA-Originaldokument wird nach der separaten Dokumentfreigabe erfasst "
+                    + "und kann Behandlungen außerhalb dieses Zeitraums beschreiben."
+                : "- The window uses the CDA document's effectiveTime as stored by HealthKit. "
+                    + "HealthKit interprets a time without an offset as UTC. "
+                    + "If HealthKit cannot read the document time, it uses the dates supplied by the creating app. "
+                    + "These document dates do not indicate when care occurred or when the document was downloaded. "
+                    + "The complete original CDA document is collected after its separate document authorization "
+                    + "and may describe care outside this window."
         default: nil
         }
     }

@@ -22,7 +22,16 @@ private func usesEphemeralUITestServices(_ app: Application) -> Bool {
 }
 
 private func configureDatabases(for app: Application, ephemeral: Bool) async throws {
+    let taskObservationFinalization = Environment.get("TASK_OBSERVATION_FINALIZATION_ENABLED") ?? "false"
+    guard ["true", "false"].contains(taskObservationFinalization) else {
+        throw ServerError.conflict("Invalid task observation finalization configuration")
+    }
+    let finalizationEnabled = taskObservationFinalization == "true"
+    if app.environment.isTaskObservationDrain && !finalizationEnabled {
+        throw ServerError.conflict("Task observation finalization is disabled")
+    }
     if ephemeral {
+        guard !finalizationEnabled else { throw AuditError.unsupportedDatabase }
         app.logger.info("Configuring ephemeral UI-test databases...")
         try DatabaseConfiguration.inMemory.configure(for: app)
     } else {
@@ -30,12 +39,14 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
         try DatabaseConfiguration.postgres.configure(for: app)
         if !app.environment.isDatabaseMigration {
             try await DatabaseRuntimePrivileges.validate(
-                on: app.db, mode: app.environment.isArtifactCleanup ? .cleanup : .serving
+                on: app.db,
+                mode: app.environment.isArtifactCleanup ? .cleanup : .serving,
+                taskObservationFinalization: finalizationEnabled
             )
         }
         try await DatabaseConfiguration.postgres.validatePrerequisites(for: app, runtime: !app.environment.isDatabaseMigration)
     }
-    configureMigrations(for: app)
+    configureMigrations(for: app, taskObservationFinalization: finalizationEnabled)
     if ephemeral {
         try await app.autoMigrate()
         app.logger.info("Ephemeral UI-test databases configured.")
@@ -136,6 +147,7 @@ public func configure(_ app: Application) async throws {
     let auditConfiguration = try AuditConfiguration(applicationRevision: Environment.get("APPLICATION_REVISION"))
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
+    app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
     app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
     let logger = app.logger
     let usesEphemeralServices = usesEphemeralUITestServices(app)
@@ -362,6 +374,7 @@ func configureRoutes(
             StudyExportBrowserForm(),
             ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits),
             InferenceRequestBodyMiddleware(),
+            UnknownMemberRequestBodyMiddleware(),
             RequestBodyLimitMiddleware()
         ]
     )

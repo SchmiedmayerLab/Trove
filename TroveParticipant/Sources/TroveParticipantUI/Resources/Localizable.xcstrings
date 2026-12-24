@@ -161,6 +161,46 @@
         }
       }
     },
+    "Not sent" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht gesendet"
+          }
+        }
+      }
+    },
+    "The study closed data collection before it received this response." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Studie hat die Datenerfassung geschlossen, bevor sie diese Antwort erhalten hat."
+          }
+        }
+      }
+    },
+    "Receipt couldn’t be confirmed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Eingang konnte nicht bestätigt werden"
+          }
+        }
+      }
+    },
+    "Collection for this study stopped before the app could confirm whether the study received this response." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Datenerfassung für diese Studie wurde beendet, bevor die App bestätigen konnte, ob die Studie diese Antwort erhalten hat."
+          }
+        }
+      }
+    },
     "This task is closed" : {
       "localizations" : {
         "de" : {

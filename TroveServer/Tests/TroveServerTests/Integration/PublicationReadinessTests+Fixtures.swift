@@ -112,6 +112,10 @@ extension PublicationReadinessTests {
 
     static func validate(_ study: UUID, app: Application, token: String?) async throws -> Components.Schemas.StudyDraftValidation {
         let revision = try #require(try await Study.find(study, on: app.db)).draftRevision
+        return try await validate(study, revision: revision.uuidString, app: app, token: token)
+    }
+
+    static func validate(_ study: UUID, revision: String, app: Application, token: String?) async throws -> Components.Schemas.StudyDraftValidation {
         let response = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/draft/validations", beforeRequest: { request in
             request.bearerAuth(token)
             request.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")

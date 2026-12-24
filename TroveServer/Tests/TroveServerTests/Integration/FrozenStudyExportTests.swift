@@ -11,7 +11,7 @@ import VaporTesting
 
 
 struct FrozenStudyExportTests {
-    private static let groups = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+    static let groups = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
 
     static func create(
         study: UUID,

@@ -31,7 +31,7 @@ struct ProviderRetainedSelection {
                     SELECT 1 FROM provider_staged_records retained
                     JOIN provider_checkpoints checkpoint ON checkpoint.id = retained.checkpoint_id
                     JOIN provider_connections origin ON origin.id = checkpoint.connection_id
-                    WHERE retained.event_id = f.event_id AND checkpoint.source_token = \(bind: sourceToken)
+                    WHERE retained.event_id = f.event_id
                         AND origin.participant_id = \(bind: connection.participantID)
                         AND origin.source_id = \(bind: connection.sourceID)
                         AND origin.account_pseudonym = \(bind: connection.accountPseudonym)

@@ -14,14 +14,7 @@ import VaporTesting
 extension ParticipantTaskOutcomeTests {
     private typealias EnrollmentFixture = TaskCompletionFixture
 
-    private static func isClosedEnrollment(_ error: any Error) -> Bool {
-        guard let error = error as? TroveServer.ServerError else {
-            return false
-        }
-        return error.status == .conflict && error.detail == "The enrollment is closed"
-    }
-
-    /// Once the enrollment ends, it refuses both a new session and an in-flight completion.
+    /// The end bounds the start of a session. A completion in flight across it is accepted.
     @Test(arguments: ["before", "during", "at"])
     func finiteWindowCutoff(moment: String) async throws {
         let storage = PublicationStorage()
@@ -38,24 +31,16 @@ extension ParticipantTaskOutcomeTests {
                     if moment == "at" {
                         await #expect {
                             try await service.startTaskSession(task: assignment.task.id, tag: "\"\(assignment.task.version)\"", language: english)
-                        } throws: { Self.isClosedEnrollment($0) }
+                        } throws: { ($0 as? TroveServer.ServerError)?.detail == "The task is outside its completion window" }
                         #expect(try await EnrollmentFixture.count("task_sessions", on: app) == 0)
                         return
                     }
                     let session = try await service.startTaskSession(task: assignment.task.id, tag: "\"\(assignment.task.version)\"", language: english)
-                    #expect(session.performanceWindow.end == end)
                     let bytes = try EnrollmentFixture.response(for: session)
-                    if moment == "during" {
-                        await storage.afterNextUpload { clock.move(to: end) }
-                        await #expect {
-                            try await EnrollmentFixture.complete(assignment.task.id, session: session, bytes: bytes, on: app)
-                        } throws: { Self.isClosedEnrollment($0) }
-                        #expect(clock.now == end)
-                        #expect(try await EnrollmentFixture.count("task_completions", on: app) == 0)
-                        return
-                    }
+                    if moment == "during" { await storage.afterNextUpload { clock.move(to: end) } }
                     let receipt = try await EnrollmentFixture.complete(assignment.task.id, session: session, bytes: bytes, on: app)
-                    #expect(receipt.acceptedAt < end && receipt.performanceWindow.end == end)
+                    #expect(receipt.acceptedAt == clock.now && receipt.performanceWindow.end == end)
+                    #expect((receipt.acceptedAt >= end) == (moment == "during"))
                 }
             }
         }

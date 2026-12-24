@@ -31,28 +31,25 @@ final class ProviderConnectionService: Module, Sendable {
         let lastSuccessfulFetch: Date?
         let acceptedThrough: Date?
         let requiresReauthorization: Bool
-        var collectionAttempt: CollectionAttempt?
+        var history: ProviderHistoryState?
+        var attempt: Attempt?
     }
 
     let database: any Database
     let vault: ProviderCredentialVault
     let sourceKeyring: SourceIdentityKeyring
     let authorization: any ProviderAuthorizationClient
-    let dormantRetention: TimeInterval
 
     init(
         database: any Database,
         vault: ProviderCredentialVault,
         sourceKeyring: SourceIdentityKeyring,
-        authorization: any ProviderAuthorizationClient,
-        dormantRetention: TimeInterval = 86_400
-    ) throws {
-        guard dormantRetention.isFinite, (0...2_592_000).contains(dormantRetention) else { throw ProviderFailure.invalidConfiguration }
+        authorization: any ProviderAuthorizationClient
+    ) {
         self.database = database
         self.vault = vault
         self.sourceKeyring = sourceKeyring
         self.authorization = authorization
-        self.dormantRetention = dormantRetention
     }
 
     func start(registrationID: UUID, redirectID: String, now: Date = Date()) async throws -> LinkIntent {
@@ -106,11 +103,9 @@ final class ProviderConnectionService: Module, Sendable {
                         credential_envelope = NULL, refresh_state = 'ready', refresh_id = NULL WHERE id = \(bind: id)
                     """)
                     .run()
-                try await sql.raw("""
-                    UPDATE provider_checkpoints SET status = 'blocked', lease_id = NULL, lease_until = NULL
-                    WHERE connection_id = \(bind: id) AND status <> 'complete'
-                    """)
-                    .run()
+                try await ProviderCheckpointStore.restart(
+                    "connection_id = \(bind: id) AND status NOT IN ('complete', 'abandoned')", now: Date(), on: sql
+                )
                 try await AuditRepository.recordMutation(.init(
                     context: actor.auditContext,
                     action: .providerConnectionDisconnected,
@@ -174,12 +169,7 @@ extension ProviderConnectionService {
     }
 
     static func status(_ connection: ProviderConnection, on database: any Database) async throws -> Status {
-        let row = try await ProviderSQL.sql(database)
-            .raw("""
-                SELECT CASE WHEN COUNT(accepted_through) = COUNT(*) THEN MIN(accepted_through) ELSE NULL END AS accepted_through
-                FROM provider_checkpoints WHERE connection_id = \(bind: connection.id)
-                """)
-            .first()
+        let progress = try await progress(connection, on: database)
         return Status(
             id: connection.id,
             registrationID: connection.registrationID,
@@ -188,9 +178,10 @@ extension ProviderConnectionService {
             generation: connection.generation,
             lastAttempt: connection.lastAttempt,
             lastSuccessfulFetch: connection.lastSuccessfulFetch,
-            acceptedThrough: try row?.decode(column: "accepted_through", as: Date?.self),
-            requiresReauthorization: connection.status == .reauthorizationRequired || connection.refreshState != .ready,
-            collectionAttempt: try await collectionAttempt(connection, on: database)
+            acceptedThrough: progress?.acceptedThrough,
+            requiresReauthorization: connection.requiresReauthorization(at: Date()),
+            history: progress?.history,
+            attempt: try await attempt(connectionID: connection.id, on: database)
         )
     }
 }

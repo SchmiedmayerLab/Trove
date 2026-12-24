@@ -36,6 +36,7 @@ server and the seed adds the bilingual Questionnaire with a daily schedule and w
 English and German approved. The journey then completes the first task in German,
 attaches a screenshot of the German question and runs the XCTest accessibility audit
 on that screen.
+The simulator audit excludes the contrast check.
 [`scripts/run-bilingual-ui-test.sh`](scripts/run-bilingual-ui-test.sh) starts the
 stack, seeds it, runs the journey on a new iPhone 18 Pro simulator with iOS 27.2,
 checks the result and the consent receipts, and removes the simulator and the stack:
@@ -51,6 +52,12 @@ Serve the validator image built as described in the
 [validator README](../TroveInfrastructure/validator/README.md#build) on a loopback
 port. Keycloak needs JDK 21. The stack uses the loopback ports 8080, 8180 and 9000, and
 `scripts/start-ui-test-validator.sh` uses 18080.
+
+## Questionnaire measurement extraction
+
+Set `TROVE_QUESTIONNAIRE_WRITER_IDENTIFIER_SYSTEM` in the app build configuration to the deployment's absolute identifier namespace for the app bundle ID.
+The signed app records its bundle ID, name and release version on responses that declare Observation extraction.
+A missing or invalid namespace prevents these responses from being queued.
 
 ## Health Data
 

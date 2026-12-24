@@ -46,21 +46,6 @@ extension Components {
                 case id
                 case uri
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.uri = try container.decode(
-                    Swift.String.self,
-                    forKey: .uri
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "uri"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/ProviderCollectionMeasurement`.
         public struct ProviderCollectionMeasurement: Codable, Hashable, Sendable {
@@ -89,26 +74,6 @@ extension Components {
                 case profile
                 case displayNameEnglish
                 case displayNameGerman
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.displayNameEnglish = try container.decode(
-                    Swift.String.self,
-                    forKey: .displayNameEnglish
-                )
-                self.displayNameGerman = try container.decode(
-                    Swift.String.self,
-                    forKey: .displayNameGerman
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "profile",
-                    "displayNameEnglish",
-                    "displayNameGerman"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ProviderCollectionCapability`.
@@ -144,26 +109,6 @@ extension Components {
                 case sourceTypeIdentifier
                 case measurements
                 case effectiveTime
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.measurements = try container.decode(
-                    [Components.Schemas.ProviderCollectionMeasurement].self,
-                    forKey: .measurements
-                )
-                self.effectiveTime = try container.decode(
-                    Components.Schemas.ProviderCollectionCapability.EffectiveTimePayload.self,
-                    forKey: .effectiveTime
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sourceTypeIdentifier",
-                    "measurements",
-                    "effectiveTime"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ProviderRegistration`.
@@ -224,46 +169,6 @@ extension Components {
                 case redirects
                 case capabilities
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.provider = try container.decode(
-                    Components.Schemas.ProviderRegistration.ProviderPayload.self,
-                    forKey: .provider
-                )
-                self.displayName = try container.decode(
-                    Swift.String.self,
-                    forKey: .displayName
-                )
-                self.controller = try container.decode(
-                    Swift.String.self,
-                    forKey: .controller
-                )
-                self.region = try container.decode(
-                    Swift.String.self,
-                    forKey: .region
-                )
-                self.redirects = try container.decode(
-                    [Components.Schemas.ProviderRedirect].self,
-                    forKey: .redirects
-                )
-                self.capabilities = try container.decode(
-                    [Components.Schemas.ProviderCollectionCapability].self,
-                    forKey: .capabilities
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "provider",
-                    "displayName",
-                    "controller",
-                    "region",
-                    "redirects",
-                    "capabilities"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/ProviderLinkRequest`.
         public struct ProviderLinkRequest: Codable, Hashable, Sendable {
@@ -323,31 +228,6 @@ extension Components {
                 case authorizationUrl
                 case redirectUri
                 case expiresAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.authorizationUrl = try container.decode(
-                    Swift.String.self,
-                    forKey: .authorizationUrl
-                )
-                self.redirectUri = try container.decode(
-                    Swift.String.self,
-                    forKey: .redirectUri
-                )
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "authorizationUrl",
-                    "redirectUri",
-                    "expiresAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ProviderLinkCompletion`.
@@ -410,12 +290,20 @@ extension Components {
             public var lastAttempt: Foundation.Date?
             /// - Remark: Generated from `#/components/schemas/ProviderConnection/lastSuccessfulFetch`.
             public var lastSuccessfulFetch: Foundation.Date?
+            /// Everything the provider stored or changed up to this time is accepted for the participant's current consents, counted from when collection for each began. What the provider had stored earlier is reported by `history`.
+            ///
+            ///
             /// - Remark: Generated from `#/components/schemas/ProviderConnection/acceptedThrough`.
             public var acceptedThrough: Foundation.Date?
+            /// Whether the participant should authorize again. Also true while an `active` connection is still retried, once the provider has refused its token or its data requests for three days.
+            ///
+            ///
             /// - Remark: Generated from `#/components/schemas/ProviderConnection/requiresReauthorization`.
             public var requiresReauthorization: Swift.Bool
-            /// - Remark: Generated from `#/components/schemas/ProviderConnection/collectionAttempt`.
-            public var collectionAttempt: Components.Schemas.ProviderCollectionAttempt?
+            /// - Remark: Generated from `#/components/schemas/ProviderConnection/history`.
+            public var history: Components.Schemas.ProviderHistoryState?
+            /// - Remark: Generated from `#/components/schemas/ProviderConnection/connectionAttempt`.
+            public var connectionAttempt: Components.Schemas.ProviderConnectionAttempt?
             /// Creates a new `ProviderConnection`.
             ///
             /// - Parameters:
@@ -426,9 +314,10 @@ extension Components {
             ///   - generation:
             ///   - lastAttempt:
             ///   - lastSuccessfulFetch:
-            ///   - acceptedThrough:
-            ///   - requiresReauthorization:
-            ///   - collectionAttempt:
+            ///   - acceptedThrough: Everything the provider stored or changed up to this time is accepted for the participant's current consents, counted from when collection for each began. What the provider had stored earlier is reported by `history`.
+            ///   - requiresReauthorization: Whether the participant should authorize again. Also true while an `active` connection is still retried, once the provider has refused its token or its data requests for three days.
+            ///   - history:
+            ///   - connectionAttempt:
             public init(
                 id: Swift.String,
                 registrationId: Swift.String,
@@ -439,7 +328,8 @@ extension Components {
                 lastSuccessfulFetch: Foundation.Date? = nil,
                 acceptedThrough: Foundation.Date? = nil,
                 requiresReauthorization: Swift.Bool,
-                collectionAttempt: Components.Schemas.ProviderCollectionAttempt? = nil
+                history: Components.Schemas.ProviderHistoryState? = nil,
+                connectionAttempt: Components.Schemas.ProviderConnectionAttempt? = nil
             ) {
                 self.id = id
                 self.registrationId = registrationId
@@ -450,7 +340,8 @@ extension Components {
                 self.lastSuccessfulFetch = lastSuccessfulFetch
                 self.acceptedThrough = acceptedThrough
                 self.requiresReauthorization = requiresReauthorization
-                self.collectionAttempt = collectionAttempt
+                self.history = history
+                self.connectionAttempt = connectionAttempt
             }
             public enum CodingKeys: String, CodingKey {
                 case id
@@ -462,125 +353,57 @@ extension Components {
                 case lastSuccessfulFetch
                 case acceptedThrough
                 case requiresReauthorization
-                case collectionAttempt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.registrationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .registrationId
-                )
-                self.sourceId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceId
-                )
-                self.state = try container.decode(
-                    Components.Schemas.ProviderConnection.StatePayload.self,
-                    forKey: .state
-                )
-                self.generation = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .generation
-                )
-                self.lastAttempt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .lastAttempt
-                )
-                self.lastSuccessfulFetch = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .lastSuccessfulFetch
-                )
-                self.acceptedThrough = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .acceptedThrough
-                )
-                self.requiresReauthorization = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .requiresReauthorization
-                )
-                self.collectionAttempt = try container.decodeIfPresent(
-                    Components.Schemas.ProviderCollectionAttempt.self,
-                    forKey: .collectionAttempt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "registrationId",
-                    "sourceId",
-                    "state",
-                    "generation",
-                    "lastAttempt",
-                    "lastSuccessfulFetch",
-                    "acceptedThrough",
-                    "requiresReauthorization",
-                    "collectionAttempt"
-                ])
+                case history
+                case connectionAttempt
             }
         }
-        /// Most recent collection attempt for one exact source. This is not a completeness claim for every source on the connected account.
+        /// The last outcome of current collection for the connected account. One request covers all of its sources.
         ///
-        /// - Remark: Generated from `#/components/schemas/ProviderCollectionAttempt`.
-        public struct ProviderCollectionAttempt: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/ProviderCollectionAttempt/sourceTypeIdentifier`.
-            public var sourceTypeIdentifier: Swift.String
-            /// - Remark: Generated from `#/components/schemas/ProviderCollectionAttempt/outcome`.
+        /// - Remark: Generated from `#/components/schemas/ProviderConnectionAttempt`.
+        public struct ProviderConnectionAttempt: Codable, Hashable, Sendable {
+            /// A failure stays reported until a later attempt fetches everything. Every failure is retried.
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProviderConnectionAttempt/outcome`.
             @frozen public enum OutcomePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                case scheduled = "scheduled"
-                case deferred = "deferred"
+                case waiting = "waiting"
                 case accepted = "accepted"
                 case noCurrentDemand = "no-current-demand"
                 case transientFailure = "transient-failure"
-                case capacityBlocked = "capacity-blocked"
-                case sourceBlocked = "source-blocked"
+                case capacityExceeded = "capacity-exceeded"
+                case sourceFailure = "source-failure"
                 case authorizationChanged = "authorization-changed"
             }
-            /// - Remark: Generated from `#/components/schemas/ProviderCollectionAttempt/outcome`.
-            public var outcome: Components.Schemas.ProviderCollectionAttempt.OutcomePayload
-            /// - Remark: Generated from `#/components/schemas/ProviderCollectionAttempt/nextAttempt`.
+            /// A failure stays reported until a later attempt fetches everything. Every failure is retried.
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProviderConnectionAttempt/outcome`.
+            public var outcome: Components.Schemas.ProviderConnectionAttempt.OutcomePayload
+            /// - Remark: Generated from `#/components/schemas/ProviderConnectionAttempt/nextAttempt`.
             public var nextAttempt: Foundation.Date
-            /// Creates a new `ProviderCollectionAttempt`.
+            /// Creates a new `ProviderConnectionAttempt`.
             ///
             /// - Parameters:
-            ///   - sourceTypeIdentifier:
-            ///   - outcome:
+            ///   - outcome: A failure stays reported until a later attempt fetches everything. Every failure is retried.
             ///   - nextAttempt:
             public init(
-                sourceTypeIdentifier: Swift.String,
-                outcome: Components.Schemas.ProviderCollectionAttempt.OutcomePayload,
+                outcome: Components.Schemas.ProviderConnectionAttempt.OutcomePayload,
                 nextAttempt: Foundation.Date
             ) {
-                self.sourceTypeIdentifier = sourceTypeIdentifier
                 self.outcome = outcome
                 self.nextAttempt = nextAttempt
             }
             public enum CodingKeys: String, CodingKey {
-                case sourceTypeIdentifier
                 case outcome
                 case nextAttempt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.outcome = try container.decode(
-                    Components.Schemas.ProviderCollectionAttempt.OutcomePayload.self,
-                    forKey: .outcome
-                )
-                self.nextAttempt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .nextAttempt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sourceTypeIdentifier",
-                    "outcome",
-                    "nextAttempt"
-                ])
-            }
+        }
+        /// Collection of what the provider had stored before current collection began. A failing part is retried and does not hold back other parts or current data. Omitted while the connection cannot collect and when nothing is requested.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/ProviderHistoryState`.
+        @frozen public enum ProviderHistoryState: String, Codable, Hashable, Sendable, CaseIterable {
+            case loading = "loading"
+            case complete = "complete"
+            case failing = "failing"
         }
         /// A delivery refusal. A closure proof requires exactly one closure binding and no receipt fields.
         ///
@@ -791,27 +614,20 @@ extension Components {
                 case isCurrent
                 case sourceProfiles
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.fullUrl = try container.decode(
-                    Swift.String.self,
-                    forKey: .fullUrl
-                )
-                self.isCurrent = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .isCurrent
-                )
-                self.sourceProfiles = try container.decode(
-                    [Swift.String].self,
-                    forKey: .sourceProfiles
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "fullUrl",
-                    "isCurrent",
-                    "sourceProfiles"
-                ])
-            }
         }
+        /// Registered clinical repository kind.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyDataSourceRepository`.
+        @frozen public enum StudyDataSourceRepository: String, Codable, Hashable, Sendable, CaseIterable {
+            case healthkit = "healthkit"
+            case sensorkit = "sensorkit"
+            case withings = "withings"
+            case oura = "oura"
+            case googleHealthApi = "google-health-api"
+            case questionnaireResponse = "questionnaire-response"
+        }
+        /// One derived FHIR Bundle. Live Observation responses also identify its registered source repository.
+        ///
         /// - Remark: Generated from `#/components/schemas/StudyDataRecord`.
         public struct StudyDataRecord: Codable, Hashable, Sendable {
             /// Newly assigned derived Bundle identity, not the retained source record identity.
@@ -822,6 +638,8 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyDataRecord/bundleBase64`.
             public var bundleBase64: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyDataRecord/sourceRepository`.
+            public var sourceRepository: Components.Schemas.StudyDataSourceRepository?
             /// - Remark: Generated from `#/components/schemas/StudyDataRecord/outputs`.
             public var outputs: [Components.Schemas.StudyDataOutput]
             /// Creates a new `StudyDataRecord`.
@@ -829,40 +647,24 @@ extension Components {
             /// - Parameters:
             ///   - id: Newly assigned derived Bundle identity, not the retained source record identity.
             ///   - bundleBase64: Base64 encoded FHIR R4 collection Bundle. The configured decoded budget defaults to 16 MiB and cannot exceed 64 MiB.
+            ///   - sourceRepository:
             ///   - outputs:
             public init(
                 id: Swift.String,
                 bundleBase64: Swift.String,
+                sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil,
                 outputs: [Components.Schemas.StudyDataOutput]
             ) {
                 self.id = id
                 self.bundleBase64 = bundleBase64
+                self.sourceRepository = sourceRepository
                 self.outputs = outputs
             }
             public enum CodingKeys: String, CodingKey {
                 case id
                 case bundleBase64
+                case sourceRepository
                 case outputs
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.bundleBase64 = try container.decode(
-                    Swift.String.self,
-                    forKey: .bundleBase64
-                )
-                self.outputs = try container.decode(
-                    [Components.Schemas.StudyDataOutput].self,
-                    forKey: .outputs
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "bundleBase64",
-                    "outputs"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyExportBrowserArchive`.
@@ -1261,81 +1063,6 @@ extension Components {
                 case codebook
                 case exclusions
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.versions = try container.decode(
-                    Components.Schemas.StudyDataVersions.self,
-                    forKey: .versions
-                )
-                self.capturedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .capturedAt
-                )
-                self.scope = try container.decodeIfPresent(
-                    Components.Schemas.FrozenExportScope.self,
-                    forKey: .scope
-                )
-                self.status = try container.decode(
-                    Components.Schemas.FrozenExport.StatusPayload.self,
-                    forKey: .status
-                )
-                self.preparation = try container.decodeIfPresent(
-                    Components.Schemas.FrozenExportPreparation.self,
-                    forKey: .preparation
-                )
-                self.outputCount = try container.decode(
-                    Swift.Int.self,
-                    forKey: .outputCount
-                )
-                self.projection = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .projection
-                )
-                self.sha256 = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.byteCount = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .byteCount
-                )
-                self.recordCount = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .recordCount
-                )
-                self.codebook = try container.decode(
-                    [Swift.String].self,
-                    forKey: .codebook
-                )
-                self.exclusions = try container.decode(
-                    [Swift.String].self,
-                    forKey: .exclusions
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "studyId",
-                    "versions",
-                    "capturedAt",
-                    "scope",
-                    "status",
-                    "preparation",
-                    "outputCount",
-                    "projection",
-                    "sha256",
-                    "byteCount",
-                    "recordCount",
-                    "codebook",
-                    "exclusions"
-                ])
-            }
         }
         /// Awaiting means preparation has not been requested. Queued includes a delayed retry. Preparing means a worker holds the active attempt. Blocked means authority or member eligibility no longer permits preparation. The original requester can retry when authorization permits.
         ///
@@ -1452,71 +1179,6 @@ extension Components {
                 case byteCount
                 case publicationRevisions
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.line = try container.decode(
-                    Swift.Int.self,
-                    forKey: .line
-                )
-                self.kind = try container.decode(
-                    Components.Schemas.FrozenExportMember.KindPayload.self,
-                    forKey: .kind
-                )
-                self.bundleId = try container.decode(
-                    Swift.String.self,
-                    forKey: .bundleId
-                )
-                self.subjectSystem = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .subjectSystem
-                )
-                self.subjectId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .subjectId
-                )
-                self.taskStatus = try container.decodeIfPresent(
-                    Components.Schemas.FrozenExportMember.TaskStatusPayload.self,
-                    forKey: .taskStatus
-                )
-                self.taskStatusReason = try container.decodeIfPresent(
-                    Components.Schemas.FrozenExportMember.TaskStatusReasonPayload.self,
-                    forKey: .taskStatusReason
-                )
-                self.versions = try container.decode(
-                    [Swift.String].self,
-                    forKey: .versions
-                )
-                self.outputs = try container.decode(
-                    [Components.Schemas.StudyDataOutput].self,
-                    forKey: .outputs
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.byteCount = try container.decode(
-                    Swift.Int.self,
-                    forKey: .byteCount
-                )
-                self.publicationRevisions = try container.decode(
-                    [Swift.Int].self,
-                    forKey: .publicationRevisions
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "line",
-                    "kind",
-                    "bundleId",
-                    "subjectSystem",
-                    "subjectId",
-                    "taskStatus",
-                    "taskStatusReason",
-                    "versions",
-                    "outputs",
-                    "sha256",
-                    "byteCount",
-                    "publicationRevisions"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/FrozenExportPage`.
         public struct FrozenExportPage: Codable, Hashable, Sendable {
@@ -1545,26 +1207,6 @@ extension Components {
                 case exportId
                 case members
                 case nextOffset
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.exportId = try container.decode(
-                    Swift.String.self,
-                    forKey: .exportId
-                )
-                self.members = try container.decode(
-                    [Components.Schemas.FrozenExportMember].self,
-                    forKey: .members
-                )
-                self.nextOffset = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .nextOffset
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "exportId",
-                    "members",
-                    "nextOffset"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyDataPage`.
@@ -1620,41 +1262,6 @@ extension Components {
                 case policy
                 case records
                 case nextBefore
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.versions = try container.decode(
-                    Components.Schemas.StudyDataVersions.self,
-                    forKey: .versions
-                )
-                self.policy = try container.decode(
-                    Components.Schemas.StudyDataPage.PolicyPayload.self,
-                    forKey: .policy
-                )
-                self.records = try container.decode(
-                    [Components.Schemas.StudyDataRecord].self,
-                    forKey: .records
-                )
-                self.nextBefore = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextBefore
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "studyId",
-                    "versions",
-                    "policy",
-                    "records",
-                    "nextBefore"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyAuditAction`.
@@ -1741,21 +1348,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case value
                 case observedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.value = try container.decode(
-                    Swift.String.self,
-                    forKey: .value
-                )
-                self.observedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .observedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "value",
-                    "observedAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/AccountAttributeObservation`.
@@ -1942,51 +1534,6 @@ extension Components {
                 case message
                 case nextAction
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.severity = try container.decode(
-                    Components.Schemas.ValidationDiagnostic.SeverityPayload.self,
-                    forKey: .severity
-                )
-                self.source = try container.decode(
-                    Components.Schemas.ValidationDiagnostic.SourcePayload.self,
-                    forKey: .source
-                )
-                self.rule = try container.decode(
-                    Swift.String.self,
-                    forKey: .rule
-                )
-                self.path = try container.decode(
-                    Swift.String.self,
-                    forKey: .path
-                )
-                self.language = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.componentId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.message = try container.decode(
-                    Swift.String.self,
-                    forKey: .message
-                )
-                self.nextAction = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextAction
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "severity",
-                    "source",
-                    "rule",
-                    "path",
-                    "language",
-                    "componentId",
-                    "message",
-                    "nextAction"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireValidation`.
         public struct QuestionnaireValidation: Codable, Hashable, Sendable {
@@ -2074,66 +1621,6 @@ extension Components {
                 case executionCapability
                 case diagnostics
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.draftRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .draftRevision
-                )
-                self.status = try container.decode(
-                    Components.Schemas.ValidationStatus.self,
-                    forKey: .status
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.language = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.translationLanguages = try container.decode(
-                    [Swift.String].self,
-                    forKey: .translationLanguages
-                )
-                self.validatorIdentity = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .validatorIdentity
-                )
-                self.contractVersion = try container.decode(
-                    Swift.String.self,
-                    forKey: .contractVersion
-                )
-                self.contractRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .contractRevision
-                )
-                self.executionCapability = try container.decode(
-                    Swift.String.self,
-                    forKey: .executionCapability
-                )
-                self.diagnostics = try container.decode(
-                    [Components.Schemas.ValidationDiagnostic].self,
-                    forKey: .diagnostics
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "componentId",
-                    "draftRevision",
-                    "status",
-                    "sha256",
-                    "language",
-                    "translationLanguages",
-                    "validatorIdentity",
-                    "contractVersion",
-                    "contractRevision",
-                    "executionCapability",
-                    "diagnostics"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyDraftValidation`.
         public struct StudyDraftValidation: Codable, Hashable, Sendable {
@@ -2192,46 +1679,6 @@ extension Components {
                 case questionnaires
                 case candidate
                 case routes
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.draftRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .draftRevision
-                )
-                self.status = try container.decode(
-                    Components.Schemas.ValidationStatus.self,
-                    forKey: .status
-                )
-                self.blockers = try container.decode(
-                    [Components.Schemas.ValidationDiagnostic].self,
-                    forKey: .blockers
-                )
-                self.advisories = try container.decode(
-                    [Components.Schemas.ValidationDiagnostic].self,
-                    forKey: .advisories
-                )
-                self.questionnaires = try container.decode(
-                    [Components.Schemas.StudyQuestionnaireValidation].self,
-                    forKey: .questionnaires
-                )
-                self.candidate = try container.decodeIfPresent(
-                    Components.Schemas.StudyPublicationCandidate.self,
-                    forKey: .candidate
-                )
-                self.routes = try container.decode(
-                    [Components.Schemas.StudyRouteValidation].self,
-                    forKey: .routes
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "draftRevision",
-                    "status",
-                    "blockers",
-                    "advisories",
-                    "questionnaires",
-                    "candidate",
-                    "routes"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyRouteValidation`.
@@ -2304,46 +1751,6 @@ extension Components {
                 case requirement
                 case availability
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.index = try container.decode(
-                    Swift.Int.self,
-                    forKey: .index
-                )
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.sourceKind = try container.decode(
-                    Components.Schemas.StudyRouteValidation.SourceKindPayload.self,
-                    forKey: .sourceKind
-                )
-                self.providerRegistrationId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .providerRegistrationId
-                )
-                self.sourceTypeIdentifier = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.requirement = try container.decode(
-                    Components.Schemas.CollectionRequirementLevel.self,
-                    forKey: .requirement
-                )
-                self.availability = try container.decode(
-                    Components.Schemas.StudyRouteValidation.AvailabilityPayload.self,
-                    forKey: .availability
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "index",
-                    "profile",
-                    "sourceKind",
-                    "providerRegistrationId",
-                    "sourceTypeIdentifier",
-                    "requirement",
-                    "availability"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyAdministrationLanguage`.
         public struct StudyAdministrationLanguage: Codable, Hashable, Sendable {
@@ -2383,31 +1790,6 @@ extension Components {
                 case translationComplete
                 case approved
                 case approvalId
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.language = try container.decode(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.translationComplete = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .translationComplete
-                )
-                self.approved = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .approved
-                )
-                self.approvalId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .approvalId
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "language",
-                    "translationComplete",
-                    "approved",
-                    "approvalId"
-                ])
             }
         }
         /// Present only when the status is `valid`.
@@ -2472,51 +1854,6 @@ extension Components {
                 case createdAt
                 case expiresAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.publicationRevision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .publicationRevision
-                )
-                self.bundleSha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .bundleSha256
-                )
-                self.validatorIdentity = try container.decode(
-                    Swift.String.self,
-                    forKey: .validatorIdentity
-                )
-                self.contractRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .contractRevision
-                )
-                self.executionCapability = try container.decode(
-                    Swift.String.self,
-                    forKey: .executionCapability
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "publicationRevision",
-                    "bundleSha256",
-                    "validatorIdentity",
-                    "contractRevision",
-                    "executionCapability",
-                    "createdAt",
-                    "expiresAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyQuestionnaireValidation`.
         public struct StudyQuestionnaireValidation: Codable, Hashable, Sendable {
@@ -2569,41 +1906,6 @@ extension Components {
                 case translationLanguages
                 case sha256
                 case administrationLanguages
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.status = try container.decode(
-                    Components.Schemas.ValidationStatus.self,
-                    forKey: .status
-                )
-                self.language = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.translationLanguages = try container.decode(
-                    [Swift.String].self,
-                    forKey: .translationLanguages
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.administrationLanguages = try container.decode(
-                    [Components.Schemas.StudyAdministrationLanguage].self,
-                    forKey: .administrationLanguages
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "componentId",
-                    "status",
-                    "language",
-                    "translationLanguages",
-                    "sha256",
-                    "administrationLanguages"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioInput`.
@@ -3164,40 +2466,172 @@ extension Components {
                 case graph
                 case scenarios
             }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewInput`.
+        public struct QuestionnaireObservationPreviewInput: Codable, Hashable, Sendable {
+            /// Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewInput/item`.
+            public var item: [Components.Schemas.QuestionnaireScenarioItem]
+            /// Creates a new `QuestionnaireObservationPreviewInput`.
+            ///
+            /// - Parameters:
+            ///   - item: Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+            public init(item: [Components.Schemas.QuestionnaireScenarioItem]) {
+                self.item = item
+            }
+            public enum CodingKeys: String, CodingKey {
+                case item
+            }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.draftRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .draftRevision
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.evaluator = try container.decode(
-                    Swift.String.self,
-                    forKey: .evaluator
-                )
-                self.graph = try container.decode(
-                    Components.Schemas.QuestionnaireGraph.self,
-                    forKey: .graph
-                )
-                self.scenarios = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioResult].self,
-                    forKey: .scenarios
+                self.item = try container.decode(
+                    [Components.Schemas.QuestionnaireScenarioItem].self,
+                    forKey: .item
                 )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "componentId",
-                    "draftRevision",
-                    "sha256",
-                    "evaluator",
-                    "graph",
-                    "scenarios"
+                    "item"
                 ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport`.
+        public struct QuestionnaireObservationPreviewReport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/componentId`.
+            public var componentId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/draftRevision`.
+            public var draftRevision: Swift.String
+            /// SHA-256 of the exact stored Questionnaire.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/sha256`.
+            public var sha256: Swift.String
+            /// Source revision of the pinned Grove FHIR guide.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/guideRevision`.
+            public var guideRevision: Swift.String
+            /// One preview per extractable measurement, including panel components where declared.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/observations`.
+            public var observations: [Components.Schemas.QuestionnaireObservationPreviewReading]
+            /// Creates a new `QuestionnaireObservationPreviewReport`.
+            ///
+            /// - Parameters:
+            ///   - componentId:
+            ///   - draftRevision:
+            ///   - sha256: SHA-256 of the exact stored Questionnaire.
+            ///   - guideRevision: Source revision of the pinned Grove FHIR guide.
+            ///   - observations: One preview per extractable measurement, including panel components where declared.
+            public init(
+                componentId: Swift.String,
+                draftRevision: Swift.String,
+                sha256: Swift.String,
+                guideRevision: Swift.String,
+                observations: [Components.Schemas.QuestionnaireObservationPreviewReading]
+            ) {
+                self.componentId = componentId
+                self.draftRevision = draftRevision
+                self.sha256 = sha256
+                self.guideRevision = guideRevision
+                self.observations = observations
+            }
+            public enum CodingKeys: String, CodingKey {
+                case componentId
+                case draftRevision
+                case sha256
+                case guideRevision
+                case observations
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading`.
+        public struct QuestionnaireObservationPreviewReading: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/code`.
+            public var code: Components.Schemas.QuestionnaireObservationPreviewConcept
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/category`.
+            public var category: [Components.Schemas.QuestionnaireObservationPreviewConcept]?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueQuantity`.
+            public var valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueBoolean`.
+            public var valueBoolean: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueCodeableConcept`.
+            public var valueCodeableConcept: Components.Schemas.QuestionnaireObservationPreviewConcept?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/component`.
+            public var component: [Components.Schemas.QuestionnaireObservationPreviewComponent]?
+            /// Creates a new `QuestionnaireObservationPreviewReading`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - category:
+            ///   - valueQuantity:
+            ///   - valueBoolean:
+            ///   - valueCodeableConcept:
+            ///   - component:
+            public init(
+                code: Components.Schemas.QuestionnaireObservationPreviewConcept,
+                category: [Components.Schemas.QuestionnaireObservationPreviewConcept]? = nil,
+                valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity? = nil,
+                valueBoolean: Swift.Bool? = nil,
+                valueCodeableConcept: Components.Schemas.QuestionnaireObservationPreviewConcept? = nil,
+                component: [Components.Schemas.QuestionnaireObservationPreviewComponent]? = nil
+            ) {
+                self.code = code
+                self.category = category
+                self.valueQuantity = valueQuantity
+                self.valueBoolean = valueBoolean
+                self.valueCodeableConcept = valueCodeableConcept
+                self.component = component
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case category
+                case valueQuantity
+                case valueBoolean
+                case valueCodeableConcept
+                case component
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent`.
+        public struct QuestionnaireObservationPreviewComponent: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent/code`.
+            public var code: Components.Schemas.QuestionnaireObservationPreviewConcept
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent/valueQuantity`.
+            public var valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity
+            /// Creates a new `QuestionnaireObservationPreviewComponent`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - valueQuantity:
+            public init(
+                code: Components.Schemas.QuestionnaireObservationPreviewConcept,
+                valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity
+            ) {
+                self.code = code
+                self.valueQuantity = valueQuantity
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case valueQuantity
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept`.
+        public struct QuestionnaireObservationPreviewConcept: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept/coding`.
+            public var coding: [Components.Schemas.QuestionnaireScenarioCoding]?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept/text`.
+            public var text: Swift.String?
+            /// Creates a new `QuestionnaireObservationPreviewConcept`.
+            ///
+            /// - Parameters:
+            ///   - coding:
+            ///   - text:
+            public init(
+                coding: [Components.Schemas.QuestionnaireScenarioCoding]? = nil,
+                text: Swift.String? = nil
+            ) {
+                self.coding = coding
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case coding
+                case text
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireGraph`.
@@ -3241,31 +2675,6 @@ extension Components {
                 case nodes
                 case edges
                 case diagnostics
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.complete = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .complete
-                )
-                self.nodes = try container.decode(
-                    [Components.Schemas.QuestionnaireGraphNode].self,
-                    forKey: .nodes
-                )
-                self.edges = try container.decode(
-                    [Components.Schemas.QuestionnaireGraphEdge].self,
-                    forKey: .edges
-                )
-                self.diagnostics = try container.decode(
-                    [Components.Schemas.ValidationDiagnostic].self,
-                    forKey: .diagnostics
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "complete",
-                    "nodes",
-                    "edges",
-                    "diagnostics"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireGraphNode`.
@@ -3332,51 +2741,6 @@ extension Components {
                 case repeats
                 case required
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.path = try container.decode(
-                    Swift.String.self,
-                    forKey: .path
-                )
-                self.linkId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .linkId
-                )
-                self._type = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: ._type
-                )
-                self.parent = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .parent
-                )
-                self.text = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .text
-                )
-                self.enableBehavior = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .enableBehavior
-                )
-                self.repeats = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .repeats
-                )
-                self.required = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .required
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "path",
-                    "linkId",
-                    "type",
-                    "parent",
-                    "text",
-                    "enableBehavior",
-                    "repeats",
-                    "required"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireGraphEdge`.
         public struct QuestionnaireGraphEdge: Codable, Hashable, Sendable {
@@ -3422,31 +2786,6 @@ extension Components {
                 case to
                 case condition
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.kind = try container.decode(
-                    Components.Schemas.QuestionnaireGraphEdge.KindPayload.self,
-                    forKey: .kind
-                )
-                self.from = try container.decode(
-                    Swift.String.self,
-                    forKey: .from
-                )
-                self.to = try container.decode(
-                    Swift.String.self,
-                    forKey: .to
-                )
-                self.condition = try container.decodeIfPresent(
-                    Components.Schemas.QuestionnaireCondition.self,
-                    forKey: .condition
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "kind",
-                    "from",
-                    "to",
-                    "condition"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireCondition`.
         public struct QuestionnaireCondition: Codable, Hashable, Sendable {
@@ -3483,31 +2822,6 @@ extension Components {
                 case question
                 case _operator = "operator"
                 case answer
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.index = try container.decode(
-                    Swift.Int.self,
-                    forKey: .index
-                )
-                self.question = try container.decode(
-                    Swift.String.self,
-                    forKey: .question
-                )
-                self._operator = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: ._operator
-                )
-                self.answer = try container.decodeIfPresent(
-                    Components.Schemas.QuestionnaireScenarioAnswer.self,
-                    forKey: .answer
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "index",
-                    "question",
-                    "operator",
-                    "answer"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioResult`.
@@ -3559,36 +2873,6 @@ extension Components {
                 case items
                 case response
                 case diagnostics
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                self.complete = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .complete
-                )
-                self.items = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioItemState].self,
-                    forKey: .items
-                )
-                self.response = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioItem].self,
-                    forKey: .response
-                )
-                self.diagnostics = try container.decode(
-                    [Components.Schemas.ValidationDiagnostic].self,
-                    forKey: .diagnostics
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "name",
-                    "complete",
-                    "items",
-                    "response",
-                    "diagnostics"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState`.
@@ -3662,41 +2946,6 @@ extension Components {
                 case state
                 case reason
                 case conditions
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.path = try container.decode(
-                    Swift.String.self,
-                    forKey: .path
-                )
-                self.linkId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .linkId
-                )
-                self.instance = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioInstance].self,
-                    forKey: .instance
-                )
-                self.state = try container.decode(
-                    Components.Schemas.QuestionnaireScenarioItemState.StatePayload.self,
-                    forKey: .state
-                )
-                self.reason = try container.decode(
-                    Components.Schemas.QuestionnaireScenarioItemState.ReasonPayload.self,
-                    forKey: .reason
-                )
-                self.conditions = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioConditionResult].self,
-                    forKey: .conditions
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "path",
-                    "linkId",
-                    "instance",
-                    "state",
-                    "reason",
-                    "conditions"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioInstance`.
@@ -3798,41 +3047,6 @@ extension Components {
                 case outcome
                 case answers
                 case questionInstance
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.index = try container.decode(
-                    Swift.Int.self,
-                    forKey: .index
-                )
-                self.question = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .question
-                )
-                self._operator = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: ._operator
-                )
-                self.outcome = try container.decode(
-                    Components.Schemas.QuestionnaireScenarioConditionResult.OutcomePayload.self,
-                    forKey: .outcome
-                )
-                self.answers = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioAnswer].self,
-                    forKey: .answers
-                )
-                self.questionInstance = try container.decodeIfPresent(
-                    [Components.Schemas.QuestionnaireScenarioInstance].self,
-                    forKey: .questionInstance
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "index",
-                    "question",
-                    "operator",
-                    "outcome",
-                    "answers",
-                    "questionInstance"
-                ])
             }
         }
         /// inspectStudy reads the study draft and its components. editStudyDraft additionally edits and validates the draft. No preset publishes, reads participant data, exports, manages credentials or delegates further.
@@ -3952,51 +3166,6 @@ extension Components {
                 case expiresAt
                 case revokedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.clientId = try container.decode(
-                    Swift.String.self,
-                    forKey: .clientId
-                )
-                self.preset = try container.decode(
-                    Components.Schemas.StudyDelegationPreset.self,
-                    forKey: .preset
-                )
-                self.operations = try container.decode(
-                    [Components.Schemas.StudyDelegationOperation].self,
-                    forKey: .operations
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                self.revokedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .revokedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "studyId",
-                    "clientId",
-                    "preset",
-                    "operations",
-                    "createdAt",
-                    "expiresAt",
-                    "revokedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyDelegationPage`.
         public struct StudyDelegationPage: Codable, Hashable, Sendable {
@@ -4020,21 +3189,6 @@ extension Components {
                 case items
                 case nextBefore
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.items = try container.decode(
-                    [Components.Schemas.StudyDelegation].self,
-                    forKey: .items
-                )
-                self.nextBefore = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextBefore
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "items",
-                    "nextBefore"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/AuditActor`.
         public struct AuditActor: Codable, Hashable, Sendable {
@@ -4057,21 +3211,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case issuer
                 case subject
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.issuer = try container.decode(
-                    Swift.String.self,
-                    forKey: .issuer
-                )
-                self.subject = try container.decode(
-                    Swift.String.self,
-                    forKey: .subject
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "issuer",
-                    "subject"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyAuditRecord`.
@@ -4165,71 +3304,6 @@ extension Components {
                 case correlationId
                 case applicationRevision
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.occurredAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .occurredAt
-                )
-                self.actor = try container.decode(
-                    Components.Schemas.AuditActor.self,
-                    forKey: .actor
-                )
-                self.initiator = try container.decodeIfPresent(
-                    Components.Schemas.AuditActor.self,
-                    forKey: .initiator
-                )
-                self.executingClientId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .executingClientId
-                )
-                self.delegationId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .delegationId
-                )
-                self.action = try container.decode(
-                    Components.Schemas.StudyAuditAction.self,
-                    forKey: .action
-                )
-                self.targetId = try container.decode(
-                    Swift.String.self,
-                    forKey: .targetId
-                )
-                self.targetVersion = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .targetVersion
-                )
-                self.outcome = try container.decode(
-                    Components.Schemas.StudyAuditRecord.OutcomePayload.self,
-                    forKey: .outcome
-                )
-                self.correlationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .correlationId
-                )
-                self.applicationRevision = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .applicationRevision
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "occurredAt",
-                    "actor",
-                    "initiator",
-                    "executingClientId",
-                    "delegationId",
-                    "action",
-                    "targetId",
-                    "targetVersion",
-                    "outcome",
-                    "correlationId",
-                    "applicationRevision"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyAuditPage`.
         public struct StudyAuditPage: Codable, Hashable, Sendable {
@@ -4260,26 +3334,6 @@ extension Components {
                 case studyId
                 case records
                 case nextBefore
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.records = try container.decode(
-                    [Components.Schemas.StudyAuditRecord].self,
-                    forKey: .records
-                )
-                self.nextBefore = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextBefore
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "studyId",
-                    "records",
-                    "nextBefore"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/EventTarget`.
@@ -4647,36 +3701,6 @@ extension Components {
                 case storedByteCount
                 case storedSHA256
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sourceId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceId
-                )
-                self.transferId = try container.decode(
-                    Swift.String.self,
-                    forKey: .transferId
-                )
-                self.declarationSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .declarationSHA256
-                )
-                self.storedByteCount = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .storedByteCount
-                )
-                self.storedSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .storedSHA256
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sourceId",
-                    "transferId",
-                    "declarationSHA256",
-                    "storedByteCount",
-                    "storedSHA256"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/RecordingTransferReceipt`.
         public struct RecordingTransferReceipt: Codable, Hashable, Sendable {
@@ -4739,51 +3763,6 @@ extension Components {
                 case storedSHA256
                 case verifiedAt
                 case expiresAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sourceId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceId
-                )
-                self.transferId = try container.decode(
-                    Swift.String.self,
-                    forKey: .transferId
-                )
-                self.artifactId = try container.decode(
-                    Swift.String.self,
-                    forKey: .artifactId
-                )
-                self.declarationSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .declarationSHA256
-                )
-                self.storedByteCount = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .storedByteCount
-                )
-                self.storedSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .storedSHA256
-                )
-                self.verifiedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .verifiedAt
-                )
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sourceId",
-                    "transferId",
-                    "artifactId",
-                    "declarationSHA256",
-                    "storedByteCount",
-                    "storedSHA256",
-                    "verifiedAt",
-                    "expiresAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission`.
@@ -5338,36 +4317,6 @@ extension Components {
                 case code
                 case count
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.kind = try container.decode(
-                    Components.Schemas.CollectionOmissionKind.self,
-                    forKey: .kind
-                )
-                self.code = try container.decode(
-                    Swift.String.self,
-                    forKey: .code
-                )
-                self.count = try container.decode(
-                    Swift.Int.self,
-                    forKey: .count
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "profile",
-                    "sourceTypeIdentifier",
-                    "kind",
-                    "code",
-                    "count"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyOmission`.
         public struct StudyOmission: Codable, Hashable, Sendable {
@@ -5419,36 +4368,6 @@ extension Components {
                 case origin
                 case record
                 case receivedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.omissionId = try container.decode(
-                    Swift.String.self,
-                    forKey: .omissionId
-                )
-                self.subject = try container.decode(
-                    Swift.String.self,
-                    forKey: .subject
-                )
-                self.origin = try container.decode(
-                    Components.Schemas.StudyOmission.OriginPayload.self,
-                    forKey: .origin
-                )
-                self.record = try container.decode(
-                    Components.Schemas.CollectionOmissionRecord.self,
-                    forKey: .record
-                )
-                self.receivedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .receivedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "omissionId",
-                    "subject",
-                    "origin",
-                    "record",
-                    "receivedAt"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyOmissionPage`.
@@ -5502,41 +4421,6 @@ extension Components {
                 case counts
                 case omissions
                 case nextBefore
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.total = try container.decode(
-                    Swift.Int.self,
-                    forKey: .total
-                )
-                self.counts = try container.decode(
-                    [Components.Schemas.StudyOmissionCount].self,
-                    forKey: .counts
-                )
-                self.omissions = try container.decode(
-                    [Components.Schemas.StudyOmission].self,
-                    forKey: .omissions
-                )
-                self.nextBefore = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextBefore
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "studyId",
-                    "total",
-                    "counts",
-                    "omissions",
-                    "nextBefore"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/NotificationDeviceRegistration`.
@@ -5834,31 +4718,6 @@ extension Components {
                 case items
                 case nextAfter
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.computedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .computedAt
-                )
-                self.items = try container.decode(
-                    [Components.Schemas.StudyParticipantStatus].self,
-                    forKey: .items
-                )
-                self.nextAfter = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextAfter
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "studyId",
-                    "computedAt",
-                    "items",
-                    "nextAfter"
-                ])
-            }
         }
         /// Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
         ///
@@ -5925,46 +4784,6 @@ extension Components {
                 case tasks
                 case collection
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.enrollmentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentId
-                )
-                self.currentRevision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .currentRevision
-                )
-                self.latestPublishedRevision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .latestPublishedRevision
-                )
-                self.state = try container.decode(
-                    Components.Schemas.StudyParticipantStatus.StatePayload.self,
-                    forKey: .state
-                )
-                self.consent = try container.decodeIfPresent(
-                    Components.Schemas.StudyParticipantConsentStatus.self,
-                    forKey: .consent
-                )
-                self.tasks = try container.decodeIfPresent(
-                    Components.Schemas.StudyParticipantTaskStatus.self,
-                    forKey: .tasks
-                )
-                self.collection = try container.decodeIfPresent(
-                    [Components.Schemas.StudyParticipantCollectionStatus].self,
-                    forKey: .collection
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "enrollmentId",
-                    "currentRevision",
-                    "latestPublishedRevision",
-                    "state",
-                    "consent",
-                    "tasks",
-                    "collection"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyParticipantConsentStatus`.
         public struct StudyParticipantConsentStatus: Codable, Hashable, Sendable {
@@ -5993,26 +4812,6 @@ extension Components {
                 case consentId
                 case publicationId
                 case acceptedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.consentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .consentId
-                )
-                self.publicationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .publicationId
-                )
-                self.acceptedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .acceptedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "consentId",
-                    "publicationId",
-                    "acceptedAt"
-                ])
             }
         }
         /// Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment is due once its scheduled due time is at or before computedThrough. Assignments scheduled at or after the enrollment end or the close of data collection, assignments still open when either ends, and unstarted assignments that fell due during a study pause count as cancelled. Due excludes excused and cancelled assignments and keeps missed, failed and open ones, so completedDue over due is the adherence ratio. Completed and failed include outcomes recorded before the due time.
@@ -6066,7 +4865,7 @@ extension Components {
             public var excused: Swift.Int
             /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/cancelled`.
             public var cancelled: Swift.Int
-            /// Assignments without outcome that are not yet due while the enrollment is open.
+            /// Assignments without outcome that are not yet due. After the enrollment ended or data collection closed, they count as cancelled.
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/upcoming`.
             public var upcoming: Swift.Int
@@ -6086,7 +4885,7 @@ extension Components {
             ///   - failed:
             ///   - excused:
             ///   - cancelled:
-            ///   - upcoming: Assignments without outcome that are not yet due while the enrollment is open.
+            ///   - upcoming: Assignments without outcome that are not yet due. After the enrollment ended or data collection closed, they count as cancelled.
             public init(
                 watermark: Swift.Int64,
                 computedThrough: Foundation.Date,
@@ -6134,81 +4933,6 @@ extension Components {
                 case cancelled
                 case upcoming
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.watermark = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .watermark
-                )
-                self.computedThrough = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .computedThrough
-                )
-                self.assignedThrough = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .assignedThrough
-                )
-                self.due = try container.decode(
-                    Swift.Int.self,
-                    forKey: .due
-                )
-                self.completedDue = try container.decode(
-                    Swift.Int.self,
-                    forKey: .completedDue
-                )
-                self.completed = try container.decode(
-                    Swift.Int.self,
-                    forKey: .completed
-                )
-                self.completedOnTime = try container.decode(
-                    Swift.Int.self,
-                    forKey: .completedOnTime
-                )
-                self.completedLate = try container.decode(
-                    Swift.Int.self,
-                    forKey: .completedLate
-                )
-                self.missed = try container.decode(
-                    Swift.Int.self,
-                    forKey: .missed
-                )
-                self.open = try container.decode(
-                    Swift.Int.self,
-                    forKey: .open
-                )
-                self.failed = try container.decode(
-                    Swift.Int.self,
-                    forKey: .failed
-                )
-                self.excused = try container.decode(
-                    Swift.Int.self,
-                    forKey: .excused
-                )
-                self.cancelled = try container.decode(
-                    Swift.Int.self,
-                    forKey: .cancelled
-                )
-                self.upcoming = try container.decode(
-                    Swift.Int.self,
-                    forKey: .upcoming
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "watermark",
-                    "computedThrough",
-                    "assignedThrough",
-                    "due",
-                    "completedDue",
-                    "completed",
-                    "completedOnTime",
-                    "completedLate",
-                    "missed",
-                    "open",
-                    "failed",
-                    "excused",
-                    "cancelled",
-                    "upcoming"
-                ])
-            }
         }
         /// Delivery status of one expected data window. It describes what reached the study, not whether the participant generated data: missing data and unknown sources never state non-adherence.
         ///
@@ -6240,7 +4964,7 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/expectedUntil`.
             public var expectedUntil: Foundation.Date?
-            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end, the provider was checked through it, or the study closed its data collection. `delayed`: nothing was accepted, and the window ended before the source synchronized or was checked past its end. An open window is never delayed. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/state`.
@@ -6252,12 +4976,12 @@ extension Components {
                 case delivered = "delivered"
                 case unknown = "unknown"
             }
-            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end, the provider was checked through it, or the study closed its data collection. `delayed`: nothing was accepted, and the window ended before the source synchronized or was checked past its end. An open window is never delayed. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/state`.
             public var state: Components.Schemas.StudyParticipantCollectionStatus.StatePayload
-            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last attempt to collect from the connected account failed. `recordsRefused`: collection refused records of the window and none was accepted.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/failure`.
@@ -6268,7 +4992,7 @@ extension Components {
                 case providerError = "providerError"
                 case recordsRefused = "recordsRefused"
             }
-            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last attempt to collect from the connected account failed. `recordsRefused`: collection refused records of the window and none was accepted.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/failure`.
@@ -6277,11 +5001,13 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/lastDeliveryAt`.
             public var lastDeliveryAt: Foundation.Date?
-            /// Provider sources only. End of contiguous completed provider scan coverage of the window, measuring scan progress, not proof that every expected sample exists.
+            /// Provider sources only. Everything the provider stored or changed for the window up to this time is accepted, counted from when its collection began. It does not prove that every expected sample exists. Omitted once the study closed its data collection.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/acceptedThrough`.
             public var acceptedThrough: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/history`.
+            public var history: Components.Schemas.ProviderHistoryState?
             /// Records of the window that collection refused for this study's consent.
             ///
             /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/refusedRecords`.
@@ -6295,10 +5021,11 @@ extension Components {
             ///   - requirement:
             ///   - expectedFrom:
             ///   - expectedUntil: End of the window, exclusive. A later adoption, the enrollment end and closed data collection end it. Omitted while the window is open-ended.
-            ///   - state: `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
-            ///   - failure: Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            ///   - state: `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end, the provider was checked through it, or the study closed its data collection. `delayed`: nothing was accepted, and the window ended before the source synchronized or was checked past its end. An open window is never delayed. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            ///   - failure: Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last attempt to collect from the connected account failed. `recordsRefused`: collection refused records of the window and none was accepted.
             ///   - lastDeliveryAt: Most recent time the study was granted a current output of this window that it may read.
-            ///   - acceptedThrough: Provider sources only. End of contiguous completed provider scan coverage of the window, measuring scan progress, not proof that every expected sample exists.
+            ///   - acceptedThrough: Provider sources only. Everything the provider stored or changed for the window up to this time is accepted, counted from when its collection began. It does not prove that every expected sample exists. Omitted once the study closed its data collection.
+            ///   - history:
             ///   - refusedRecords: Records of the window that collection refused for this study's consent.
             public init(
                 sourceKind: Components.Schemas.StudyParticipantCollectionStatus.SourceKindPayload,
@@ -6311,6 +5038,7 @@ extension Components {
                 failure: Components.Schemas.StudyParticipantCollectionStatus.FailurePayload? = nil,
                 lastDeliveryAt: Foundation.Date? = nil,
                 acceptedThrough: Foundation.Date? = nil,
+                history: Components.Schemas.ProviderHistoryState? = nil,
                 refusedRecords: Swift.Int
             ) {
                 self.sourceKind = sourceKind
@@ -6323,6 +5051,7 @@ extension Components {
                 self.failure = failure
                 self.lastDeliveryAt = lastDeliveryAt
                 self.acceptedThrough = acceptedThrough
+                self.history = history
                 self.refusedRecords = refusedRecords
             }
             public enum CodingKeys: String, CodingKey {
@@ -6336,67 +5065,8 @@ extension Components {
                 case failure
                 case lastDeliveryAt
                 case acceptedThrough
+                case history
                 case refusedRecords
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sourceKind = try container.decode(
-                    Components.Schemas.StudyParticipantCollectionStatus.SourceKindPayload.self,
-                    forKey: .sourceKind
-                )
-                self.sourceTypeIdentifier = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.requirement = try container.decode(
-                    Components.Schemas.StudyParticipantCollectionStatus.RequirementPayload.self,
-                    forKey: .requirement
-                )
-                self.expectedFrom = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expectedFrom
-                )
-                self.expectedUntil = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .expectedUntil
-                )
-                self.state = try container.decode(
-                    Components.Schemas.StudyParticipantCollectionStatus.StatePayload.self,
-                    forKey: .state
-                )
-                self.failure = try container.decodeIfPresent(
-                    Components.Schemas.StudyParticipantCollectionStatus.FailurePayload.self,
-                    forKey: .failure
-                )
-                self.lastDeliveryAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .lastDeliveryAt
-                )
-                self.acceptedThrough = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .acceptedThrough
-                )
-                self.refusedRecords = try container.decode(
-                    Swift.Int.self,
-                    forKey: .refusedRecords
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sourceKind",
-                    "sourceTypeIdentifier",
-                    "profile",
-                    "requirement",
-                    "expectedFrom",
-                    "expectedUntil",
-                    "state",
-                    "failure",
-                    "lastDeliveryAt",
-                    "acceptedThrough",
-                    "refusedRecords"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyTaskPage`.
@@ -6426,26 +5096,6 @@ extension Components {
                 case studyId
                 case items
                 case nextAfter
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.items = try container.decode(
-                    [Components.Schemas.ParticipantTaskOccurrence].self,
-                    forKey: .items
-                )
-                self.nextAfter = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextAfter
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "studyId",
-                    "items",
-                    "nextAfter"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ParticipantTaskPage`.
@@ -6487,36 +5137,6 @@ extension Components {
                 case invalidated
                 case nextCursor
                 case checkpoint
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.snapshotVersion = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .snapshotVersion
-                )
-                self.items = try container.decode(
-                    [Components.Schemas.ParticipantTaskOccurrence].self,
-                    forKey: .items
-                )
-                self.invalidated = try container.decode(
-                    [Swift.String].self,
-                    forKey: .invalidated
-                )
-                self.nextCursor = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextCursor
-                )
-                self.checkpoint = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .checkpoint
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "snapshotVersion",
-                    "items",
-                    "invalidated",
-                    "nextCursor",
-                    "checkpoint"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ParticipantTaskOccurrence`.
@@ -6579,7 +5199,7 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ParticipantTaskOccurrence/reminderTime`.
             public var reminderTime: Components.Schemas.ScheduleTime?
-            /// An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive while the enrollment is open, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
+            /// An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive until the study closes data collection, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/ParticipantTaskOccurrence/state`.
@@ -6589,7 +5209,7 @@ extension Components {
                 case failed = "failed"
                 case cancelled = "cancelled"
             }
-            /// An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive while the enrollment is open, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
+            /// An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive until the study closes data collection, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/ParticipantTaskOccurrence/state`.
@@ -6635,7 +5255,7 @@ extension Components {
             ///   - timeZone:
             ///   - notification: Whether the published schedule of this occurrence enables a reminder. Reminders use the schedule's task notification thread, as in the published study definition.
             ///   - reminderTime: Present only when notification is true and the published schedule sets a reminder time: the time of day, in timeZone, at which the reminder fires on the day of dueAt. Without it, the reminder fires at dueAt.
-            ///   - state: An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive while the enrollment is open, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
+            ///   - state: An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded within the window may still arrive until the study closes data collection, and the occurrence then becomes completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence was attempted in its session but could not be completed. A cancelled occurrence remains in the stream with its statusReason.
             ///   - statusReason: Present only on a cancelled occurrence.
             ///   - version:
             ///   - assignedAt: When the server recorded the assignment.
@@ -6714,126 +5334,6 @@ extension Components {
                 case assignedAt
                 case resultReferences
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.enrollmentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentId
-                )
-                self.publicationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .publicationId
-                )
-                self.revision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .revision
-                )
-                self.artifactId = try container.decode(
-                    Swift.String.self,
-                    forKey: .artifactId
-                )
-                self.bundleSha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .bundleSha256
-                )
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.scheduleId = try container.decode(
-                    Swift.String.self,
-                    forKey: .scheduleId
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.questionnaireCanonical = try container.decode(
-                    Swift.String.self,
-                    forKey: .questionnaireCanonical
-                )
-                self.language = try container.decode(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.administrationLanguages = try container.decode(
-                    [Swift.String].self,
-                    forKey: .administrationLanguages
-                )
-                self.opensAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .opensAt
-                )
-                self.dueAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .dueAt
-                )
-                self.cutoffAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .cutoffAt
-                )
-                self.timeZone = try container.decode(
-                    Swift.String.self,
-                    forKey: .timeZone
-                )
-                self.notification = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .notification
-                )
-                self.reminderTime = try container.decodeIfPresent(
-                    Components.Schemas.ScheduleTime.self,
-                    forKey: .reminderTime
-                )
-                self.state = try container.decode(
-                    Components.Schemas.ParticipantTaskOccurrence.StatePayload.self,
-                    forKey: .state
-                )
-                self.statusReason = try container.decodeIfPresent(
-                    Components.Schemas.ParticipantTaskOccurrence.StatusReasonPayload.self,
-                    forKey: .statusReason
-                )
-                self.version = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .version
-                )
-                self.assignedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .assignedAt
-                )
-                self.resultReferences = try container.decode(
-                    [Swift.String].self,
-                    forKey: .resultReferences
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "enrollmentId",
-                    "publicationId",
-                    "revision",
-                    "artifactId",
-                    "bundleSha256",
-                    "componentId",
-                    "scheduleId",
-                    "sha256",
-                    "questionnaireCanonical",
-                    "language",
-                    "administrationLanguages",
-                    "opensAt",
-                    "dueAt",
-                    "cutoffAt",
-                    "timeZone",
-                    "notification",
-                    "reminderTime",
-                    "state",
-                    "statusReason",
-                    "version",
-                    "assignedAt",
-                    "resultReferences"
-                ])
-            }
         }
         /// Performance period of the occurrence. Without an end, the occurrence has no deadline.
         ///
@@ -6858,21 +5358,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case start
                 case end
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.start = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .start
-                )
-                self.end = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .end
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "start",
-                    "end"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/TaskSession`.
@@ -6931,46 +5416,6 @@ extension Components {
                 case performanceWindow
                 case subjectIdentifier
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.taskId = try container.decode(
-                    Swift.String.self,
-                    forKey: .taskId
-                )
-                self.consentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .consentId
-                )
-                self.language = try container.decode(
-                    Components.Schemas.LanguageTag.self,
-                    forKey: .language
-                )
-                self.startedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .startedAt
-                )
-                self.performanceWindow = try container.decode(
-                    Components.Schemas.TaskPerformanceWindow.self,
-                    forKey: .performanceWindow
-                )
-                self.subjectIdentifier = try container.decode(
-                    Components.Schemas.TaskSubjectIdentifier.self,
-                    forKey: .subjectIdentifier
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "taskId",
-                    "consentId",
-                    "language",
-                    "startedAt",
-                    "performanceWindow",
-                    "subjectIdentifier"
-                ])
-            }
         }
         /// Study-scoped enrollment identifier for the Patient reference on the assignment and its result.
         ///
@@ -6995,21 +5440,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case system
                 case value
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.system = try container.decode(
-                    Swift.String.self,
-                    forKey: .system
-                )
-                self.value = try container.decode(
-                    Swift.String.self,
-                    forKey: .value
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "system",
-                    "value"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/TaskCompletionReceipt`.
@@ -7096,71 +5526,6 @@ extension Components {
                 case performanceWindow
                 case subjectIdentifier
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.taskId = try container.decode(
-                    Swift.String.self,
-                    forKey: .taskId
-                )
-                self.sessionId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sessionId
-                )
-                self.consentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .consentId
-                )
-                self.revision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .revision
-                )
-                self.questionnaireSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .questionnaireSHA256
-                )
-                self.responseSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .responseSHA256
-                )
-                self.language = try container.decode(
-                    Components.Schemas.LanguageTag.self,
-                    forKey: .language
-                )
-                self.authored = try container.decode(
-                    Swift.String.self,
-                    forKey: .authored
-                )
-                self.acceptedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .acceptedAt
-                )
-                self.performanceWindow = try container.decode(
-                    Components.Schemas.TaskPerformanceWindow.self,
-                    forKey: .performanceWindow
-                )
-                self.subjectIdentifier = try container.decode(
-                    Components.Schemas.TaskSubjectIdentifier.self,
-                    forKey: .subjectIdentifier
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "taskId",
-                    "sessionId",
-                    "consentId",
-                    "revision",
-                    "questionnaireSHA256",
-                    "responseSHA256",
-                    "language",
-                    "authored",
-                    "acceptedAt",
-                    "performanceWindow",
-                    "subjectIdentifier"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/TaskFailureReceipt`.
         public struct TaskFailureReceipt: Codable, Hashable, Sendable {
@@ -7206,72 +5571,9 @@ extension Components {
                 case version
                 case failedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.taskId = try container.decode(
-                    Swift.String.self,
-                    forKey: .taskId
-                )
-                self.sessionId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sessionId
-                )
-                self.version = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .version
-                )
-                self.failedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .failedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "taskId",
-                    "sessionId",
-                    "version",
-                    "failedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt`.
-        @frozen public enum TaskOutcomeReceipt: Codable, Hashable, Sendable {
-            /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt/case1`.
-            case TaskCompletionReceipt(Components.Schemas.TaskCompletionReceipt)
-            /// - Remark: Generated from `#/components/schemas/TaskOutcomeReceipt/case2`.
-            case TaskFailureReceipt(Components.Schemas.TaskFailureReceipt)
-            public init(from decoder: any Swift.Decoder) throws {
-                var errors: [any Swift.Error] = []
-                do {
-                    self = .TaskCompletionReceipt(try .init(from: decoder))
-                    return
-                } catch {
-                    errors.append(error)
-                }
-                do {
-                    self = .TaskFailureReceipt(try .init(from: decoder))
-                    return
-                } catch {
-                    errors.append(error)
-                }
-                throw Swift.DecodingError.failedToDecodeOneOfSchema(
-                    type: Self.self,
-                    codingPath: decoder.codingPath,
-                    errors: errors
-                )
-            }
-            public func encode(to encoder: any Swift.Encoder) throws {
-                switch self {
-                case let .TaskCompletionReceipt(value):
-                    try value.encode(to: encoder)
-                case let .TaskFailureReceipt(value):
-                    try value.encode(to: encoder)
-                }
-            }
-        }
+        public typealias TaskOutcomeReceipt = TroveAPITypes.TaskOutcomeReceipt
         /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan`.
         public struct ParticipantCollectionPlan: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/ParticipantCollectionPlan/enrollmentId`.
@@ -7340,51 +5642,6 @@ extension Components {
                 case windows
                 case studyExecution
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.enrollmentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentId
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.title = try container.decode(
-                    Components.Schemas.LocalizedString.self,
-                    forKey: .title
-                )
-                self.endsAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .endsAt
-                )
-                self.stateVersion = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .stateVersion
-                )
-                self.asOf = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .asOf
-                )
-                self.windows = try container.decode(
-                    [Components.Schemas.ConsentCollectionWindow].self,
-                    forKey: .windows
-                )
-                self.studyExecution = try container.decode(
-                    Components.Schemas.StudyExecution.self,
-                    forKey: .studyExecution
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "enrollmentId",
-                    "studyId",
-                    "title",
-                    "endsAt",
-                    "stateVersion",
-                    "asOf",
-                    "windows",
-                    "studyExecution"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/NativeCollectionReconciliationRequest`.
         public struct NativeCollectionReconciliationRequest: Codable, Hashable, Sendable {
@@ -7424,16 +5681,6 @@ extension Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case instructions
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.instructions = try container.decode(
-                    [Components.Schemas.NativeCollectionReconciliationInstruction].self,
-                    forKey: .instructions
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "instructions"
-                ])
             }
         }
         /// Current online authority for one finite sweep of an ended, originally accepted window. It does not extend the enrollment's cached collection plan. Renewal keeps the identity, source, accepted scope and window, and only moves the lease.
@@ -7555,86 +5802,6 @@ extension Components {
                 case end
                 case includeWorkoutRoutes
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.sourceId = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceId
-                )
-                self.enrollmentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentId
-                )
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.stateVersion = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .stateVersion
-                )
-                self.issuedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .issuedAt
-                )
-                self.expiresAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .expiresAt
-                )
-                self.consentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .consentId
-                )
-                self.publicationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .publicationId
-                )
-                self.revision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .revision
-                )
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.start = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .start
-                )
-                self.end = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .end
-                )
-                self.includeWorkoutRoutes = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .includeWorkoutRoutes
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "sourceId",
-                    "enrollmentId",
-                    "studyId",
-                    "stateVersion",
-                    "issuedAt",
-                    "expiresAt",
-                    "consentId",
-                    "publicationId",
-                    "revision",
-                    "profile",
-                    "sourceTypeIdentifier",
-                    "start",
-                    "end",
-                    "includeWorkoutRoutes"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/ConsentCollectionWindow`.
         public struct ConsentCollectionWindow: Codable, Hashable, Sendable {
@@ -7685,41 +5852,6 @@ extension Components {
                 case start
                 case end
                 case requirements
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.consentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .consentId
-                )
-                self.publicationId = try container.decode(
-                    Swift.String.self,
-                    forKey: .publicationId
-                )
-                self.revision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .revision
-                )
-                self.start = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .start
-                )
-                self.end = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .end
-                )
-                self.requirements = try container.decode(
-                    [Components.Schemas.CollectionPlanRequirement].self,
-                    forKey: .requirements
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "consentId",
-                    "publicationId",
-                    "revision",
-                    "start",
-                    "end",
-                    "requirements"
-                ])
             }
         }
         /// Published enrollment end rule. Resolve once from the stored enrollment instant using the declared calendar and time zone. A duration and a fixed end may be combined; the earlier bound wins. Omitting both means ongoing enrollment. Later publication or revision adoption does not change an existing enrollment's end.
@@ -7947,51 +6079,6 @@ extension Components {
                 case end
                 case timeBasis
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.includeWorkoutRoutes = try container.decodeIfPresent(
-                    Swift.Bool.self,
-                    forKey: .includeWorkoutRoutes
-                )
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.providerRegistrationId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .providerRegistrationId
-                )
-                self.sourceKind = try container.decode(
-                    Components.Schemas.CollectionPlanRequirement.SourceKindPayload.self,
-                    forKey: .sourceKind
-                )
-                self.start = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .start
-                )
-                self.end = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .end
-                )
-                self.timeBasis = try container.decodeIfPresent(
-                    Components.Schemas.CollectionTimeBasis.self,
-                    forKey: .timeBasis
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "includeWorkoutRoutes",
-                    "profile",
-                    "sourceTypeIdentifier",
-                    "providerRegistrationId",
-                    "sourceKind",
-                    "start",
-                    "end",
-                    "timeBasis"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/CollectionCapability`.
         public struct CollectionCapability: Codable, Hashable, Sendable {
@@ -8083,61 +6170,6 @@ extension Components {
                 case isOriginalRecording
                 case requiredCompanionProfiles
                 case timeBasis
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.profile = try container.decode(
-                    Swift.String.self,
-                    forKey: .profile
-                )
-                self.repositoryKind = try container.decode(
-                    Components.Schemas.CollectionCapability.RepositoryKindPayload.self,
-                    forKey: .repositoryKind
-                )
-                self.sourceTypeIdentifier = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceTypeIdentifier
-                )
-                self.displayNameEnglish = try container.decode(
-                    Swift.String.self,
-                    forKey: .displayNameEnglish
-                )
-                self.displayNameGerman = try container.decode(
-                    Swift.String.self,
-                    forKey: .displayNameGerman
-                )
-                self.effectiveTime = try container.decode(
-                    Components.Schemas.CollectionCapability.EffectiveTimePayload.self,
-                    forKey: .effectiveTime
-                )
-                self.supportsWorkoutRoutes = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .supportsWorkoutRoutes
-                )
-                self.isOriginalRecording = try container.decodeIfPresent(
-                    Swift.Bool.self,
-                    forKey: .isOriginalRecording
-                )
-                self.requiredCompanionProfiles = try container.decodeIfPresent(
-                    [Swift.String].self,
-                    forKey: .requiredCompanionProfiles
-                )
-                self.timeBasis = try container.decodeIfPresent(
-                    Components.Schemas.CollectionTimeBasis.self,
-                    forKey: .timeBasis
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "profile",
-                    "repositoryKind",
-                    "sourceTypeIdentifier",
-                    "displayNameEnglish",
-                    "displayNameGerman",
-                    "effectiveTime",
-                    "supportsWorkoutRoutes",
-                    "isOriginalRecording",
-                    "requiredCompanionProfiles",
-                    "timeBasis"
-                ])
             }
         }
         /// Explicit backend collection permission, independent of native HealthKit components. The receiver supports Grove Mobile heart-rate and body-weight point quantities and sleep-stage intervals and workout sessions from participant-app streams. A point must be inside the accepted half-open measurement window. A sleep interval or workout session is collected in full if it overlaps that window, including all workout segments and statistics; touching a boundary alone is insufficient. Omitting the window starts collection at consent adoption. This does not attest the source device.
@@ -8299,21 +6331,6 @@ extension Components {
                 case system
                 case value
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.system = try container.decode(
-                    Swift.String.self,
-                    forKey: .system
-                )
-                self.value = try container.decode(
-                    Swift.String.self,
-                    forKey: .value
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "system",
-                    "value"
-                ])
-            }
         }
         /// Server-assigned logical source shared by a participant's authorized installations for one native repository. Identifiers are not credentials or provider attestation. Reinstalling does not change this identity.
         ///
@@ -8370,21 +6387,6 @@ extension Components {
                 public enum CodingKeys: String, CodingKey {
                     case system
                     case value
-                }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.system = try container.decode(
-                        Swift.String.self,
-                        forKey: .system
-                    )
-                    self.value = try container.decode(
-                        Swift.String.self,
-                        forKey: .value
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "system",
-                        "value"
-                    ])
                 }
             }
             /// Complete FHIR Patient business identifier assigned to this participant within this deployment.
@@ -8449,66 +6451,6 @@ extension Components {
                 case createdAt
                 case revokedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.keyID = try container.decode(
-                    Swift.String.self,
-                    forKey: .keyID
-                )
-                self.keyEpoch = try container.decode(
-                    Swift.String.self,
-                    forKey: .keyEpoch
-                )
-                self.repositoryKind = try container.decode(
-                    Components.Schemas.NativeSourceRepository.self,
-                    forKey: .repositoryKind
-                )
-                self.repositoryScope = try container.decode(
-                    Components.Schemas.SourceBusinessIdentifier.self,
-                    forKey: .repositoryScope
-                )
-                self.kind = try container.decode(
-                    Components.Schemas.ParticipantSource.KindPayload.self,
-                    forKey: .kind
-                )
-                self.eventIdentifierSystem = try container.decode(
-                    Swift.String.self,
-                    forKey: .eventIdentifierSystem
-                )
-                self.identifierRoot = try container.decode(
-                    Swift.String.self,
-                    forKey: .identifierRoot
-                )
-                self.participantIdentifier = try container.decode(
-                    Components.Schemas.ParticipantSource.ParticipantIdentifierPayload.self,
-                    forKey: .participantIdentifier
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.revokedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .revokedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "keyID",
-                    "keyEpoch",
-                    "repositoryKind",
-                    "repositoryScope",
-                    "kind",
-                    "eventIdentifierSystem",
-                    "identifierRoot",
-                    "participantIdentifier",
-                    "createdAt",
-                    "revokedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/ParticipantSourceInstallation`.
         public struct ParticipantSourceInstallation: Codable, Hashable, Sendable {
@@ -8546,31 +6488,6 @@ extension Components {
                 case createdAt
                 case revokedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.registrationID = try container.decode(
-                    Swift.String.self,
-                    forKey: .registrationID
-                )
-                self.sourceID = try container.decode(
-                    Swift.String.self,
-                    forKey: .sourceID
-                )
-                self.createdAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .createdAt
-                )
-                self.revokedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .revokedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "registrationID",
-                    "sourceID",
-                    "createdAt",
-                    "revokedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/ParticipantSourceRegistration`.
         public struct ParticipantSourceRegistration: Codable, Hashable, Sendable {
@@ -8593,21 +6510,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case source
                 case installation
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.source = try container.decode(
-                    Components.Schemas.ParticipantSource.self,
-                    forKey: .source
-                )
-                self.installation = try container.decode(
-                    Components.Schemas.ParticipantSourceInstallation.self,
-                    forKey: .installation
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "source",
-                    "installation"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ParticipantSourceIdentityRecovery`.
@@ -8633,21 +6535,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case registration
                 case identityKeyBase64
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.registration = try container.decode(
-                    Components.Schemas.ParticipantSourceRegistration.self,
-                    forKey: .registration
-                )
-                self.identityKeyBase64 = try container.decode(
-                    Swift.String.self,
-                    forKey: .identityKeyBase64
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "registration",
-                    "identityKeyBase64"
-                ])
             }
         }
         /// A locale identifier in language-region format (e.g. en-US, de-DE)
@@ -8756,7 +6643,7 @@ extension Components {
                 case icon
             }
         }
-        /// Study detail fields in one language
+        /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyDetailContent`.
         public typealias StudyDetailContent = TroveAPITypes.StudyDetailContent
@@ -9415,6 +7302,26 @@ extension Components {
                 case sourceLanguage
                 case icon
             }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.title = try container.decode(
+                    Swift.String.self,
+                    forKey: .title
+                )
+                self.sourceLanguage = try container.decode(
+                    Components.Schemas.LanguageTag.self,
+                    forKey: .sourceLanguage
+                )
+                self.icon = try container.decode(
+                    Swift.String.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "title",
+                    "sourceLanguage",
+                    "icon"
+                ])
+            }
         }
         /// Partial update for a study. All fields are optional.
         ///
@@ -9502,6 +7409,66 @@ extension Components {
                 case visibility
                 case enrollmentConditions
                 case readinessFacts
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.enrollmentPeriod = try container.decodeIfPresent(
+                    Components.Schemas.EnrollmentPeriod.self,
+                    forKey: .enrollmentPeriod
+                )
+                self.collectionRequirements = try container.decodeIfPresent(
+                    [Components.Schemas.CollectionRequirement].self,
+                    forKey: .collectionRequirements
+                )
+                self.receivesDeviceUnitIdentifiers = try container.decodeIfPresent(
+                    Swift.Bool.self,
+                    forKey: .receivesDeviceUnitIdentifiers
+                )
+                self.locales = try container.decodeIfPresent(
+                    [Components.Schemas.LocalizationKey].self,
+                    forKey: .locales
+                )
+                self.icon = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .icon
+                )
+                self.details = try container.decodeIfPresent(
+                    Components.Schemas.StudyDetailData.self,
+                    forKey: .details
+                )
+                self.participationCriterion = try container.decodeIfPresent(
+                    Components.Schemas.ParticipationCriterion.self,
+                    forKey: .participationCriterion
+                )
+                self.consent = try container.decodeIfPresent(
+                    Components.Schemas.StudyConsent.self,
+                    forKey: .consent
+                )
+                self.visibility = try container.decodeIfPresent(
+                    Components.Schemas.StudyVisibility.self,
+                    forKey: .visibility
+                )
+                self.enrollmentConditions = try container.decodeIfPresent(
+                    Components.Schemas.EnrollmentConditions.self,
+                    forKey: .enrollmentConditions
+                )
+                self.readinessFacts = try container.decodeIfPresent(
+                    Components.Schemas.StudyReadinessFacts.self,
+                    forKey: .readinessFacts
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "enrollmentPeriod",
+                    "collectionRequirements",
+                    "receivesDeviceUnitIdentifiers",
+                    "locales",
+                    "icon",
+                    "details",
+                    "participationCriterion",
+                    "consent",
+                    "visibility",
+                    "enrollmentConditions",
+                    "readinessFacts"
+                ])
             }
         }
         /// Full study response
@@ -9755,36 +7722,6 @@ extension Components {
                 case translationLanguages
                 case administrationLanguages
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.language = try container.decode(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.translationLanguages = try container.decode(
-                    [Swift.String].self,
-                    forKey: .translationLanguages
-                )
-                self.administrationLanguages = try container.decode(
-                    [Components.Schemas.PublishedAdministrationLanguage].self,
-                    forKey: .administrationLanguages
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "componentId",
-                    "sha256",
-                    "language",
-                    "translationLanguages",
-                    "administrationLanguages"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PublishedAdministrationLanguage`.
         public struct PublishedAdministrationLanguage: Codable, Hashable, Sendable {
@@ -9813,26 +7750,6 @@ extension Components {
                 case language
                 case approvalId
                 case approvedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.language = try container.decode(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.approvalId = try container.decode(
-                    Swift.String.self,
-                    forKey: .approvalId
-                )
-                self.approvedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .approvedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "language",
-                    "approvalId",
-                    "approvedAt"
-                ])
             }
         }
         /// A component summary with type, id, and name
@@ -9918,6 +7835,31 @@ extension Components {
                 case completionPolicy
                 case notification
                 case reminderTime
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.scheduleDefinition = try container.decode(
+                    Components.Schemas.ScheduleDefinition.self,
+                    forKey: .scheduleDefinition
+                )
+                self.completionPolicy = try container.decode(
+                    Components.Schemas.AllowedCompletionPolicy.self,
+                    forKey: .completionPolicy
+                )
+                self.notification = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .notification
+                )
+                self.reminderTime = try container.decodeIfPresent(
+                    Components.Schemas.ScheduleTime.self,
+                    forKey: .reminderTime
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "scheduleDefinition",
+                    "completionPolicy",
+                    "notification",
+                    "reminderTime"
+                ])
             }
         }
         /// A schedule defining when a component should be presented to the participant
@@ -10867,7 +8809,7 @@ extension Components {
             case duringEvent = "duringEvent"
             case anytime = "anytime"
         }
-        /// Content for a single locale in an informational component
+        /// Content for a single locale in an informational component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/InformationalContent`.
         public typealias InformationalContent = TroveAPITypes.InformationalContent
@@ -10900,6 +8842,21 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case name
                 case data
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.data = try container.decode(
+                    Components.Schemas.InformationalComponentData.self,
+                    forKey: .data
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "data"
+                ])
             }
         }
         /// Response containing informational component with ID and name
@@ -10940,7 +8897,7 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/QuestionnaireContent`.
         public typealias QuestionnaireContent = TroveAPITypes.QuestionnaireContent
-        /// Request body for creating or updating a questionnaire component
+        /// Request body for creating or updating a questionnaire component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/QuestionnaireComponentInput`.
         public struct QuestionnaireComponentInput: Codable, Hashable, Sendable {
@@ -11063,41 +9020,6 @@ extension Components {
                 case language
                 case approvedAt
                 case revokedAt
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.sha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .sha256
-                )
-                self.language = try container.decode(
-                    Swift.String.self,
-                    forKey: .language
-                )
-                self.approvedAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .approvedAt
-                )
-                self.revokedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .revokedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "componentId",
-                    "sha256",
-                    "language",
-                    "approvedAt",
-                    "revokedAt"
-                ])
             }
         }
         /// Questionnaire component with the languages found in its resource. A draft resource is not validated; publication validation checks it.
@@ -11348,7 +9270,7 @@ extension Components {
                 ])
             }
         }
-        /// A health data component for collecting health metrics
+        /// A health data component for collecting health metrics. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/HealthDataComponentData`.
         public struct HealthDataComponentData: Codable, Hashable, Sendable {
@@ -11425,6 +9347,21 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case name
                 case data
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.data = try container.decode(
+                    Components.Schemas.HealthDataComponentData.self,
+                    forKey: .data
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "data"
+                ])
             }
         }
         /// Response containing health data component with ID and name
@@ -11709,61 +9646,6 @@ extension Components {
                 case dataCollectionClosedAt
                 case archivedAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.studyId = try container.decode(
-                    Swift.String.self,
-                    forKey: .studyId
-                )
-                self.version = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .version
-                )
-                self.stateTag = try container.decode(
-                    Swift.String.self,
-                    forKey: .stateTag
-                )
-                self.recruitment = try container.decode(
-                    Components.Schemas.StudyLifecycleState.RecruitmentPayload.self,
-                    forKey: .recruitment
-                )
-                self.execution = try container.decode(
-                    Components.Schemas.StudyExecution.self,
-                    forKey: .execution
-                )
-                self.archived = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .archived
-                )
-                self.recruitmentClosedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .recruitmentClosedAt
-                )
-                self.pausedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .pausedAt
-                )
-                self.dataCollectionClosedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .dataCollectionClosedAt
-                )
-                self.archivedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .archivedAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "studyId",
-                    "version",
-                    "stateTag",
-                    "recruitment",
-                    "execution",
-                    "archived",
-                    "recruitmentClosedAt",
-                    "pausedAt",
-                    "dataCollectionClosedAt",
-                    "archivedAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionInput`.
         public struct StudyLifecycleTransitionInput: Codable, Hashable, Sendable {
@@ -11864,41 +9746,6 @@ extension Components {
                 case policyReference
                 case occurredAt
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.version = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .version
-                )
-                self.command = try container.decode(
-                    Components.Schemas.StudyLifecycleCommand.self,
-                    forKey: .command
-                )
-                self.reason = try container.decode(
-                    Swift.String.self,
-                    forKey: .reason
-                )
-                self.policyReference = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .policyReference
-                )
-                self.occurredAt = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .occurredAt
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "version",
-                    "command",
-                    "reason",
-                    "policyReference",
-                    "occurredAt"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/StudyLifecycleTransitionReceipt`.
         public struct StudyLifecycleTransitionReceipt: Codable, Hashable, Sendable {
@@ -11921,21 +9768,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case transition
                 case state
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.transition = try container.decode(
-                    Components.Schemas.StudyLifecycleTransition.self,
-                    forKey: .transition
-                )
-                self.state = try container.decode(
-                    Components.Schemas.StudyLifecycleState.self,
-                    forKey: .state
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "transition",
-                    "state"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/StudyLifecycleHistory`.
@@ -11967,26 +9799,6 @@ extension Components {
                 case state
                 case transitions
                 case nextBefore
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.state = try container.decode(
-                    Components.Schemas.StudyLifecycleState.self,
-                    forKey: .state
-                )
-                self.transitions = try container.decode(
-                    [Components.Schemas.StudyLifecycleTransition].self,
-                    forKey: .transitions
-                )
-                self.nextBefore = try container.decodeIfPresent(
-                    Swift.Int64.self,
-                    forKey: .nextBefore
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "state",
-                    "transitions",
-                    "nextBefore"
-                ])
             }
         }
         /// Summary of a published study for participant browsing
@@ -12070,7 +9882,7 @@ extension Components {
                 case invitationCode
             }
         }
-        /// Localized consent form content (title and markdown body)
+        /// Localized consent form content (title and markdown body). Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/ConsentContent`.
         public struct ConsentContent: Codable, Hashable, Sendable {
@@ -12376,66 +10188,6 @@ extension Components {
                 case eligibility
                 case capabilities
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.enrollmentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentId
-                )
-                self.currentRevision = try container.decode(
-                    Swift.Int.self,
-                    forKey: .currentRevision
-                )
-                self.currentBundleSha256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .currentBundleSha256
-                )
-                self.enrollmentStateVersion = try container.decode(
-                    Swift.Int64.self,
-                    forKey: .enrollmentStateVersion
-                )
-                self.enrollmentETag = try container.decode(
-                    Swift.String.self,
-                    forKey: .enrollmentETag
-                )
-                self.offeredRevision = try container.decodeIfPresent(
-                    Swift.Int.self,
-                    forKey: .offeredRevision
-                )
-                self.offeredBundleSha256 = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .offeredBundleSha256
-                )
-                self.publishedAt = try container.decodeIfPresent(
-                    Foundation.Date.self,
-                    forKey: .publishedAt
-                )
-                self.reconsentRequired = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .reconsentRequired
-                )
-                self.eligibility = try container.decodeIfPresent(
-                    Components.Schemas.RevisionOffer.EligibilityPayload.self,
-                    forKey: .eligibility
-                )
-                self.capabilities = try container.decodeIfPresent(
-                    Components.Schemas.RevisionCapabilities.self,
-                    forKey: .capabilities
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "enrollmentId",
-                    "currentRevision",
-                    "currentBundleSha256",
-                    "enrollmentStateVersion",
-                    "enrollmentETag",
-                    "offeredRevision",
-                    "offeredBundleSha256",
-                    "publishedAt",
-                    "reconsentRequired",
-                    "eligibility",
-                    "capabilities"
-                ])
-            }
         }
         /// The study definition schema versions and questionnaire execution capabilities the submitting client runs. Required for adopting a forward revision, which must name one of each.
         ///
@@ -12503,21 +10255,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case definitionSchemaVersion
                 case executionCapability
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.definitionSchemaVersion = try container.decode(
-                    Swift.String.self,
-                    forKey: .definitionSchemaVersion
-                )
-                self.executionCapability = try container.decode(
-                    Swift.String.self,
-                    forKey: .executionCapability
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "definitionSchemaVersion",
-                    "executionCapability"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/ConsentPresentationResponse`.
@@ -12796,36 +10533,6 @@ extension Components {
                 case evidenceSHA256
                 case defaultGrant
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.routeId = try container.decode(
-                    Swift.String.self,
-                    forKey: .routeId
-                )
-                self.model = try container.decode(
-                    Swift.String.self,
-                    forKey: .model
-                )
-                self.routeGeneration = try container.decode(
-                    Components.Schemas.InferenceRouteGeneration.self,
-                    forKey: .routeGeneration
-                )
-                self.evidenceSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .evidenceSHA256
-                )
-                self.defaultGrant = try container.decodeIfPresent(
-                    Components.Schemas.InferenceDefaultGrant.self,
-                    forKey: .defaultGrant
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "routeId",
-                    "model",
-                    "routeGeneration",
-                    "evidenceSHA256",
-                    "defaultGrant"
-                ])
-            }
         }
         /// The current team grant for the selected platform default. The server checks the team, default revision, and grant sequence.
         ///
@@ -12928,41 +10635,6 @@ extension Components {
                     case model
                     case active
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.routeId = try container.decode(
-                        Swift.String.self,
-                        forKey: .routeId
-                    )
-                    self.routeGeneration = try container.decode(
-                        Components.Schemas.InferenceRouteGeneration.self,
-                        forKey: .routeGeneration
-                    )
-                    self.routeRevision = try container.decode(
-                        Swift.String.self,
-                        forKey: .routeRevision
-                    )
-                    self.evidenceSHA256 = try container.decode(
-                        Swift.String.self,
-                        forKey: .evidenceSHA256
-                    )
-                    self.model = try container.decode(
-                        Swift.String.self,
-                        forKey: .model
-                    )
-                    self.active = try container.decode(
-                        Swift.Bool.self,
-                        forKey: .active
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "routeId",
-                        "routeGeneration",
-                        "routeRevision",
-                        "evidenceSHA256",
-                        "model",
-                        "active"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/PlatformInferenceRoutes/routes`.
             public typealias RoutesPayload = [Components.Schemas.PlatformInferenceRoutes.RoutesPayloadPayload]
@@ -12983,21 +10655,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case defaultSettings
                 case routes
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.defaultSettings = try container.decode(
-                    Components.Schemas.PlatformInferenceDefault.self,
-                    forKey: .defaultSettings
-                )
-                self.routes = try container.decode(
-                    Components.Schemas.PlatformInferenceRoutes.RoutesPayload.self,
-                    forKey: .routes
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "defaultSettings",
-                    "routes"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceRouteSelection`.
@@ -13185,41 +10842,6 @@ extension Components {
                 case activeVersionId
                 case pendingVersionId
                 case revoked
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.label = try container.decode(
-                    Swift.String.self,
-                    forKey: .label
-                )
-                self.route = try container.decode(
-                    Components.Schemas.InferenceCredentialRoute.self,
-                    forKey: .route
-                )
-                self.activeVersionId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .activeVersionId
-                )
-                self.pendingVersionId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .pendingVersionId
-                )
-                self.revoked = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .revoked
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "label",
-                    "route",
-                    "activeVersionId",
-                    "pendingVersionId",
-                    "revoked"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceCredentialRegistrationInput`.
@@ -13418,21 +11040,6 @@ extension Components {
                 case id
                 case groupId
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.groupId = try container.decode(
-                    Swift.String.self,
-                    forKey: .groupId
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "groupId"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefault`.
         public struct PlatformInferenceDefault: Codable, Hashable, Sendable {
@@ -13455,21 +11062,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case revision
                 case selection
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.revision = try container.decode(
-                    Swift.String.self,
-                    forKey: .revision
-                )
-                self.selection = try container.decodeIfPresent(
-                    Components.Schemas.PlatformInferenceRouteSelection.self,
-                    forKey: .selection
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "revision",
-                    "selection"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultRouteInput`.
@@ -13551,26 +11143,6 @@ extension Components {
                 case nextAfterGroupId
                 case teams
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.defaultRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .defaultRevision
-                )
-                self.nextAfterGroupId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .nextAfterGroupId
-                )
-                self.teams = try container.decode(
-                    [Components.Schemas.PlatformInferenceDefaultTeam].self,
-                    forKey: .teams
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "defaultRevision",
-                    "nextAfterGroupId",
-                    "teams"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultTeam`.
         public struct PlatformInferenceDefaultTeam: Codable, Hashable, Sendable {
@@ -13605,31 +11177,6 @@ extension Components {
                 case name
                 case grantSequence
                 case eligible
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.groupId = try container.decode(
-                    Swift.String.self,
-                    forKey: .groupId
-                )
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                self.grantSequence = try container.decode(
-                    Components.Schemas.InferenceDefaultGrantSequence.self,
-                    forKey: .grantSequence
-                )
-                self.eligible = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .eligible
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "groupId",
-                    "name",
-                    "grantSequence",
-                    "eligible"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/PlatformInferenceDefaultEligibilityInput`.
@@ -13708,26 +11255,6 @@ extension Components {
                 case defaultRevision
                 case grantSequence
                 case eligible
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.defaultRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .defaultRevision
-                )
-                self.grantSequence = try container.decode(
-                    Components.Schemas.InferenceDefaultGrantSequence.self,
-                    forKey: .grantSequence
-                )
-                self.eligible = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .eligible
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "defaultRevision",
-                    "grantSequence",
-                    "eligible"
-                ])
             }
         }
         /// Nonnegative signed 64-bit grant sequence as canonical decimal text. Zero means no change has been recorded.
@@ -13947,26 +11474,6 @@ extension Components {
                 case versionId
                 case label
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.id = try container.decode(
-                    Swift.String.self,
-                    forKey: .id
-                )
-                self.versionId = try container.decode(
-                    Swift.String.self,
-                    forKey: .versionId
-                )
-                self.label = try container.decode(
-                    Swift.String.self,
-                    forKey: .label
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "id",
-                    "versionId",
-                    "label"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/InferenceCredentialSelection`.
         public struct InferenceCredentialSelection: Codable, Hashable, Sendable {
@@ -14003,31 +11510,6 @@ extension Components {
                 case credentialSelectionId
                 case selectedAssignment
                 case choices
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.supportsTeamOwnedCredential = try container.decode(
-                    Swift.Bool.self,
-                    forKey: .supportsTeamOwnedCredential
-                )
-                self.credentialSelectionId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .credentialSelectionId
-                )
-                self.selectedAssignment = try container.decodeIfPresent(
-                    Components.Schemas.GroupInferenceCredentialAssignment.self,
-                    forKey: .selectedAssignment
-                )
-                self.choices = try container.decode(
-                    [Components.Schemas.GroupInferenceCredentialAssignment].self,
-                    forKey: .choices
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "supportsTeamOwnedCredential",
-                    "credentialSelectionId",
-                    "selectedAssignment",
-                    "choices"
-                ])
             }
         }
         /// Supply both platform IDs to select an assignment. Omit both to select team-owned.
@@ -14094,16 +11576,6 @@ extension Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case credentialSelectionId
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.credentialSelectionId = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .credentialSelectionId
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "credentialSelectionId"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/InferenceConnectionMetadata`.
@@ -14195,61 +11667,6 @@ extension Components {
                 case routeRevision
                 case evidenceSHA256
                 case approval
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.connectionId = try container.decode(
-                    Swift.String.self,
-                    forKey: .connectionId
-                )
-                self.routeId = try container.decode(
-                    Swift.String.self,
-                    forKey: .routeId
-                )
-                self.label = try container.decode(
-                    Swift.String.self,
-                    forKey: .label
-                )
-                self.status = try container.decode(
-                    Components.Schemas.InferenceConnectionMetadata.StatusPayload.self,
-                    forKey: .status
-                )
-                self.credentialVersion = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .credentialVersion
-                )
-                self.last4 = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .last4
-                )
-                self.routeGeneration = try container.decodeIfPresent(
-                    Components.Schemas.InferenceRouteGeneration.self,
-                    forKey: .routeGeneration
-                )
-                self.routeRevision = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .routeRevision
-                )
-                self.evidenceSHA256 = try container.decodeIfPresent(
-                    Swift.String.self,
-                    forKey: .evidenceSHA256
-                )
-                self.approval = try container.decodeIfPresent(
-                    Components.Schemas.InferencePolicyApproval.self,
-                    forKey: .approval
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "connectionId",
-                    "routeId",
-                    "label",
-                    "status",
-                    "credentialVersion",
-                    "last4",
-                    "routeGeneration",
-                    "routeRevision",
-                    "evidenceSHA256",
-                    "approval"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/InferenceCredentialWriteReceipt`.
@@ -14474,46 +11891,6 @@ extension Components {
                 case validFrom
                 case validUntil
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.approvalId = try container.decode(
-                    Swift.String.self,
-                    forKey: .approvalId
-                )
-                self.purpose = try container.decode(
-                    Components.Schemas.InferencePolicyApproval.PurposePayload.self,
-                    forKey: .purpose
-                )
-                self.routeGeneration = try container.decode(
-                    Components.Schemas.InferenceRouteGeneration.self,
-                    forKey: .routeGeneration
-                )
-                self.routeRevision = try container.decode(
-                    Swift.String.self,
-                    forKey: .routeRevision
-                )
-                self.evidenceSHA256 = try container.decode(
-                    Swift.String.self,
-                    forKey: .evidenceSHA256
-                )
-                self.validFrom = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .validFrom
-                )
-                self.validUntil = try container.decode(
-                    Foundation.Date.self,
-                    forKey: .validUntil
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "approvalId",
-                    "purpose",
-                    "routeGeneration",
-                    "routeRevision",
-                    "evidenceSHA256",
-                    "validFrom",
-                    "validUntil"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/InferenceConnectionCheckResult`.
         public struct InferenceConnectionCheckResult: Codable, Hashable, Sendable {
@@ -14533,16 +11910,6 @@ extension Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case outcome
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.outcome = try container.decode(
-                    Components.Schemas.InferenceConnectionCheckResult.OutcomePayload.self,
-                    forKey: .outcome
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "outcome"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/HostedAuthoringCandidateInput`.
@@ -14743,7 +12110,7 @@ extension Components {
                 case expected
             }
         }
-        /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished. A request that adds members to the proposal, its citations or scenarios is rejected; stored and response proposals may carry members a later version adds.
         ///
         ///
         /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput`.
@@ -14754,8 +12121,14 @@ extension Components {
             public var instrument: Components.Schemas.QuestionnaireComponentInput
             /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload`.
             public struct CitationsPayloadPayload: Codable, Hashable, Sendable {
+                /// Item linkId for an item or option citation. Omit when supplying a path.
+                ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/linkId`.
-                public var linkId: Swift.String
+                public var linkId: Swift.String?
+                /// Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
+                ///
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/path`.
+                public var path: Swift.String?
                 /// Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
                 ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/option`.
@@ -14764,7 +12137,7 @@ extension Components {
                 public var language: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/location`.
                 public var location: Swift.String
-                /// The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                /// The cited wording in this language, byte for byte, as it appears in the passage at `location`.
                 ///
                 ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/quote`.
@@ -14772,19 +12145,22 @@ extension Components {
                 /// Creates a new `CitationsPayloadPayload`.
                 ///
                 /// - Parameters:
-                ///   - linkId:
+                ///   - linkId: Item linkId for an item or option citation. Omit when supplying a path.
+                ///   - path: Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
                 ///   - option: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
                 ///   - language:
                 ///   - location:
-                ///   - quote: The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                ///   - quote: The cited wording in this language, byte for byte, as it appears in the passage at `location`.
                 public init(
-                    linkId: Swift.String,
+                    linkId: Swift.String? = nil,
+                    path: Swift.String? = nil,
                     option: Swift.String? = nil,
                     language: Swift.String,
                     location: Swift.String,
                     quote: Swift.String
                 ) {
                     self.linkId = linkId
+                    self.path = path
                     self.option = option
                     self.language = language
                     self.location = location
@@ -14792,6 +12168,7 @@ extension Components {
                 }
                 public enum CodingKeys: String, CodingKey {
                     case linkId
+                    case path
                     case option
                     case language
                     case location

@@ -67,24 +67,35 @@ extension Components.Schemas.ProviderConnection {
             lastSuccessfulFetch: value.lastSuccessfulFetch,
             acceptedThrough: value.acceptedThrough,
             requiresReauthorization: value.requiresReauthorization,
-            collectionAttempt: value.collectionAttempt.map(Components.Schemas.ProviderCollectionAttempt.init)
+            history: value.history.map(Components.Schemas.ProviderHistoryState.init),
+            connectionAttempt: value.attempt.map(Components.Schemas.ProviderConnectionAttempt.init)
         )
     }
 }
 
 
-extension Components.Schemas.ProviderCollectionAttempt {
-    init(_ value: ProviderConnectionService.CollectionAttempt) {
+extension Components.Schemas.ProviderHistoryState {
+    init(_ value: ProviderHistoryState) {
+        self = switch value {
+        case .loading: .loading
+        case .complete: .complete
+        case .failing: .failing
+        }
+    }
+}
+
+
+extension Components.Schemas.ProviderConnectionAttempt {
+    init(_ value: ProviderConnectionService.Attempt) {
         let outcome: OutcomePayload = switch value.outcome {
-        case .scheduled: .scheduled
-        case .deferred: .deferred
+        case .waiting: .waiting
         case .accepted: .accepted
         case .noCurrentDemand: .noCurrentDemand
         case .transientFailure: .transientFailure
-        case .capacityBlocked: .capacityBlocked
-        case .sourceBlocked: .sourceBlocked
+        case .capacityExceeded: .capacityExceeded
+        case .sourceFailure: .sourceFailure
         case .authorizationChanged: .authorizationChanged
         }
-        self.init(sourceTypeIdentifier: value.sourceTypeIdentifier, outcome: outcome, nextAttempt: value.nextAttempt)
+        self.init(outcome: outcome, nextAttempt: value.nextAttempt)
     }
 }

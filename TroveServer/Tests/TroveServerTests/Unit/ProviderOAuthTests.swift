@@ -129,4 +129,21 @@ struct ProviderOAuthTests {
         let response = try ProviderOAuthResponse.decode(bytes)
         #expect(throws: ProviderFailure.scopeLost) { try response.credentials(accountID: "source-account", prior: nil, registration: registration) }
     }
+    @Test("Only an answer that refuses the token ends a Withings link", arguments: [
+        (#"{"status": 401, "body": {}, "error": "synthetic"}"#, ProviderFailure.reauthorizationRequired),
+        (#"{"status": 503, "body": {}, "error": "Invalid Params: invalid refresh_token"}"#, .reauthorizationRequired),
+        (#"{"status": 503, "body": {}, "error": "Invalid Params: invalid client id/secret"}"#, .invalidPayload),
+        (#"{"status": 522}"#, .transient),
+        (#"{"status": 522, "body": {}, "error": "Timeout: refresh_token request"}"#, .transient),
+        ("<html>", .invalidPayload)
+    ])
+    func withingsRefusals(answer: String, expected: ProviderFailure) async throws {
+        let registration = try ProviderFixture.registration()
+        let client = try WithingsAuthorizationClient(
+            transport: .init { _, _, _, _ in Data(answer.utf8) }, secrets: .init([registration.id: "synthetic-secret"])
+        )
+        await #expect(throws: expected) {
+            try await client.refresh(registration: registration, credentials: Self.credentials(registration))
+        }
+    }
 }

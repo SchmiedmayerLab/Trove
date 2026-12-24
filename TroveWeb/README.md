@@ -56,8 +56,9 @@ Unsupported settings remain unchanged and cannot be saved through this editor.
 
 Workout location routes are a separate opt-in. Outputs carrying an original source
 recording are selected separately from structured summaries. Clinical records are
-selected by when HealthKit downloaded them; CDA documents by the dates their creator
-assigned, and participants review each document in HealthKit. Where an output needs
+selected by when HealthKit downloaded them. CDA documents use the `effectiveTime` stored
+by HealthKit, with app-supplied dates if it cannot read the document time. Participants
+review each CDA document in HealthKit. Where an output needs
 companion outputs from the same source, the form names them; each must be selected
 explicitly and is not granted implicitly. Native health-data components remain
 separate app configuration; adding a component does not authorize server collection.

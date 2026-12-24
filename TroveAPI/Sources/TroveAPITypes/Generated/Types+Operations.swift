@@ -4880,7 +4880,7 @@ public enum Operations {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -4909,20 +4909,46 @@ public enum Operations {
                 public var before: Swift.String?
                 /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/versions`.
                 public var versions: Components.Schemas.StudyDataVersions?
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/observationsOnly`.
+                public var observationsOnly: Swift.Bool?
+                /// Match the server-registered repository of the Observation.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/sourceRepository`.
+                public var sourceRepository: Components.Schemas.StudyDataSourceRepository?
+                /// Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/codeSystem`.
+                public var codeSystem: Swift.String?
+                /// Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/code`.
+                public var code: Swift.String?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - limit:
                 ///   - before:
                 ///   - versions:
+                ///   - observationsOnly:
+                ///   - sourceRepository: Match the server-registered repository of the Observation.
+                ///   - codeSystem: Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///   - code: Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
                 public init(
                     limit: Swift.Int? = nil,
                     before: Swift.String? = nil,
-                    versions: Components.Schemas.StudyDataVersions? = nil
+                    versions: Components.Schemas.StudyDataVersions? = nil,
+                    observationsOnly: Swift.Bool? = nil,
+                    sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil,
+                    codeSystem: Swift.String? = nil,
+                    code: Swift.String? = nil
                 ) {
                     self.limit = limit
                     self.before = before
                     self.versions = versions
+                    self.observationsOnly = observationsOnly
+                    self.sourceRepository = sourceRepository
+                    self.codeSystem = codeSystem
+                    self.code = code
                 }
             }
             public var query: Operations.GetStudyData.Input.Query
@@ -8454,6 +8480,248 @@ public enum Operations {
             /// Operation denied or unavailable; no protected change or disclosure was accepted.
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/scenarios/post(evaluateQuestionnaireScenarios)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    public enum PreviewQuestionnaireObservations {
+        public static let id: Swift.String = "previewQuestionnaireObservations"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/componentId`.
+                public var componentId: Components.Parameters.ComponentId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - componentId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    componentId: Components.Parameters.ComponentId
+                ) {
+                    self.studyId = studyId
+                    self.componentId = componentId
+                }
+            }
+            public var path: Operations.PreviewQuestionnaireObservations.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/If-Match`.
+                public var ifMatch: Components.Parameters.DraftIfMatch
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    ifMatch: Components.Parameters.DraftIfMatch,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.ifMatch = ifMatch
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PreviewQuestionnaireObservations.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.QuestionnaireObservationPreviewInput)
+            }
+            public var body: Operations.PreviewQuestionnaireObservations.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PreviewQuestionnaireObservations.Input.Path,
+                headers: Operations.PreviewQuestionnaireObservations.Input.Headers,
+                body: Operations.PreviewQuestionnaireObservations.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.QuestionnaireObservationPreviewReport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.QuestionnaireObservationPreviewReport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Measurement preview bound to the exact draft resource and active guide revision
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PreviewQuestionnaireObservations.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PreviewQuestionnaireObservations.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotImplemented: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/501/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/501/content/application\/problem+json`.
+                    case applicationProblemJson(Components.Schemas.ProblemDetails)
+                    /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                    ///
+                    /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                    /// - SeeAlso: `.applicationProblemJson`.
+                    public var applicationProblemJson: Components.Schemas.ProblemDetails {
+                        get throws {
+                            switch self {
+                            case let .applicationProblemJson(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PreviewQuestionnaireObservations.Output.NotImplemented.Body
+                /// Creates a new `NotImplemented`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PreviewQuestionnaireObservations.Output.NotImplemented.Body) {
+                    self.body = body
+                }
+            }
+            /// The server cannot extract preview measurements because its Grove release provides no questionnaire observation preview. Authorization, the draft revision and the answers were checked.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/501`.
+            ///
+            /// HTTP response code: `501 notImplemented`.
+            case notImplemented(Operations.PreviewQuestionnaireObservations.Output.NotImplemented)
+            /// The associated value of the enum case if `self` is `.notImplemented`.
+            ///
+            /// - Throws: An error if `self` is not `.notImplemented`.
+            /// - SeeAlso: `.notImplemented`.
+            public var notImplemented: Operations.PreviewQuestionnaireObservations.Output.NotImplemented {
+                get throws {
+                    switch self {
+                    case let .notImplemented(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notImplemented",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/default`.
             ///
             /// HTTP response code: `default`.
             case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
@@ -19223,7 +19491,7 @@ public enum Operations {
     }
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires interactive researcher membership and data-reader access in the study group. Returns the current assignments of enrollments without withdrawal, ordered by occurrence ID, also after an enrollment ended. Closed data collection removes the assignments of an enrollment when its task stream next synchronizes. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -19425,7 +19693,7 @@ public enum Operations {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused. Excusals are accepted until the study closes data collection, also after the enrollment ended, and refused after withdrawal.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -19846,7 +20114,7 @@ public enum Operations {
     }
     /// Confirm a session that the device started for an owned assignment
     ///
-    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time while the enrollment remains active. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption or after the performance window ends. The enrollment must still be active when the server admits the first confirmation. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
+    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time until the study closes data collection. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption, after the performance window ends or after the enrollment ends. Withdrawal and closed data collection refuse it with 409; closure has the title "Data Collection Closed". Event and omission submissions use the same title with 410, because their refusal carries a final closure proof for the record. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/session`.
@@ -20120,7 +20388,7 @@ public enum Operations {
     }
     /// Accept a completed QuestionnaireResponse for an owned session
     ///
-    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment remains active if the confirmed consent was in force at the recorded session start, including after a later revision adoption. A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
+    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted until the study closes data collection, also after the enrollment ended, if the confirmed consent was in force at the recorded session start, including after a later revision adoption. Withdrawal and closed data collection refuse a new completion with 409; closure has the title "Data Collection Closed". A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt unless the participant withdrew; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/completion`.
@@ -20348,7 +20616,7 @@ public enum Operations {
     }
     /// Record that an owned session could not be completed
     ///
-    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt while the enrollment is active. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
+    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption, after the cutoff or after the enrollment ended, until the study closes data collection. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt unless the participant withdrew. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/failure`.
@@ -20603,7 +20871,7 @@ public enum Operations {
     }
     /// Read the accepted outcome receipt for an owned task session
     ///
-    /// Returns the original completion or failure receipt for the given session and command key while the owning enrollment is active. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task, or a confirmed session with no participant receipt, returns 404. An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+    /// Returns the original completion or failure receipt for the given session and command key unless the participant withdrew. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task returns 404. A confirmed session with no participant receipt returns 404 with the title "Task Receipt Not Found". An unconfirmed session returns 412 with the title "Task Session Not Confirmed". A different session or command key, or a withdrawn enrollment, returns 409.
     ///
     ///
     /// - Remark: HTTP `GET /participant/tasks/{taskId}/receipt`.

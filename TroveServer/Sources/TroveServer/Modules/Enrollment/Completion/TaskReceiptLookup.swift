@@ -9,7 +9,7 @@ import TroveAPIServer
 extension ConsentService {
     func taskReceipt(task: String, session: UUID, command: UUID) async throws -> Components.Schemas.TaskOutcomeReceipt {
         let owner = try await owner(of: task)
-        return try await withTask(owner, access: .disclosure) { store in
+        return try await withTask(owner, disclosing: true) { store in
             let confirmed = try await TaskReceiptTransaction.requireSession(task: task, id: session, store: store)
             try await TaskOutcomeProjection.requireUnambiguous(
                 in: "FROM task_occurrences t \(TaskOutcomeProjection.joins) WHERE t.id = \(bind: task)",
@@ -21,10 +21,9 @@ extension ConsentService {
             } else if let failure = try await Self.storedFailure(task: task, session: session, command: command, store: store) {
                 result = (failure.id, .TaskFailureReceipt(failure))
             } else {
-                throw ServerError.notFound("Task receipt not found")
+                throw ServerError.taskReceiptNotFound
             }
             try await TaskReceiptTransaction.disclose(result.id.requireId(), store: store)
-            try TaskReceiptTransaction.requireUnexpiredEnrollment(store, at: TaskClock.now())
             return result.receipt
         }
     }

@@ -31,7 +31,7 @@ struct StudyParticipantTaskStatusTests {
         }
     }
 
-    private static func closeTasks(enrollmentID: UUID, studyID: UUID, at end: Date, on app: Application) async throws -> Int64 {
+    private static func reconcileTasks(enrollmentID: UUID, studyID: UUID, at end: Date, on app: Application) async throws -> Int64 {
         try await app.db.transaction { transaction in
             let enrollment = try await ConsentRepository(database: transaction).lockEnrollment(id: enrollmentID, on: transaction)
             let study = try #require(try await Study.find(studyID, on: transaction))
@@ -171,17 +171,17 @@ struct StudyParticipantTaskStatusTests {
         }
     }
 
-    /// The enrollment end closes the stream: later work is cancelled and the watermark is the closure head.
+    /// The enrollment end ends the counted period: work without an outcome is missed and the stream stays open for late responses.
     @Test
-    func normalClosureCancelsLaterWorkAndReportsTheClosureWatermark() async throws {
+    func enrollmentEndCountsUnansweredWorkAsMissedAndKeepsTheStreamOpen() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
             let enrollment = try assignment.task.enrollmentId.requireId()
             let end = try #require(assignment.task.cutoffAt)
-            let closureHead = try await Self.closeTasks(enrollmentID: enrollment, studyID: assignment.study, at: end, on: app)
+            let head = try await Self.reconcileTasks(enrollmentID: enrollment, studyID: assignment.study, at: end, on: app)
             try await TaskClock.$now.withValue({ end }) {
                 let closed = try await Self.taskStatus(studyID: assignment.study, on: app, expectedState: .ended)
-                #expect(closed.completed == 0 && closed.upcoming == 0 && closed.watermark == closureHead && closureHead > 0)
+                #expect(closed.completed == 0 && closed.upcoming == 0 && closed.watermark == head && head > 0)
                 #expect(closed.open == 0 && closed.due == closed.missed)
                 #expect(closed.computedThrough == end)
             }

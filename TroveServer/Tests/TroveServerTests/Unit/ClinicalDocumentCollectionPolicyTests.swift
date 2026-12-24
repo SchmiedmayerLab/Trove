@@ -63,7 +63,12 @@ struct ClinicalDocumentCollectionPolicyTests {
         let cda = try CollectionScopePresentation.markdown(requirements: [requirement(.cdaSourceDocumentPeriod)], locale: locale)
         #expect(clinical.contains(locale == "de" ? "heruntergeladen" : "downloaded"))
         #expect(clinical.contains(locale == "de" ? "vollständige Originaldokument" : "complete original document"))
-        #expect(cda.contains(locale == "de" ? "vom Ersteller" : "assigned by the creator"))
+        #expect(cda.contains("effectiveTime"))
+        #expect(cda.contains(locale == "de" ? "Kann HealthKit den Dokumentzeitpunkt nicht lesen" : "If HealthKit cannot read the document time"))
+        #expect(cda.contains("UTC"))
+        #expect(cda.contains(locale == "de" ? "Behandlungs- oder Downloadzeitpunkt" : "when the document was downloaded"))
+        #expect(cda.contains(locale == "de" ? "Datumsangaben der erstellenden App" : "dates supplied by the creating app"))
+        #expect(cda.contains(locale == "de" ? "Behandlungen außerhalb dieses Zeitraums" : "care outside this window"))
         #expect(cda.contains(locale == "de" ? "Dokumentfreigabe" : "document authorization"))
     }
 }

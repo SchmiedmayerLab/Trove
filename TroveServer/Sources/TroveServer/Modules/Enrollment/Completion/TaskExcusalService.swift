@@ -86,10 +86,8 @@ extension ConsentService {
                 throw ServerError.notFound("Task not found")
             }
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
-            // A withdrawn or closed enrollment's stream ends with its closure removals; it takes no later outcome.
-            guard enrollment.taskClosureBase == nil, enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
-                throw ServerError.conflict("The enrollment is closed")
-            }
+            // Work missed at the enrollment end can still be excused, as long as a late response could still complete it.
+            guard enrollment.withdrawnAt == nil else { throw ServerError.enrollmentWithdrawn }
             try await StudyLifecycle.current(studyID: studyID, on: transaction).requireDataCollection()
             let store = try TaskOccurrenceStore(
                 on: transaction,

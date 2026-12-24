@@ -255,3 +255,47 @@ enum HostedAuthoringUsage {
         guard existing != nil else { throw Failure.unavailable }
     }
 }
+
+
+extension HostedAuthoringUsage {
+    /// Called under the authoring job lock, before the next disclosure intent is inserted.
+    static func remainingBudget(
+        _ budget: HostedAuthoringInference.Budget,
+        binding: StudyService.HostedAuthoringBinding,
+        credential: InferenceConnectionService.ApprovedCredential,
+        correctionsNeeded: Int,
+        on transaction: any Database
+    ) async throws -> HostedAuthoringInference.Budget {
+        guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
+        let rows = try await sql.raw("""
+            SELECT previous_review_digest, outcome, measured_input, measured_output, route_id, route_generation
+            FROM hosted_authoring_attempts
+            WHERE job_id = \(bind: binding.target.jobID) AND (outcome IS NULL OR outcome <> 'not_sent') LIMIT 5
+            """)
+            .all()
+        guard max(1, correctionsNeeded) <= 5 - rows.count else { throw Failure.exhausted }
+        let alreadyStarted = try rows.contains {
+            try $0.decode(column: "previous_review_digest", as: String?.self) == binding.previousReviewSHA256
+        }
+        guard correctionsNeeded > 0 || !alreadyStarted else { throw Failure.unavailable }
+        var input = budget.inputTokens
+        var output = budget.outputTokens
+        var priorInput: Int?
+        for row in rows {
+            guard try row.decode(column: "outcome", as: String?.self) == "measured",
+                  try row.decode(column: "route_id", as: String.self) == credential.routeID,
+                  try row.decode(column: "route_generation", as: Int.self) == credential.routeGeneration else {
+                throw Failure.unavailable
+            }
+            let spentInput = try row.decode(column: "measured_input", as: Int.self)
+            let spentOutput = try row.decode(column: "measured_output", as: Int.self)
+            priorInput = max(priorInput ?? 0, spentInput)
+            guard spentInput < input, spentOutput < output else { throw Failure.exhausted }
+            input -= spentInput
+            output -= spentOutput
+        }
+        return .init(
+            inputBytes: budget.inputBytes, outputBytes: budget.outputBytes, inputTokens: input, outputTokens: output, priorInput: priorInput
+        )
+    }
+}

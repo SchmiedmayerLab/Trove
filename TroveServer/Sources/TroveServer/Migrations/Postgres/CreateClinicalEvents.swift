@@ -24,9 +24,14 @@ struct CreateClinicalEvents: AsyncMigration {
         "clinical_output_dependencies", "study_data_grants", "clinical_attribution_commands"
     ]
 
+    /// Admits the PostgreSQL task observation finalization writer at the event header.
+    var taskObservationFinalization = false
+
     func prepare(on database: any Database) async throws {
         try await database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await createEvents(on: transaction)
+            try await protectClinicalEventInserts(postgres: transaction is any PostgresDatabase, on: sql)
             try await createRepresentations(on: transaction)
             try await ClinicalRecordSchema.create(on: transaction)
             try await createNodes(on: transaction)
@@ -51,12 +56,12 @@ struct CreateClinicalEvents: AsyncMigration {
                     name: "clinical_attribution_event_fk"
                 )
                 .create()
-            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await sql.raw("CREATE INDEX clinical_point_time ON clinical_point_facts (profile, effective_at, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_enrollment ON study_data_grants (enrollment_id, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_study ON study_data_grants (study_id, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_order ON study_data_grants (study_id, received_at, event_id)").run()
             try await protectRecords(on: sql, postgres: transaction is any PostgresDatabase)
+            if taskObservationFinalization { try await Self.createTaskObservationFinalizationTriggers(on: sql) }
         }
     }
 
@@ -194,6 +199,14 @@ struct CreateClinicalEvents: AsyncMigration {
             }
             if transaction is any PostgresDatabase {
                 try await sql.raw("DROP FUNCTION trove_reject_clinical_mutation()").run()
+                try await sql.raw("DROP FUNCTION public.trove_guard_clinical_event_source_admission()").run()
+            }
+            if taskObservationFinalization {
+                try await sql.raw("""
+                    DROP FUNCTION public.trove_guard_task_observation_child(), public.trove_require_task_observation_header_custody(),
+                        public.trove_require_task_observation_graph_draft()
+                    """)
+                    .run()
             }
         }
     }
@@ -223,6 +236,46 @@ struct CreateClinicalEvents: AsyncMigration {
                         .run()
                 }
             }
+        }
+    }
+}
+
+
+extension CreateClinicalEvents {
+    /// Task sources stay closed at the event table. With finalization, only the receipt-bound finalization writer passes.
+    private func protectClinicalEventInserts(postgres: Bool, on sql: any SQLDatabase) async throws {
+        let bindings: SQLQueryString = postgres ? "public.source_bindings" : "main.source_bindings"
+        let admittedSource: SQLQueryString = """
+            EXISTS (SELECT 1 FROM \(bindings) WHERE id = NEW.source_id AND kind IN ('participant-app', 'server-worker'))
+            """
+        if postgres {
+            try await sql.raw("""
+                CREATE FUNCTION public.trove_guard_clinical_event_source_admission() RETURNS trigger
+                LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+                BEGIN
+                    IF \(admittedSource) THEN RETURN NEW; END IF;
+                    RAISE EXCEPTION 'Source kind cannot admit a clinical event' USING ERRCODE = '23514';
+                END;
+                $$
+                """)
+                .run()
+            try await sql.raw("REVOKE ALL ON FUNCTION public.trove_guard_clinical_event_source_admission() FROM PUBLIC").run()
+            let writers: SQLQueryString = taskObservationFinalization
+                ? "WHEN (\(CreateTaskObservationFinalization.otherWriters))"
+                : ""
+            try await sql.raw("""
+                CREATE TRIGGER clinical_event_source_admission BEFORE INSERT ON clinical_events
+                FOR EACH ROW \(writers) EXECUTE FUNCTION public.trove_guard_clinical_event_source_admission()
+                """)
+                .run()
+            try await sql.raw("ALTER TABLE public.clinical_events ENABLE ALWAYS TRIGGER clinical_event_source_admission").run()
+        } else {
+            try await sql.raw("""
+                CREATE TRIGGER clinical_event_source_admission BEFORE INSERT ON clinical_events
+                WHEN NOT \(admittedSource)
+                BEGIN SELECT RAISE(ABORT, 'Source kind cannot admit a clinical event'); END
+                """)
+                .run()
         }
     }
 }

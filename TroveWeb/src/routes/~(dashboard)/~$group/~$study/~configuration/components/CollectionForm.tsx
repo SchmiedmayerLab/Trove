@@ -424,9 +424,11 @@ const CollectionControls = ({
             )}
             {measurement.timeBasis === "cda-source-document-period" && (
               <p className="text-text-tertiary text-sm">
-                Select by the document dates assigned by its creator, not care
-                or download dates. Participants review and authorize each
-                complete CDA document in HealthKit.
+                Select using the CDA effectiveTime stored by HealthKit. If
+                HealthKit cannot read it, it uses the dates supplied by the
+                creating app. These dates do not indicate care or download
+                times. Participants review and authorize each complete CDA
+                document in HealthKit.
               </p>
             )}
             {measurement.isOriginalRecording && (

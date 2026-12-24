@@ -57,6 +57,10 @@ struct ParticipantTaskReceiptTests {
         return counts
     }
 
+    private static func title(of response: TestingHTTPResponse) throws -> String {
+        try Fixture.decode(Components.Schemas.ProblemDetails.self, from: response).title
+    }
+
     private static func disclosureCount(_ receiptID: String, on app: Application) async throws -> Int {
         let sql = try #require(app.db as? any SQLDatabase)
         return try await sql.raw("""
@@ -75,9 +79,11 @@ struct ParticipantTaskReceiptTests {
             let command = UUID()
             let unconfirmed = try await Self.lookup(task.id, session: UUID().uuidString.lowercased(), command: command, bearer: owner, on: app)
             #expect(unconfirmed.status == .preconditionFailed)
+            #expect(try Self.title(of: unconfirmed) == "Task Session Not Confirmed")
             let session = try await Fixture.startHTTPSession(task, owner: owner, language: "en-US", on: app)
             let pending = try await Self.lookup(task.id, session: session.id, command: command, bearer: owner, on: app)
             #expect(pending.status == .notFound)
+            #expect(try Self.title(of: pending) == "Task Receipt Not Found")
             #expect(pending.headers.first(name: "Cache-Control") == "no-store")
             let accepted = try await Self.submit(session, command: command, owner: owner, failure: failure, on: app)
             let domainBefore = try await Self.domainCounts(on: app)
@@ -103,7 +109,7 @@ struct ParticipantTaskReceiptTests {
     }
 
     @Test(arguments: [false, true])
-    func studyClosurePreservesAcceptedReceiptsUntilEnrollmentEnds(failure: Bool) async throws {
+    func studyClosureAndEnrollmentEndPreserveAcceptedReceipts(failure: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
             let task = assignment.task
@@ -125,14 +131,13 @@ struct ParticipantTaskReceiptTests {
             }
             let end = try #require(try await Enrollment.find(enrollmentID, on: app.db)?.endsAt)
             let service = app.grove[ConsentService.self]
-            await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                await TaskClock.$now.withValue({ end }) {
-                    #expect(await Fixture.refuses(.conflict) {
-                        try await service.taskReceipt(task: task.id, session: session.id.requireId(), command: command)
-                    })
+            let afterEnd = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await TaskClock.$now.withValue({ end }) {
+                    try await service.taskReceipt(task: task.id, session: session.id.requireId(), command: command)
                 }
             }
-            #expect(try await Self.disclosureCount(accepted.id, on: app) == 3)
+            #expect(afterEnd == accepted.receipt)
+            #expect(try await Self.disclosureCount(accepted.id, on: app) == 4)
         }
     }
 
@@ -155,6 +160,7 @@ struct ParticipantTaskReceiptTests {
             let denied = try await Self.lookup(task.id, session: session.id, command: command, bearer: foreign, on: app)
             #expect(denied.status == .notFound && !denied.body.string.contains(accepted.id))
             #expect(denied.headers.first(name: "Cache-Control") == "no-store")
+            #expect(try Self.title(of: denied) == "Not Found")
             #expect(try Fixture.decode(Components.Schemas.ProblemDetails.self, from: denied).detail
                 == Fixture.decode(Components.Schemas.ProblemDetails.self, from: notFound).detail)
             let anonymous = try await Self.lookup(task.id, session: session.id, command: command, bearer: nil, on: app)

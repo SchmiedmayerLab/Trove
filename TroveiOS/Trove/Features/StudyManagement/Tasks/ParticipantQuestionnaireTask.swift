@@ -88,6 +88,10 @@ struct ParticipantQuestionnaireTask: View {
             return .accepted
         case .rejected:
             return .rejected
+        case .notSent:
+            return .pending(.notSent)
+        case .unconfirmed:
+            return .pending(.unconfirmed)
         case nil:
             break
         }
@@ -289,12 +293,12 @@ extension ParticipantQuestionnaireTask {
             system: FHIRPrimitive(FHIRURI(system)),
             value: FHIRPrimitive(FHIRString(enrollment.uuidString.lowercased()))
         )
-        let response = try ResourceBuilder().response(
+        let response = try ParticipantQuestionnaireResponse.build(
             from: answers,
+            publishedQuestionnaire: active.instrument.questionnaire,
             subject: Reference(identifier: identifier, type: "Patient"),
             renderedIn: locale,
-            authored: authored,
-            authoredTimeZone: .current
+            authored: (authored, .current)
         )
         let payload = TaskOutcomeCommand.Payload.completion(response: try JSONEncoder().encode(response))
         let command = try await stage(payload, for: active.instrument, account: active.account)

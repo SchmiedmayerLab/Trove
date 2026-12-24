@@ -80,7 +80,18 @@ esac
     def test_sql_rejections_are_errors_not_successful_psql_quit(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
         self.assertNotIn("\\quit", source)
-        self.assertEqual(source.count("RAISE EXCEPTION"), 2)
+        self.assertNotRegex(source, r"(?m)^\s*\\q(?=\s|$)")
+        for condition, message in (
+            ("missing_schema", "Initialize the database schema before granting runtime access"),
+            ("unsafe_role", "Refusing to repurpose an owner, privileged, or member role as the application login"),
+            ("reserved_finalization_role", "Finalization principals cannot be provisioned as general runtime logins"),
+            ("finalization_installed", "The operator configuration does not match the task observation finalization schema"),
+        ):
+            with self.subTest(condition=condition):
+                self.assertRegex(
+                    source,
+                    rf"\\if :{condition}\s+DO \$\$ BEGIN RAISE EXCEPTION '{message}'; END \$\$;\s+\\endif",
+                )
 
     def test_runtime_grants_cover_exactly_the_clinical_custody_tables(self):
         migration = (ROOT / "TroveServer/Sources/TroveServer/Migrations/Postgres/CreateClinicalEvents.swift").read_text()
@@ -145,9 +156,9 @@ esac
             },
         })
 
-    def test_provider_grants_cover_every_provider_table_without_deletion(self):
+    def test_provider_grants_cover_every_provider_table_and_delete_only_staged_bytes(self):
         sources = ROOT / "TroveServer/Sources/TroveServer"
-        schemas = [*sources.glob("Migrations/Postgres/*Provider*.swift"), sources / "Modules/Provider/ProviderWorkerSchema.swift"]
+        schemas = list(sources.glob("Migrations/Postgres/*Provider*.swift"))
         expected = {table for path in schemas for table in re.findall(r'schema\("(provider_[a-z_]+)"\)', path.read_text())}
         append_only = set(re.findall(
             r'protect\(table: "(provider_[a-z_]+)"', "".join(path.read_text() for path in schemas)
@@ -159,13 +170,12 @@ esac
             for table in re.findall(r"public\.(provider_[a-z_]+)", tables):
                 privileges.setdefault(table, set()).add(" ".join(granted.split()))
         self.assertEqual(set(privileges), expected)
-        self.assertEqual(append_only, {"provider_global_scopes", "provider_query_coverage", "provider_conversion_instants"})
+        self.assertEqual(append_only, {"provider_global_scopes", "provider_conversion_instants"})
         self.assertEqual(privileges, {
             "provider_registrations": {"SELECT, INSERT, UPDATE"}, "provider_connections": {"SELECT, INSERT, UPDATE"},
             "provider_link_intents": {"SELECT, INSERT, UPDATE"}, "provider_checkpoints": {"SELECT, INSERT, UPDATE"},
-            "provider_worker_states": {"SELECT, INSERT, UPDATE"},
-            "provider_staged_records": {"SELECT, INSERT", "UPDATE (event_id)"},
-            "provider_query_coverage": {"SELECT, INSERT"}, "provider_conversion_instants": {"SELECT, INSERT"},
+            "provider_staged_records": {"SELECT, INSERT, DELETE", "UPDATE (event_id)"},
+            "provider_conversion_instants": {"SELECT, INSERT"},
             "provider_global_scopes": {"SELECT, INSERT"}, "provider_dispatch_budgets": {"SELECT, UPDATE"},
         })
         for table in append_only:

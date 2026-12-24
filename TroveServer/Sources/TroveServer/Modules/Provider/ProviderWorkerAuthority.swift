@@ -44,7 +44,10 @@ struct ProviderWorkerAuthority: Sendable {
         let connection: ProviderConnection
         let source: SourceBinding
         let audit: AuditEvent.Context
+        /// The current demands within the windows and the cutoff of the checkpoint.
         let demands: [ProviderDemand]
+        /// Every current demand of the connection.
+        let current: [ProviderDemand]
     }
 
     let participantID: UUID
@@ -55,7 +58,6 @@ struct ProviderWorkerAuthority: Sendable {
     let checkpointID: UUID
     let checkpointGeneration: Int64
     let leaseID: UUID
-    let sourceToken: String
     let worker: ProviderWorkerIdentity
 
     func lock(on database: any Database, now: Date = Date()) async throws -> Authorized {
@@ -63,13 +65,12 @@ struct ProviderWorkerAuthority: Sendable {
         let approved = try await ProviderRegistrationStore.requireApproved(registrationID, on: database, lock: true)
         let connection = try await ProviderSQL.connection(connectionID, on: database)
         guard approved.generation == registrationGeneration,
-              approved.configuration.sourceTokens.contains(sourceToken),
               connection.participantID == participantID, connection.registrationID == registrationID,
               connection.generation == connectionGeneration, connection.status != .disconnected else { throw ProviderFailure.fenced }
         let sql = try ProviderSQL.sql(database)
         guard let checkpoint = try await sql.raw("""
             SELECT * FROM provider_checkpoints WHERE id = \(bind: checkpointID) AND connection_id = \(bind: connectionID)
-                AND source_token = \(bind: sourceToken) AND generation = \(bind: checkpointGeneration)
+                AND generation = \(bind: checkpointGeneration)
                 AND lease_id = \(bind: leaseID) AND lease_until > \(bind: now) AND status IN ('fetching', 'staged')
             """)
             .first(),
@@ -83,30 +84,23 @@ struct ProviderWorkerAuthority: Sendable {
         guard source.participantID == participantID,
               source.kind == .serverWorker, source.revokedAt == nil,
               source.repositoryKind == approved.configuration.provider.repositoryKind else { throw ProviderFailure.fenced }
-        let reconciliation = try checkpoint.decode(column: "purpose", as: String.self) == ProviderCheckpoint.Purpose.reconciliation.rawValue
         let queryAsOf = try checkpoint.decode(column: "query_as_of", as: Date.self)
-        let currentDemands = try await ProviderDemandStore.load(
-            participantID: participantID,
-            registration: approved.configuration,
-            sourceToken: sourceToken,
-            asOf: now,
-            purpose: retained ? .retainedCustody : (reconciliation ? .closedWindowReconciliation : .acquisition),
-            on: database
+        let current = try await ProviderDemandStore.load(
+            participantID: participantID, registration: approved.configuration, now: now, on: database
         )
-        .map { demand in
+        let demands = try ProviderCheckpoint(row: checkpoint).coverage.intersecting(current).map { demand in
             var bounded = demand
             bounded.asOf = min(demand.asOf, queryAsOf)
             return bounded
         }
-        let retainedCheckpoint = try ProviderCheckpoint(row: checkpoint)
-        let demands = try retainedCheckpoint.coverage.intersecting(currentDemands)
         guard !demands.isEmpty else { throw ProviderFailure.scopeLost }
         return try await Authorized(
             registrationID: registrationID,
             connection: connection,
             source: source,
             audit: worker.audit(participantID: participantID, on: database),
-            demands: demands
+            demands: demands,
+            current: current
         )
     }
 }

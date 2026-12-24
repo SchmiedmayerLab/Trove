@@ -244,7 +244,7 @@ struct TaskOutcomeTimingTests {
                 } else {
                     failure ? TaskResultEvidence.deviceTimeBeyondCeiling : TaskResultEvidence.invalidOutput
                 }
-                let clock = AdvancingTaskClock(before: recorded, after: recorded.addingTimeInterval(-seconds), earlierReads: failure ? 2 : 5)
+                let clock = AdvancingTaskClock(before: recorded, after: recorded.addingTimeInterval(-seconds), earlierReads: failure ? 1 : 3)
                 await TaskClock.$now.withValue({ clock.read() }) {
                     await #expect { try await submit() } throws: {
                         ($0 as? ServerError)?.status == error.status && ($0 as? ServerError)?.detail == error.detail

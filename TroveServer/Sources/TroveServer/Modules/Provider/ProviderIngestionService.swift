@@ -16,14 +16,20 @@ import TroveAPITypes
 
 /// One bounded page per dispatch. Accepted records and the page checkpoint commit independently and recover exactly.
 struct ProviderIngestionService: Sendable {
-    enum Outcome: Sendable { case accepted, noCurrentDemand, deferred }
-    enum Preparation: Sendable { case dispatch(Dispatch), noCurrentDemand, deferred }
-
     struct Dispatch: Sendable {
         let authority: ProviderWorkerAuthority
         let request: ProviderAcquisitionRequest
         let pageSequence: Int64
         let staged: Bool
+
+        /// The provider time that this pass covers: the smaller of the first page's time and the cutoff.
+        func resumeFrom(after page: ProviderAcquisitionPage) throws -> Int64? {
+            guard case .changes = request.query else {
+                return nil
+            }
+            guard let resumeFrom = page.resumeFrom else { throw ProviderFailure.invalidPayload }
+            return resumeFrom
+        }
     }
 
     let database: any Database
@@ -34,7 +40,6 @@ struct ProviderIngestionService: Sendable {
     let facts: ProviderAcquisitionFacts
     let limits: EventSubmissionLimits.Configuration
     let client: any ProviderAcquisitionClient
-    var dormantRetention: TimeInterval = 86_400
 
     private static func omissionID(source: UUID, digest: String) -> UUID {
         var bytes = Array(SHA256.hash(data: Data((source.uuidString.lowercased() + "/" + digest).utf8)).prefix(16))
@@ -46,65 +51,101 @@ struct ProviderIngestionService: Sendable {
         ))
     }
 
-    /// A configured provider implementation may process only the exact source tokens it qualifies.
-    func run(connectionID: UUID, sourceToken: String, now: Date = Date()) async throws -> Bool {
-        try await collect(connectionID: connectionID, sourceToken: sourceToken, now: now) == .accepted
+    /// Performs one due checkpoint and keeps a failure with it. Returns false when it turned out to need nothing.
+    func perform(_ work: ProviderWorkerStore.Work, now: Date = Date()) async throws -> Bool {
+        let checkpointID = try await checkpoint(of: work, now: now)
+        var failed: Dispatch?
+        do {
+            if work.purpose == .changes {
+                let retained = ProviderRetainedAttribution(database: database, worker: worker, provider: client.provider)
+                if try await retained.run(connectionID: work.connectionID, now: now) > 0 {
+                    return true
+                }
+            }
+            guard let dispatch = try await prepare(checkpointID, connectionID: work.connectionID, now: now) else {
+                return false
+            }
+            failed = dispatch
+            try await collect(dispatch, now: now)
+            return true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let seconds = (error as? ServerError)?.clockWait {
+                try await postpone(checkpointID, dispatch: failed, seconds: seconds, now: now)
+            } else {
+                try await fail(checkpointID, dispatch: failed, failure: .classify(error), now: now)
+            }
+            throw error
+        }
     }
 
-    func collect(connectionID: UUID, sourceToken: String, now: Date = Date()) async throws -> Outcome {
-        guard client.qualifiedSourceTokens.contains(sourceToken) else { throw ProviderFailure.invalidConfiguration }
-        let retained = ProviderRetainedAttribution(database: database, worker: worker, provider: client.provider)
-        if try await retained.run(connectionID: connectionID, sourceToken: sourceToken, now: now) > 0 {
-            return .accepted
+    private func checkpoint(of work: ProviderWorkerStore.Work, now: Date) async throws -> UUID {
+        if let id = work.checkpointID {
+            return id
         }
-        let dispatch: Dispatch
-        switch try await preparation(connectionID: connectionID, sourceToken: sourceToken, now: now) {
-        case .dispatch(let prepared): dispatch = prepared
-        case .noCurrentDemand: return .noCurrentDemand
-        case .deferred: return .deferred
+        return try await database.transaction { transaction in
+            let connection = try await ProviderSQL.connection(work.connectionID, on: transaction)
+            try await ProviderSQL.lockParticipant(connection.participantID, on: transaction)
+            return try await ProviderCheckpointStore(connectionID: connection.id, sql: ProviderSQL.sql(transaction)).ensureFeed(now: now)
         }
+    }
+
+    private func collect(_ dispatch: Dispatch, now: Date) async throws {
         if !dispatch.staged {
             let credentials = try await credentialService.credentials(for: dispatch.authority, now: now)
-            let page = try await client.fetch(dispatch.request, credentials: credentials)
-            try Task.checkCancellation()
-            try await stage(page, dispatch: dispatch)
+            do {
+                let page = try await client.fetch(dispatch.request, credentials: credentials)
+                try Task.checkCancellation()
+                try await stage(page, dispatch: dispatch, now: now)
+            } catch ProviderFailure.reauthorizationRequired {
+                try await credentialService.reject(dispatch.authority)
+                throw ProviderFailure.reauthorizationRequired
+            } catch ProviderFailure.capacityExceeded {
+                guard case .history = dispatch.request.query, try await split(dispatch, now: now) else { throw ProviderFailure.capacityExceeded }
+                return
+            }
         }
         try await drain(dispatch)
-        return .accepted
+        try await complete(dispatch, now: now)
     }
 
-    private func stage(_ page: ProviderAcquisitionPage, dispatch: Dispatch) async throws {
-        guard page.records.count <= 256, page.excludedRows >= 0, page.excludedRows <= 100_000,
+    /// An answer that is not complete and bounded is not used at all; its range is divided instead.
+    private func split(_ dispatch: Dispatch, now: Date) async throws -> Bool {
+        try await database.transaction { transaction in
+            _ = try await dispatch.authority.lock(on: transaction)
+            let store = try ProviderCheckpointStore(connectionID: dispatch.authority.connectionID, sql: ProviderSQL.sql(transaction))
+            return try await store.split(store.checkpoint(dispatch.authority.checkpointID), now: now)
+        }
+    }
+
+    private func stage(_ page: ProviderAcquisitionPage, dispatch: Dispatch, now: Date) async throws {
+        guard page.records.count <= ProviderAcquisitionPage.maximumRecords, page.excludedRows >= 0, page.excludedRows <= 100_000,
               page.complete == (page.nextCursor == nil),
               page.nextCursor.map({ !$0.isEmpty && $0.utf8.count <= 4096 && $0 != dispatch.request.cursor }) ?? true else {
             throw ProviderFailure.invalidPayload
         }
-        var total = 0
-        for bytes in page.records {
-            guard !bytes.isEmpty, bytes.count <= limits.recordBytes, bytes.count <= limits.bundleBytes - total else {
-                throw ProviderFailure.capacityExceeded
-            }
-            total += bytes.count
-        }
+        let resumeFrom = try dispatch.resumeFrom(after: page)
+        guard page.records.allSatisfy({ !$0.isEmpty && $0.count <= limits.recordBytes }) else { throw ProviderFailure.capacityExceeded }
+        let continueUntil = page.complete ? nil : now.addingTimeInterval(ProviderCheckpoint.maximumPageDelay)
         // Complete validation precedes staging. The original page remains unacknowledged on any failure.
-        for bytes in page.records {
-            let identity = try await validator.validate(bytes)
-            let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: identity)
-            guard event.outputs.allSatisfy({ $0.sourceTypeIdentifier == dispatch.authority.sourceToken }) else {
-                throw ProviderFailure.scopeLost
-            }
+        let records = try await unaccepted(page.records, dispatch: dispatch)
+        let tokens = Set(dispatch.request.demands.map(\.sourceToken))
+        for record in records {
+            let identity = try await validator.validate(record.bytes)
+            let event = try FHIRPointProjection.project(validatedBytes: record.bytes, validatorIdentity: identity)
+            guard event.outputs.allSatisfy({ $0.sourceTypeIdentifier.map { tokens.contains($0) } ?? false }) else { throw ProviderFailure.scopeLost }
         }
         try await CollectionOmissionStore.admissionTransaction(on: database) { transaction in
             let authorized = try await dispatch.authority.lock(on: transaction)
             let sql = try ProviderSQL.sql(transaction)
-            for (ordinal, bytes) in page.records.enumerated() {
-                let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            for (ordinal, record) in records.enumerated() {
                 try await sql.raw("""
                     INSERT INTO provider_staged_records (
                         id, checkpoint_id, page_sequence, ordinal, record_bytes, record_digest, target_intent
                     ) VALUES (
                         \(bind: UUID()), \(bind: dispatch.authority.checkpointID), \(bind: dispatch.pageSequence),
-                        \(bind: ordinal), \(bind: bytes), \(bind: digest), 'current-demand'
+                        \(bind: ordinal), \(bind: record.bytes), \(bind: record.digest), 'current-demand'
                     )
                     """)
                     .run()
@@ -112,7 +153,8 @@ struct ProviderIngestionService: Sendable {
             try await retain(page.omissions, requestedDemands: dispatch.request.demands, authorized: authorized, on: transaction)
             try await sql.raw("""
                 UPDATE provider_checkpoints SET status = 'staged', next_cursor = \(bind: page.nextCursor),
-                    page_complete = \(bind: page.complete), excluded_rows = \(bind: page.excludedRows)
+                    page_complete = \(bind: page.complete), excluded_rows = \(bind: page.excludedRows),
+                    resume_from = \(bind: resumeFrom), continue_until = \(bind: continueUntil)
                 WHERE id = \(bind: dispatch.authority.checkpointID)
                 """)
                 .run()
@@ -126,6 +168,24 @@ struct ProviderIngestionService: Sendable {
         }
     }
 
+    /// Passes overlap, so most versions of a page are already in custody. Their exact bytes identify them.
+    private func unaccepted(_ records: [Data], dispatch: Dispatch) async throws -> [(bytes: Data, digest: String)] {
+        let records = records.map { (bytes: $0, digest: SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined()) }
+        guard !records.isEmpty else {
+            return []
+        }
+        let accepted = try await ProviderSQL.sql(database)
+            .raw("""
+                SELECT DISTINCT retained.record_digest FROM provider_staged_records retained
+                JOIN provider_checkpoints checkpoint ON checkpoint.id = retained.checkpoint_id
+                WHERE checkpoint.connection_id = \(bind: dispatch.authority.connectionID) AND retained.event_id IS NOT NULL
+                    AND retained.record_digest IN (\(binds: records.map(\.digest)))
+                """)
+            .all()
+            .map { try $0.decode(column: "record_digest", as: String.self) }
+        return records.filter { !accepted.contains($0.digest) }
+    }
+
     /// Each omission targets the current demands whose window contains its row, one entry per demanded profile.
     /// Its identity derives from the source and content, so fetching the same page again retains no second entry.
     private func retain(
@@ -134,12 +194,12 @@ struct ProviderIngestionService: Sendable {
         authorized: ProviderWorkerAuthority.Authorized,
         on transaction: any Database
     ) async throws {
-        guard omissions.count <= 256 else { throw ProviderFailure.invalidPayload }
+        guard omissions.count <= ProviderAcquisitionPage.maximumRecords else { throw ProviderFailure.invalidPayload }
         let store = CollectionOmissionStore(
             database: transaction, source: authorized.source, auditContext: authorized.audit, providerConnection: authorized.connection
         )
         for omission in omissions {
-            let coversOmission: (ProviderDemand) -> Bool = { ($0.start..<$0.end).contains(omission.effectiveAt) }
+            let coversOmission: (ProviderDemand) -> Bool = { $0.sourceToken == omission.sourceToken && $0.covers(omission.effectiveAt) }
             guard requestedDemands.contains(where: coversOmission) else { continue }
             let matching = authorized.demands.filter(coversOmission)
             guard !matching.isEmpty else { throw ProviderFailure.scopeLost }
@@ -169,13 +229,15 @@ struct ProviderIngestionService: Sendable {
 
     private func drain(_ dispatch: Dispatch) async throws {
         let sql = try ProviderSQL.sql(database)
+        var ordinal = -1
         while let row = try await sql.raw("""
-            SELECT id, record_bytes, record_digest FROM provider_staged_records
+            SELECT id, ordinal, record_bytes, record_digest FROM provider_staged_records
             WHERE checkpoint_id = \(bind: dispatch.authority.checkpointID) AND page_sequence = \(bind: dispatch.pageSequence)
-                AND event_id IS NULL ORDER BY ordinal LIMIT 1
+                AND event_id IS NULL AND ordinal > \(bind: ordinal) ORDER BY ordinal LIMIT 1
             """)
             .first() {
             try Task.checkCancellation()
+            ordinal = try row.decode(column: "ordinal", as: Int.self)
             let id = try row.decode(column: "id", as: UUID.self)
             let bytes = try row.decode(column: "record_bytes", as: Data.self)
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -183,6 +245,14 @@ struct ProviderIngestionService: Sendable {
             let validatorIdentity = try await validator.validate(bytes)
             let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: validatorIdentity)
             try await database.transaction { transaction in
+                let authorized = try await dispatch.authority.lock(on: transaction)
+                guard try event.collectionOutputs.contains(where: { output in try authorized.demands.contains { try $0.contains(output) } }) else {
+                    // The last consent for this record was withdrawn after it was staged.
+                    let sql = try ProviderSQL.sql(transaction)
+                    try await sql.raw("DELETE FROM provider_staged_records WHERE id = \(bind: id) AND event_id IS NULL").run()
+                    try await ProviderCheckpointStore(connectionID: dispatch.authority.connectionID, sql: sql).drop(except: authorized.current)
+                    return
+                }
                 let receipt = try await ClinicalEventStore(database: transaction).accept(
                     event, commandID: id, worker: dispatch.authority, on: transaction
                 )
@@ -193,56 +263,5 @@ struct ProviderIngestionService: Sendable {
                     .run()
             }
         }
-        let exhausted = try await complete(dispatch)
-        if exhausted { throw ProviderFailure.capacityExceeded }
-    }
-
-    private func complete(_ dispatch: Dispatch) async throws -> Bool {
-        try await database.transaction { transaction in
-            let authorized = try await dispatch.authority.lock(on: transaction)
-            let sql = try ProviderSQL.sql(transaction)
-            let row = try await stagedPage(dispatch, on: sql)
-            let complete = try row.decode(column: "page_complete", as: Bool.self)
-            guard dispatch.pageSequence < Int64.max else { throw ProviderFailure.capacityExceeded }
-            let exhausted = !complete && dispatch.pageSequence >= ProviderCheckpoint.maximumPages
-            let status = complete ? "complete" : (exhausted ? "blocked" : "ready")
-            try await sql.raw("""
-                UPDATE provider_checkpoints SET status = \(bind: status),
-                    cursor = \(bind: row.decode(column: "next_cursor", as: String?.self)), next_cursor = NULL,
-                    accepted_through = \(bind: complete ? dispatch.request.window.upperBound : nil),
-                    lease_id = NULL, lease_until = NULL, acquired_at = NULL, acquisition_facts = NULL,
-                    page_sequence = page_sequence + 1 WHERE id = \(bind: dispatch.authority.checkpointID)
-                """)
-                .run()
-            try await sql.raw("""
-                UPDATE provider_connections SET last_successful_fetch = \(bind: Date()), next_attempt = \(bind: Date().addingTimeInterval(60))
-                WHERE id = \(bind: dispatch.authority.connectionID)
-                """)
-                .run()
-            try await AuditRepository.recordMutation(.init(
-                context: authorized.audit,
-                action: .providerPageAccepted,
-                scope: .participantProvider(participantID: dispatch.authority.participantID, registrationID: dispatch.authority.registrationID),
-                target: .init(id: dispatch.authority.checkpointID, version: String(dispatch.pageSequence))
-            ), on: transaction)
-            return exhausted
-        }
-    }
-
-    /// The staged checkpoint row, once every record of the dispatched page has been accepted.
-    private func stagedPage(_ dispatch: Dispatch, on sql: any SQLDatabase) async throws -> any SQLRow {
-        let row = try await sql.raw("""
-            SELECT page_complete, next_cursor FROM provider_checkpoints WHERE id = \(bind: dispatch.authority.checkpointID) AND status = 'staged'
-            """)
-            .first()
-        let unaccepted = try await sql.raw("""
-            SELECT id FROM provider_staged_records WHERE checkpoint_id = \(bind: dispatch.authority.checkpointID)
-                AND page_sequence = \(bind: dispatch.pageSequence) AND event_id IS NULL LIMIT 1
-            """)
-            .all()
-        guard let row, unaccepted.isEmpty else {
-            throw ProviderFailure.fenced
-        }
-        return row
     }
 }

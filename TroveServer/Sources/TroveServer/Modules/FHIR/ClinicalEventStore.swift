@@ -64,8 +64,8 @@ struct ClinicalEventStore: Sendable {
         _ event: ValidatedExchangeEvent, commandID: UUID, worker: ProviderWorkerAuthority, on transaction: any Database
     ) async throws -> ClinicalEventReceipt {
         let authorization = try await worker.lock(on: transaction)
-        guard event.retraction == nil, !event.outputs.isEmpty,
-              event.outputs.allSatisfy({ $0.sourceTypeIdentifier == worker.sourceToken }) else { throw ProviderFailure.scopeLost }
+        guard event.retraction == nil, let sourceToken = event.outputs.first?.sourceTypeIdentifier,
+              event.outputs.allSatisfy({ $0.sourceTypeIdentifier == sourceToken }) else { throw ProviderFailure.scopeLost }
         try validateSource(event, source: authorization.source)
         let targets = try ProviderDemandStore.targets(for: event.collectionOutputs, demands: authorization.demands)
         let sql = try sql(on: transaction)
@@ -80,7 +80,7 @@ struct ClinicalEventStore: Sendable {
                 throw ServerError.conflict("Provider record version conflicts with retained content")
             }
             _ = try await ClinicalAttributionStore(database: transaction).attribute(
-                eventID: eventID, commandID: commandID, targets: targets, authorization: authorization, sourceToken: worker.sourceToken
+                eventID: eventID, commandID: commandID, targets: targets, authorization: authorization, sourceToken: sourceToken
             )
             return try ClinicalEventReceipt(row: retained)
         }
@@ -203,6 +203,8 @@ struct ClinicalEventStore: Sendable {
         case .serverWorker:
             nativeIdentifiersMatch = event.nativeRecordIdentifiers.isEmpty && event.sleepSessionIdentifiers.isEmpty
                 && event.syncRecordIdentifiers.isEmpty
+        case .taskResponseWorker:
+            throw ServerError.forbidden("Task responses require receipt-scoped clinical admission")
         }
         // A shared record is retracted only on HealthKit's own deletion report for it. No other repository reports
         // deletions, and a sample that is merely absent on one installation produces no event at all.

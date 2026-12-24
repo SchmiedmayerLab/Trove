@@ -57,6 +57,15 @@ const collectionFailures: Record<
   recordsRefused: "records refused",
 };
 
+const historyLabels: Record<
+  NonNullable<StudyParticipantCollectionStatus["history"]>,
+  string
+> = {
+  loading: "Earlier provider data is loading",
+  complete: "Earlier provider data is complete",
+  failing: "Earlier provider data could not be loaded, retrying",
+};
+
 const adherence = (tasks: StudyParticipantTaskStatus) =>
   `${count(tasks.completedDue)} of ${count(tasks.due)} due`;
 
@@ -144,8 +153,11 @@ const CollectionWindow = ({
       <span>Last delivery {dateTime(item.lastDeliveryAt)}</span>
     )}
     {item.acceptedThrough && (
-      <span>Provider checked through {dateTime(item.acceptedThrough)}</span>
+      <span>
+        Provider data accepted through {dateTime(item.acceptedThrough)}
+      </span>
     )}
+    {item.history && <span>{historyLabels[item.history]}</span>}
     {item.refusedRecords > 0 && (
       <span>
         {count(item.refusedRecords)}{" "}

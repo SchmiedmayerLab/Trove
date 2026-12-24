@@ -53,6 +53,12 @@ final class ProviderConnectionsModel: Module, EnvironmentAccessible {
         self.configuredRedirect = configuredRedirect
     }
 
+    /// Whether the participant can sign in to the service: for the first time, again after a disconnection, or because the
+    /// authorization needs to be renewed.
+    func offersConnection(to registration: Components.Schemas.ProviderRegistration) -> Bool {
+        !connections.contains { $0.registrationId == registration.id && $0.state == .active && !$0.requiresReauthorization }
+    }
+
     func refresh() async {
         await perform { client, session in
             async let registrations = client.getParticipantProviderRegistrations(.init()).ok.body.json

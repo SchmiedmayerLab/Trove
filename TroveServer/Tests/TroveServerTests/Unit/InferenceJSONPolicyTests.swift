@@ -15,7 +15,10 @@ struct InferenceJSONPolicyTests {
     ])
     func keyringAliasesFailBeforeDecoding(_ json: String) throws {
         let data = Data(json.utf8)
-        try StrictJSONDocument.validate(data)
+        try StrictJSONDocument.validate(data, rejectCanonicalAliases: false)
+        #expect(throws: (any Error).self) {
+            try StrictJSONDocument.validate(data)
+        }
         _ = try JSONDecoder().decode([String: String].self, from: data)
         #expect(throws: (any Error).self) {
             try InferenceJSON.decode([String: String].self, from: data)

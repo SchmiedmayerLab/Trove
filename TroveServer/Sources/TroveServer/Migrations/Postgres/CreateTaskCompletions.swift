@@ -23,6 +23,7 @@ struct CreateTaskCompletions: AsyncMigration {
                 response_artifact_id UUID NOT NULL UNIQUE REFERENCES stored_artifacts(id) ON DELETE RESTRICT,
                 version \(version) NOT NULL CHECK (version > 0),
                 receipt TEXT NOT NULL,
+                CONSTRAINT task_completion_task_key UNIQUE (id, task_id),
                 FOREIGN KEY (task_id, session_id) REFERENCES task_sessions(task_id, id) ON DELETE RESTRICT
             ) \(tableOptions)
             """)

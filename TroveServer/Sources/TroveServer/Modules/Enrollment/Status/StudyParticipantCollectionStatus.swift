@@ -54,8 +54,10 @@ extension StudyParticipantStatusProjection {
     ) -> CollectionStatus {
         let outcome = evidence.outcome(now: now)
         var acceptedThrough: Date?
-        if case let .provider(coveredThrough, _, _) = evidence.source {
-            acceptedThrough = coveredThrough
+        var history: ProviderHistoryState?
+        if case let .provider(accepted, retained, _) = evidence.source {
+            acceptedThrough = accepted
+            history = retained
         }
         return .init(
             sourceKind: requirement.sourceKind == .serverWorker ? .serverWorker : .participantApp,
@@ -68,6 +70,7 @@ extension StudyParticipantStatusProjection {
             failure: outcome.failure,
             lastDeliveryAt: evidence.lastDelivery,
             acceptedThrough: acceptedThrough,
+            history: history.map(Components.Schemas.ProviderHistoryState.init),
             refusedRecords: evidence.refused
         )
     }
@@ -95,7 +98,13 @@ extension StudyParticipantStatusProjection {
             enrollmentID: enrollmentID, consentID: acceptance.consentID, requirements: requirements, ends: ends, now: now
         )
         var sources = CollectionSourceEvidence(
-            database: database, sql: sql, participantID: enrollment.$participant.id, enrollmentID: enrollmentID, studyID: studyID, now: now
+            database: database,
+            sql: sql,
+            participantID: enrollment.$participant.id,
+            enrollmentID: enrollmentID,
+            studyID: studyID,
+            isCollected: collectionClosedAt == nil,
+            now: now
         )
         var result: [CollectionStatus] = []
         for (index, requirement) in requirements.enumerated() {
@@ -104,7 +113,7 @@ extension StudyParticipantStatusProjection {
             let scanEnd = min(ends[index] ?? now, now)
             // A window that has not started discloses nothing about its source.
             let source: CollectionWindowEvidence.Source = requirement.start < scanEnd
-                ? try await sources.evidence(for: requirement, scanEnd: scanEnd)
+                ? try await sources.evidence(for: requirement)
                 : .unknown
             let evidence = CollectionWindowEvidence(
                 start: requirement.start,

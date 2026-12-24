@@ -144,9 +144,13 @@ enum CLIInput {
         return uuid
     }
 
+    /// Decodes a request body from a file with `CodingUserInfoKey.rejectsUnknownMembers` set, so schemas that appear only
+    /// in requests and hand-written content types refuse undeclared members locally; the server checks the rest.
     static func decode<Value: Decodable>(_ type: Value.Type, file: String) throws -> Value {
         do {
-            return try JSONDecoder().decode(type, from: data(file: file))
+            let decoder = JSONDecoder()
+            decoder.userInfo[.rejectsUnknownMembers] = true
+            return try decoder.decode(type, from: data(file: file))
         } catch {
             throw CLIError.invalidInput
         }

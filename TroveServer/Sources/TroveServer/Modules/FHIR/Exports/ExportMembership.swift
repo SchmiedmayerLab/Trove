@@ -65,7 +65,7 @@ extension ExportMembership.Header {
                 "A completed Grove Study Questionnaire Task links the accepted version of its QuestionnaireResponse.",
                 "Task status is the state at capture: ready, completed, failed or cancelled.",
                 "A ready Task whose window ended counts as missed at capture.",
-                "A response authored or a failure recorded within the window can still be accepted later while the enrollment is open.",
+                "A response authored or a failure recorded within the window can still be accepted until the study closes data collection.",
                 "A failed Task was attempted in its session but could not be completed; lastModified is the failure time the device reported.",
                 "The server can accept a failure only once its reported failure time has arrived.",
                 "A completed Task's lastModified is when the server accepted the response, which can follow the window end.",

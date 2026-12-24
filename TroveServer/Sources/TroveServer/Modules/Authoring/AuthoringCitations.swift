@@ -19,6 +19,7 @@ enum AuthoringCitations {
     private struct Statement {
         let base: String
         let languages: Set<String>
+        let allowMissingTranslations: Bool
         var wording: [Wording: String] = [:]
 
         /// Records the base wording of `field` and each of its translations. A wording present in only some
@@ -41,7 +42,8 @@ enum AuthoringCitations {
             guard !texts.isEmpty else {
                 return
             }
-            guard Set(texts.keys) == languages, texts.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            let complete = Set(texts.keys) == languages || allowMissingTranslations && texts[base] != nil
+            guard complete, texts.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 throw incomplete
             }
             for (language, text) in texts {
@@ -73,7 +75,11 @@ enum AuthoringCitations {
         "Each item and answer option wording requires an exact excerpt from an identified source passage"
     )
 
-    static func check(_ proposal: Components.Schemas.AuthoringCandidateInput, passages: [Components.Schemas.AuthoringPassage]) throws {
+    static func check(
+        _ proposal: Components.Schemas.AuthoringCandidateInput,
+        passages: [Components.Schemas.AuthoringPassage],
+        allowMissingTranslations: Bool = false
+    ) throws {
         let bytes = Data(proposal.instrument.data.questionnaire.utf8)
         guard (1...262_144).contains(bytes.count), (1...8).contains(proposal.scenarios.count),
               proposal.scenarios.allSatisfy({ (1...65_536).contains($0.response.utf8.count) }),
@@ -88,24 +94,44 @@ enum AuthoringCitations {
                 throw invalid
             }
         }
-        var statement = Statement(base: base, languages: Set([base] + QuestionnaireLanguages(bytes).translations))
+        var statement = Statement(
+            base: base,
+            languages: Set([base] + QuestionnaireLanguages(bytes).translations),
+            allowMissingTranslations: allowMissingTranslations
+        )
         var pending = items
         while let item = pending.popLast() {
             pending.append(contentsOf: item["item"] as? [[String: Any]] ?? [])
             try statement.collect(item: item)
         }
+        try checkCitations(proposal.citations, statement: statement, locations: locations, form: form, bytes: bytes)
+    }
+
+    private static func checkCitations(
+        _ citations: [Components.Schemas.AuthoringCandidateInput.CitationsPayloadPayload],
+        statement: Statement,
+        locations: [String: Data],
+        form: [String: Any],
+        bytes: Data
+    ) throws {
         var cited = Set<Wording>()
-        for citation in proposal.citations {
-            let key = Wording(item: citation.linkId, option: citation.option, language: citation.language)
-            guard let wording = statement.wording[key], citation.quote.utf8.elementsEqual(wording.utf8),
-                  (1...4096).contains(citation.quote.utf8.count), let passage = locations[citation.location],
-                  passage.contains(Data(citation.quote.utf8)) else {
-                throw invalid
+        var citedPaths: [String: Set<String>] = [:]
+        let displayed = QuestionnaireTranslationCoverage.displayedPaths(in: bytes)
+        for citation in citations {
+            guard (1...4096).contains(citation.quote.utf8.count), let passage = locations[citation.location],
+                  passage.contains(Data(citation.quote.utf8)) else { throw invalid }
+            if let path = citation.path {
+                guard citation.linkId == nil, citation.option == nil, displayed.contains(path),
+                      let wording = try HostedAuthoringCorrection.metadataTranslation(in: form, path: path, language: citation.language),
+                      citation.quote.utf8.elementsEqual(wording.utf8),
+                      citedPaths[path, default: []].insert(citation.language).inserted else { throw invalid }
+            } else {
+                guard let item = citation.linkId else { throw invalid }
+                let key = Wording(item: item, option: citation.option, language: citation.language)
+                guard let wording = statement.wording[key], citation.quote.utf8.elementsEqual(wording.utf8) else { throw invalid }
+                cited.insert(key)
             }
-            cited.insert(key)
         }
-        guard cited == Set(statement.wording.keys) else {
-            throw invalid
-        }
+        guard cited == Set(statement.wording.keys) else { throw invalid }
     }
 }

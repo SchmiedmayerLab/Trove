@@ -29,6 +29,8 @@ extension OfflineTaskSessionTests {
         case supersededOnOutcome
         case futureStart
         case unavailable
+        case collectionClosed
+        case collectionClosedAfterAcceptance
 
         var isSuperseded: Bool { self == .supersededOnConfirmation || self == .supersededOnOutcome }
 
@@ -43,10 +45,34 @@ extension OfflineTaskSessionTests {
                 title = "Conflict"
             case .unavailable:
                 title = "Service Unavailable"
+            case .collectionClosed, .collectionClosedAfterAcceptance:
+                title = "Data Collection Closed"
             }
             let detail = self == .futureStart ? "Retry when the recorded session start has passed" : nil
             let problem = Components.Schemas.ProblemDetails(title: title, status: status.code, detail: detail)
             let body = HTTPBody(try JSONEncoder().encode(problem))
+            return (.init(status: status, headerFields: [.contentType: "application/problem+json"]), body)
+        }
+    }
+
+    /// How a receipt lookup is refused, by the server or by something in front of it.
+    enum LookupRefusal: CaseIterable, Sendable {
+        case noReceipt, noSession, otherNotFound, otherPrecondition, proxyPage
+
+        var isMissingReceipt: Bool { self == .noReceipt || self == .noSession }
+
+        func response() throws -> (HTTPResponse, HTTPBody?) {
+            let status: HTTPResponse.Status = self == .noSession || self == .otherPrecondition ? .init(code: 412) : .notFound
+            guard self != .proxyPage else {
+                return (.init(status: status, headerFields: [.contentType: "text/html"]), "<html></html>")
+            }
+            let title = switch self {
+            case .noReceipt: "Task Receipt Not Found"
+            case .noSession: "Task Session Not Confirmed"
+            case .otherNotFound, .proxyPage: "Not Found"
+            case .otherPrecondition: "Precondition Failed"
+            }
+            let body = HTTPBody(try JSONEncoder().encode(Components.Schemas.ProblemDetails(title: title, status: status.code)))
             return (.init(status: status, headerFields: [.contentType: "application/problem+json"]), body)
         }
     }
@@ -72,6 +98,7 @@ extension OfflineTaskSessionTests {
         let receipt: Data
         let rejection: CompletionRejection?
         let lostReply: LostReply?
+        let lookupRefusal: LookupRefusal
 
         private func expectIfMatch(_ fields: HTTPFields, tag: String) throws {
             #expect(fields[.ifMatch] == "%22\(tag)%22")
@@ -92,7 +119,10 @@ extension OfflineTaskSessionTests {
                 #expect(request.method == .get)
                 #expect(body == nil)
                 try expectCommandHeaders(request.headerFields)
-                #expect(await lostReply?.requests.count == 1)
+                if rejection == .collectionClosed {
+                    return try lookupRefusal.response()
+                }
+                if rejection == nil { #expect(await lostReply?.requests.count == 1) }
                 return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(receipt))
             }
             #expect(request.method == .post)
@@ -178,7 +208,8 @@ extension OfflineTaskSessionTests {
         changeDigest: Bool = false,
         rejection: CompletionRejection? = nil,
         failed: Bool = false,
-        lostReply: LostReply? = nil
+        lostReply: LostReply? = nil,
+        lookupRefusal: LookupRefusal = .noReceipt
     ) async throws -> OutcomeFixture {
         let instant = Date(timeIntervalSince1970: 1_800_000_000)
         let enrollment = UUID()
@@ -217,7 +248,8 @@ extension OfflineTaskSessionTests {
             confirmation: try Self.encode(confirmed),
             receipt: outcome.encodedReceipt,
             rejection: rejection,
-            lostReply: lostReply
+            lostReply: lostReply,
+            lookupRefusal: lookupRefusal
         )
         let client = Client(serverURL: try #require(URL(string: "https://trove.test")), configuration: .trove, transport: mock)
         let transport = OfflineTaskTransport(client: client, scope: scope) { #expect($0 == scope) }
@@ -338,6 +370,90 @@ extension OfflineTaskSessionTests {
                 }
             }
             await reopened.close()
+        }
+    }
+
+    /// The lost reply of an accepted outcome is recovered after the closure stopped the enrollment. Without a receipt,
+    /// the outcome becomes readable as not sent once its answers are removed.
+    @Test(arguments: [false, true])
+    func receiptLookupFollowsTheStopOfAClosedStudy(accepted: Bool) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let lostReply = LostReply()
+            let fixture = try await Self.outcomeFixture(
+                on: journal, rejection: accepted ? nil : .collectionClosed, lostReply: accepted ? lostReply : nil
+            )
+            let scope = DeliveryFixture.scope
+            let command = fixture.command
+            let enrollment = try #require(UUID(uuidString: command.session.assignment.enrollmentId))
+            await #expect(throws: (any Error).self) {
+                try await fixture.transport.deliver(command, study: fixture.study, from: journal)
+            }
+            _ = try await journal.stopCollection(for: enrollment)
+            #expect(try await journal.pendingTaskOutcomes(expectedScope: scope).isEmpty)
+            await #expect(throws: DeliveryJournalError.sourceRevoked) {
+                try await fixture.transport.recoverReceipt(for: command, from: journal)
+            }
+            #expect(try await journal.pendingTaskOutcomes(expectedScope: scope, enrollment: enrollment, afterClosure: true) == [command])
+
+            let receipt = try await fixture.transport.recoverReceipt(for: command, from: journal, afterClosure: true)
+            #expect((receipt != nil) == accepted)
+            let status = try await journal.taskOutcomeStatus(id: command.taskID, enrollment: enrollment, expectedScope: scope)
+            #expect(status == (accepted ? .accepted : .unconfirmed))
+            let unsent = try await journal.unsentTaskAssignments(enrollment: enrollment, expectedScope: scope)
+            #expect(unsent.map(\.id) == (accepted ? [] : [command.taskID]))
+            guard !accepted else {
+                await #expect(throws: DeliveryJournalError.taskOutcomeConflict) {
+                    try await journal.discardUnsentTaskOutcome(command, expectedScope: scope)
+                }
+                return
+            }
+
+            // The closed study's answers leave the device. The assignment stays listed.
+            try await journal.discardUnsentTaskOutcome(command, expectedScope: scope)
+            #expect(try await journal.pendingTaskOutcomes(expectedScope: scope, enrollment: enrollment, afterClosure: true).isEmpty)
+            #expect(try await journal.taskOutcomeStatus(id: command.taskID, enrollment: enrollment, expectedScope: scope) == .notSent)
+            #expect(try await journal.unsentTaskAssignments(enrollment: enrollment, expectedScope: scope) == unsent)
+        }
+    }
+
+    /// Only the server's own statement that it holds no receipt permits removing the answers.
+    @Test(arguments: LookupRefusal.allCases)
+    func onlyTheServerCanReportAMissingReceipt(refusal: LookupRefusal) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let fixture = try await Self.outcomeFixture(on: journal, rejection: .collectionClosed, lookupRefusal: refusal)
+            let enrollment = try #require(UUID(uuidString: fixture.command.session.assignment.enrollmentId))
+            _ = try await journal.stopCollection(for: enrollment)
+            if refusal.isMissingReceipt {
+                #expect(try await fixture.transport.recoverReceipt(for: fixture.command, from: journal, afterClosure: true) == nil)
+            } else {
+                await #expect(throws: (any Error).self) {
+                    try await fixture.transport.recoverReceipt(for: fixture.command, from: journal, afterClosure: true)
+                }
+            }
+            let pending = try await journal.pendingTaskOutcomes(
+                expectedScope: DeliveryFixture.scope, enrollment: enrollment, afterClosure: true
+            )
+            #expect(pending == [fixture.command])
+        }
+    }
+
+    /// The study can close between the acceptance and its receipt. The original receipt then still settles the outcome.
+    @Test(arguments: [CompletionRejection.collectionClosed, .collectionClosedAfterAcceptance])
+    func closedCollectionIsReportedUnlessTheOutcomeWasAlreadyAccepted(rejection: CompletionRejection) async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let fixture = try await Self.outcomeFixture(on: journal, rejection: rejection)
+            let scope = DeliveryFixture.scope
+            let command = fixture.command
+            let enrollment = try #require(UUID(uuidString: command.session.assignment.enrollmentId))
+            if rejection == .collectionClosed {
+                await #expect(throws: OfflineTaskTransport.Failure.collectionClosed) {
+                    try await fixture.transport.deliver(command, study: fixture.study, from: journal)
+                }
+                #expect(try await journal.pendingTaskOutcomes(expectedScope: scope) == [command])
+            } else {
+                _ = try await fixture.transport.deliver(command, study: fixture.study, from: journal)
+                #expect(try await journal.taskOutcomeStatus(id: command.taskID, enrollment: enrollment, expectedScope: scope) == .accepted)
+            }
         }
     }
 }

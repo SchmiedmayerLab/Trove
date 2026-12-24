@@ -174,12 +174,14 @@ enum StudyPointExport {
     }
 
     static func derivation(
-        addresses: [String], grantIDs: [UUID], context: Context, policies: [String]
+        addresses: [String], grantIDs: [UUID], context: Context, policies: [String], taskSource: StudyProjectionJSON? = nil
     ) throws -> StudyProjectionJSON {
         let id = StudyProjectionIdentity.projected(context.projectionIdentity, name: "derivation").uuidString.lowercased()
         var resource = try derivationFields(id: id, context: context, policies: policies)
         resource["target"] = .array(try addresses.map(reference))
-        resource["entity"] = .array(try grantIDs.map { try source($0, system: context.grantSystem.rawValue) })
+        var entities = try grantIDs.map { try source($0, system: context.grantSystem.rawValue) }
+        if let taskSource { entities.append(taskSource) }
+        resource["entity"] = .array(entities)
         return try .object(["fullUrl": .string("urn:uuid:" + id), "resource": .object(resource)])
     }
 

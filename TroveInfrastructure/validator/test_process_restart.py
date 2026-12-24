@@ -75,11 +75,11 @@ class ProcessRestartIdentityTests(unittest.TestCase):
         # CI and this verifier reach the isolated worker only through this relay.
         self.assertIn(f"if not 0 <= size <= {worker.MAX_BODY}:", RELAY)
 
-    def test_relay_forwards_every_route_the_worker_serves(self):
-        # The questionnaire routes are reached through the same relay as event validation.
+    def test_relay_forwards_exactly_the_public_worker_routes(self):
         relayed = re.search(r"if self\.path not in (\([^)]*\)):", RELAY)
         self.assertIsNotNone(relayed)
-        self.assertEqual(ast.literal_eval(relayed.group(1)), ("/health",) + worker.ROUTES)
+        public_routes = tuple(route for route in worker.ROUTES if route != worker.TASK_EXCHANGE_ROUTE)
+        self.assertEqual(ast.literal_eval(relayed.group(1)), ("/health",) + public_routes)
         source = (ROOT / "TroveInfrastructure/validator/worker.py").read_text()
         self.assertIn("if self.path not in ROUTES", source)
 

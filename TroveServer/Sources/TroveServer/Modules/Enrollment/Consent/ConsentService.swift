@@ -230,6 +230,7 @@ final class ConsentService: Module, @unchecked Sendable {
                 try await self.artifacts.retain(artifact, on: transaction)
                 try await record.save(on: transaction)
                 try await AuditRepository.recordMutation(event, on: transaction)
+                try await ProviderCheckpointStore.wake(participantID: participantID, now: Date(), on: ProviderSQL.sql(transaction))
                 // Return the same persisted timestamp used by replay and collection boundaries.
                 // Database drivers can normalize the freshly assigned in-memory Date's precision.
                 guard let stored = try await EnrollmentConsent.find(record.requireID(), on: transaction) else {

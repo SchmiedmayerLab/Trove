@@ -232,11 +232,12 @@ extension StudyService {
         try await StudyExportCaptureStore.Replay.with { replay in
             try await store.forEachTaskPage(receipt, replay: replay) { tasks in
                 try await TaskExportMember.check(tasks, study: study, scope: scope, pauses: pauses, on: database)
+                if receipt.hasClinicalEvents { try await replay.rememberTaskResponses(tasks) }
                 outputCount += tasks.reduce(0) { $0 + ($1.completion == nil ? 1 : 2) }
             }
             let pass = ClinicalPass(header: header, scope: scope, query: query)
             try await store.forEachClinicalBatch(receipt, replay: replay) { batch in
-                try await self.authorizeClinicalBatch(batch, in: pass, consumer: consumer)
+                try await self.authorizeClinicalBatch(batch, in: pass, replay: replay, consumer: consumer)
                 outputCount += batch.reduce(0) { $0 + $1.event.outputs.count }
             }
         }
@@ -437,28 +438,32 @@ extension StudyService {
         return authorized
     }
 
-    private func renderTaskPages(into file: inout FrozenExportFile, render: ExportRender) async throws {
+    nonisolated(nonsending) private func renderTaskPages(into file: inout FrozenExportFile, render: ExportRender) async throws {
         let database = repository.database
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let artifacts = ArtifactStore(database: database, storage: exportStorage)
         let store = StudyExportCaptureStore(sql: sql)
         let studyID = render.snapshot.studyID
         let receipt = try await store.receipt(studyID: studyID, id: render.snapshot.id)
-        var rendered: Int64 = 0
-        var after = 0
-        while let revision = try await store.nextTaskRevision(receipt, after: after) {
-            try Task.checkCancellation()
-            let instruments = try await store.taskInstruments(receipt, revision: revision)
-            guard let id = instruments.first?.publicationID else { throw ServerError.unexpectedError }
-            let publication = try await TaskExportPublication.load(instruments, group: render.group, using: artifacts)
-            let definitions = try StudyTaskProjection.definitions(publication, publicationID: id)
-            try file.append(
-                definitions: definitions,
-                publication: id,
-                revision: revision,
-                originalQuestionnaires: publication.questionnaires.mapValues(\.bytes)
-            )
-            try await StudyExportCaptureStore.Replay.with { replay in
+        var nextRevision = try await store.nextTaskRevision(receipt, after: 0)
+        guard nextRevision != nil else {
+            guard receipt.taskCount == 0 else { throw ServerError.unexpectedError }
+            return
+        }
+        try await StudyExportCaptureStore.Replay.with { replay in
+            var rendered: Int64 = 0
+            while let revision = nextRevision {
+                try Task.checkCancellation()
+                let instruments = try await store.taskInstruments(receipt, revision: revision)
+                guard let id = instruments.first?.publicationID else { throw ServerError.unexpectedError }
+                let publication = try await TaskExportPublication.load(instruments, group: render.group, using: artifacts)
+                let definitions = try StudyTaskProjection.definitions(publication, publicationID: id)
+                try file.append(
+                    definitions: definitions,
+                    publication: id,
+                    revision: revision,
+                    originalQuestionnaires: publication.questionnaires.mapValues(\.bytes)
+                )
                 try await store.forEachTaskPage(receipt, replay: replay, revision: revision) { tasks in
                     for task in tasks {
                         try Task.checkCancellation()
@@ -467,10 +472,13 @@ extension StudyService {
                         rendered += 1
                     }
                 }
+                nextRevision = try await store.nextTaskRevision(receipt, after: revision)
             }
-            after = revision
+            guard rendered == receipt.taskCount else { throw ServerError.unexpectedError }
+            if rendered > 0 {
+                try await file.renderTaskEnrollments(from: replay, header: receipt.header)
+            }
         }
-        guard rendered == receipt.taskCount else { throw ServerError.unexpectedError }
     }
 
     private func taskDelivery(

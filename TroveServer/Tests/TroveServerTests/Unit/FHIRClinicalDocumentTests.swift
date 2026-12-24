@@ -50,7 +50,13 @@ struct FHIRClinicalDocumentTests {
             return provenance.entity ?? []
         }
         let basis: CollectionTimeBasis = fixture == "cda-document" ? .cdaSourceDocumentPeriod : .clinicalRecordDownload
-        #expect(try HealthKitDocumentSelectionTime(entities: entities, expectedBasis: basis).period == input.period)
+        let selection = try HealthKitDocumentSelectionTime(entities: entities, expectedBasis: basis)
+        #expect(selection.period == input.period)
+        if fixture == "cda-document" {
+            // The original CDA effectiveTime has no offset, so HealthKit interprets it as UTC.
+            let effectiveTime = try TroveDateTranscoder().decode("2026-08-17T15:30:00Z")
+            #expect(selection.start == effectiveTime && selection.end == effectiveTime)
+        }
     }
 
     @Test("A clinical document states its writer revision like an Observation", arguments: fixtures)
@@ -88,9 +94,12 @@ struct FHIRClinicalDocumentTests {
         #expect(facts.bounds == input.bounds)
     }
 
-    @Test(arguments: ["missing", "duplicate", "wrong-basis", "date-only", "no-zone", "wrong-record", "wrong-role", "wrong-target"])
-    func refusesUnboundSourceClocks(_ corruption: String) throws {
-        let input = try Fixture("clinical-record-4.0.1")
+    @Test(
+        arguments: ["missing", "duplicate", "wrong-basis", "date-only", "no-zone", "wrong-record", "wrong-role", "wrong-target"],
+        ["clinical-record-4.0.1", "cda-document"]
+    )
+    func refusesUnboundSourceClocks(_ corruption: String, fixture: String) throws {
+        let input = try Fixture(fixture)
         #expect(throws: (any Error).self) {
             var resources = input.resources
             let address = try #require(resources.first { $0.value.resourceType == "Provenance" }?.key)
@@ -102,7 +111,8 @@ struct FHIRClinicalDocumentTests {
             case "missing": extensions.remove(at: index)
             case "duplicate": extensions.append(extensions[index])
             case "wrong-basis":
-                extensions[index].extension?[0].value = .code(FHIRPrimitive(FHIRString(CollectionTimeBasis.cdaSourceDocumentPeriod.rawValue)))
+                let wrongBasis: HealthKitSourceDocumentTime.Basis = fixture == "cda-document" ? .clinicalRecordDownload : .cdaDocumentEffectiveTime
+                extensions[index].extension?[0].value = .code(FHIRPrimitive(FHIRString(wrongBasis.rawValue)))
             case "date-only", "no-zone":
                 let time = corruption == "date-only" ? "2026-08-17" : "2026-08-17T15:30:00"
                 extensions[index].extension?[1].value = .period(try JSONDecoder().decode(

@@ -25,6 +25,26 @@ struct StudyParticipantCollectionStatusTests {
         }
     }
 
+    private static func collectBodyWeight(
+        _ fixture: ProviderIngestionFixture.Prepared, authorization: ProviderFixture.Authorization, measuredAt: Date, on app: Application
+    ) async throws {
+        let study = fixture.studyIDs[0]
+        let upstream = ProviderIngestionFixture.Upstream(measuredAt: measuredAt)
+        let worker = try ProviderIngestionFixture.worker(
+            on: app, prepared: fixture, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
+        )
+        try #require(try await worker.run(connectionID: fixture.connection.id))
+        // Current data and the history before it are separate facts.
+        let started = try #require(try await Self.collection(study, on: app).first)
+        #expect(started.state == .delivered && started.acceptedThrough != nil && started.history == .loading)
+        try #require(try await worker.run(
+            connectionID: fixture.connection.id, now: Date().addingTimeInterval(120)
+        ))
+        let delivered = try #require(try await Self.collection(study, on: app).first)
+        #expect(delivered.state == .delivered && delivered.sourceTypeIdentifier == "getmeas:1")
+        #expect(delivered.acceptedThrough != nil && delivered.lastDeliveryAt != nil && delivered.history == .complete)
+    }
+
     private static func expectAbsent(_ identifiers: [UUID], study: UUID, on app: Application) async throws {
         let response = try await app.sendRequest(.GET, "\(apiBasePath)/studies/\(study)/participants") {
             $0.bearerAuth(try await TaskCompletionFixture.reader())
@@ -134,26 +154,14 @@ struct StudyParticipantCollectionStatusTests {
             )
             let study = fixture.studyIDs[0]
             let connected = try #require(try await Self.collection(study, on: app).first)
-            #expect(connected.state == .noDataYet && connected.sourceKind == .serverWorker && connected.acceptedThrough == nil)
+            #expect(connected.state == .noDataYet && connected.sourceKind == .serverWorker)
+            #expect(connected.acceptedThrough == nil && connected.history == .loading)
 
-            let upstream = ProviderIngestionFixture.Upstream(measuredAt: anchor.addingTimeInterval(-30))
-            let worker = try ProviderIngestionFixture.worker(
-                on: app, prepared: fixture, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
-            )
-            try #require(try await worker.run(connectionID: fixture.connection.id, sourceToken: "getmeas:1"))
-            let delivered = try #require(try await Self.collection(study, on: app).first)
-            #expect(delivered.state == .delivered && delivered.sourceTypeIdentifier == "getmeas:1")
-            #expect(delivered.acceptedThrough != nil && delivered.lastDeliveryAt != nil)
+            try await Self.collectBodyWeight(fixture, authorization: authorization, measuredAt: anchor.addingTimeInterval(-30), on: app)
 
             let sql = try ProviderSQL.sql(app.db)
-            // The worker records a transient failure of this stream.
-            try await sql.raw("""
-                INSERT INTO provider_worker_states (connection_id, last_source_token, outcome, failure_count, failure_kind)
-                VALUES (\(bind: fixture.connection.id), 'getmeas:1', 'failed', 1, 'transient')
-                ON CONFLICT (connection_id) DO UPDATE SET last_source_token = 'getmeas:1', outcome = 'failed', failure_count = 1,
-                    failure_kind = 'transient'
-                """)
-                .run()
+            // The feed keeps its last failure until an attempt succeeds.
+            try await sql.raw("UPDATE provider_checkpoints SET failure_count = 1, failure_kind = 'transient' WHERE purpose = 'changes'").run()
             let failing = try #require(try await Self.collection(study, on: app, at: Date().addingTimeInterval(3600)).first)
             #expect(failing.state == .knownFailure)
             #expect(failing.failure == .providerError)
@@ -181,6 +189,78 @@ struct StudyParticipantCollectionStatusTests {
             )
             let status = try await Self.collection(fixture.studyIDs[0], on: app, at: anchor.addingTimeInterval(60.000_000_6))
             #expect(status.map(\.state) == [.noDataYet] && status.first?.acceptedThrough == nil)
+        }
+    }
+
+    @Test
+    func failingHistoryIsAFailureAndDoesNotHideCurrentProgress() async throws {
+        try await TestApp.withApp { app, _ in
+            let scenario = try await WithingsAccountFixture.prepare(on: app)
+            try await scenario.run(at: 0)
+            await scenario.account.fail(503)
+            await #expect(throws: ProviderFailure.invalidPayload) { try await scenario.collect(at: 1) }
+            let study = scenario.prepared.studyIDs[0]
+            let failing = try #require(try await Self.collection(study, on: app).first)
+            #expect(failing.state == .knownFailure && failing.failure == .providerError)
+            #expect(failing.history == .failing && failing.acceptedThrough == scenario.base)
+            let connection = try await scenario.status(on: app)
+            #expect(connection.history == .failing && connection.acceptedThrough == scenario.base)
+            // The feed itself is fine, and it says so.
+            #expect(connection.attempt?.outcome == .accepted)
+
+            try await scenario.run(at: 100)
+            let complete = try #require(try await Self.collection(study, on: app).first)
+            #expect(complete.state == .noDataYet && complete.failure == nil && complete.history == .complete)
+        }
+    }
+
+    /// A closed study waits for nothing. An enrollment that ended waits for late data until its study closes.
+    @Test
+    func onlyAClosedStudyStopsWaitingForLateData() async throws {
+        try await TestApp.withApp { app, _ in
+            let scenario = try await WithingsAccountFixture.prepare(on: app)
+            try await scenario.run(at: 0)
+            let studies = scenario.prepared.studyIDs
+            #expect(try await Self.collection(studies[0], on: app).first?.history == .loading)
+            try await StudyLifecycleFixture.closeDataCollection(studies[0], on: app.db)
+            let closed = try #require(try await Self.collection(studies[0], on: app, at: Date().addingTimeInterval(3600)).first)
+            #expect(closed.state == .noDataYet && closed.failure == nil && closed.history == nil && closed.acceptedThrough == nil)
+            #expect(try await Self.collection(studies[1], on: app).first?.history == .loading)
+
+            try await scenario.endEnrollments(on: app)
+            let later = Date().addingTimeInterval(90 * 86_400)
+            let ended = try #require(try await Self.collection(studies[1], on: app, at: later).first)
+            #expect(ended.state == .delayed && ended.history == .loading)
+            try await StudyLifecycleFixture.closeDataCollection(studies[1], on: app.db)
+            let final = try #require(try await Self.collection(studies[1], on: app, at: later).first)
+            #expect(final.state == .noDataYet && final.failure == nil && final.history == nil)
+        }
+    }
+
+    /// The failure explains why nothing arrives. Nothing is loading or retrying until the participant acts.
+    @Test
+    func aConnectionThatCannotCollectReportsNoLoadingHistory() async throws {
+        try await TestApp.withApp { app, _ in
+            let scenario = try await WithingsAccountFixture.prepare(on: app)
+            try await scenario.run(at: 0)
+            await scenario.account.fail(401)
+            await #expect(throws: ProviderFailure.reauthorizationRequired) { try await scenario.collect(at: 1) }
+            await scenario.authorization.setRefreshFailure(ProviderFailure.reauthorizationRequired)
+            await #expect(throws: ProviderFailure.reauthorizationRequired) { try await scenario.collect(at: 100) }
+            try await ProviderFixture.refreshAnotherLink(on: app.db)
+            await #expect(throws: ProviderFailure.reauthorizationRequired) { try await scenario.collect(at: 300) }
+            #expect(try await scenario.status(on: app).history == nil)
+            let window = try #require(try await Self.collection(scenario.prepared.studyIDs[0], on: app).first)
+            #expect(window.state == .knownFailure && window.failure == .reauthorizationRequired && window.history == nil)
+
+            #expect(try await scenario.reconnect(on: app).history == .loading)
+            #expect(try await scenario.disconnect(on: app).history == nil)
+            let disconnected = try #require(try await Self.collection(scenario.prepared.studyIDs[0], on: app).first)
+            #expect(disconnected.failure == .providerDisconnected && disconnected.history == nil)
+
+            for study in 0...1 { try await scenario.withdraw(study, on: app) }
+            let withdrawn = try await scenario.status(on: app)
+            #expect(withdrawn.history == nil && withdrawn.acceptedThrough == nil)
         }
     }
 

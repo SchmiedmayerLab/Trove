@@ -24,6 +24,53 @@ class FetchTests(unittest.TestCase):
         )
         self.assertEqual(len(urls), 1 + len(manifest["bootstrap"]) + len(manifest["guides"]))
 
+    def test_released_guides_match_all_manifest_pins(self):
+        manifest = json.loads((fetch.HERE / "manifest.json").read_bytes())
+        release = manifest["guideRelease"]
+        self.assertEqual(release["sourceRevision"], manifest["contractRevision"])
+        base = f"https://github.com/{release['repository']}/releases/download/{release['tag']}"
+        self.assertEqual(list(fetch.artifacts(manifest))[-len(manifest["guides"]):], [
+            (f"packages/{guide['file']}", guide["sha256"],
+             f"{base}/{guide['packageId']}-{release['tag']}.tgz")
+            for guide in manifest["guides"]
+        ])
+
+    def test_snapshot_archives_are_verified_without_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            revision = "a" * 40
+            source = root / "snapshot" / revision / "guide.tgz"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"snapshot")
+            checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+            manifest = {
+                "contractRevision": revision, "guideSnapshot": {"packageVersion": "0.9.0"},
+                "validatorSHA256": "a", "validatorVersion": "1", "bootstrap": [],
+                "guides": [{"file": "guide.tgz", "sha256": checksum}],
+            }
+            with patch.object(fetch, "HERE", root):
+                guide = list(fetch.artifacts(manifest))[-1]
+                self.assertEqual(guide, ("packages/guide.tgz", checksum, source))
+                with patch.object(fetch, "artifacts", return_value=[guide]), patch.object(fetch.subprocess, "run") as download:
+                    fetch.fetch(manifest, root / "output")
+                    download.assert_not_called()
+            self.assertEqual((root / "output/packages/guide.tgz").read_bytes(), source.read_bytes())
+
+    def test_fetch_rejects_missing_and_ambiguous_sources_before_any_transfer(self):
+        for manifest in ({}, {"guideSnapshot": {}, "guideRelease": {}}):
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory, patch.object(fetch.subprocess, "run") as download:
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    fetch.fetch(manifest, Path(directory))
+                download.assert_not_called()
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_release_guides_use_the_tagged_package_asset(self):
+        manifest = {"validatorSHA256": "a", "validatorVersion": "1", "bootstrap": [],
+                    "guideRelease": {"repository": "example/guides", "tag": "0.9.0"},
+                    "guides": [{"file": "guide.tgz", "packageId": "org.example.guide", "sha256": "b"}]}
+        self.assertEqual(list(fetch.artifacts(manifest))[-1],
+                         ("packages/guide.tgz", "b", "https://github.com/example/guides/releases/download/0.9.0/org.example.guide-0.9.0.tgz"))
+
     def test_only_verified_cached_bytes_are_reused(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

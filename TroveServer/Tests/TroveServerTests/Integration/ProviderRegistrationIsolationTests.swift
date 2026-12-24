@@ -32,9 +32,9 @@ struct ProviderRegistrationIsolationTests {
                 on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
             // The second registration has no exact consented demand, despite sharing the same participant's source identity.
-            #expect(try await worker.run(connectionID: second.id, sourceToken: "getmeas:1") == false)
+            #expect(try await worker.run(connectionID: second.id) == false)
             #expect(await upstream.requests == 0)
-            let dispatch = try #require(try await worker.prepare(connectionID: prepared.connection.id, sourceToken: "getmeas:1", now: Date()))
+            let dispatch = try #require(try await worker.prepare(connectionID: prepared.connection.id, now: Date()))
             let first = try await ProviderRegistrationStore.requireApproved(prepared.connection.registrationID, on: app.db)
             try await ProviderRegistrationStore(database: app.db).configure(
                 first.configuration, approved: false, audit: ClinicalEventStoreTests.researcher.auditContext
@@ -42,10 +42,8 @@ struct ProviderRegistrationIsolationTests {
             await #expect(throws: ProviderFailure.fenced) {
                 try await app.db.transaction { transaction in _ = try await dispatch.authority.lock(on: transaction) }
             }
-            await #expect(throws: ProviderFailure.fenced) {
-                try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1")
-            }
-            #expect(try await worker.run(connectionID: second.id, sourceToken: "getmeas:1") == false)
+            #expect(try await worker.run(connectionID: prepared.connection.id) == false)
+            #expect(try await worker.run(connectionID: second.id) == false)
             #expect(await upstream.requests == 0)
             #expect(try await ProviderSQL.sql(app.db).raw("SELECT id FROM clinical_events LIMIT 1").all().isEmpty)
         }

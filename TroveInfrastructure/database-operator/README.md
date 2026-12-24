@@ -17,6 +17,11 @@ container runs `migrate --yes`; only success starts the grant container. Initial
 is atomic and serialized by PostgreSQL. The Job allows one retry and a five-minute
 overall deadline. SQL grants have bounded connection, statement and lock waits.
 
+Task observation finalization is a creation-time choice.
+Both Job containers read `TASK_OBSERVATION_FINALIZATION_ENABLED` from `trove-server-config`; `true` creates the schema with finalization, and the default `false` creates it without.
+Creating the schema with finalization requires the `trove_task_finalization_owner_draft` role without login, the `trove_task_finalization_worker_draft` login role and a superuser operator login.
+An existing database created without finalization must be recreated to enable it.
+
 Argo applies the configuration and operator service account at sync wave −2, runs
 the operator as a Sync hook at −1, then updates serving at wave 0. A PreSync hook
 would precede the configuration it needs on first installation. Completed and failed

@@ -33,8 +33,16 @@ extension TroveAPIModule {
         return try await withParticipantJournal(for: session) { journal, scope, root in
             let directory = try HealthDataStorage.directory(for: scope, root: root)
             let state = try await journal.collectionState()
-            return try participantSnapshots(in: directory, state: state).compactMap(\.study)
-                .sorted { ($0.title, $0.id.uuidString) < ($1.title, $1.id.uuidString) }
+            var studies: [SavedTaskStudy] = []
+            for study in try participantSnapshots(in: directory).compactMap(\.study) {
+                // A stopped study stays listed while one of its responses has no saved receipt.
+                if state.isStopped(study.enrollment),
+                   try await journal.unsentTaskAssignments(enrollment: study.enrollment, expectedScope: scope).isEmpty {
+                    continue
+                }
+                studies.append(study)
+            }
+            return studies.sorted { ($0.title, $0.id.uuidString) < ($1.title, $1.id.uuidString) }
         }
     }
 
@@ -55,7 +63,10 @@ extension TroveAPIModule {
         }
         try await withParticipantJournal(for: session) { journal, scope, root in
             let directory = try HealthDataStorage.directory(for: scope, root: root)
-            let snapshots = try participantSnapshots(in: directory, state: try await journal.collectionState())
+            let state = try await journal.collectionState()
+            let snapshots = try participantSnapshots(in: directory).filter { snapshot in
+                snapshot.study.map { !state.isStopped($0.enrollment) } ?? false
+            }
             let outcomes = try await journal.recordedTaskOutcomeIDs(expectedScope: scope)
             try await participantTaskReminders.reconcile(snapshots.flatMap(\.items), excluding: outcomes) {
                 (try? self.validateSession(session)) != nil
@@ -74,89 +85,15 @@ extension TroveAPIModule {
         return granted
     }
 
-    private func participantSnapshots(
-        in directory: URL, state: ParticipantCollectionState
-    ) throws -> [ParticipantTaskSnapshot] {
+    private func participantSnapshots(in directory: URL) throws -> [ParticipantTaskSnapshot] {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         return try files.compactMap { file in
             guard file.lastPathComponent.hasPrefix("tasks-"), file.pathExtension == "json",
                   let snapshot = try ParticipantTaskSnapshot.read(from: file), let study = snapshot.study,
-                  file.lastPathComponent == "tasks-\(study.enrollment.uuidString.lowercased()).json",
-                  !state.isStopped(study.enrollment) else {
+                  file.lastPathComponent == "tasks-\(study.enrollment.uuidString.lowercased()).json" else {
                 return nil
             }
             return snapshot
-        }
-    }
-
-    /// Foreground recovery uses current enrollment and assignment authority before replaying anything.
-    func recoverParticipantTasks(for session: KeycloakSessionSnapshot) async throws {
-        let saved = try await savedTaskStudies(for: session)
-        guard !saved.isEmpty else {
-            return
-        }
-        let client = try requireClient(for: session)
-        let enrollments = try await client.getParticipantEnrollments(.init()).ok.body.json
-        try validateSession(session)
-        for study in saved {
-            try Task.checkCancellation()
-            guard let enrollment = enrollments.first(where: {
-                UUID(uuidString: $0.id) == study.enrollment && UUID(uuidString: $0.studyId) == study.study
-            }) else {
-                continue
-            }
-            do {
-                if enrollment.withdrawnAt != nil {
-                    try await stopCollection(enrollmentId: study.enrollment.uuidString, for: session)
-                    continue
-                }
-                try await refreshParticipantTasks(study: study, for: session)
-                try await recoverPendingOutcomes(for: study, enrollmentEnd: enrollment.endsAt, session: session)
-            } catch {
-                try Task.checkCancellation()
-                try validateSession(session)
-                // Keep the saved snapshot and requests on an interrupted fetch. Continue with the other saved studies.
-            }
-        }
-    }
-
-    private func recoverPendingOutcomes(
-        for study: SavedTaskStudy, enrollmentEnd: Date?, session: KeycloakSessionSnapshot
-    ) async throws {
-        // Rotate across foreground passes without loading multiple response bodies or changing the durable queue.
-        for _ in 0..<4 {
-            try Task.checkCancellation()
-            guard enrollmentEnd.map({ Date() < $0 }) ?? true else {
-                return
-            }
-            let pending: TaskOutcomeCommand? = try await withParticipantJournal(for: session) { journal, scope, _ in
-                if taskRecoverySession != session {
-                    taskRecoverySession = session
-                    taskRecoveryAttempts.removeAll()
-                }
-                let attempted = taskRecoveryAttempts[study.enrollment, default: []]
-                let pending = try await journal.pendingTaskOutcomes(
-                    expectedScope: scope, enrollment: study.enrollment, excluding: attempted, limit: 1
-                ).first
-                if let pending {
-                    taskRecoveryAttempts[study.enrollment, default: []].insert(pending.taskID)
-                } else {
-                    taskRecoveryAttempts.removeValue(forKey: study.enrollment)
-                }
-                return pending
-            }
-            guard let pending else {
-                return
-            }
-            do {
-                try await sendParticipantOutcome(
-                    pending, study: study.study, for: session, automatically: true, before: enrollmentEnd
-                )
-            } catch {
-                try Task.checkCancellation()
-                try validateSession(session)
-                // The journal retains unacknowledged commands for a later foreground pass.
-            }
         }
     }
 
@@ -352,13 +289,9 @@ extension TroveAPIModule {
         _ command: TaskOutcomeCommand,
         study: UUID,
         for session: KeycloakSessionSnapshot,
-        automatically: Bool = false,
-        before enrollmentEnd: Date? = nil
+        automatically: Bool = false
     ) async throws {
         let changed = try await withParticipantJournal(for: session) { journal, scope, root in
-            guard enrollmentEnd.map({ Date() < $0 }) ?? true else {
-                throw ParticipantTasksError.assignmentClosed
-            }
             guard let enrollment = UUID(uuidString: command.session.assignment.enrollmentId) else {
                 throw ParticipantTaskRuntime.Failure.invalidAssignment
             }
@@ -372,7 +305,7 @@ extension TroveAPIModule {
             guard automatically || !terminal else {
                 throw ParticipantTasksError.assignmentClosed
             }
-            let client = try requireClient(for: session, before: enrollmentEnd)
+            let client = try requireClient(for: session)
             let transport = OfflineTaskTransport(client: client, scope: scope) { checked in
                 guard checked == scope else { throw ParticipantTaskRuntime.Failure.invalidAccount }
                 try await self.validateSession(session)

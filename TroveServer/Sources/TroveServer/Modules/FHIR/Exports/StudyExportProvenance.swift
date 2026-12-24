@@ -91,9 +91,13 @@ final class StudyExportProvenance {
     }
 
     /// Hands both spools to the finished entry, which closes them when it is released.
-    func finish(policies: [String]) throws -> Entry {
+    func finish(policies: [String], taskSource: StudyProjectionJSON? = nil) throws -> Entry {
         guard !finished, hasTarget, previousGrant != nil else { throw ServerError.unexpectedError }
         let fields = try StudyPointExport.derivationFields(id: id, context: context, policies: policies)
+        if let taskSource {
+            try entities.write(contentsOf: Data(",".utf8))
+            try entities.write(contentsOf: taskSource.encoded())
+        }
         finished = true
         return Entry(id: id, fields: fields, entities: entities, targets: targets)
     }

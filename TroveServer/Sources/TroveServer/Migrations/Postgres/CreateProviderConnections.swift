@@ -8,6 +8,7 @@
 
 import Fluent
 import FluentPostgresDriver
+import Foundation
 import SQLKit
 import TroveAPITypes
 
@@ -19,10 +20,10 @@ struct CreateProviderConnections: AsyncMigration {
             try await self.connections(on: transaction)
             try await self.linkIntents(on: transaction)
             try await self.checkpoints(on: transaction)
-            try await self.queryCoverage(on: transaction)
+            try await self.stagedRecords(on: transaction)
             try await self.retainedSelectionIndexes(on: transaction)
             try await self.conversionInstants(on: transaction)
-            try await ProviderWorkerSchema.prepare(on: transaction)
+            try await self.dispatchBudgets(on: transaction)
         }
     }
 
@@ -41,14 +42,16 @@ struct CreateProviderConnections: AsyncMigration {
                 .sql(unsafeRaw: "CHECK (credential_envelope IS NULL OR length(credential_envelope) BETWEEN 1 AND 90000)")
             )
             .field("account_envelope", .string, .required, .sql(unsafeRaw: "CHECK (length(account_envelope) BETWEEN 1 AND 2048)"))
-            .field("dormant_until", .datetime, .required)
             .field("status", .string, .required, .sql(unsafeRaw: "CHECK (status IN ('active', 'disconnected', 'reauthorization-required'))"))
             .field("refresh_state", .string, .required, .sql(unsafeRaw: "CHECK (refresh_state IN ('ready', 'dispatched', 'uncertain'))"))
             .field("refresh_id", .uuid)
+            .field("refresh_started_at", .datetime)
+            .field("refresh_refused_since", .datetime)
+            .field("data_refused_since", .datetime)
+            .field("renew_after", .datetime, .required)
             .field("created_at", .datetime, .required)
             .field("last_attempt", .datetime)
             .field("last_successful_fetch", .datetime)
-            .field("next_attempt", .datetime, .required)
             .unique(on: "id", "source_id", "participant_id", name: "provider_connection_source_owner")
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         if sql.dialect.name == "sqlite" {
@@ -135,37 +138,57 @@ struct CreateProviderConnections: AsyncMigration {
     }
 
     private func checkpoints(on database: any Database) async throws {
-        let byteLength = database is any PostgresDatabase ? "octet_length(record_bytes)" : "length(record_bytes)"
         try await database.schema("provider_checkpoints")
             .id()
             .field("connection_id", .uuid, .required, .references("provider_connections", "id", onDelete: .restrict))
-            .field("source_token", .string, .required, .sql(unsafeRaw: "CHECK (length(source_token) BETWEEN 1 AND 255)"))
-            .field("purpose", .string, .required, .sql(unsafeRaw: "CHECK (purpose IN ('ordinary', 'reconciliation'))"))
+            .field("purpose", .string, .required, .sql(unsafeRaw: "CHECK (purpose IN ('changes', 'history'))"))
             .field("query_as_of", .datetime, .required)
-            .field("failure_count", .int, .required, .sql(unsafeRaw: "CHECK (failure_count BETWEEN 0 AND 16)"))
-            .field("window_start", .datetime, .required)
-            .field("window_end", .datetime, .required)
+            .field("changed_since", .int64)
+            .field("resume_from", .int64)
+            .field("measured_before", .datetime)
             .field("query_coverage", .string, .required, .sql(unsafeRaw: "CHECK (length(query_coverage) BETWEEN 1 AND 1048576)"))
-            .field("coverage_digest", .string, .required, .sql(unsafeRaw: "CHECK (length(coverage_digest) = 64)"))
+            .field("next_attempt", .datetime, .required)
+            .field("failure_count", .int, .required, .sql(unsafeRaw: "CHECK (failure_count >= 0)"))
+            .field("failure_kind", .string, .sql(
+                unsafeRaw: "CHECK (failure_kind IS NULL OR failure_kind IN ('transient', 'capacity', 'source', 'authority'))"
+            ))
             .field("cursor", .string, .sql(unsafeRaw: "CHECK (cursor IS NULL OR length(cursor) BETWEEN 1 AND 4096)"))
+            .field("continue_until", .datetime)
             .field("accepted_through", .datetime)
             .field("generation", .int64, .required, .sql(unsafeRaw: "CHECK (generation > 0)"))
             .field("lease_id", .uuid)
             .field("lease_until", .datetime)
-            .field("status", .string, .required, .sql(unsafeRaw: "CHECK (status IN ('ready', 'fetching', 'staged', 'blocked', 'complete'))"))
+            .field("status", .string, .required, .sql(
+                unsafeRaw: "CHECK (status IN ('ready', 'fetching', 'staged') OR (status IN ('complete', 'abandoned') AND purpose = 'history'))"
+            ))
             .field("next_cursor", .string, .sql(unsafeRaw: "CHECK (next_cursor IS NULL OR length(next_cursor) BETWEEN 1 AND 4096)"))
             .field("page_complete", .bool, .required)
             .field("excluded_rows", .int, .required, .sql(unsafeRaw: "CHECK (excluded_rows BETWEEN 0 AND 100000)"))
             .field("acquired_at", .datetime)
             .field("acquisition_facts", .string)
             .field("page_sequence", .int64, .required, .sql(unsafeRaw: "CHECK (page_sequence > 0)"))
-            .unique(on: "connection_id", "source_token", "purpose", "window_start", "window_end", "coverage_digest")
+            .constraint(.sql(unsafeRaw: "CHECK ((purpose = 'changes') = (changed_since IS NOT NULL))"))
+            .constraint(.sql(unsafeRaw: "CHECK ((purpose = 'history') = (measured_before IS NOT NULL))"))
             .create()
+        let sql = try ProviderSQL.sql(database)
+        try await sql.raw("""
+            CREATE UNIQUE INDEX provider_checkpoints_one_change_feed ON provider_checkpoints (connection_id) WHERE purpose = 'changes'
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE INDEX provider_checkpoints_open_history ON provider_checkpoints (connection_id, next_attempt)
+            WHERE purpose = 'history' AND status NOT IN ('complete', 'abandoned')
+            """)
+            .run()
+    }
+
+    private func stagedRecords(on database: any Database) async throws {
+        let byteLength = database is any PostgresDatabase ? "octet_length(record_bytes)" : "length(record_bytes)"
         try await database.schema("provider_staged_records")
             .id()
             .field("checkpoint_id", .uuid, .required, .references("provider_checkpoints", "id", onDelete: .restrict))
             .field("page_sequence", .int64, .required, .sql(unsafeRaw: "CHECK (page_sequence > 0)"))
-            .field("ordinal", .int, .required, .sql(unsafeRaw: "CHECK (ordinal BETWEEN 0 AND 1023)"))
+            .field("ordinal", .int, .required, .sql(unsafeRaw: "CHECK (ordinal BETWEEN 0 AND 65535)"))
             .field("record_bytes", .data, .required, .sql(unsafeRaw: "CHECK (\(byteLength) BETWEEN 1 AND \(EventSubmissionLimits.maximumEventBytes))"))
             .field("record_digest", .string, .required, .sql(unsafeRaw: "CHECK (length(record_digest) = 64)"))
             .field("target_intent", .string, .required, .sql(unsafeRaw: "CHECK (length(target_intent) BETWEEN 1 AND 1048576)"))
@@ -174,27 +197,14 @@ struct CreateProviderConnections: AsyncMigration {
             .create()
     }
 
-    private func queryCoverage(on database: any Database) async throws {
-        try await database.schema("provider_query_coverage")
-            .id()
-            .field("checkpoint_id", .uuid, .required, .references("provider_checkpoints", "id", onDelete: .restrict))
-            .field("profile", .string, .required, .sql(unsafeRaw: "CHECK (length(profile) BETWEEN 1 AND 2048)"))
-            .field("window_start", .datetime, .required)
-            .field("window_end", .datetime, .required)
-            .unique(on: "checkpoint_id", "profile", "window_start", "window_end")
-            .create()
-        try await ProviderSQL.sql(database)
-            .raw("""
-            CREATE INDEX provider_coverage_window ON provider_query_coverage (profile, window_start, window_end, checkpoint_id)
-            """)
-            .run()
-        try await ProviderGlobalScopeSchema.protect(table: "provider_query_coverage", on: database)
-    }
-
     private func retainedSelectionIndexes(on database: any Database) async throws {
         let sql = try ProviderSQL.sql(database)
         try await sql.raw("""
             CREATE INDEX provider_staged_custody_event ON provider_staged_records (event_id) WHERE event_id IS NOT NULL
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE INDEX provider_staged_accepted_digest ON provider_staged_records (record_digest) WHERE event_id IS NOT NULL
             """)
             .run()
         try await sql.raw("""
@@ -214,15 +224,31 @@ struct CreateProviderConnections: AsyncMigration {
             .field("converter_fingerprint", .string, .required, .sql(unsafeRaw: "CHECK (length(converter_fingerprint) = 64)"))
             .field("source_evidence", .data, .required, .sql(unsafeRaw: "CHECK (\(byteLength) BETWEEN 1 AND \(EventSubmissionLimits.maximumEventBytes))"))
             .field("converted_at", .datetime, .required)
-            .unique(on: "source_id", "source_token", "native_identifier_digest", "content_fingerprint", "converter_fingerprint")
+            .unique(on: "source_id", "source_token", "native_identifier_digest", "converted_at")
             .create()
         try await ProviderGlobalScopeSchema.protect(table: "provider_conversion_instants", on: database)
+    }
+
+    private func dispatchBudgets(on database: any Database) async throws {
+        try await database.schema("provider_dispatch_budgets")
+            .field("provider", .string, .identifier(auto: false))
+            .field("not_before", .datetime, .required)
+            .field("slot", .int64, .required, .sql(unsafeRaw: "CHECK (slot >= 0)"))
+            .create()
+        let sql = try ProviderSQL.sql(database)
+        for provider in ConnectedProvider.allCases {
+            try await sql.raw("""
+                INSERT INTO provider_dispatch_budgets (provider, not_before, slot)
+                VALUES (\(bind: provider.rawValue), \(bind: Date(timeIntervalSince1970: 0)), 0)
+                """)
+                .run()
+        }
     }
 
     func revert(on database: any Database) async throws {
         try await database.transaction { transaction in
             let tables = [
-                "provider_worker_states", "provider_conversion_instants", "provider_staged_records", "provider_query_coverage",
+                "provider_conversion_instants", "provider_staged_records",
                 "provider_checkpoints",
                 "provider_link_intents",
                 "provider_connections", "provider_global_scopes"

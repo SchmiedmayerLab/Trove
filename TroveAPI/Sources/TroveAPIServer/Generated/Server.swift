@@ -476,6 +476,17 @@ extension APIProtocol {
         )
         try transport.register(
             {
+                try await server.previewQuestionnaireObservations(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .post,
+            path: server.apiPathComponentsWithServerPrefix("/studies/{studyId}/components/{componentId}/observation-preview")
+        )
+        try transport.register(
+            {
                 try await server.approveQuestionnaireLanguage(
                     request: $0,
                     body: $1,
@@ -4180,7 +4191,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -4225,6 +4236,34 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                         explode: true,
                         name: "versions",
                         as: Components.Schemas.StudyDataVersions.self
+                    ),
+                    observationsOnly: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "observationsOnly",
+                        as: Swift.Bool.self
+                    ),
+                    sourceRepository: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "sourceRepository",
+                        as: Components.Schemas.StudyDataSourceRepository.self
+                    ),
+                    codeSystem: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "codeSystem",
+                        as: Swift.String.self
+                    ),
+                    code: try converter.getOptionalQueryItemAsURI(
+                        in: request.soar_query,
+                        style: .form,
+                        explode: true,
+                        name: "code",
+                        as: Swift.String.self
                     )
                 )
                 let headers: Operations.GetStudyData.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
@@ -6181,6 +6220,138 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                             value,
                             headerFields: &response.headerFields,
                             contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    func previewQuestionnaireObservations(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.PreviewQuestionnaireObservations.id,
+            using: {
+                APIHandler.previewQuestionnaireObservations($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.PreviewQuestionnaireObservations.Input.Path = .init(
+                    studyId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "studyId",
+                        as: Components.Parameters.StudyId.self
+                    ),
+                    componentId: try converter.getPathParameterAsURI(
+                        in: metadata.pathParameters,
+                        name: "componentId",
+                        as: Components.Parameters.ComponentId.self
+                    )
+                )
+                let headers: Operations.PreviewQuestionnaireObservations.Input.Headers = .init(
+                    troveDelegationID: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "Trove-Delegation-ID",
+                        as: Components.Parameters.DelegationId.self
+                    ),
+                    ifMatch: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Components.Parameters.DraftIfMatch.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
+                let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
+                let body: Operations.PreviewQuestionnaireObservations.Input.Body
+                let chosenContentType = try converter.bestContentType(
+                    received: contentType,
+                    options: [
+                        "application/json"
+                    ]
+                )
+                switch chosenContentType {
+                case "application/json":
+                    body = try await converter.getRequiredRequestBodyAsJSON(
+                        Components.Schemas.QuestionnaireObservationPreviewInput.self,
+                        from: requestBody,
+                        transforming: { value in
+                            .json(value)
+                        }
+                    )
+                default:
+                    preconditionFailure("bestContentType chose an invalid content type.")
+                }
+                return Operations.PreviewQuestionnaireObservations.Input(
+                    path: path,
+                    headers: headers,
+                    body: body
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .notImplemented(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 501)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
                         )
                     }
                     return (response, body)
@@ -12660,7 +12831,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires interactive researcher membership and data-reader access in the study group. Returns the current assignments of enrollments without withdrawal, ordered by occurrence ID, also after an enrollment ended. Closed data collection removes the assignments of an enrollment when its task stream next synchronizes. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -12756,7 +12927,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused. Excusals are accepted until the study closes data collection, also after the enrollment ended, and refused after withdrawal.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -12968,7 +13139,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Confirm a session that the device started for an owned assignment
     ///
-    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time while the enrollment remains active. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption or after the performance window ends. The enrollment must still be active when the server admits the first confirmation. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
+    /// The device starts a session, also while offline, with its own session ID, the chosen administration language and its start time, and sends it at the next sync. The server confirms the first session of an assigned occurrence and returns it again for the same assignment tag, ID, language and start time until the study closes data collection. The session fixes the language, the start time, the accepted consent, the performance window and the subject identifier. The start time must lie within the performance window and at most five minutes after server time. A start ahead of server time within that tolerance receives 409 and can be retried unchanged once server time has reached it. The assignment must match the consent covering the reported start in the history available at confirmation. Confirmation may arrive after a later revision adoption, after the performance window ends or after the enrollment ends. Withdrawal and closed data collection refuse it with 409; closure has the title "Data Collection Closed". Event and omission submissions use the same title with 410, because their refusal carries a final closure proof for the record. Once a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session Superseded": another device started the occurrence first, and this device keeps its response as not accepted. A session ID already used for another occurrence receives 409. The language must have a publication approval for the exact Questionnaire digest.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/session`.
@@ -13098,7 +13269,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Accept a completed QuestionnaireResponse for an owned session
     ///
-    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted while the enrollment remains active if the confirmed consent was in force at the recorded session start, including after a later revision adoption. A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
+    /// Send unchanged UTF-8 FHIR JSON bytes. The subject must be a Patient reference containing only type and the exact identifier returned at session start. Authored must be an instant from the start of the performance window, and not before the whole second of the session start, until its exclusive cutoff, and at most five minutes after server time. The upload may arrive after the cutoff: a response authored within the window is accepted until the study closes data collection, also after the enrollment ended, if the confirmed consent was in force at the recorded session start, including after a later revision adoption. Withdrawal and closed data collection refuse a new completion with 409; closure has the title "Data Collection Closed". A new completion whose recorded start or authored time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have arrived. A window without an end has no deadline. A completion for a session other than the occurrence's confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure. The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original receipt unless the participant withdrew; any other completion of the occurrence receives 409. The occurrence then appears as completed in the task stream.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/completion`.
@@ -13233,7 +13404,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Record that an owned session could not be completed
     ///
-    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt while the enrollment is active. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
+    /// Records the failed outcome of an occurrence whose session started: the participant attempted it, but no response can be completed. The device reports when the attempt failed. A failure is accepted under the same conditions as a completion. Its time lies within the performance window, at or after the whole second of the session start, and at most five minutes after server time. The confirmed consent must have been in force at the recorded start, and the session uses the pinned publication's language approval. A new failure receives 409 while its recorded start or failure time is ahead of server time and can be retried once the recorded time arrives. The report may arrive after a later revision adoption, after the cutoff or after the enrollment ended, until the study closes data collection. It is final. The occurrence then appears as failed in the task stream and accepts no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to microsecond precision returns the original receipt unless the participant withdrew. A different failedAt with the same command key, or any other outcome of the occurrence, receives 409.
     ///
     ///
     /// - Remark: HTTP `POST /participant/tasks/{taskId}/failure`.
@@ -13368,7 +13539,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Read the accepted outcome receipt for an owned task session
     ///
-    /// Returns the original completion or failure receipt for the given session and command key while the owning enrollment is active. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task, or a confirmed session with no participant receipt, returns 404. An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+    /// Returns the original completion or failure receipt for the given session and command key unless the participant withdrew. The request has no body. Clients can compare the returned response digest or normalized failure time with the retained command before acknowledging it. Successful reads are audited. An unknown or unowned task returns 404. A confirmed session with no participant receipt returns 404 with the title "Task Receipt Not Found". An unconfirmed session returns 412 with the title "Task Session Not Confirmed". A different session or command key, or a withdrawn enrollment, returns 409.
     ///
     ///
     /// - Remark: HTTP `GET /participant/tasks/{taskId}/receipt`.

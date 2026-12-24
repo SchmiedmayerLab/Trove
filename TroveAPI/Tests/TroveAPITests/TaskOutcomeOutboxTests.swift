@@ -127,11 +127,15 @@ struct TaskOutcomeOutboxTests {
 
             let reopened = try EventDeliveryJournal(url: url, scope: Self.scope, mode: .openExisting)
             #expect(try await reopened.pendingTaskOutcomes(expectedScope: Self.scope, limit: 1) == [eligible])
-            await #expect(throws: DeliveryJournalError.sourceRevoked) {
-                try await reopened.taskOutcomeStatus(id: command.taskID, enrollment: stopped, expectedScope: Self.scope)
-            }
+            // The stop leaves the unsent response readable, but not deliverable.
+            #expect(try await reopened.taskOutcomeStatus(id: command.taskID, enrollment: stopped, expectedScope: Self.scope) == .unconfirmed)
+            #expect(try await reopened.unsentTaskAssignments(enrollment: stopped, expectedScope: Self.scope) == [session.assignment])
             await #expect(throws: DeliveryJournalError.sourceRevoked) {
                 try await reopened.prepareTaskOutcome(command, expectedScope: Self.scope, confirmed: Self.confirm(session))
+            }
+            // Only the outcome of a stopped enrollment can be discarded.
+            await #expect(throws: DeliveryJournalError.taskOutcomeConflict) {
+                try await reopened.discardUnsentTaskOutcome(eligible, expectedScope: Self.scope)
             }
             await reopened.close()
             let inspection = try DeliverySQLite(url: url)
@@ -139,6 +143,41 @@ struct TaskOutcomeOutboxTests {
             #expect(try inspection.query("SELECT content FROM task_outcome_response WHERE task_id = ?", [.text(command.taskID)]) {
                 try DeliverySQLite.blob($0, 0)
             } == [Self.bytes])
+        }
+    }
+
+    /// After a closure only replaced sessions lose their answers at once. A confirmed withdrawal removes every unaccepted answer.
+    @Test(arguments: [false, true])
+    func refusedOutcomesOfAStoppedEnrollmentLoseTheirAnswers(afterWithdrawal: Bool) async throws {
+        try await DeliveryFixture.withJournal { journal, url in
+            let stopped = UUID()
+            let payload = TaskOutcomeCommand.Payload.completion(response: Self.bytes)
+            var commands: [TaskOutcomeCommand] = []
+            for (digit, enrollment) in [("a", stopped), ("b", stopped), ("c", UUID())] {
+                let session = try await Self.start(journal, enrollment: enrollment, id: String(repeating: digit, count: 64))
+                commands.append(try await journal.stageTaskOutcome(payload, for: session, idempotencyKey: UUID(), expectedScope: Self.scope))
+            }
+            let (pending, superseded, active) = (commands[0], commands[1], commands[2])
+            try await journal.markTaskOutcomeSuperseded(superseded, expectedScope: Self.scope)
+            await #expect(throws: DeliveryJournalError.taskOutcomeConflict) {
+                try await journal.discardRefusedTaskOutcomes(enrollment: stopped, afterWithdrawal: afterWithdrawal, expectedScope: Self.scope)
+            }
+            _ = try await journal.stopCollection(for: stopped)
+            #expect(try await journal.retainsUnacceptedTaskOutcomes(enrollment: stopped, expectedScope: Self.scope))
+            for _ in 0..<2 {
+                try await journal.discardRefusedTaskOutcomes(enrollment: stopped, afterWithdrawal: afterWithdrawal, expectedScope: Self.scope)
+            }
+            #expect(try await journal.retainsUnacceptedTaskOutcomes(enrollment: stopped, expectedScope: Self.scope) == !afterWithdrawal)
+            let kept = try await journal.pendingTaskOutcomes(expectedScope: Self.scope, afterClosure: true)
+            #expect(kept == (afterWithdrawal ? [active] : [pending, active]))
+            #expect(try await journal.taskOutcomeStatus(id: pending.taskID, enrollment: stopped, expectedScope: Self.scope) == .unconfirmed)
+            #expect(try await journal.taskOutcomeStatus(id: superseded.taskID, enrollment: stopped, expectedScope: Self.scope) == .rejected)
+            #expect(try await journal.unsentTaskAssignments(enrollment: stopped, expectedScope: Self.scope).map(\.id) == [pending.taskID])
+            await journal.close()
+            let inspection = try DeliverySQLite(url: url)
+            defer { inspection.close() }
+            let answers = try inspection.query("SELECT task_id FROM task_outcome_response ORDER BY task_id") { try DeliverySQLite.text($0, 0) }
+            #expect(answers == kept.map(\.taskID))
         }
     }
 

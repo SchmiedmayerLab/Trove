@@ -23,10 +23,10 @@ struct ProviderRetainedCapacityTests {
                 on: app, prepared: collected.prepared, registrationID: connection.registrationID
             )
             let service = ProviderRetainedAttribution(database: app.db, worker: collected.worker.worker, provider: .withings)
-            #expect(try await service.run(connectionID: connection.id, sourceToken: "getmeas:1", now: Date()) == count - 1)
+            #expect(try await service.run(connectionID: connection.id, now: Date()) == count - 1)
             #expect(try await ClinicalEventStore(database: app.db).effectiveGrantCount(studyID: consent.studyID) == count - 1)
-            #expect(try await service.run(connectionID: connection.id, sourceToken: "getmeas:1", now: Date()) == 1)
-            #expect(try await service.run(connectionID: connection.id, sourceToken: "getmeas:1", now: Date()) == 0)
+            #expect(try await service.run(connectionID: connection.id, now: Date()) == 1)
+            #expect(try await service.run(connectionID: connection.id, now: Date()) == 0)
             #expect(try await ClinicalEventStore(database: app.db).effectiveGrantCount(studyID: consent.studyID) == count)
             #expect(try await ProviderRetainedFixture.count("clinical_events", on: app) == count)
             #expect(try await ProviderRetainedFixture.count("clinical_attribution_commands", on: app) == count)

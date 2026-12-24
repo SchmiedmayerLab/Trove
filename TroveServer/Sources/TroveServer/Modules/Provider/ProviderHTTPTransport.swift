@@ -8,6 +8,7 @@
 
 import AsyncHTTPClient
 import Foundation
+import NIOCore
 import Vapor
 
 
@@ -42,17 +43,23 @@ struct ProviderHTTPTransport: Sendable {
                 if response.status == .tooManyRequests || response.status == .serviceUnavailable {
                     throw ProviderTransportRetry.parse(response.headers.first(name: "Retry-After"))
                 }
-                guard response.status == .ok else { throw ProviderFailure.unavailable }
+                guard response.status == .ok else {
+                    throw (500...599).contains(response.status.code) ? ProviderFailure.transient : .unavailable
+                }
                 let bytes = Data(try await response.body.collect(upTo: maximumBytes).readableBytesView)
                 try Task.checkCancellation()
                 return bytes
             } catch let retry as ProviderTransportRetry {
                 throw retry
+            } catch let failure as ProviderFailure {
+                throw failure
+            } catch is NIOTooManyBytesError {
+                throw ProviderFailure.capacityExceeded
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 // Headers, URL/body diagnostics and provider error responses may contain credentials or clinical data.
-                throw ProviderFailure.unavailable
+                throw ProviderFailure.transient
             }
         }
     }

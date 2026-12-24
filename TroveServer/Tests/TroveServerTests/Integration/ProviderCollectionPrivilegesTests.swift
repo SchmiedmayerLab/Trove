@@ -45,17 +45,17 @@ struct ProviderCollectionPrivilegesTests {
 
 
 extension ProviderCollectionPrivilegesTests {
-    /// The provider grants of `grant-runtime.sql`: no provider row is deletable and the append-only evidence is never updated.
+    /// The provider grants of `grant-runtime.sql`: only staged bytes are deletable, and the append-only evidence is never updated.
     static func grantRuntime(role: String, on sql: any SQLDatabase) async throws {
         for grant in [
             """
             SELECT, INSERT, UPDATE ON public.provider_registrations, public.provider_connections, public.provider_link_intents,
-                public.provider_checkpoints, public.provider_worker_states
+                public.provider_checkpoints
             """,
             """
-            SELECT, INSERT ON public.provider_staged_records, public.provider_query_coverage, public.provider_conversion_instants,
-                public.provider_global_scopes
+            SELECT, INSERT ON public.provider_conversion_instants, public.provider_global_scopes
             """,
+            "SELECT, INSERT, DELETE ON public.provider_staged_records",
             "UPDATE (event_id) ON public.provider_staged_records",
             "SELECT, UPDATE ON public.provider_dispatch_budgets"
         ] {

@@ -108,12 +108,13 @@ workers, including recovery when the provider changes a token but local persiste
 fails. Clients receive connection status, not reusable tokens.
 
 Polling follows the union of active collection grants. Withdrawal removes one
-study's demand; disconnecting stops the whole connection. Notifications prompt
-reconciliation within existing permissions. Checkpoints advance after durable
-acceptance, and backfill has a separate budget from current collection.
+study's demand; disconnecting stops the whole connection. The server polls for
+changes and does not subscribe to provider notifications. Checkpoints advance after
+durable acceptance. Current data and history share one dispatch budget, in which
+every fourth dispatch goes to history first.
 
 Operational status distinguishes last attempt, last successful fetch,
-accepted-through time and provider delay. An empty response does not establish
+accepted-through time and the state of history. An empty response does not establish
 deletion or complete coverage. Grove FHIR mappings for providers such as Oura,
 Withings and Google Health API inform conversion; each connection also needs its
 own provider access and operational verification.

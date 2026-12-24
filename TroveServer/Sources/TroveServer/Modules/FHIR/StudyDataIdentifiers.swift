@@ -18,13 +18,23 @@ struct StudyDataIdentifiers {
 
     private var root: String { "urn:trove:study:" + studyID.uuidString.lowercased() }
 
+    var studyIdentifier: BusinessIdentifier {
+        get throws {
+            try BusinessIdentifier(system: IdentifierSystem("urn:trove:studies"), value: studyID.uuidString.lowercased())
+        }
+    }
+
+    func enrollmentIdentifier(id: UUID) throws -> BusinessIdentifier {
+        try BusinessIdentifier(system: IdentifierSystem(root + ":enrollments"), value: id.uuidString.lowercased())
+    }
+
     func enrollment(id: UUID, revision: Int) throws -> StudyEnrollment {
         guard revision > 0 else { throw ServerError.unexpectedError }
         return try .init(
-            study: BusinessIdentifier(system: IdentifierSystem("urn:trove:studies"), value: studyID.uuidString.lowercased()),
+            study: studyIdentifier,
             protocolURL: FHIRPrimitive(Canonical(stringLiteral: root + ":protocol")),
             protocolVersion: String(revision),
-            enrollment: BusinessIdentifier(system: IdentifierSystem(root + ":enrollments"), value: id.uuidString.lowercased())
+            enrollment: enrollmentIdentifier(id: id)
         )
     }
 

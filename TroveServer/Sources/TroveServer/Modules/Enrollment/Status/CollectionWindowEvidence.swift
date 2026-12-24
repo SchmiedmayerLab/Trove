@@ -22,9 +22,11 @@ struct CollectionWindowEvidence {
         /// `revokedAt` is set only when every participant app source is revoked; `lastDelivery` is the latest
         /// participant app output the study received for this enrollment.
         case participantApp(revokedAt: Date?, lastDelivery: Date?)
-        /// `coveredThrough` is the end of contiguous completed scan coverage from the window start. `postponed`
-        /// means the provider deferred the last attempt for this stream or ran out of capacity.
-        case provider(coveredThrough: Date?, failure: Failure?, postponed: Bool)
+        /// Everything the provider stored or changed for the window by `acceptedThrough` is accepted. `history` covers what
+        /// it stored before collection of the window began.
+        case provider(acceptedThrough: Date?, history: ProviderHistoryState?, failure: Failure?)
+        /// A provider connection exists, and nothing more is collected, because the study closed its data collection.
+        case collectionEnded
     }
 
     let start: Date
@@ -46,8 +48,8 @@ struct CollectionWindowEvidence {
             return deliveredOrRefused() ?? (.unknown, nil)
         case let .participantApp(revokedAt, appDelivery):
             return participantApp(revokedAt: revokedAt, appDelivery: appDelivery, ended: ended)
-        case let .provider(coveredThrough, failure, postponed):
-            let checked = coveredThrough.map { $0 >= scanEnd } ?? false
+        case let .provider(acceptedThrough, history, failure):
+            let checked = history == .complete && acceptedThrough.map { $0 >= scanEnd } ?? false
             if !checked, let failure {
                 return (.knownFailure, failure)
             }
@@ -57,7 +59,9 @@ struct CollectionWindowEvidence {
             if unattributed {
                 return (.unknown, nil)
             }
-            return !checked && (ended || postponed) ? (.delayed, nil) : (.noDataYet, nil)
+            return !checked && ended ? (.delayed, nil) : (.noDataYet, nil)
+        case .collectionEnded:
+            return deliveredOrRefused() ?? (unattributed ? .unknown : .noDataYet, nil)
         }
     }
 

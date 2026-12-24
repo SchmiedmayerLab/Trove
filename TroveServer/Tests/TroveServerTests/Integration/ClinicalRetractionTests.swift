@@ -114,6 +114,37 @@ struct ClinicalRetractionTests {
         }
     }
 
+    /// An omission neither suppresses an accepted record nor counts as its retraction,
+    /// and a retraction leaves the omission evidence unchanged without creating any.
+    @Test
+    func retractionAndOmissionStaySeparate() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let record = try ClinicalRecordStoreTests.event(source: fixture.source, sequence: 1, version: "1")
+            _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await ClinicalEventStore(database: app.db).accept(
+                    record, sourceID: fixture.source.id, targets: fixture.targets(for: record), installation: fixture.installation
+                )
+            }
+            let omission = CollectionOmissionTests.omission(source: fixture.source, consents: fixture.consentIDs)
+            let receipt = try #require(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).first?.receipt)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let store = ClinicalEventStore(database: app.db)
+                for study in fixture.studyIDs { #expect(try await store.effectiveGrantCount(studyID: study) == 1) }
+                #expect(try await Self.count("clinical_record_retractions", on: app.db) == 0)
+                _ = try await store.accept(
+                    Self.retraction(source: fixture.source), sourceID: fixture.source.id, targets: [], installation: fixture.installation
+                )
+                for study in fixture.studyIDs { #expect(try await store.effectiveGrantCount(studyID: study) == 0) }
+            }
+            #expect(try await Self.count("clinical_record_retractions", on: app.db) == 1)
+            #expect(try await Self.count("collection_omissions", on: app.db) == 1)
+            #expect(try await Self.count("collection_omission_targets", on: app.db) == 2)
+            #expect(try await CollectionOmissionTests.auditCount("collection.omission.accepted", on: app) == 1)
+            #expect(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).first?.receipt == receipt)
+        }
+    }
+
     @Test
     func withdrawalDoesNotBlockRestrictionButRevocationDoes() async throws {
         try await TestApp.withApp { app, _ in
@@ -221,6 +252,51 @@ struct ClinicalRetractionTests {
             #expect(try await Self.count("clinical_record_retractions", on: app.db) == 1)
         }
     }
+}
+
+
+extension ClinicalRetractionTests {
+    private static func attempt(
+        _ store: ClinicalEventStore,
+        event: ValidatedExchangeEvent,
+        sourceID: UUID,
+        targets: [ClinicalEventTarget],
+        installation: SourceInstallationProof
+    ) async throws -> Bool {
+        do {
+            _ = try await store.accept(event, sourceID: sourceID, targets: targets, installation: installation)
+            return true
+        } catch let error as ServerError where error.status.code == 409 {
+            return false
+        }
+    }
+
+    static func retraction(
+        source: SourceBinding, sequence: Int = 3, record: ValidatedExchangeEvent.Identifier? = nil
+    ) throws -> ValidatedExchangeEvent {
+        let base = try ClinicalRecordStoreTests.event(source: source, sequence: sequence, version: nil, writer: nil)
+        let system = base.eventIdentifierSystem.replacingOccurrences(of: "grove-record-version-v0", with: "grove-record-retraction-v0")
+        return .init(
+            rawBytes: base.rawBytes,
+            recorded: base.recorded,
+            validatorIdentity: base.validatorIdentity,
+            eventIdentifierSystem: system,
+            eventIdentifierValue: base.eventIdentifierValue,
+            deploymentIdentifiers: .init(systems: [.recordRetraction: [system]]),
+            participants: [],
+            nodes: [.init(ordinal: 0, fullURL: "urn:uuid:retraction", resourceType: "Provenance")],
+            outputs: [],
+            retraction: .init(
+                sourceRecordIdentifier: record ?? base.outputs[0].sourceRecordIdentifier
+            )
+        )
+    }
+
+    private static func count(_ table: String, on database: any Database) async throws -> Int {
+        let sql = try #require(database as? any SQLDatabase)
+        let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+        return try row.decode(column: "count", as: Int.self)
+    }
 
     @Test
     func lifecycleKindCannotBypassCollectionOrCreateGrants() async throws {
@@ -268,48 +344,5 @@ struct ClinicalRetractionTests {
                 #expect(try await Self.count(table, on: app.db) == 0)
             }
         }
-    }
-}
-
-
-extension ClinicalRetractionTests {
-    private static func attempt(
-        _ store: ClinicalEventStore,
-        event: ValidatedExchangeEvent,
-        sourceID: UUID,
-        targets: [ClinicalEventTarget],
-        installation: SourceInstallationProof
-    ) async throws -> Bool {
-        do {
-            _ = try await store.accept(event, sourceID: sourceID, targets: targets, installation: installation)
-            return true
-        } catch let error as ServerError where error.status.code == 409 {
-            return false
-        }
-    }
-
-    static func retraction(source: SourceBinding, sequence: Int = 3) throws -> ValidatedExchangeEvent {
-        let base = try ClinicalRecordStoreTests.event(source: source, sequence: sequence, version: nil, writer: nil)
-        let system = base.eventIdentifierSystem.replacingOccurrences(of: "grove-record-version-v0", with: "grove-record-retraction-v0")
-        return .init(
-            rawBytes: base.rawBytes,
-            recorded: base.recorded,
-            validatorIdentity: base.validatorIdentity,
-            eventIdentifierSystem: system,
-            eventIdentifierValue: base.eventIdentifierValue,
-            deploymentIdentifiers: .init(systems: [.recordRetraction: [system]]),
-            participants: [],
-            nodes: [.init(ordinal: 0, fullURL: "urn:uuid:retraction", resourceType: "Provenance")],
-            outputs: [],
-            retraction: .init(
-                sourceRecordIdentifier: base.outputs[0].sourceRecordIdentifier
-            )
-        )
-    }
-
-    private static func count(_ table: String, on database: any Database) async throws -> Int {
-        let sql = try #require(database as? any SQLDatabase)
-        let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
-        return try row.decode(column: "count", as: Int.self)
     }
 }

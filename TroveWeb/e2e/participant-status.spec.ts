@@ -63,6 +63,7 @@ const firstPage = {
           sourceTypeIdentifier: "getmeas:1",
           failure: "providerDisconnected",
           acceptedThrough: "2027-06-05T00:00:00Z",
+          history: "failing",
         }),
         collectionWindow("delivered", {
           lastDeliveryAt: "2027-06-14T08:00:00Z",
@@ -152,6 +153,7 @@ test("shows every collection window state and the task denominator", async ({
     "Participant app, required: No data yet",
     "Participant app, required: Delayed",
     "Provider, required: Known failure, provider disconnected",
+    "Earlier provider data could not be loaded, retrying",
     "Participant app, required: Delivered",
     "Participant app, required: Unknown",
     "2 records refused",

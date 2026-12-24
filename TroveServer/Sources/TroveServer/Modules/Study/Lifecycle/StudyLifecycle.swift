@@ -43,7 +43,9 @@ struct StudyLifecycle: Sendable, Equatable {
 
     static let schema = "study_lifecycles"
     static let paused = ServerError.conflict("The study is paused")
-    static let dataCollectionClosed = ServerError.conflict("The study has closed data collection")
+    static let dataCollectionClosed = ServerError(
+        status: .conflict, title: "Data Collection Closed", detail: "The study has closed data collection"
+    )
 
     let studyID: UUID
     var version: Int64

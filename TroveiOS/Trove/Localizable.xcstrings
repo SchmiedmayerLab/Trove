@@ -341,6 +341,16 @@
         }
       }
     },
+    "Collection for this study stopped. No receipt is saved for these responses.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datenerfassung für diese Studie wurde beendet. Für diese Antworten ist keine Empfangsbestätigung gespeichert."
+          }
+        }
+      }
+    },
     "No Tasks": {
       "localizations": {
         "de": {
@@ -501,6 +511,16 @@
         }
       }
     },
+    "The study has closed data collection. It did not accept this submission.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat die Datenerfassung abgeschlossen. Sie hat diese Einsendung nicht angenommen."
+          }
+        }
+      }
+    },
     "This task is closed. Return to Study Tasks to check for updates.": {
       "localizations": {
         "de": {
@@ -636,12 +656,52 @@
           }
         }
       },
-      "Collection is paused because a capacity limit was reached. Contact the study team.": {
+      "A capacity limit was reached. Collection will retry. Contact the study team if this continues.": {
         "localizations": {
           "de": {
             "stringUnit": {
               "state": "translated",
-              "value": "Die Datenerfassung ist wegen einer Kapazitätsgrenze pausiert. Wenden Sie sich an das Studienteam."
+              "value": "Eine Kapazitätsgrenze wurde erreicht. Die Erfassung wird erneut versucht. Wenden Sie sich an das Studienteam, wenn dies anhält."
+            }
+          }
+        }
+      },
+      "Disconnect": {
+        "localizations": {
+          "de": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Trennen"
+            }
+          }
+        }
+      },
+      "Disconnect this wearable service?": {
+        "localizations": {
+          "de": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Verbindung zu diesem Wearable-Dienst trennen?"
+            }
+          }
+        }
+      },
+      "New data collection from this connection will stop. If you connect again before the study closes its data collection, measurements from the time in between are also collected. Previously accepted study data follows the study retention settings.": {
+        "localizations": {
+          "de": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Über diese Verbindung werden keine neuen Daten mehr erfasst. Wenn Sie den Dienst erneut verbinden, bevor die Studie ihre Datenerfassung abschließt, werden auch Messwerte aus der Zwischenzeit erfasst. Für bereits angenommene Studiendaten gelten die Aufbewahrungseinstellungen der Studie."
+            }
+          }
+        }
+      },
+      "Connecting a service does not enroll you in a study. Your account stays connected until you disconnect it. Trove only reads data for studies you take part in. After your enrollment ends, it still reads measurements covered by your study settings until the study closes its data collection. A later study can use the connection after you agree to it.": {
+        "localizations": {
+          "de": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Wenn Sie einen Dienst verbinden, nehmen Sie dadurch nicht an einer Studie teil. Ihr Konto bleibt verbunden, bis Sie die Verbindung trennen. Trove liest nur Daten für Studien, an denen Sie teilnehmen. Nach dem Ende Ihrer Teilnahme liest Trove weiterhin Messwerte, die durch Ihre Studieneinstellungen abgedeckt sind, bis die Studie ihre Datenerfassung abschließt. Eine spätere Studie kann die Verbindung nutzen, nachdem Sie ihr zugestimmt haben."
             }
           }
         }
@@ -656,32 +716,22 @@
           }
         }
       },
-      "This source could not be collected. Contact the study team.": {
+      "Data from this service could not be processed. Collection will retry. Contact the study team if this continues.": {
         "localizations": {
           "de": {
             "stringUnit": {
               "state": "translated",
-              "value": "Diese Quelle konnte nicht erfasst werden. Wenden Sie sich an das Studienteam."
+              "value": "Daten dieses Dienstes konnten nicht verarbeitet werden. Die Erfassung wird erneut versucht. Wenden Sie sich an das Studienteam, wenn dies anhält."
             }
           }
         }
       },
-      "No current study collection is requested for this source.": {
+      "No current study collection is requested for this connection.": {
         "localizations": {
           "de": {
             "stringUnit": {
               "state": "translated",
-              "value": "Für diese Quelle ist derzeit keine Datenerfassung für eine Studie vorgesehen."
-            }
-          }
-        }
-      },
-      "Data source": {
-        "localizations": {
-          "de": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Datenquelle"
+              "value": "Für diese Verbindung ist derzeit keine Studienerfassung angefordert."
             }
           }
         }
@@ -696,16 +746,6 @@
           }
         }
       },
-      "Previously selected data": {
-        "localizations": {
-          "de": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Zuvor ausgewählte Daten"
-            }
-          }
-        }
-      },
       "Data from this attempt was accepted.": {
         "localizations": {
           "de": {
@@ -716,22 +756,32 @@
           }
         }
       },
-      "This status applies to the named source, not every source on your account.": {
+      "Earlier data is complete.": {
         "localizations": {
           "de": {
             "stringUnit": {
               "state": "translated",
-              "value": "Dieser Status gilt für die genannte Quelle und nicht für alle Quellen Ihres Kontos."
+              "value": "Frühere Daten sind vollständig."
             }
           }
         }
       },
-      "Collection is scheduled.": {
+      "Earlier data is still loading.": {
         "localizations": {
           "de": {
             "stringUnit": {
               "state": "translated",
-              "value": "Die Datenerfassung ist geplant."
+              "value": "Frühere Daten werden noch geladen."
+            }
+          }
+        }
+      },
+      "Some earlier data could not be loaded. Collection will retry.": {
+        "localizations": {
+          "de": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Einige frühere Daten konnten nicht geladen werden. Die Erfassung wird erneut versucht."
             }
           }
         }

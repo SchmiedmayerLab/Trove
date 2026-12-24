@@ -131,6 +131,15 @@ extension StudyService {
         }
     }
 
+    func preflightHostedCorrection(_ correction: HostedAuthoringCorrection) async throws {
+        let preview = try correction.validationPreview()
+        guard preview.unresolved.isEmpty else { throw HostedAuthoringInference.Rejection.invalidProposal }
+        let evaluated = try await evaluateProposal(preview, beforeValidation: { try Task.checkCancellation() })
+        guard evaluated.validation == .valid, evaluated.evidence.allSatisfy({ $0.behaviorMatched && $0.status == .valid }) else {
+            throw HostedAuthoringInference.Rejection.invalidProposal
+        }
+    }
+
     private func evaluateProposal(
         _ proposal: Components.Schemas.AuthoringCandidateInput, beforeValidation: () async throws -> Void
     ) async throws -> Components.Schemas.AuthoringCandidate {

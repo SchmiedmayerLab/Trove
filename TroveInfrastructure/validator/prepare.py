@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tarfile
 
+from guide_source import uses_snapshot
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -62,6 +64,7 @@ def main():
                         help="Extract the separately pinned receiver test corpus into the context.")
     args = parser.parse_args()
     manifest = json.loads((HERE / "manifest.json").read_bytes())
+    snapshot = uses_snapshot(manifest)
     args.output.mkdir(parents=True, exist_ok=False)
     assets = args.output / "assets"
     source = assets / "grove-fhir"
@@ -83,14 +86,20 @@ def main():
         artifact = (args.artifacts / "packages" if args.artifacts else args.grove_fhir / ".build/fhir-tools") / package["file"]
         verified_copy(artifact, destination, package["sha256"])
         unpack_package(destination, assets / "cache")
+    version = (manifest["guideSnapshot"]["packageVersion"] if snapshot
+               else manifest["guideRelease"]["tag"])
     for package in manifest["guides"]:
         destination = assets / "packages" / package["file"]
-        artifact = (args.artifacts / "packages" / package["file"] if args.artifacts
-                    else args.grove_fhir / package["source"] / "output/package.tgz")
+        if args.artifacts:
+            artifact = args.artifacts / "packages" / package["file"]
+        elif snapshot:
+            artifact = HERE / "snapshot" / manifest["contractRevision"] / package["file"]
+        else:
+            artifact = args.grove_fhir / package["source"] / "output/package.tgz"
         verified_copy(artifact, destination, package["sha256"])
         with tarfile.open(destination) as tar:
             metadata = json.load(tar.extractfile("package/package.json"))
-        if metadata["name"] != package["packageId"] or metadata["version"] != manifest["guideRelease"]["tag"]:
+        if metadata["name"] != package["packageId"] or metadata["version"] != version:
             raise ValueError("Unexpected Grove package identity")
         unpack_package(destination, assets / "cache")
     verify_dependency_closure(assets / "cache")

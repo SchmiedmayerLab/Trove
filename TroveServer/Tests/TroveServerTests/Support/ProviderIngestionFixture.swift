@@ -25,12 +25,20 @@ enum ProviderIngestionFixture {
 
     actor Upstream {
         let measuredAt: Date
-        let recordCount: Int
+        let measureType: Int
+        let values: [Int]
         var requests = 0
 
         init(measuredAt: Date, recordCount: Int = 1) {
             self.measuredAt = measuredAt
-            self.recordCount = recordCount
+            measureType = 1
+            values = Array(repeating: 725, count: recordCount)
+        }
+
+        init(measuredAt: Date, measureType: Int, values: [Int]) {
+            self.measuredAt = measuredAt
+            self.measureType = measureType
+            self.values = values
         }
 
         func reply(endpoint: ProviderHTTPTransport.Endpoint, bearer: String?) throws -> Data {
@@ -40,13 +48,15 @@ enum ProviderIngestionFixture {
             return try JSONSerialization.data(withJSONObject: [
                 "status": 0,
                 "body": [
+                    // Ahead of any synthetic clock, so the pass's own cutoff decides what it covers.
+                    "updatetime": Int64(Date().timeIntervalSince1970) + 864_000,
                     "timezone": "UTC",
                     "more": 0,
-                    "measuregrps": (0..<recordCount).map { index in
+                    "measuregrps": values.enumerated().map { index, value in
                         [
                             "grpid": 12345 + index, "attrib": 0, "category": 1,
                             "date": Int64(measuredAt.timeIntervalSince1970),
-                            "measures": [["type": 1, "value": 725, "unit": -1]]
+                            "measures": [["type": measureType, "value": value, "unit": -1]]
                         ] as [String: Any]
                     }
                 ]
@@ -69,7 +79,9 @@ enum ProviderIngestionFixture {
         profile: CollectionObservationProfile = .bodyWeight,
         sourceToken: String = "getmeas:1",
         registration: ProviderRegistration? = nil,
-        measurementStarts: [Date] = []
+        measurementStarts: [Date] = [],
+        hasAllHistory: Bool = false,
+        otherSource: (profile: CollectionObservationProfile, token: String)? = nil
     ) async throws -> Prepared {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -80,18 +92,23 @@ enum ProviderIngestionFixture {
         let starts = measurementStarts.isEmpty ? Array(repeating: Date().addingTimeInterval(-3600), count: 2) : measurementStarts
         let studyIDs = try await AuthContext.$current.withValue(ClinicalEventStoreTests.researcher) {
             var ids: [UUID] = []
-            for start in starts {
+            for (index, start) in starts.enumerated() {
+                let first = (profile: profile, token: sourceToken)
+                let source = index > 0 ? otherSource ?? first : first
                 let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
                 study.consent[.enUS] = ConsentContent(title: "Consent", content: "<toggle id=\"agree\" expected-value=\"true\">I agree.</toggle>")
                 study.collectionRequirements = [
                     .init(
-                        profile: profile.rawValue,
+                        profile: source.profile.rawValue,
                         sourceKind: .serverWorker,
                         measurementWindow: .init(
-                            calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: start))
+                            calendar: .gregorian,
+                            timeZone: "UTC",
+                            start: hasAllHistory
+                                ? .oldestSample(.init(_type: .oldestSample)) : .absolute(.init(_type: .absolute, date: start))
                         ),
                         providerRegistrationID: registration.id,
-                        sourceTypeIdentifier: sourceToken
+                        sourceTypeIdentifier: source.token
                     )
                 ]
                 try await study.save(on: app.db)
@@ -123,10 +140,25 @@ enum ProviderIngestionFixture {
         validator: FHIRValidationClient,
         converter: WithingsMeasurementClient.Converter? = nil
     ) throws -> ProviderIngestionService {
-        var client = WithingsMeasurementClient(
+        try worker(
+            on: app,
+            prepared: prepared,
+            authorization: authorization,
             transport: .init { endpoint, _, bearer, _ in try await upstream.reply(endpoint: endpoint, bearer: bearer) },
-            limits: .standard
+            validator: validator,
+            converter: converter
         )
+    }
+
+    static func worker(
+        on app: Application,
+        prepared: Prepared,
+        authorization: ProviderFixture.Authorization,
+        transport: ProviderHTTPTransport,
+        validator: FHIRValidationClient,
+        converter: WithingsMeasurementClient.Converter? = nil
+    ) throws -> ProviderIngestionService {
+        var client = WithingsMeasurementClient(transport: transport, limits: .standard)
         if let converter { client.convert = converter }
         return try .init(
             database: app.db,

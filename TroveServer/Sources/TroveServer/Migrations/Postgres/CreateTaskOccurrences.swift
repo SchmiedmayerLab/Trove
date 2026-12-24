@@ -11,18 +11,12 @@ import FluentPostgresDriver
 import SQLKit
 
 
-/// Adds the published task plan, the enrollment closure base, the occurrences and their synchronization cursors.
-///
-/// The task plan has no PostgreSQL default: a database that already holds publications cannot be upgraded by
-/// inventing their schedules. SQLite, which serves only fresh test databases, requires a default for the column.
+/// Creates the task occurrences and their synchronization cursors.
 struct CreateTaskOccurrences: AsyncMigration {
     func prepare(on database: any Database) async throws {
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let postgres = transaction is any PostgresDatabase
-            let plan = postgres ? "jsonb NOT NULL" : #"json NOT NULL DEFAULT '{"schedules":[]}'"#
-            try await sql.raw("ALTER TABLE published_studies ADD COLUMN task_plan \(unsafeRaw: plan)").run()
-            try await sql.raw("ALTER TABLE enrollments ADD COLUMN task_closure_base bigint").run()
             let timestamp: SQLQueryString = postgres ? "TIMESTAMPTZ" : "REAL"
             let version: SQLQueryString = postgres ? "BIGINT" : "INTEGER"
             // Use only the explicit primary key as the SQLite row identity.
@@ -43,7 +37,8 @@ struct CreateTaskOccurrences: AsyncMigration {
                     invalidated_at \(timestamp) CHECK (invalidated_at IS NOT NULL OR invalidated_version IS NULL),
                     projection TEXT NOT NULL,
                     UNIQUE (enrollment_id, assigned_version),
-                    UNIQUE (enrollment_id, invalidated_version)
+                    UNIQUE (enrollment_id, invalidated_version),
+                    CONSTRAINT task_occurrence_enrollment_key UNIQUE (id, enrollment_id)
                 ) \(tableOptions)
                 """)
                 .run()
@@ -72,8 +67,6 @@ struct CreateTaskOccurrences: AsyncMigration {
             }
             try await transaction.schema("task_sync_cursors").delete()
             try await transaction.schema("task_occurrences").delete()
-            try await sql.raw("ALTER TABLE enrollments DROP COLUMN task_closure_base").run()
-            try await sql.raw("ALTER TABLE published_studies DROP COLUMN task_plan").run()
         }
     }
 }

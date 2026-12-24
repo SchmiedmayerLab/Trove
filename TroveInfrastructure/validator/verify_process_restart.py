@@ -52,6 +52,8 @@ STORAGE_IMAGE = "chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdca
 
 # The relay can reach only its fixed worker destination in this implementation.
 # The worker itself has only the internal network, without Internet egress.
+# The restart verifier and CI use the public validation routes. Trusted receipt
+# validation goes through a separate private bridge.
 RELAY = r'''
 import http.client,http.server,sys
 class Handler(http.server.BaseHTTPRequestHandler):

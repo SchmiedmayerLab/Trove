@@ -18,6 +18,9 @@ struct CreateRecordingTransfers: AsyncMigration {
 
     static let tables = ["recording_transfers", "recording_transfer_attempts", "recording_transfer_receipts", "clinical_recording_attachments"]
 
+    /// Closes recording attachments to task sources, as for the other clinical child surfaces.
+    var taskObservationFinalization = false
+
     func prepare(on database: any Database) async throws {
         try await database.transaction { transaction in
             try await transaction.schema("recording_transfers")
@@ -81,6 +84,12 @@ struct CreateRecordingTransfers: AsyncMigration {
                         .run()
                 }
             }
+        }
+        if taskObservationFinalization {
+            guard database is any PostgresDatabase else { throw AuditError.unsupportedDatabase }
+            try await CreateClinicalEvents.createTaskObservationChildAdmission(
+                on: "clinical_recording_attachments", finalizationWriter: false, sql: sql
+            )
         }
     }
 

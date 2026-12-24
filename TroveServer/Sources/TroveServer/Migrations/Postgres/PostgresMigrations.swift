@@ -12,7 +12,7 @@ import Vapor
 
 /// Creates the current schema in a fresh primary database (`.psql`).
 /// Development schema changes require recreating the database, not upgrading old rows.
-func configurePostgresMigrations(for app: Application) {
+func configurePostgresMigrations(for app: Application, taskObservationFinalization: Bool) {
     app.migrations.add(CreateGroups())
     app.migrations.add(CreateStudy())
     app.migrations.add(CreateStudyDelegations())
@@ -33,15 +33,14 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateEnrollmentConsents())
     app.migrations.add(CreateAccountAttributeObservations())
     app.migrations.add(CreateNativeReconciliations())
-    app.migrations.add(CreateAuditEvents())
+    app.migrations.add(CreateAuditEvents(taskObservationFinalization: taskObservationFinalization))
     app.migrations.add(CreateIntegrationCredentials())
     app.migrations.add(CreateInferenceConnections())
     app.migrations.add(CreateInferenceCredentialCommands())
-    app.migrations.add(CreateClinicalEvents())
-    app.migrations.add(CreateRecordingTransfers())
+    app.migrations.add(CreateClinicalEvents(taskObservationFinalization: taskObservationFinalization))
+    app.migrations.add(CreateRecordingTransfers(taskObservationFinalization: taskObservationFinalization))
     app.migrations.add(CreateProviderConnections())
-    // Readiness facts, administration languages, publication evidence and language approvals.
-    app.migrations.add(AddPublicationReadiness())
+    // Approved questionnaire administration languages.
     app.migrations.add(CreateQuestionnaireLanguageApprovals())
     app.migrations.add(CreateInferencePlatformDefault())
     app.migrations.add(CreateInferenceDefaultEligibility())
@@ -50,10 +49,14 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateTaskOccurrences())
     // Task sessions, accepted completions, failures and excusals.
     app.migrations.add(CreateTaskCompletions())
+    app.migrations.add(CreateTaskObservationDerivations(taskObservationFinalization: taskObservationFinalization))
     app.migrations.add(CreateCollectionOmissions())
     // Study lifecycle state and its transition history.
     app.migrations.add(CreateStudyLifecycles())
     // Frozen study export jobs and their written files.
     app.migrations.add(CreateStudyExports())
     app.migrations.add(CreateStudyExportBrowserDownloads())
+    if taskObservationFinalization {
+        app.migrations.add(CreateTaskObservationFinalization())
+    }
 }

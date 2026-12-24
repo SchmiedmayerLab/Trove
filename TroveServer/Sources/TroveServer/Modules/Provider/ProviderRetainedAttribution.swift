@@ -19,21 +19,20 @@ struct ProviderRetainedAttribution: Sendable {
     let worker: ProviderWorkerIdentity
     let provider: ConnectedProvider
 
-    func run(connectionID: UUID, sourceToken: String, now: Date) async throws -> Int {
+    func run(connectionID: UUID, now: Date) async throws -> Int {
         let initial = try await ProviderSQL.connection(connectionID, on: database)
         return try await database.transaction { transaction in
-            try await self.runLocked(initial: initial, sourceToken: sourceToken, now: now, on: transaction)
+            try await self.runLocked(initial: initial, now: now, on: transaction)
         }
     }
 
     private func runLocked(
-        initial: ProviderConnection, sourceToken: String, now: Date, on transaction: any Database
+        initial: ProviderConnection, now: Date, on transaction: any Database
     ) async throws -> Int {
         try await ProviderSQL.lockParticipant(initial.participantID, on: transaction)
         let approved = try await ProviderRegistrationStore.requireApproved(initial.registrationID, on: transaction, lock: true)
         let connection = try await ProviderSQL.connection(initial.id, on: transaction)
-        guard connection.status != .disconnected, approved.configuration.provider == self.provider,
-              approved.configuration.sourceTokens.contains(sourceToken) else { throw ProviderFailure.fenced }
+        guard connection.status != .disconnected, approved.configuration.provider == self.provider else { throw ProviderFailure.fenced }
         let sql = try ProviderSQL.sql(transaction)
         guard let row = try await sql.raw("SELECT * FROM source_bindings WHERE id = \(bind: connection.sourceID)").first() else {
             throw ProviderFailure.fenced
@@ -44,9 +43,7 @@ struct ProviderRetainedAttribution: Sendable {
         let demands = try await ProviderDemandStore.load(
             participantID: connection.participantID,
             registration: approved.configuration,
-            sourceToken: sourceToken,
-            asOf: now,
-            purpose: .retainedCustody,
+            now: now,
             on: transaction
         )
         guard !demands.isEmpty else {
@@ -57,11 +54,12 @@ struct ProviderRetainedAttribution: Sendable {
             connection: connection,
             source: source,
             audit: self.worker.audit(participantID: connection.participantID, on: transaction),
-            demands: demands
+            demands: demands,
+            current: demands
         )
-        let selection = ProviderRetainedSelection(connection: connection, sourceToken: sourceToken, sql: sql)
         var attributed = 0
         for demand in demands {
+            let selection = ProviderRetainedSelection(connection: connection, sourceToken: demand.sourceToken, sql: sql)
             while attributed < Self.maximumRecordsPerPass, let eventID = try await selection.next(demand: demand) {
                 let outputs = try await selection.outputs(eventID: eventID)
                 let selected = try FHIRWorkoutProjection.collectionOutputs(outputs).filter { try demand.contains($0) }
@@ -71,7 +69,7 @@ struct ProviderRetainedAttribution: Sendable {
                     commandID: UUID(),
                     targets: [.init(consentID: demand.consentID, outputFullURLs: selected.map(\.fullURL).sorted())],
                     authorization: authorized,
-                    sourceToken: sourceToken
+                    sourceToken: demand.sourceToken
                 )
                 attributed += 1
             }

@@ -114,6 +114,7 @@ struct ValidatedExchangeEvent: Sendable {
     /// entry key, deduplication key, version selector, receipt or retraction target.
     var syncRecordIdentifiers: [Identifier] = []
     var recordings: [ClinicalRecordingAttachment] = []
+    var frozenTaskLineage: FrozenTaskObservationLineage?
     var questionnaireContexts: [QuestionnaireContext] = []
     var derivations: [Derivation] = []
     /// Producer graph dependencies preserve lineage but grant no access to the companion output.

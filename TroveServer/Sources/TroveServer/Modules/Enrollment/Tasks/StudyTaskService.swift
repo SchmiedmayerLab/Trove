@@ -47,13 +47,15 @@ extension StudyService {
                     throw ServerError.badRequest("Invalid study task cursor")
                 }
             }
+            // The enrollment end keeps assignments current. Withdrawal excludes them at once, and the close of data
+            // collection once the enrollment's task stream records it.
             let rows = try await sql.raw("""
                 SELECT t.id, t.enrollment_id, t.publication_id, t.projection, \(TaskOutcomeProjection.columns),
                     COALESCE(\(TaskOutcomeProjection.version), t.assigned_version) AS version \(scope)
                   AND t.id > \(bind: after ?? "")
                   AND ((t.invalidated_version IS NULL AND t.invalidated_at IS NULL)
                     OR t.invalidated_version < \(TaskOutcomeProjection.version))
-                  AND e.withdrawn_at IS NULL AND (e.ends_at IS NULL OR e.ends_at > \(bind: Date()))
+                  AND e.withdrawn_at IS NULL
                 ORDER BY t.id LIMIT \(bind: limit + 1)
                 """)
                 .all()

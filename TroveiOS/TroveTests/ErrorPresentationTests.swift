@@ -10,6 +10,7 @@ import Foundation
 import OpenAPIRuntime
 import Testing
 @testable import Trove
+import TroveAPIClient
 
 
 @MainActor
@@ -51,6 +52,7 @@ struct ErrorPresentationTests {
         #expect(ErrorPresentation(KeycloakAccountError.authenticationFailed) == .authenticationFailed)
         #expect(ErrorPresentation(KeycloakAccountError.logoutNotPersisted) == .logoutNotPersisted)
         #expect(ErrorPresentation(KeycloakAccountError.logoutCleanupPending) == .logoutCleanupPending)
+        #expect(ErrorPresentation(OfflineTaskTransport.Failure.collectionClosed) == .taskCollectionClosed)
         #expect(ErrorPresentation(URLError(.notConnectedToInternet)) == .networkUnavailable)
     }
 

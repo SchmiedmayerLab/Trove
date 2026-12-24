@@ -45,12 +45,11 @@ enum StudyPointProjection {
             let record = try ExchangeRecord(validating: event.rawBytes)
             // The persisted event already passed the official validator. Recheck the local
             // receiver capability against its bytes; never trust a caller-supplied node list.
-            let point = try FHIRPointProjection.project(
-                validatedBytes: record.json, validatorIdentity: event.validatorIdentity, recordings: event.recordings
-            )
+            let receiptBacked = event.frozenTaskLineage != nil
+            let point = try retainedProjection(event, record: record, task: filtersClinicalOutputs && recordingURLs.isEmpty, archive: identity != nil)
             guard record.kind == .active, !outputs.isEmpty, Set(recordingURLs.keys).isSubset(of: outputs),
                   outputs.isSubset(of: Set(point.outputs.map(\.fullURL))) else { throw FHIRValidationClient.invalid }
-            // Scoped frozen exports may subset an already accepted event. Custody validation and
+            // Scoped disclosure may subset an already accepted event. Custody validation and
             // grant completeness still apply to the original event before any output is eligible.
             if !filtersClinicalOutputs {
                 try ClinicalGrantStore.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
@@ -61,14 +60,18 @@ enum StudyPointProjection {
                 outputs: outputs,
                 recordingURLs: recordingURLs,
                 receivesDeviceUnitIdentifiers: receivesDeviceUnitIdentifiers,
-                filtersClinicalOutputs: filtersClinicalOutputs
+                filtersClinicalOutputs: filtersClinicalOutputs,
+                withholdsTaskWriter: receiptBacked
             )
-            let selected = try closure(outputs: outputs, provenance: record.version.fullURL, transform: transform)
+            // Task disclosures use receiver provenance. Producer provenance and its writer devices remain in custody.
+            let selected = try closure(outputs: outputs, provenance: receiptBacked ? nil : record.version.fullURL, transform: transform)
+            guard !receiptBacked || Set(selected.keys) == outputs else { throw FHIRValidationClient.invalid }
             let addresses = selected.keys.map { (original: $0, derived: StudyProjectionIdentity.entryURL(identity: identity, originalAddress: $0)) }
             // Frozen entry positions must not follow custody addresses across captures.
             let ordered = addresses.sorted { identity == nil ? $0.original < $1.original : $0.derived < $1.derived }
             let mapping = Dictionary(uniqueKeysWithValues: addresses)
-            let entries = try ordered.map { try entry(original: $0.original, derived: $0.derived, resources: selected, mapping: mapping) }
+            let link = event.frozenTaskLineage?.responseReference
+            let entries = try ordered.map { try entry(original: $0.original, derived: $0.derived, from: selected, mapping: mapping, link: link) }
             let bundle: StudyProjectionJSON = try .object([
                 "resourceType": .string("Bundle"), "id": .string(id.uuidString.lowercased()), "type": .string("collection"),
                 "meta": .object(["tag": .array([StudyPointResourceProjection.subsetTag])]),
@@ -81,7 +84,7 @@ enum StudyPointProjection {
                     sourceProfiles: transform.resources[original]?["meta"]?["profile"]?.array?.compactMap(\.string) ?? []
                 )
             }
-            return try .init(
+            return .init(
                 id: id,
                 document: bundle,
                 entries: lineage
@@ -92,6 +95,18 @@ enum StudyPointProjection {
             // Decoder errors can contain retained values. A projection failure releases no partial record.
             throw ServerError.internalServerError("Study data projection is unavailable")
         }
+    }
+
+    private static func retainedProjection(
+        _ event: ValidatedExchangeEvent, record: ExchangeRecord, task: Bool, archive: Bool
+    ) throws -> ValidatedExchangeEvent {
+        if let lineage = event.frozenTaskLineage {
+            guard task, archive || lineage.responseReference == nil else { throw FHIRValidationClient.invalid }
+            return try FHIRPointProjection.project(frozen: event.rawBytes, lineage: lineage)
+        }
+        return try FHIRPointProjection.project(
+            validatedBytes: record.json, validatorIdentity: event.validatorIdentity, recordings: event.recordings
+        )
     }
 
     private static func index(_ document: StudyProjectionJSON) throws -> [String: StudyProjectionJSON] {
@@ -105,9 +120,10 @@ enum StudyPointProjection {
     }
 
     private static func closure(
-        outputs: Set<String>, provenance: String, transform: StudyPointResourceProjection
+        outputs: Set<String>, provenance: String?, transform: StudyPointResourceProjection
     ) throws -> [String: StudyProjectionJSON] {
-        var pending = Array(outputs) + [provenance]
+        var pending = Array(outputs)
+        if let provenance { pending.append(provenance) }
         var selected: [String: StudyProjectionJSON] = [:]
         while let address = pending.popLast() {
             guard selected[address] == nil else { continue }
@@ -122,11 +138,13 @@ enum StudyPointProjection {
     }
 
     private static func entry(
-        original: String, derived: String, resources: [String: StudyProjectionJSON], mapping: [String: String]
+        original: String, derived: String, from resources: [String: StudyProjectionJSON], mapping: [String: String], link: String?
     ) throws -> StudyProjectionJSON {
         guard let resource = resources[original], var members = try remap(resource, using: mapping).object else {
             throw FHIRValidationClient.invalid
         }
+        // This target is in the task partition, outside the clinical record's address remapping.
+        try FrozenTaskObservationLineage.link(link, in: &members)
         members["id"] = try .string(String(derived.dropFirst("urn:uuid:".count)))
         // No original Grove entry key is attached to a derived representation.
         return try .object(["fullUrl": .string(derived), "resource": .object(members)])

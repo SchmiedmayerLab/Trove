@@ -55,6 +55,12 @@ This command is not an upgrade path or a schema-equivalence check for older deve
 versions. Recreate an identified disposable database when the schema changes;
 `--revert` is unsupported. Audit history remains append-only within a database's lifetime.
 
+Task observation finalization is chosen when the schema is created.
+Set `TASK_OBSERVATION_FINALIZATION_ENABLED=true` for `migrate --yes` to create the tables with the finalization triggers and install the finalization routines.
+This requires the `trove_task_finalization_owner_draft` role without login, the `trove_task_finalization_worker_draft` login role and a superuser operator login.
+A database created without finalization keeps task observation events closed and must be recreated to enable it.
+Serving, the drain and the grant step must use the setting the schema was created with.
+
 ## Artifact storage
 
 The S3 provider uploads and reads asynchronous byte chunks with backpressure. Its
@@ -352,8 +358,8 @@ version. An occurrence the participant attempted but could not complete is
 time the server accepted the response, which can follow the window end when the
 response was authored within it and can precede the authored time by up to five
 minutes when the device clock runs ahead; a `ready` Task whose window ended counts as missed
-at capture and can still become `completed` or `failed` while the enrollment is
-open. The study package profile binds only `ready`,
+at capture and can still become `completed` or `failed` until the study closes
+data collection. The study package profile binds only `ready`,
 `completed` and `cancelled`, so a `failed` Task does not conform to it.
 An occurrence the study excused is `cancelled` with the status reason
 `excused`, and one a later revision adoption removed is `cancelled` at that
@@ -818,8 +824,8 @@ A request that depends on a consent recorded up to 300 seconds ahead of the serv
 clock, for example by another replica, fails with status 503 and admits or discloses nothing.
 A single request also carries `Retry-After` with the seconds until the recorded time; a
 batch member reports the status inside the HTTP 200 batch result. The participant app
-retries the unchanged record, omission or task outcome, and the export worker retries
-the job. A researcher
+retries the unchanged record, omission or task outcome, the export worker retries the job,
+and the provider worker postpones its checkpoint without counting a failure. A researcher
 request for a data page or status page fails and can be repeated. A consent recorded more
 than 300 seconds ahead returns HTTP 403.
 Accepting another revision waits for the previous consent in the same way; the app keeps the
@@ -828,6 +834,8 @@ signed consent and offers a retry.
 A record, an omission or a recording transfer whose measurement ends ahead of the server's clock
 follows the same rule: status 503 up to 300 seconds ahead, HTTP 403 beyond. The consent and
 enrollment at the time of the retry decide, so a withdrawal in between refuses the record.
+Omissions that the provider worker retains do not wait, because a provider device can date a
+measurement ahead.
 
 A requirement may declare `measurementWindow` with the Gregorian calendar, an
 explicit IANA time zone (or UTC), an existing `ExportSessionStartDate` strategy,

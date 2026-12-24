@@ -35,15 +35,36 @@ private struct Translation: Decodable {
 }
 
 
+/// Item declarations the pinned Grove converter reads. The official validator and Grove own their value rules.
+private struct ItemExtension: Decodable {
+    // The pinned Grove modules keep these canonical URLs private.
+    private static let urls: Set<String> = [
+        "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+        "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observation-extract-category",
+        "http://hl7.org/fhir/StructureDefinition/questionnaire-unit",
+        "http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption",
+        QuestionnaireDecimalScale.extensionURL
+    ]
+
+    init(from decoder: any Decoder) throws {
+        let url = try decoder.container(keyedBy: QuestionnaireExtensionBoundary.Member.self)
+            .decodeIfPresent(String.self, forKey: .url)
+        if url.map(Self.urls.contains) != true {
+            try QuestionnaireExtensionBoundary.report(.itemExtension, at: decoder.codingPath, in: decoder)
+        }
+        try QuestionnaireExtensionBoundary.check(decoder) { _ in nil }
+    }
+}
+
+
 /// Checks extension locations, including primitive metadata that a renderer could ignore.
 ///
-/// Only the resource and the strings Grove renders carry extensions: the resource its own, whose URLs execution
-/// checks, and a rendered string only standard `translation` extensions. The Grove Questionnaire profile restricts
-/// translation languages (`qg-translation-1`), which the official validator checks; this boundary restricts elements.
-/// Typed FHIR decoding follows; this traversal neither interprets values nor rewrites bytes.
+/// Admits resource extensions checked by execution policy, allowlisted item declarations, and standard translations
+/// on strings Grove renders. Typed FHIR decoding and Grove conversion follow this traversal of the original bytes.
 struct QuestionnaireExtensionBoundary: Decodable {
     enum Violation: String, CaseIterable {
         case extensionLocation = "extension-location"
+        case itemExtension = "item-extension"
         case modifierExtension = "modifier-extension"
         case translationOnly = "translation-only"
         case translationPart = "translation-part"
@@ -53,7 +74,9 @@ struct QuestionnaireExtensionBoundary: Decodable {
         var message: String {
             switch self {
             case .extensionLocation:
-                "Only the resource and, as translations, its displayed strings can carry extensions."
+                "Extensions are not supported at this location."
+            case .itemExtension:
+                "This item extension is not supported."
             case .modifierExtension:
                 "Modifier extensions are not supported."
             case .translationOnly:
@@ -107,11 +130,23 @@ struct QuestionnaireExtensionBoundary: Decodable {
         try Self.check(decoder) { path in
             if path.isEmpty {
                 Self.self
+            } else if Self.isItem(at: path) {
+                [ItemExtension].self
             } else if Self.displaysText(at: path) {
                 [Translation].self
             } else {
                 nil
             }
+        }
+    }
+
+    /// A Questionnaire item path consists entirely of one or more `item[index]` steps.
+    private static func isItem(at path: [any CodingKey]) -> Bool {
+        guard !path.isEmpty, path.count.isMultiple(of: 2) else {
+            return false
+        }
+        return stride(from: 0, to: path.count, by: 2).allSatisfy { index in
+            path[index].stringValue == "item" && path[index + 1].intValue != nil
         }
     }
 

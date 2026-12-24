@@ -34,10 +34,11 @@ struct ProviderOmissionTests {
                 validator: ClinicalEventBatchTests.validator(),
                 converter: Self.omittingConverter(keepsRecord: keepsRecord)
             )
-            #expect(try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+            #expect(try await worker.run(connectionID: prepared.connection.id))
             let sql = try ProviderSQL.sql(app.db)
-            let checkpoint = try #require(try await sql.raw("SELECT status, excluded_rows FROM provider_checkpoints").first())
-            #expect(try checkpoint.decode(column: "status", as: String.self) == "complete")
+            let checkpointQuery: SQLQueryString = "SELECT status, excluded_rows FROM provider_checkpoints WHERE purpose = 'changes'"
+            let checkpoint = try #require(try await sql.raw(checkpointQuery).first())
+            #expect(try checkpoint.decode(column: "status", as: String.self) == "ready")
             #expect(try checkpoint.decode(column: "excluded_rows", as: Int.self) == 0)
             #expect(try await sql.raw("SELECT id FROM clinical_events").all().count == (keepsRecord ? 1 : 0))
             let omission = try #require(
@@ -91,7 +92,7 @@ struct ProviderOmissionTests {
                 client: ClosingClient(base: base.client, studyID: prepared.studyIDs[0], database: app.db)
             )
             await #expect(throws: ProviderFailure.scopeLost) {
-                try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1")
+                try await worker.run(connectionID: prepared.connection.id)
             }
             try await Self.expectUnacknowledgedPage(on: ProviderSQL.sql(app.db))
         }
@@ -212,10 +213,11 @@ struct ProviderOmissionTests {
             let worker = try ProviderIngestionFixture.worker(
                 on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
-            #expect(try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+            #expect(try await worker.run(connectionID: prepared.connection.id))
             let sql = try ProviderSQL.sql(app.db)
-            let checkpoint = try #require(try await sql.raw("SELECT status, excluded_rows FROM provider_checkpoints").first())
-            #expect(try checkpoint.decode(column: "status", as: String.self) == "complete")
+            let checkpointQuery: SQLQueryString = "SELECT status, excluded_rows FROM provider_checkpoints WHERE purpose = 'changes'"
+            let checkpoint = try #require(try await sql.raw(checkpointQuery).first())
+            #expect(try checkpoint.decode(column: "status", as: String.self) == "ready")
             #expect(try checkpoint.decode(column: "excluded_rows", as: Int.self) == 1)
             #expect(try await sql.raw("SELECT id FROM collection_omissions").all().isEmpty)
         }
@@ -237,7 +239,7 @@ extension ProviderOmissionTests {
             try #require(page.omissions.count == 1)
             let omission = try #require(page.omissions.first)
             try #require(request.demands.count == 2)
-            try #require(request.demands.filter { ($0.start..<$0.end).contains(omission.effectiveAt) }.count == 1)
+            try #require(request.demands.filter { $0.covers(omission.effectiveAt) }.count == 1)
             try await StudyLifecycleFixture.closeDataCollection(studyID, on: database)
             return page
         }
@@ -256,7 +258,7 @@ extension ProviderOmissionTests {
     }
 
     private static func expectUnacknowledgedPage(on sql: any SQLDatabase) async throws {
-        let query = sql.raw("SELECT status, page_sequence, cursor, next_cursor, accepted_through FROM provider_checkpoints")
+        let query = sql.raw("SELECT status, page_sequence, cursor, next_cursor, accepted_through FROM provider_checkpoints WHERE purpose = 'changes'")
         let checkpoint = try #require(try await query.first())
         #expect(try checkpoint.decode(column: "status", as: String.self) == "fetching")
         #expect(try checkpoint.decode(column: "page_sequence", as: Int64.self) == 1)
@@ -278,9 +280,9 @@ extension ProviderOmissionTests {
         let insert: SQLQueryString = replace ? "INSERT OR REPLACE" : "INSERT"
         try await sql.raw("""
             \(insert) INTO provider_connections (id, participant_id, registration_id, source_id, account_pseudonym, generation,
-                credential_version, account_envelope, dormant_until, status, refresh_state, created_at, next_attempt)
+                credential_version, account_envelope, status, refresh_state, created_at, renew_after)
             SELECT \(bind: id), participant_id, registration_id, \(bind: sourceID), account_pseudonym, generation,
-                credential_version, account_envelope, dormant_until, \(bind: status), refresh_state, created_at, next_attempt
+                credential_version, account_envelope, \(bind: status), refresh_state, created_at, renew_after
             FROM provider_connections WHERE id = \(bind: originalID)
             """)
             .run()

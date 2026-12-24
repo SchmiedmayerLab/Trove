@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Foundation
 import Logging
 import NIOCore
 import NIOPosix
@@ -26,6 +27,9 @@ enum Entrypoint {
         } catch {
             app.logger.report(error: error)
             try? await app.asyncShutdown()
+            if env.isTaskObservationDrain {
+                exit(EXIT_FAILURE)
+            }
             throw error
         }
         try await app.asyncShutdown()

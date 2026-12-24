@@ -17,6 +17,7 @@ struct CreateProviderRegistrations: AsyncMigration {
             .field("generation", .int64, .required, .sql(unsafeRaw: "CHECK (generation > 0)"))
             .field("approved", .bool, .required)
             .field("updated_at", .datetime, .required)
+            .field("last_refresh", .datetime)
             .create()
     }
 

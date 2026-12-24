@@ -7,7 +7,9 @@
 //
 
 import Crypto
+import Fluent
 import Foundation
+import SQLKit
 import Testing
 @testable import TroveServer
 import Vapor
@@ -18,28 +20,36 @@ enum ProviderFixture {
         var exchanges = 0
         var refreshes = 0
         var failExchange = false
-        var failRefresh = false
+        var refreshFailure: (any Error)?
+        /// Accounts whose refresh token is refused while others are refreshed.
+        var refusedAccounts: Set<String> = []
+        /// Runs while a refresh waits for its answer.
+        var duringRefresh: (@Sendable () async throws -> Void)?
         var accountID = "123"
         var credentialLifetime: TimeInterval = 600
 
         func setAccount(_ id: String) { accountID = id }
         func setCredentialLifetime(_ seconds: TimeInterval) { credentialLifetime = seconds }
         func setExchangeFailure() { failExchange = true }
-        func setRefreshFailure() { failRefresh = true }
+        func setRefreshFailure(_ failure: (any Error)?) { refreshFailure = failure }
+        func setRefusedAccounts(_ ids: Set<String>) { refusedAccounts = ids }
+        func setDuringRefresh(_ action: @escaping @Sendable () async throws -> Void) { duringRefresh = action }
 
         func exchange(registration: ProviderRegistration, code: String, redirect: URL, verifier: String?) async throws -> ProviderCredentials {
             exchanges += 1
             if failExchange { throw ProviderFailure.unavailable }
-            return credentials(registration: registration)
+            return credentials(registration: registration, accountID: accountID)
         }
 
         func refresh(registration: ProviderRegistration, credentials: ProviderCredentials) async throws -> ProviderCredentials {
             refreshes += 1
-            if failRefresh { throw ProviderFailure.unavailable }
-            return self.credentials(registration: registration)
+            try await duringRefresh?()
+            if let refreshFailure { throw refreshFailure }
+            if refusedAccounts.contains(credentials.accountID) { throw ProviderFailure.reauthorizationRequired }
+            return self.credentials(registration: registration, accountID: credentials.accountID)
         }
 
-        private func credentials(registration: ProviderRegistration) -> ProviderCredentials {
+        private func credentials(registration: ProviderRegistration, accountID: String) -> ProviderCredentials {
             .init(
                 accessToken: "synthetic-access",
                 refreshToken: "synthetic-refresh",
@@ -48,6 +58,11 @@ enum ProviderFixture {
                 accountID: accountID
             )
         }
+    }
+
+    /// Stands for another link of the same registration that is refreshed at this moment.
+    static func refreshAnotherLink(on database: any Database) async throws {
+        try await ProviderSQL.sql(database).raw("UPDATE provider_registrations SET last_refresh = \(bind: Date())").run()
     }
 
     static func registration(
