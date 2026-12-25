@@ -18,6 +18,21 @@ public enum DatabaseConfiguration: Sendable {
     case postgres
     case inMemory
 
+    /// The connections that one server process can open.
+    ///
+    /// A process uses at most 16 + 4 + 1 = 21. Three processes run while production replaces its two, which makes 63 of the 97
+    /// that PostgreSQL offers with its default of 100 and 3 reserved for superusers. The rest serves the database operator,
+    /// the artifact cleanup and administration. Check this sum before changing a limit, the replicas or `max_connections`.
+    enum ConnectionLimit {
+        /// Requests, uploads and workers.
+        static let requests = 16
+        /// Export transactions, which can take minutes and must not use the connections of requests.
+        static let exports = 4
+        /// The heartbeat of running exports.
+        static let exportLease = 1
+    }
+
+    private static let exportsID = DatabaseID(string: "exports")
     private static let exportLeaseID = DatabaseID(string: "export-lease")
     private static let taskObservationWriterID = DatabaseID(string: "task-observation-writer")
 
@@ -44,31 +59,54 @@ public enum DatabaseConfiguration: Sendable {
     }
 
     static func configurePostgres(
-        for app: Application, configuration: SQLPostgresConfiguration, maxConnectionsPerEventLoop: Int = 1
+        for app: Application, configuration: SQLPostgresConfiguration, requestConnections: Int = ConnectionLimit.requests
     ) {
         var configuration = configuration
         // Dates bind as UTC instants. A DATE column keeps the UTC calendar day only in a UTC session.
         configuration.coreConfiguration.options.additionalStartupParameters.append(("TimeZone", "UTC"))
+        var requests = configuration
+        if !app.environment.isDatabaseMigration, !app.environment.isTaskObservationDrain {
+            // An export can lock its participants for longer. The request then fails with 503 and the client repeats it,
+            // instead of holding a connection that other requests need.
+            requests.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "5s"))
+        }
         app.databases.use(
-            .postgres(configuration: configuration, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: .psql, isDefault: true
+            .postgres(configuration: requests, maxConnectionsPerEventLoop: requestConnections), as: .psql, isDefault: true
         )
-        // Only the heartbeat uses this pool, on the study database's event loop.
+        var exports = configuration
+        // The longest transaction of an export, including rendering. PostgreSQL closes the connection of an export that is stuck.
+        exports.coreConfiguration.options.additionalStartupParameters.append(("transaction_timeout", "15min"))
         app.databases.use(
-            .postgres(configuration: configuration, maxConnectionsPerEventLoop: 1), as: exportLeaseID, isDefault: false
+            .postgres(configuration: exports, maxConnectionsPerEventLoop: ConnectionLimit.exports), as: exportsID, isDefault: false
+        )
+        app.databases.use(
+            .postgres(configuration: configuration, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
         )
     }
 
+    /// The pool for export transactions, on the study database's event loop.
+    static func exports(for app: Application, studyDatabase: any Database) throws -> any Database {
+        try database(exportsID, for: app, studyDatabase: studyDatabase)
+    }
+
     static func exportLeaseHeartbeat(for app: Application, studyDatabase: any Database) throws -> StudyExportExecution {
-        guard let studySQL = studyDatabase as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        if studySQL.dialect.name == "sqlite" {
-            return StudyExportExecution(sql: studySQL)
-        }
-        guard studySQL.dialect.name == "postgresql",
-              app.databases.configuration(for: exportLeaseID) != nil,
-              let leaseSQL = app.databases.database(exportLeaseID, logger: app.logger, on: studyDatabase.eventLoop) as? any SQLDatabase else {
+        guard let sql = try database(exportLeaseID, for: app, studyDatabase: studyDatabase) as? any SQLDatabase else {
             throw AuditError.unsupportedDatabase
         }
-        return StudyExportExecution(sql: leaseSQL)
+        return StudyExportExecution(sql: sql)
+    }
+
+    /// SQLite has one database for everything.
+    private static func database(_ id: DatabaseID, for app: Application, studyDatabase: any Database) throws -> any Database {
+        if studyDatabase is any SQLiteDatabase {
+            return studyDatabase
+        }
+        guard studyDatabase is any PostgresDatabase,
+              app.databases.configuration(for: id) != nil,
+              let database = app.databases.database(id, logger: app.logger, on: studyDatabase.eventLoop) else {
+            throw AuditError.unsupportedDatabase
+        }
+        return database
     }
 
     static func configureTaskObservationWriter(for app: Application) async throws -> any Database {

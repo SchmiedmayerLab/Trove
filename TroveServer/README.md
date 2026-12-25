@@ -341,6 +341,11 @@ result denies the whole export. Execution writes one NDJSON file once; later
 downloads return the same bytes. The executed file, at most the configured page byte
 limit, stays stored with its export job.
 
+Export transactions use four database connections of their own, for at most 15 minutes
+each. Rendering locks no participant. Creation, publication and every disclosure lock
+the participants of the export while they check its records. A request or upload that
+waits longer than five seconds for such a lock is answered with 503 and can be repeated.
+
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On
 PostgreSQL the selection is one snapshot behind a transaction-local cursor. Creation
@@ -940,9 +945,8 @@ SQLite lane needs no Docker services. The PostgreSQL/Timescale lane creates a fr
 database per invocation on the explicitly configured loopback test service; it never
 uses deployment credentials. Run the shared `bash scripts/check swift TroveServer`
 entry point from the repository root for the same build, test and coverage steps as CI.
-Each helper-created application uses one shared event loop and up to two PostgreSQL
-data connections plus one setup/cleanup connection. This bounds per-application pools
-independently of host CPU count while preserving concurrent transaction tests. The shared
+Each helper-created application uses the single event loop and the connection limits of a
+server process, plus one setup/cleanup connection. The shared
 entry point runs suites sequentially; a dedicated test exercises eight isolated
 applications concurrently.
 

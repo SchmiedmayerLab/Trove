@@ -10,6 +10,7 @@ import Foundation
 import HTTPTypes
 import Logging
 import OpenAPIRuntime
+import PostgresNIO
 import TroveAPIServer
 
 
@@ -61,6 +62,10 @@ struct ErrorMiddleware: ServerMiddleware {
                 ).httpResponse
             }
             return serverError.httpResponse
+        }
+        if PSQLError.isLockTimeout(underlying) {
+            logger.notice("Server operation deferred", metadata: diagnostics)
+            return ServerError(status: .serviceUnavailable, title: "Service Busy", detail: "Retry the unchanged request").httpResponse
         }
         if underlying is DecodingError {
             logger.info("Invalid request body", metadata: diagnostics)

@@ -28,6 +28,29 @@ extension StudyService {
         return try row.decode(column: "count", as: Int64.self)
     }
 
+    // swiftlint:disable:next function_parameter_count
+    static func exportAudit(
+        _ action: AuditEvent.Action,
+        snapshot: ExportMembership.Header,
+        actor: AuthContext,
+        study: Study,
+        part: String?,
+        on database: any Database
+    ) async throws {
+        let version = try action == .exportCreated ? ExportScope.auditVersion(snapshot.scope) : part
+        let event = AuditEvent(
+            context: actor.auditContext,
+            action: action,
+            scope: .study(studyID: snapshot.studyID, groupID: study.$group.id),
+            target: .init(id: snapshot.id, version: version)
+        )
+        if action.isDisclosure {
+            try await AuditRepository.recordDisclosureIntent(event, on: database)
+        } else {
+            try await AuditRepository.recordMutation(event, on: database)
+        }
+    }
+
     func studyExportManifest(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
         try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let store = StudyExportCaptureStore(sql: sql)
@@ -55,7 +78,7 @@ extension StudyService {
     }
 
     private func lockExportOwners(_ header: ExportMembership.Header, on database: any Database) async throws -> Study {
-        try await StudyDataQuery(database: database).lockFrozenOwners(header, scope: ExportScope(header.scope))
+        try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: true)
         return try await repository.studyForDisclosure(id: header.studyID, on: database)
     }
 
@@ -115,7 +138,7 @@ extension StudyService {
     @discardableResult
     func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil) async throws -> Int64 {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
-        try await repository.database.transaction { database in
+        try await exportDatabase.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             if sql.dialect.name == "postgresql" {
                 // The receipt read precedes the owner locks. If a writer wins that race,

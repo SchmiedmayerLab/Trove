@@ -10,7 +10,6 @@ import Crypto
 import Fluent
 import JWTKit
 import Logging
-import NIOPosix
 import OpenAPIRuntime
 @testable import TroveServer
 import Vapor
@@ -63,7 +62,7 @@ enum TestApp {
         clientPolicy: KeycloakClientPolicy = .production,
         logger: Logger? = nil,
         repeatableReadDefault: Bool = false,
-        postgresConnectionsPerEventLoop: Int = 2,
+        postgresConnectionsPerEventLoop: Int = DatabaseConfiguration.ConnectionLimit.requests,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
@@ -116,10 +115,9 @@ enum TestApp {
         try await TestDatabase.shutdown(app)
     }
 
-    /// Each application uses one existing loop so database pools do not grow with host CPU count.
-    /// The shared NIO group owns the loop; application shutdown must not stop it.
+    /// Uses the single loop of a server process. The shared NIO group owns the loop; application shutdown must not stop it.
     static func makeApplication() async throws -> Application {
-        let app = try await Application.make(.testing, .shared(MultiThreadedEventLoopGroup.singleton.next()))
+        let app = try await Application.server(.testing)
         try OutboundTransportConfiguration(environment: .development).configure(app)
         return app
     }
@@ -156,7 +154,7 @@ enum TestApp {
         browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
         repeatableReadDefault: Bool = false,
-        postgresConnectionsPerEventLoop: Int = 2,
+        postgresConnectionsPerEventLoop: Int = DatabaseConfiguration.ConnectionLimit.requests,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,

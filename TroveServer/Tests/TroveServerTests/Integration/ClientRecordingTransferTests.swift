@@ -82,7 +82,7 @@ extension ClientRecordingTransferTests {
 
 
 extension ClientRecordingTransferTests {
-    private static func drainer(journal: EventDeliveryJournal, transport: ReceiverClientTransport) throws -> RecordingTransferDrainer {
+    static func drainer(journal: EventDeliveryJournal, transport: ReceiverClientTransport) throws -> RecordingTransferDrainer {
         try .init(
             journal: journal,
             scope: journal.scope,
@@ -91,7 +91,7 @@ extension ClientRecordingTransferTests {
         )
     }
 
-    private static func prepare(
+    static func prepare(
         journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture
     ) async throws -> DeliveryRecordingTransfer {
         let fixtureURL = try #require(Bundle.module.url(forResource: "HealthKitWorkoutRouteEvent", withExtension: "json"))

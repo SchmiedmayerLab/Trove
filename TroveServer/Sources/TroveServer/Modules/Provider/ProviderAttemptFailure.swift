@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import PostgresNIO
 
 
 /// Why the last attempt of a checkpoint failed. Every kind retries with the same backoff; none hides another checkpoint.
@@ -33,6 +34,9 @@ enum ProviderAttemptFailure: Sendable, Equatable {
             return .transient(notBefore: retry.notBefore)
         }
         if let error = error as? ServerError, [.badGateway, .serviceUnavailable, .gatewayTimeout].contains(error.status) {
+            return .transient(notBefore: nil)
+        }
+        if PSQLError.isLockTimeout(error) {
             return .transient(notBefore: nil)
         }
         return switch error as? ProviderFailure {

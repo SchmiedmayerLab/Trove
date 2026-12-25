@@ -17,6 +17,8 @@ final class StudyService: Module, @unchecked Sendable {
     @Dependency(AuthorizationService.self) var authorizationService
     @Dependency(RecordingDownloadService.self) var recordingDownloads
     @Dependency(ObjectStorageService.self) var exportStorage
+    /// Export transactions use their own connections, so that a long one cannot stop requests.
+    let exportDatabase: any Database
     private let exportLeaseHeartbeat: StudyExportExecution
     let exportLimits: StudyExportLimits
     let authoringValidator: FHIRValidationClient
@@ -25,11 +27,13 @@ final class StudyService: Module, @unchecked Sendable {
     init(
         authoringExtractor: AuthoringExtractor,
         authoringValidator: FHIRValidationClient,
+        exportDatabase: any Database,
         exportLeaseHeartbeat: StudyExportExecution,
         exportLimits: StudyExportLimits = .standard
     ) {
         self.authoringValidator = authoringValidator
         self.authoringExtractor = authoringExtractor
+        self.exportDatabase = exportDatabase
         self.exportLeaseHeartbeat = exportLeaseHeartbeat
         self.exportLimits = exportLimits
     }

@@ -8,6 +8,7 @@
 
 import Foundation
 import GroveFHIRContract
+import PostgresNIO
 import TroveAPIServer
 
 
@@ -96,7 +97,7 @@ extension ClinicalEventService {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
-                let status = (error as? ServerError)?.status.code ?? 500
+                let status = (error as? ServerError)?.status.code ?? (PSQLError.isLockTimeout(error) ? 503 : 500)
                 if ServerError.isClockDeferral(error) {
                     database.logger.notice("Clinical record deferred", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
                 } else if status >= 500 {

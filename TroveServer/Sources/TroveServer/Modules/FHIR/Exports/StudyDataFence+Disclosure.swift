@@ -14,7 +14,7 @@ extension StudyDataQuery {
 
     private static var disclosureOwnerPageSize: Int { 128 }
 
-    private static func lockOwnerPages(
+    private static func checkOwnerPages(
         // swiftlint:disable:next discouraged_optional_collection
         _ key: OwnerKey, header: ExportMembership.Header, subjects: [UUID: UUID]?, lock: SQLQueryString, on sql: any SQLDatabase
     ) async throws {
@@ -38,7 +38,7 @@ extension StudyDataQuery {
                     .all()
                 guard rows.count == page.count else { throw ServerError.forbidden }
             case .enrollment:
-                try await lockFrozenEnrollments(page, header: header, subjects: subjects, lock: lock, on: sql)
+                try await checkFrozenEnrollments(page, header: header, subjects: subjects, lock: lock, on: sql)
             }
             after = last
             remaining = remaining.drop { $0 <= last }
@@ -71,7 +71,7 @@ extension StudyDataQuery {
         }
     }
 
-    private static func lockFrozenEnrollments(
+    private static func checkFrozenEnrollments(
         // swiftlint:disable:next discouraged_optional_collection
         _ page: [UUID], header: ExportMembership.Header, subjects: [UUID: UUID]?, lock: SQLQueryString, on sql: any SQLDatabase
     ) async throws {
@@ -100,18 +100,20 @@ extension StudyDataQuery {
         }
     }
 
-    /// Lock all participants before locking any enrollment, then keep the locks through audit.
+    /// With locks, take all participants before any enrollment, then keep them through audit.
     /// Capture membership is sealed. Explicit subjects also need locks when they have no members.
-    func lockFrozenOwners(_ header: ExportMembership.Header, scope: ExportScope) async throws {
+    func checkFrozenOwners(_ header: ExportMembership.Header, scope: ExportScope, locking: Bool) async throws {
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let lock: SQLQueryString
         switch sql.dialect.name {
         case "postgresql":
-            lock = "FOR SHARE"
+            lock = locking ? "FOR SHARE" : ""
         case "sqlite":
             // Take the writer lock even when there is no audit in this transaction, as in a segment guard.
-            try await sql.raw("UPDATE participants SET id = id WHERE FALSE").run()
+            if locking {
+                try await sql.raw("UPDATE participants SET id = id WHERE FALSE").run()
+            }
             lock = ""
         default:
             throw AuditError.unsupportedDatabase
@@ -125,7 +127,7 @@ extension StudyDataQuery {
         }
 
         for key in OwnerKey.allCases {
-            try await Self.lockOwnerPages(key, header: header, subjects: subjects, lock: lock, on: sql)
+            try await Self.checkOwnerPages(key, header: header, subjects: subjects, lock: lock, on: sql)
         }
     }
 }

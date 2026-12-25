@@ -276,6 +276,7 @@ private func configuredStudyService(
     try StudyService(
         authoringExtractor: extractor ?? AuthoringExtractor(client: app.http.client.shared),
         authoringValidator: validator,
+        exportDatabase: DatabaseConfiguration.exports(for: app, studyDatabase: studies.database),
         exportLeaseHeartbeat: DatabaseConfiguration.exportLeaseHeartbeat(for: app, studyDatabase: studies.database),
         exportLimits: collectionCapacity.export
     )

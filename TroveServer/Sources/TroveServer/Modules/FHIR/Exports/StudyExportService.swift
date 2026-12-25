@@ -36,29 +36,6 @@ extension StudyService {
         guard actor.tokenExpiresAt.map({ $0 > Date() }) ?? true else { throw ServerError.forbidden }
     }
 
-    // swiftlint:disable:next function_parameter_count
-    static func exportAudit(
-        _ action: AuditEvent.Action,
-        snapshot: ExportMembership.Header,
-        actor: AuthContext,
-        study: Study,
-        part: String?,
-        on database: any Database
-    ) async throws {
-        let version = try action == .exportCreated ? ExportScope.auditVersion(snapshot.scope) : part
-        let event = AuditEvent(
-            context: actor.auditContext,
-            action: action,
-            scope: .study(studyID: snapshot.studyID, groupID: study.$group.id),
-            target: .init(id: snapshot.id, version: version)
-        )
-        if action.isDisclosure {
-            try await AuditRepository.recordDisclosureIntent(event, on: database)
-        } else {
-            try await AuditRepository.recordMutation(event, on: database)
-        }
-    }
-
     private func maintainExportLease(
         _ lease: StudyExportExecution.Lease, wait: @Sendable () async throws -> Void
     ) async throws -> Never {
@@ -106,13 +83,11 @@ extension StudyService {
         let actor = try AuthContext.checkIsResearcher()
         let study = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
         try await Self.exportAuthority(study, actor: actor, on: repository.database)
-        guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
+        guard !repository.database.inTransaction, !exportDatabase.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let objects: TaskExportObjects
         if let prefetch {
             try Task.checkCancellation()
-            _ = try await repository.database.withConnection { database in
-                try await self.liveExportActor(study, actor: actor, on: database)
-            }
+            _ = try await liveExportActor(study, actor: actor, on: repository.database)
             objects = try await prefetch(.init(studyID: studyID, groupID: study.$group.id))
             try Task.checkCancellation()
         } else {
@@ -131,9 +106,9 @@ extension StudyService {
             return result
         }
         if prefetch != nil || relaysCancellation {
-            return try await Self.exportCaptureTransaction(on: repository.database, run)
+            return try await Self.exportCaptureTransaction(on: exportDatabase, run)
         }
-        return try await TaskClock.transaction(on: repository.database, run)
+        return try await TaskClock.transaction(on: exportDatabase, run)
     }
 
     func createStudyExport(studyID: UUID, input: Components.Schemas.FrozenExportRequest) async throws -> Components.Schemas.FrozenExport {
@@ -206,12 +181,14 @@ extension StudyService {
         return try await authorizeExport(receipt, actor: actor, on: database, sql: sql, lease: lease)
     }
 
+    /// Without owner locks, the result only allows staging private bytes. Every disclosure and publication needs the locks.
     nonisolated(nonsending) func authorizeExport(
         _ receipt: StudyExportCaptureStore.Receipt,
         actor: AuthContext,
         on database: any Database,
         sql: any SQLDatabase,
         lease: StudyExportExecution.Lease? = nil,
+        locksOwners: Bool = true,
         consumer: ClinicalGrantConsumer = { _, _, _, _ in }
     ) async throws -> AuthorizedExport {
         let header = receipt.header
@@ -219,8 +196,14 @@ extension StudyService {
         let studyID = header.studyID
         let query = StudyDataQuery(database: database)
         let store = StudyExportCaptureStore(sql: sql, lease: lease)
-        try await query.lockFrozenOwners(header, scope: scope)
-        let study = try await repository.lockStudy(id: studyID, on: database)
+        let study: Study
+        if locksOwners {
+            try await query.checkFrozenOwners(header, scope: scope, locking: true)
+            study = try await repository.lockStudy(id: studyID, on: database)
+        } else {
+            try await query.checkFrozenOwners(header, scope: scope, locking: false)
+            study = try await exportStudy(studyID, on: database)
+        }
         try await Self.exportAuthority(study, actor: actor, on: database)
         try await store.verifyOmissionEvidence(receipt, scope: scope)
         let pauses = if scope.value.tasksAndQuestionnaires {
@@ -249,6 +232,13 @@ extension StudyService {
             sql: sql,
             pageBytes: exportLimits.pageBytes
         )
+    }
+
+    private func exportStudy(_ id: UUID, on database: any Database) async throws -> Study {
+        guard let study = try await Study.find(id, on: database) else {
+            throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
+        }
+        return study
     }
 
     func queueStudyExport(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
@@ -314,9 +304,11 @@ extension StudyService {
         studyID: UUID, id: UUID, dispatch: StudyExportDispatch.Candidate?
     ) async throws -> ExportExecutionStart {
         try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
-            let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
-            let manifest = try await job.manifest()
-            if manifest.status == .ready {
+            let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
+            let ready = try await sql.raw("SELECT 1 FROM study_export_files WHERE id = \(bind: id)").first()
+            if ready != nil {
+                let job = try await self.authorizeExport(receipt, actor: actor, on: database, sql: sql)
+                let manifest = try await job.manifest()
                 if dispatch == nil {
                     let live = try await self.liveExportActor(job.study, actor: actor, on: database)
                     try await Self.exportAudit(
@@ -336,7 +328,11 @@ extension StudyService {
             guard let lease = try await StudyExportExecution(sql: sql).claim(id) else {
                 throw ServerError.conflict("Export execution is already active")
             }
-            return .render(ExportRender(lease: lease, snapshot: job.snapshot, outputCount: job.outputCount, group: job.study.$group.id))
+            // A claim discloses nothing. Rendering checks the captured records, and publication checks them again under locks.
+            let study = try await self.exportStudy(studyID, on: database)
+            return .render(ExportRender(
+                lease: lease, snapshot: receipt.header, outputCount: receipt.outputCount, group: study.$group.id
+            ))
         }
     }
 
@@ -411,7 +407,7 @@ extension StudyService {
         return file
     }
 
-    /// Projects each captured event from its verified grant pages while the authorization transaction holds its locks.
+    /// Projects each captured event from its verified grant pages into private bytes, without holding locks on the owners.
     nonisolated(nonsending) func renderClinical(
         _ receipt: StudyExportCaptureStore.Receipt,
         actor: AuthContext,
@@ -422,7 +418,9 @@ extension StudyService {
         let header = receipt.header
         let versions: StudyDataQuery.Versions = header.versions == .history ? .history : .current
         var pending: StudyExportClinicalRecord?
-        let authorized = try await authorizeExport(receipt, actor: actor, on: database, sql: sql) { event, retained, grants, last in
+        let authorized = try await authorizeExport(
+            receipt, actor: actor, on: database, sql: sql, locksOwners: false
+        ) { event, retained, grants, last in
             var record = try pending ?? StudyExportClinicalRecord(event, header: header)
             pending = nil
             guard record.eventID == event.outputs.first?.eventID else { throw ServerError.unexpectedError }
@@ -439,7 +437,7 @@ extension StudyService {
     }
 
     nonisolated(nonsending) private func renderTaskPages(into file: inout FrozenExportFile, render: ExportRender) async throws {
-        let database = repository.database
+        let database = exportDatabase
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let artifacts = ArtifactStore(database: database, storage: exportStorage)
         let store = StudyExportCaptureStore(sql: sql)
