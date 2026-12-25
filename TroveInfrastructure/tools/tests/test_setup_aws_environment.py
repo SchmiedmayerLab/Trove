@@ -22,6 +22,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bootstrap_aws_certificate
 import prepare_certificate_first_use
 import setup_aws_environment as operator
 from test_archive_generation import archive_snapshot
@@ -1733,7 +1734,7 @@ class SetupTests(unittest.TestCase):
             self.setup.certificate_registration(kubeconfig, ready=True)
 
     def bootstrap_result(self, **extra):
-        return {"plan_sha256": "a" * 64, "account": ACCOUNT, "environment": "dev", "region": REGION,
+        return {"plan_sha256": "a" * 64, "actions": [], "account": ACCOUNT, "environment": "dev", "region": REGION,
                 "hostname": HOST, "arn": CERT_ARN, "generation": self.environment.certificate["generation"],
                 "publisher_role_id": ROLE_ID, "publisher_role_arn": ROLE_ARN,
                 "cluster_uid": CLUSTER_UID, "version": self.environment.certificate.get("current_version"),
@@ -2291,6 +2292,401 @@ class SetupTests(unittest.TestCase):
         self.data["secret"] = "unexpected"
         with self.assertRaisesRegex(operator.Stop, "unexpected configuration fields"):
             self.configure()
+
+
+class Killed(BaseException):
+    """The process ends here. Nothing that it still wanted to do happens."""
+
+
+class PausedCluster(FakeCommands):
+    """The Applications, Deployments and pods that the pause of the certificate registration reads and changes."""
+
+    def __init__(self, environment):
+        super().__init__(environment)
+        self.root = root_document(annotations=operator.set_aws_revision.patch(
+            REVISION, environment.digests, VALIDATOR)["spec"]["source"]["kustomize"]["commonAnnotations"])
+        # A restore that was opened leaves the explicit value true in the root.
+        self.apps = {name: {"metadata": {"name": name}, "spec": {"syncPolicy": {"automated": {"prune": True, "selfHeal": True}}},
+                            "status": {"sync": {"status": "Synced"}, "operationState": {"phase": "Succeeded"}}}
+                     for name in bootstrap_aws_certificate.PAUSED_APPLICATIONS}
+        self.apps["root-aws"]["spec"]["syncPolicy"]["automated"]["enabled"] = True
+        self.webhooks = {f"{namespace}/{names[1]}" for namespace, names in bootstrap_aws_certificate.LEGACY_OPERATORS.items()}
+        self.replicas = {f"{namespace}/{name}": 1 for namespace, names in bootstrap_aws_certificate.LEGACY_OPERATORS.items()
+                         for name in (*names[0], names[1])} | {"cert-manager/cert-manager": 2}
+        self.pods = dict(self.replicas)
+        self.stuck, self.changes, self.count, self.killed_at = set(), [], 0, None
+        self.on_apply = lambda: None
+
+    def state(self):
+        return copy.deepcopy(({name: app["spec"]["syncPolicy"]["automated"] for name, app in self.apps.items()}, self.replicas, self.pods))
+
+    @property
+    def registered(self):
+        return "ActiveGeneration" in self.certificate_tags
+
+    def step(self):
+        """Every command is a point at which the process can end."""
+        self.count += 1
+        if self.killed_at is not None and self.count >= self.killed_at:
+            raise Killed
+
+    def aws(self, *args, **kwargs):
+        self.step()
+        return super().aws(*args, **kwargs)
+
+    def tofu(self, *args):
+        self.step()
+        return super().tofu(*args)
+
+    def deployments(self, namespace):
+        return [{"metadata": {"name": key.split("/")[1], "generation": 2}, "spec": {"replicas": replicas},
+                 "status": {"observedGeneration": 2, "replicas": self.pods[key], "availableReplicas": self.pods[key],
+                            "conditions": [{"type": "Available", "status": "True" if self.pods[key] >= replicas else "False",
+                                            "message": "Deployment does not have minimum availability."}]}}
+                for key, replicas in self.replicas.items() if key.startswith(namespace + "/")]
+
+    def list_pods(self, namespace):
+        webhook, account = bootstrap_aws_certificate.LEGACY_OPERATORS[namespace][1:]
+        finished = {"metadata": {"name": "startupapicheck"}, "spec": {"serviceAccountName": "check"}, "status": {"phase": "Succeeded"}}
+        return [finished] + [{"metadata": {"name": f"{key.split('/')[1]}-{index}"}, "status": {"phase": "Running"},
+                              "spec": {"serviceAccountName": account if key.endswith("/" + webhook) else key.split("/")[1]}}
+                             for key, count in self.pods.items() if key.startswith(namespace + "/") for index in range(count)]
+
+    def bootstrap(self, *args):
+        # The helper requires stopped writers only while something is left to register.
+        if "apply" in args and not self.registered:
+            for policy in self.state()[0].values():
+                assert policy["enabled"] is False
+            assert {key for key, count in self.pods.items() if count} == {key for key, count in self.replicas.items() if count} == self.webhooks
+            self.changes.append("register")
+            self.on_apply()
+            bootstrap = "empty" if "--first-use" in args else "ready"
+            generation = self.e.certificate["generation"]
+            self.certificate_tags.update(ServingBootstrap=bootstrap, ActiveGeneration=generation, ClusterUID=CLUSTER_UID, ServingSecretUID=SERVING_UID,
+                                         BootstrapIntent=f"registered:{generation}:{CLUSTER_UID}:{SERVING_UID}:{bootstrap}")
+        return operator.encode({
+            "plan_sha256": "a" * 64, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST, "arn": CERT_ARN,
+            "generation": self.e.certificate["generation"], "publisher_role_id": ROLE_ID, "publisher_role_arn": ROLE_ARN,
+            "cluster_uid": CLUSTER_UID, "version": self.e.certificate.get("current_version"), "fingerprint": self.e.certificate.get("leaf_sha256"),
+            "actions": [] if self.registered else ["Register verified generation and target"],
+            "intent": self.certificate_tags.get("BootstrapIntent"), "intent_pending": self.certificate_tags.get("BootstrapIntent")})
+
+    def run(self, *args, **kwargs):
+        self.step()
+        if str(operator.TOOLS / "bootstrap_aws_certificate.py") in args:
+            return self.bootstrap(*args)
+        if args[0] == "kubectl" and "--raw" in args:
+            path = args[-1]
+            if path.endswith("/applications"):
+                items = list(self.apps.values())
+            else:
+                namespace = path.split("/")[-2]
+                items = self.deployments(namespace) if path.startswith("/apis/apps/") else self.list_pods(namespace)
+            return operator.encode({"items": items})
+        if args[0] == "kubectl" and args[3] == "scale":
+            key, replicas = f"{args[args.index('--namespace') + 1]}/{args[5]}", int(args[-1].removeprefix("--replicas="))
+            self.changes.append((key, replicas))
+            self.replicas[key] = replicas
+            if key not in self.stuck:
+                self.pods[key] = replicas
+            return b""
+        if args[0] == "kubectl" and args[3] == "patch":
+            patched = json.loads(args[-1])
+            self.changes.append((args[5], patched["spec"]["syncPolicy"]["automated"]["enabled"]))
+            policy = self.apps[args[5]]["spec"]["syncPolicy"]["automated"]
+            policy.update(patched["spec"]["syncPolicy"]["automated"])
+            self.apps[args[5]]["spec"]["syncPolicy"]["automated"] = {key: value for key, value in policy.items() if value is not None}
+            return b""
+        if "secret" in args and not self.registered:
+            return b""
+        return super().run(*args, **kwargs)
+
+
+class RegistrationPauseTests(unittest.TestCase):
+    setUp = SetupTests.setUp
+    seed_initialized_credentials = SetupTests.seed_initialized_credentials
+    STAGE = "certificate-registration"
+
+    def configure(self):
+        """A new cluster before the registration, with the state of the operator directory kept."""
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.environment = operator.Environment(self.descriptor)
+        self.environment.work.mkdir(mode=0o700, exist_ok=True)
+        self.c = PausedCluster(self.environment)
+        self.c.certificate_version = self.data["certificate"].get("current_version")
+        self.now = 0
+        self.operator()
+        self.seed_initialized_credentials()
+        self.before = self.c.state()
+        self.record = Path(tempfile.mkdtemp(dir=self.root))
+        self.pause = self.environment.work / f"registration-pause-{CLUSTER_UID}.json"
+
+    def operator(self, intent=None):
+        """Another call of the command."""
+        def sleep(seconds):
+            self.now += seconds
+        clock = Mock(monotonic=lambda: self.now, sleep=sleep)
+        self.setup = operator.Setup(self.environment, self.c, intent, clock)
+        self.setup.checked_tool = lambda name: operator.TOOLS / name
+
+    def retained(self):
+        """The rebuild with a certificate whose earlier registration was ended."""
+        certificate = self.data["certificate"]
+        certificate.pop("first_use_job")
+        certificate.update(source="retained", current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT, retained_authorization=evidence_file(
+            self.root, "retained.json", {"authorization": "register-retained-unregistered-certificate", "ended_registration": {}}))
+        self.configure()
+
+    def plan(self):
+        self.record = Path(tempfile.mkdtemp(dir=self.root))
+        self.setup.plan(self.STAGE, self.record)
+
+    def apply(self):
+        self.setup.apply(self.STAGE, self.record, operator.sha((self.record / "approval.json").read_bytes()))
+
+    def assert_resumed(self):
+        self.assertEqual(self.c.state(), self.before)
+        self.assertFalse(self.pause.exists())
+        # The admission webhooks are never scaled.
+        self.assertFalse([change for change in self.c.changes if change[0] in self.c.webhooks])
+
+    def test_registration_pauses_and_resumes_the_controllers(self):
+        apps = bootstrap_aws_certificate.PAUSED_APPLICATIONS
+        controllers = {"cert-manager/cert-manager": 2, "cert-manager/cert-manager-cainjector": 1,
+                       "external-secrets/external-secrets-operator": 1, "external-secrets/external-secrets-operator-cert-controller": 1}
+        for name, prepare in (("first setup", self.configure), ("rebuild", self.retained)):
+            with self.subTest(name):
+                prepare()
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.plan()
+                self.assertFalse(self.c.changes)
+                review = operator.read_object((self.record / "review.txt").read_bytes())["controller_pause"]
+                self.assertEqual((review["automated"], review["replicas"]), (self.before[0], controllers))
+                self.assertIn("also after a failure", review["action"])
+                self.assertIn("holds automated sync of root-aws, infrastructure", output.getvalue())
+
+                def recorded():
+                    self.assertEqual(operator.read_object(self.pause.read_bytes()), {"automated": self.before[0], "replicas": controllers})
+                self.c.on_apply = recorded
+                self.runtime.side_effect = lambda _setup, _stage, _path=None, phase="prepare": (
+                    phase == "prepare" or self.assert_resumed(), {"mocked": "evidence"})[1]
+                self.apply()
+                self.runtime.side_effect = None
+                self.assertEqual(self.c.changes, [
+                    *((name, False) for name in apps), *((name, 0) for name in controllers), "register",
+                    *controllers.items(), *((name, None) for name in reversed(apps[1:])), ("root-aws", True)])
+                self.assert_resumed()
+                self.assertTrue((self.record / "apply-completed").exists())
+
+    def test_confirmed_registration_needs_no_pause(self):
+        self.plan()
+        self.apply()
+        self.c.changes.clear()
+        self.plan()
+        self.apply()
+        self.assertFalse(self.c.changes)
+
+    def test_failed_registration_resumes_and_keeps_its_cause(self):
+        for failure in (operator.CommandFailed("bootstrap failed (exit 1).", 1, b""), KeyboardInterrupt()):
+            with self.subTest(type(failure).__name__):
+                self.configure()
+                self.plan()
+                self.c.on_apply = Mock(side_effect=failure)
+                with self.assertRaises(type(failure)) as raised:
+                    self.apply()
+                self.assertIs(raised.exception, failure)
+                self.assert_resumed()
+                self.assertFalse((self.record / "apply-completed").exists())
+                # The same approval registers nothing. A new plan does.
+                with self.assertRaisesRegex(operator.Stop, r"not confirmed. The controllers are not paused.*plan the stage again\.$"):
+                    self.apply()
+                self.c.on_apply = lambda: None
+                self.plan()
+                self.apply()
+                self.assert_resumed()
+
+    def test_pending_intent_is_named_after_an_interrupted_registration(self):
+        intent = "empty:" + "b" * 64
+        self.plan()
+
+        def interrupted():
+            self.c.certificate_tags["BootstrapIntent"] = intent
+            raise operator.CommandFailed("bootstrap failed (exit 1).", 1, b"")
+        self.c.on_apply = interrupted
+        with self.assertRaises(operator.CommandFailed):
+            self.apply()
+        with self.assertRaisesRegex(operator.Stop, f"--resume-intent {intent}"):
+            self.apply()
+        self.c.on_apply = lambda: None
+        self.operator(intent)
+        self.plan()
+        self.apply()
+        self.assert_resumed()
+
+    def test_every_interruption_ends_the_pause_with_the_next_call(self):
+        self.plan()
+        self.c.count = 0
+        self.apply()
+        total, outcomes = self.c.count, set()
+        self.assertGreater(total, 40)
+        for repeat in ("apply", "plan"):
+            for point in range(1, total + 1):
+                with self.subTest(repeat=repeat, point=point):
+                    self.configure()
+                    self.plan()
+                    self.c.count, self.c.killed_at = 0, point
+                    with self.assertRaises(Killed):
+                        self.apply()
+                    self.c.killed_at = None
+                    paused = self.pause.exists()
+                    self.assertTrue(paused or self.c.state() == self.before)
+                    self.operator()
+                    if repeat == "apply":
+                        try:
+                            self.apply()
+                            outcomes.add("completed")
+                        except operator.Stop as error:
+                            self.assertIn("The interrupted registration was not confirmed", str(error))
+                            outcomes.add("ended")
+                    else:
+                        self.plan()
+                        outcomes.add(f"planned, paused: {paused}")
+                    self.assert_resumed()
+                    if not (self.record / "apply-completed").exists():
+                        self.plan()
+                        self.apply()
+                    self.assert_resumed()
+                    self.assertTrue(self.c.registered)
+                    self.assertEqual(self.c.changes.count("register"), 1)
+        self.assertEqual(outcomes, {"completed", "ended", "planned, paused: True", "planned, paused: False"})
+
+    def test_interrupted_resume_is_continued(self):
+        """Also a second call can end before the pause has ended."""
+        for point in range(1, 30):
+            with self.subTest(point=point):
+                self.configure()
+                self.plan()
+                self.c.on_apply = Mock(side_effect=Killed)
+                with patch.object(self.setup, "resume_controllers", side_effect=Killed), self.assertRaises(Killed):
+                    self.apply()
+                self.operator()
+                self.c.count, self.c.killed_at = 0, point
+                with contextlib.suppress(Killed):
+                    self.setup.prerequisites(self.STAGE)
+                self.c.killed_at = None
+                self.setup.prerequisites(self.STAGE)
+                self.assert_resumed()
+
+    def test_other_cluster_stages_refuse_an_open_pause(self):
+        self.pause.write_bytes(b"{}")
+        for stage in operator.CLUSTER_STAGES:
+            if stage != self.STAGE:
+                with self.subTest(stage), self.assertRaisesRegex(operator.Stop, "Plan certificate-registration, which starts them again"):
+                    self.setup.prerequisites(stage)
+        self.assertFalse(self.c.changes)
+        # The pause of a cluster that was removed says nothing about its successor.
+        self.pause.rename(self.pause.with_name(f"registration-pause-{SERVING_UID}.json"))
+        self.setup.prerequisites("argocd")
+
+    def test_controller_that_does_not_stop_ends_the_registration_with_its_cause(self):
+        self.plan()
+        self.c.stuck.add("cert-manager/cert-manager")
+        with self.assertRaisesRegex(operator.Stop, "did not stop within 5 minutes.*controller cert-manager still has 2 replicas.*"
+                                                   "pod cert-manager-0 still exists"):
+            self.apply()
+        self.assertGreaterEqual(self.now, operator.PAUSE_LIMIT)
+        self.assertNotIn("register", self.c.changes)
+        self.assert_resumed()
+
+    def test_pause_waits_for_applications_and_webhooks(self):
+        def compare(app):
+            app["status"].update(sync={"status": "Unknown"}, conditions=[{"type": "ComparisonError", "message": "failed calling webhook"}])
+
+        def rollout(pods):
+            pods["external-secrets/external-secrets-operator-webhook"] = 0
+        for name, change, reason in (
+                ("not synced", lambda: compare(self.c.apps["infrastructure"]), "infrastructure is Unknown, not Synced. ComparisonError: failed calling webhook"),
+                ("still syncing", lambda: self.c.apps["cert-manager"].update(operation={"sync": {}}), "running syncs did not end.*cert-manager still synchronizes"),
+                ("webhook", lambda: rollout(self.c.pods), "webhook external-secrets-operator-webhook must run")):
+            with self.subTest(name):
+                self.configure()
+                self.plan()
+                healthy = copy.deepcopy((self.c.apps, self.c.pods))
+                change()
+                scale = self.setup.resume_controllers
+
+                def recover(path, scale=scale, healthy=healthy):
+                    for app, former in zip(self.c.apps.values(), healthy[0].values()):
+                        app.update(status=former["status"])
+                        app.pop("operation", None)
+                    self.c.pods.update(healthy[1])
+                    scale(path)
+                with patch.object(self.setup, "resume_controllers", side_effect=recover), self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                self.assertNotIn("register", self.c.changes)
+                self.assert_resumed()
+
+    def test_pause_that_cannot_end_stays_recorded(self):
+        self.plan()
+
+        def fail():
+            self.c.stuck.add("external-secrets/external-secrets-operator")
+            raise operator.Stop("The registration failed.")
+        self.c.on_apply = fail
+        with self.assertRaisesRegex(operator.Stop, r"(?s)^The registration failed\..*did not run again within 5 minutes.*external-secrets-operator has 0 "
+                                                   "available replicas.*minimum availability.*still open.*registration-pause-"):
+            self.apply()
+        self.assertTrue(self.pause.exists())
+        self.assertEqual(self.c.state()[0], self.before[0])
+        self.c.stuck.clear()
+        self.c.pods["external-secrets/external-secrets-operator"] = 1
+        self.setup.prerequisites(self.STAGE)
+        self.assert_resumed()
+
+    def test_lost_connection_does_not_leave_the_controllers_stopped(self):
+        self.plan()
+        run, lost = self.c.run, []
+
+        def connection(*args, **kwargs):
+            if "register" in self.c.changes and args[0] == "kubectl" and len(lost) < 5:
+                lost.append(args)
+                raise operator.Settling("kubectl failed (exit 1).")
+            return run(*args, **kwargs)
+        # The cluster UID that names the record is read once more before the first change.
+        with patch.object(self.setup, "pause_path", return_value=self.pause), patch.object(self.c, "run", side_effect=connection):
+            self.apply()
+        self.assertEqual(len(lost), 5)
+        self.assert_resumed()
+
+    def test_controllers_that_are_already_paused_are_refused(self):
+        for name, change, reason in (
+                ("hold", lambda: self.c.apps["root-aws"]["spec"]["syncPolicy"]["automated"].update(enabled=False), "Automated sync is off for root-aws"),
+                ("removed", lambda: self.c.apps["infrastructure"]["spec"].update(syncPolicy={"automated": None}), "off for infrastructure"),
+                ("stopped", lambda: self.c.replicas.update({"cert-manager/cert-manager": 0}), "already stopped: cert-manager/cert-manager"),
+                ("unknown", lambda: (self.c.replicas.update({"cert-manager/other": 1}), self.c.pods.update({"cert-manager/other": 1})), "Expected exactly")):
+            for planned in (False, True):
+                with self.subTest(name, planned=planned):
+                    self.configure()
+                    if planned:
+                        self.plan()
+                    change()
+                    with self.assertRaisesRegex(operator.Stop, reason):
+                        self.apply() if planned else self.plan()
+                    self.assertFalse(self.c.changes)
+                    self.assertFalse((self.record / "apply-started").exists())
+
+    def test_changes_of_others_during_an_open_pause_are_not_undone(self):
+        self.plan()
+        self.c.on_apply = Mock(side_effect=Killed)
+        with patch.object(self.setup, "resume_controllers", side_effect=Killed), self.assertRaises(Killed):
+            self.apply()
+        self.c.changes.clear()
+        # A restore holds infrastructure without its automated sync.
+        self.c.apps["infrastructure"]["spec"]["syncPolicy"]["automated"] = None
+        with self.assertRaisesRegex(operator.Stop, "Something else changed infrastructure.*(?s:.)*still open"):
+            self.setup.prerequisites(self.STAGE)
+        self.assertFalse(self.c.changes)
+        self.assertTrue(self.pause.exists())
 
 
 class PlanSafetyTests(unittest.TestCase):

@@ -292,6 +292,12 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(before, self.changes)
         return self.call(args, plan["plan_sha256"])
 
+    def refuse_writers(self, args):
+        """The plan accepts running controllers, and the apply refuses them before it takes the lock or changes anything."""
+        changes, locks = self.changes.copy(), self.lock_events.copy()
+        self.call(args, self.call(args)["plan_sha256"], refused=True)
+        self.assertEqual((self.changes, self.lock_events), (changes, locks))
+
     def resume(self, args):
         return args + ["--resume-intent", self.tags[tool.INTENT]]
 
@@ -697,13 +703,13 @@ class BootstrapTests(unittest.TestCase):
             self.call(self.pin, refused=True)
         self.custom = {}
         self.deployments = {"cert-manager": [operator_deployment("cert-manager", OTHER)]}
-        self.call(self.pin, refused=True)
+        self.refuse_writers(self.pin)
         self.deployments = {}
         self.operator_pods = {"cert-manager": [owned_by("ReplicaSet", "cert-manager", POD_UID, OTHER, status={"phase": "Running"})]}
-        self.call(self.pin, refused=True)
+        self.refuse_writers(self.pin)
         self.operator_pods = {}
         self.apps["root-aws"] = {"metadata": {"uid": OTHER}, "spec": {"syncPolicy": {"automated": {}}}}
-        self.call(self.pin, refused=True)
+        self.refuse_writers(self.pin)
         self.apps = {}
         with patch.object(self, "reader_action", "secretsmanager:PutSecretValue"):
             self.call(self.pin, refused=True)
@@ -746,7 +752,7 @@ class BootstrapTests(unittest.TestCase):
                 with self.subTest(namespace=namespace, account=account):
                     self.run_admission_webhooks()
                     self.deployments[namespace][-1]["spec"]["template"]["spec"] = {"serviceAccountName": account} if account else {}
-                    self.call(self.pin, refused=True)
+                    self.refuse_writers(self.pin)
         self.assertFalse(self.changes)
 
     def test_unexpected_workload_is_refused(self):
@@ -765,7 +771,7 @@ class BootstrapTests(unittest.TestCase):
                     self.run_admission_webhooks()
                     self.operator_jobs, self.operator_workloads = {}, {}
                     getattr(self, inventory).setdefault(namespace, []).append(item)
-                    self.call(self.pin, refused=True)
+                    self.refuse_writers(self.pin)
         self.assertFalse(self.changes)
 
     def test_reconciling_controller_or_unknown_deployment_is_refused(self):
@@ -781,7 +787,7 @@ class BootstrapTests(unittest.TestCase):
                     changed["status"]["replicas"] = current
                     self.deployments[namespace] = [
                         item for item in self.deployments[namespace] if item["metadata"]["name"] != name] + [changed]
-                    self.call(self.pin, refused=True)
+                    self.refuse_writers(self.pin)
         self.assertFalse(self.changes)
 
     def test_pod_outside_the_admission_webhooks_is_refused(self):
@@ -809,11 +815,11 @@ class BootstrapTests(unittest.TestCase):
                 with self.subTest(namespace=namespace, pod=name):
                     self.run_admission_webhooks()
                     self.operator_pods[namespace].append(pod)
-                    self.call(self.pin, refused=True)
+                    self.refuse_writers(self.pin)
             with self.subTest(namespace=namespace, pod="of a ReplicaSet that only has the name"):
                 self.run_admission_webhooks()
                 self.replicasets[namespace][0]["metadata"]["ownerReferences"][0]["uid"] = OTHER
-                self.call(self.pin, refused=True)
+                self.refuse_writers(self.pin)
         self.assertFalse(self.changes)
 
     def test_controller_started_after_the_plan_is_refused(self):
@@ -841,7 +847,7 @@ class BootstrapTests(unittest.TestCase):
         self.lock = None
         self.interrupt = lambda event: None
         self.deployments = {"cert-manager": [operator_deployment("cert-manager", OTHER)]}
-        self.call(self.resume(self.pin_base), refused=True)
+        self.refuse_writers(self.resume(self.pin_base))
         self.assertNotIn("ServingBootstrap", self.tags)
         self.deployments = {}
         record = self.apply(self.resume(self.pin_base))
@@ -859,7 +865,7 @@ class BootstrapTests(unittest.TestCase):
         self.lock = None
         self.interrupt = lambda event: None
         self.operator_pods = {"cert-manager": [owned_by("ReplicaSet", "cert-manager", POD_UID, OTHER, status={"phase": "Running"})]}
-        self.call(self.resume(self.pin), refused=True)
+        self.refuse_writers(self.resume(self.pin))
         self.operator_pods = {}
         self.call(self.pin, refused=True)
         self.call(self.resume(self.pin_base), refused=True)
@@ -1071,7 +1077,16 @@ class BootstrapTests(unittest.TestCase):
         self.call(pin(ended_registration=ended["registration"]), refused=True)
         with patch.dict(self.versions, {"2" * 32: []}), patch.dict(self.dates, {"2" * 32: self.dates[V1]}):
             self.call(pin(ended_registration=ended), refused=True)
-        result = self.apply(pin(ended_registration=ended))
+        # The controllers run while the import is planned and reviewed, and stop only for its apply.
+        self.run_admission_webhooks()
+        self.deployments["cert-manager"][0].update(operator_deployment("cert-manager", OTHER))
+        self.apps = {name: {"metadata": {"uid": OTHER}, "spec": {"syncPolicy": {"automated": {"prune": True}}}} for name in tool.PAUSED_APPLICATIONS}
+        self.refuse_writers(pin(ended_registration=ended))
+        approval = self.call(pin(ended_registration=ended))["plan_sha256"]
+        self.run_admission_webhooks()
+        for app in self.apps.values():
+            app["spec"]["syncPolicy"]["automated"]["enabled"] = False
+        result = self.call(pin(ended_registration=ended), approval)
         self.assertEqual(result["registration"], dict(ActiveGeneration="dev-1", ClusterUID=SYSTEM, ServingSecretUID=TARGET,
                                                       ServingBootstrap="ready"))
         self.assertEqual(self.versions, {published: ["AWSCURRENT"]})

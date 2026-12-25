@@ -6,7 +6,7 @@
 """Plan and apply individual stages of an AWS environment using the provisioning role."""
 
 import argparse
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import base64
 import fcntl
 import hashlib
@@ -52,6 +52,8 @@ OBSERVATION_LIMIT = 420
 REQUEST_TIMEOUT = 30
 # A publisher Job ends after 110 seconds at the latest (activeDeadlineSeconds), and the next one starts every two minutes.
 PUBLISHER_LIMIT = 180
+# Seconds that the controllers have to stop before the registration of the certificate, and to run again after it.
+PAUSE_LIMIT = 300
 RUNTIME_PLAN = TOOLS / "verify_aws_runtime_plan.py"
 GLOBAL_ROOT = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".trove-operator"
 LAMBDA_ARCHIVE = ".terraform/deploy-function.zip"
@@ -59,7 +61,7 @@ GITHUB_STAGES = ("github", "github-initial-setup")
 CLOSED_STAGES = ("cluster-closed", "candidate-staging", "certificate-registration", "certificate-issuance",
                  "certificate-first-use", "certificate-ready")
 # The same approval finishes an interrupted apply of these stages.
-RESUMABLE = ("certificate-issuance", "cluster")
+RESUMABLE = ("certificate-registration", "certificate-issuance", "cluster")
 CLUSTER_STAGES = ("argocd", *CLOSED_STAGES, "cluster", "deployment")
 CERTIFICATE_BOOTSTRAP_STAGES = ("certificate-registration", "certificate-ready")
 UID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -2107,6 +2109,161 @@ class Setup:
             require(result["plan_sha256"] == approval, "Certificate bootstrap approval differs.")
         return result
 
+    def require_registered(self, stage, kubeconfig):
+        registered = self.certificate_registration(kubeconfig)
+        expected = "empty" if stage == "certificate-registration" and self.e.certificate["source"] == "first-use" else "ready"
+        require(registered["tags"]["ServingBootstrap"] == expected,
+                "The independent bootstrap transition is incomplete; reconcile before activation.")
+
+    def pause_path(self, kubeconfig):
+        """What the registration found before it paused the controllers of this cluster. The file exists while they are paused."""
+        return self.e.work / f"registration-pause-{self.cluster_uid(kubeconfig)}.json"
+
+    def controllers(self, kubeconfig):
+        """The state that the pause changes, and what keeps the controllers from being stopped or from running."""
+        import bootstrap_aws_certificate as bootstrap
+        import check_aws_environment_runtime as observer
+
+        def items(path):
+            found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw", path))["items"]
+            return {item["metadata"]["name"]: item for item in found}
+
+        apps = items("/apis/argoproj.io/v1alpha1/namespaces/argocd/applications")
+        missing = [name for name in bootstrap.PAUSED_APPLICATIONS if name not in apps]
+        require(not missing, "Missing Applications: " + ", ".join(missing))
+        state = {"automated": {name: (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
+                               for name in bootstrap.PAUSED_APPLICATIONS}, "replicas": {}}
+        syncing = [f"The Application {name} still synchronizes." for name in bootstrap.PAUSED_APPLICATIONS if apps[name].get("operation") or
+                   (apps[name].get("status", {}).get("operationState") or {}).get("phase") in ("Running", "Terminating")]
+        running, unavailable = [], []
+        for name in ("root-aws", "infrastructure"):
+            status = apps[name].get("status", {})
+            if status.get("sync", {}).get("status") != "Synced":
+                causes = [observer.redacted(f"{c['type']}: {c.get('message')}") for c in status.get("conditions") or []]
+                running.append(" ".join((f"The Application {name} is {status.get('sync', {}).get('status')}, not Synced.", *causes)))
+        for namespace, (controllers, webhook, account) in bootstrap.LEGACY_OPERATORS.items():
+            deployments = items(f"/apis/apps/v1/namespaces/{namespace}/deployments")
+            require(deployments.keys() == {*controllers, webhook}, f"Expected exactly the Deployments {', '.join((*controllers, webhook))} "
+                    f"in {namespace}, found {', '.join(sorted(deployments)) or 'none'}.")
+            for name, item in deployments.items():
+                wanted, status = item["spec"].get("replicas", 1), item.get("status", {})
+                if name != webhook:
+                    state["replicas"][f"{namespace}/{name}"] = wanted
+                    if status.get("replicas"):
+                        running.append(f"The controller {name} still has {status['replicas']} replicas.")
+                if status.get("observedGeneration") != item["metadata"].get("generation") or status.get("availableReplicas", 0) < max(wanted, 1):
+                    causes = [observer.redacted(c.get("message") or c["type"]) for c in status.get("conditions") or [] if c["status"] == "False"]
+                    unavailable.append(" ".join((f"The Deployment {name} has {status.get('availableReplicas', 0)} available replicas.", *causes)))
+                    if name == webhook:
+                        running.append(f"The admission webhook {name} must run and is not available.")
+            for name, pod in items(f"/api/v1/namespaces/{namespace}/pods").items():
+                if pod.get("status", {}).get("phase") not in ("Succeeded", "Failed") and pod["spec"].get("serviceAccountName") != account:
+                    since = pod["metadata"].get("deletionTimestamp")
+                    running.append(f"The pod {name} still exists{f', terminating since {since}' if since else ''}.")
+        return state, {"syncing": syncing, "running": syncing + running, "unavailable": unavailable}
+
+    def pausable_controllers(self, kubeconfig):
+        """The state to which the pause returns. One that is already paused would be taken for the ordinary one."""
+        state, _ = self.controllers(kubeconfig)
+        off = [name for name, policy in state["automated"].items() if policy is None or policy.get("enabled") is False]
+        require(not off, f"Automated sync is off for {', '.join(off)}, as during a reset or a restore. Turn it on before the registration.")
+        stopped = [name for name, replicas in state["replicas"].items() if not replicas]
+        require(not stopped, f"These controllers are already stopped: {', '.join(stopped)}. Start them before the registration.")
+        return state
+
+    def wait_for_controllers(self, blockers, failure):
+        start = self.clock.monotonic()
+        while True:
+            try:
+                reasons = blockers()
+            except Settling as error:
+                reasons = [str(error)]
+            if not reasons:
+                return
+            elapsed = self.clock.monotonic() - start
+            require(elapsed < PAUSE_LIMIT, f"{failure} within {PAUSE_LIMIT // 60} minutes. {' '.join(reasons)}")
+            print(f"Waiting for the controllers, {elapsed:.0f} of {PAUSE_LIMIT} s: {reasons[0]}", flush=True)
+            self.clock.sleep(SETTLE_INTERVAL)
+
+    def hold_sync(self, kubeconfig, name, enabled):
+        # The object `automated` stays: without it a child differs from Git, and the root is no longer Synced.
+        self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "patch", "application", name, "--namespace", "argocd", "--type", "merge",
+                   f"--field-manager={set_aws_revision.FIELD_MANAGER}",
+                   "--patch", json.dumps({"spec": {"syncPolicy": {"automated": {"enabled": enabled}}}}))
+
+    def scale_controller(self, kubeconfig, controller, replicas):
+        namespace, name = controller.split("/")
+        self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "scale", "deployment", name, "--namespace", namespace, f"--replicas={replicas}")
+
+    @contextmanager
+    def paused_controllers(self, kubeconfig, before):
+        """Stop what writes certificates and Secrets, and start it again however the registration ends."""
+        import bootstrap_aws_certificate as bootstrap
+        exclusive_file(self.pause_path(kubeconfig), encode(before))
+        try:
+            print("Holding automated sync and stopping the controllers of cert-manager and External Secrets.", flush=True)
+            for name in bootstrap.PAUSED_APPLICATIONS:
+                self.hold_sync(kubeconfig, name, False)
+            # A sync that is still running would start the controllers again, or fail without them.
+            self.wait_for_controllers(lambda: self.controllers(kubeconfig)[1]["syncing"], "The running syncs did not end")
+            for name in before["replicas"]:
+                self.scale_controller(kubeconfig, name, 0)
+            self.wait_for_controllers(lambda: self.controllers(kubeconfig)[1]["running"], "The controllers did not stop")
+            yield
+        except BaseException as error:
+            try:
+                self.resume_controllers(kubeconfig)
+            except (Stop, OSError, ValueError, LookupError, TypeError) as failed:
+                raise Stop("\n".join(str(item) if isinstance(item, Stop) else INVALID for item in (error, failed))) from error
+            raise
+        self.resume_controllers(kubeconfig)
+
+    def resume_controllers(self, kubeconfig):
+        """End the pause, also one that an interrupted call left open."""
+        path = self.pause_path(kubeconfig)
+        if not path.exists():
+            return
+        before, checked = read_object(path.read_bytes()), False
+
+        def remaining():
+            nonlocal checked
+            state, blockers = self.controllers(kubeconfig)
+            changed = [name for name, value in state["automated"].items() if value not in (
+                           before["automated"][name], before["automated"][name] | {"enabled": False})] + \
+                      [name for name, value in state["replicas"].items() if value not in (before["replicas"][name], 0)]
+            require(checked or not changed, f"Something else changed {', '.join(changed)} during the pause of the certificate registration, so "
+                    "nothing was started again. Restore the former state, or delete its file if the present state is intended.")
+            checked = True
+            stopped = [name for name, value in state["replicas"].items() if value != before["replicas"][name]]
+            for name in stopped:
+                self.scale_controller(kubeconfig, name, before["replicas"][name])
+            # The root comes last, so that it shows a pause that is still open.
+            held = [name for name in reversed(state["automated"]) if state["automated"][name] != before["automated"][name]]
+            for name in held:
+                self.hold_sync(kubeconfig, name, before["automated"][name].get("enabled"))
+            return [f"{name} is not as before the pause." for name in stopped + held] or blockers["unavailable"]
+
+        try:
+            self.wait_for_controllers(remaining, "The controllers did not run again")
+        except Stop as error:
+            raise Stop(f"{error}\nThe pause of the certificate registration is still open. Correct the cause and repeat the command. "
+                       f"{path} holds the former state.") from error
+        path.unlink()
+        print("The controllers run again, and automated sync is as before.", flush=True)
+
+    def finish_registration(self, stage, record):
+        """Complete a registration of this approval that was interrupted after it was confirmed. Without that, only end its pause."""
+        kubeconfig = self.kubeconfig(self.outputs())
+        self.resume_controllers(kubeconfig)
+        intent = self.certificate_state()["tags"].get("BootstrapIntent")
+        require(intent and intent.startswith("registered:"), "The interrupted registration was not confirmed. The controllers are not paused. "
+                "Reconcile the registration lock and plan the stage again" + (f" with --resume-intent {intent}." if intent else "."))
+        self.require_registered(stage, kubeconfig)
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
+
     def publisher_inventory(self, kubeconfig):
         def inventory(path, version, kind):
             response = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw", path))
@@ -2232,6 +2389,10 @@ class Setup:
             self.observe_keyrings(versions)
             return versions
         kubeconfig = self.kubeconfig(values)
+        if self.pause_path(kubeconfig).exists():
+            require(stage == "certificate-registration", "An interrupted certificate-registration left the controllers of cert-manager and "
+                    "External Secrets paused. Plan certificate-registration, which starts them again.")
+            self.resume_controllers(kubeconfig)
         if stage in CLUSTER_STAGES:
             self.runtime_evidence = self.runtime_check(stage, kubeconfig)
             if stage == "cluster" and self.runtime_evidence["consumer_gate"] == "closed":
@@ -2320,6 +2481,11 @@ class Setup:
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
             prepared = self.certificate_bootstrap(stage, before)
             metadata["bootstrap_approval"] = prepared["plan_sha256"]
+            if stage == "certificate-registration" and prepared["actions"]:
+                metadata["controller_pause"] = self.pausable_controllers(before)
+                prepared = {**prepared, "controller_pause": {**metadata["controller_pause"], "action":
+                    "Hold automated sync of these Applications and stop these controllers for the registration, then restore the "
+                    "values shown here, also after a failure. The admission webhooks keep running."}}
             review = encode(prepared)
         elif stage == "certificate-first-use":
             manifest, metadata["service_account_sha256"] = self.first_use_manifest(before, record)
@@ -2369,6 +2535,9 @@ class Setup:
               f"identity custody: {self.e.data['credential_mode']}; certificate: {self.e.certificate['source']}")
         if stage == "infrastructure":
             print("Institutional OIDC registration:", json.dumps(self.e.oidc_registration(), sort_keys=True))
+        if "controller_pause" in metadata:
+            print("The apply holds automated sync of", ", ".join(metadata["controller_pause"]["automated"]), "and stops",
+                  ", ".join(metadata["controller_pause"]["replicas"]), "for the registration, then restores both.")
         print(f"Estimate: USD {self.e.data['cost']['daily_usd']}/day, {self.e.data['cost']['monthly_usd']}/month; "
               f"budget USD {self.e.data['cost']['monthly_budget_usd']}/month. {self.e.data['cost']['basis']}")
         if stage != "deployment":
@@ -2563,6 +2732,9 @@ class Setup:
     def apply(self, stage, record, approval):
         metadata, used = self.approval(stage, record, approval)
         if used.exists():
+            if stage == "certificate-registration":
+                self.finish_registration(stage, record)
+                return
             (self.complete if self.applied_path(metadata).exists() else self.resume)(stage, record, metadata)
             return
         before = self.prerequisites(stage)
@@ -2597,6 +2769,8 @@ class Setup:
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
             require(self.certificate_bootstrap(stage, before)["plan_sha256"] == metadata["bootstrap_approval"],
                     "Certificate bootstrap evidence changed; plan again.")
+            require("controller_pause" not in metadata or self.pausable_controllers(before) == metadata["controller_pause"],
+                    "The controllers or their automated sync changed; plan again.")
         elif stage == "certificate-first-use":
             require((record / "first-use-job.json").read_bytes() == (record / "review.txt").read_bytes(),
                     "First-use Job manifest changed; plan again.")
@@ -2650,12 +2824,11 @@ class Setup:
             self.record_applied(metadata, approval, before)
             self.runtime_check(stage, before, phase="verify")
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
-            self.certificate_bootstrap(stage, before, metadata["bootstrap_approval"],
-                                       legacy_receipt=metadata["prerequisites"].get("legacy_migration"))
-            registered = self.certificate_registration(before)
-            expected = "empty" if stage == "certificate-registration" and self.e.certificate["source"] == "first-use" else "ready"
-            require(registered["tags"]["ServingBootstrap"] == expected,
-                    "The independent bootstrap transition is incomplete; reconcile before activation.")
+            pause = metadata.get("controller_pause")
+            with self.paused_controllers(before, pause) if pause else nullcontext():
+                self.certificate_bootstrap(stage, before, metadata["bootstrap_approval"],
+                                           legacy_receipt=metadata["prerequisites"].get("legacy_migration"))
+            self.require_registered(stage, before)
             self.runtime_check(stage, before, phase="verify")
         elif stage == "certificate-first-use":
             manifest, account_sha = self.first_use_manifest(before, record)

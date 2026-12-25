@@ -59,6 +59,8 @@ PUBLISHER = "trove-certificate-publisher"
 COMMAND = ["./TroveServer", "publish-certificate"]
 SERVER_REPOSITORY = "ghcr.io/schmiedmayerlab/trove-server"
 SHA = r"sha256:[0-9a-f]{64}"
+# The Applications whose automated sync would start the controllers again, the root first, because it synchronizes the others.
+PAUSED_APPLICATIONS = ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator")
 # Per namespace, the controllers that must stop and the admission webhook, with its service account, that may keep
 # running. Argo CD compares the Application infrastructure with a server-side dry run, which fails without the webhooks.
 # Their service accounts cannot write to the namespace trove and have no AWS role.
@@ -488,15 +490,18 @@ class Bootstrap:
         # Removing a Certificate/PushSecret alone does not stop a controller
         # already reconciling it. Pause the dedicated controller applications
         # and verify that the controllers and their pods actually stopped.
-        evidence = {}
-        for application in ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator"):
+        # A plan changes nothing. It only pins the Applications, so the pause can start after the approval.
+        evidence, applying = {}, self.args.action == "apply"
+        for application in PAUSED_APPLICATIONS:
             app = self.kube("get", "application", application, "-n", "argocd", "--ignore-not-found")
-            if app is not None:
+            if app is not None and applying:
                 automated = app["spec"].get("syncPolicy", {}).get("automated")
                 require((automated is None or automated.get("enabled") is False) and not app.get("operation")
                         and app.get("status", {}).get("operationState", {}).get("phase") not in ("Running", "Terminating"),
                         "Pause legacy controller reconciliation before migration.")
             evidence[application] = app["metadata"]["uid"] if app else None
+        if not applying:
+            return evidence
         for namespace, (controllers, webhook, account) in LEGACY_OPERATORS.items():
             deployments = self.kube("get", "deployments", "-n", namespace)["items"]
             jobs = self.kube("get", "jobs", "-n", namespace)["items"]
