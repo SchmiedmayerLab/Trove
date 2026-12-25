@@ -91,7 +91,8 @@ extension InferenceProvisioningTests {
 
     private static func activateStoppedCarry(_ provisioning: InferenceProvisioning, on app: Application) async throws {
         let credential = Self.credential(of: 2)
-        let pending = try #require(try await Self.version(of: credential, pending: true, on: app))
+        let recorded = try await Self.version(of: credential, pending: true, on: app)
+        let pending = try #require(recorded)
         try await provisioning.service.activateConfirmedPlatformCredential(
             .init(route: try reviewedRoute(provisioning), credentialID: credential, versionID: pending, expectedVersionID: nil),
             access: provisioning.access
@@ -103,7 +104,8 @@ extension InferenceProvisioningTests {
         _ provisioning: InferenceProvisioning, readCredential: @escaping InferenceProvisioning.ReadCredential
     ) throws -> InferenceProvisioning {
         let json = routeJSON(teams: [lab]).replacingOccurrences(of: #""id":"gateway""#, with: #""id":"second""#)
-        let registration = try InferenceProvisioning.RouteRegistration(try #require(try configuration(json).routes.first))
+        let configuration = try configuration(json)
+        let registration = try InferenceProvisioning.RouteRegistration(try #require(configuration.routes.first))
         let gateway = try #require(provisioning.service.routes[Data("gateway".utf8)])
         var routes = provisioning.service.routes
         routes[Data(registration.id.utf8)] = InferenceConnectionService.Route(
@@ -132,14 +134,18 @@ extension InferenceProvisioningTests {
             let (first, second) = try await Self.stoppedCarry(store, provider: Provider(), on: app)
             // The run died between the activation and its next step.
             try await Self.activateStoppedCarry(second, on: app)
-            #expect(try await Self.versionStates(Self.credential(of: 2), on: app) == ["active"])
+            let states = try await Self.versionStates(Self.credential(of: 2), on: app)
+            #expect(states == ["active"])
 
             try await Self.revokeCredential(of: first, on: app)
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
-            #expect(try await second.run() == .init(registrations: [.unchanged], credentials: [.revoked]))
-            #expect(try await Self.strings("id", on: app, """
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
+            let report = try await second.run()
+            #expect(report == .init(registrations: [.unchanged], credentials: [.revoked]))
+            let identifiers = try await Self.strings("id", on: app, """
                 SELECT id FROM integration_credential_assignments WHERE credential_id = \(bind: Self.credential(of: 2))
-                """).isEmpty)
+                """)
+            #expect(identifiers.isEmpty)
         }
     }
 
@@ -152,22 +158,27 @@ extension InferenceProvisioningTests {
             _ = try await first.run()
             for generation in [Int64(2), 3] {
                 let next = try Self.provisioning(store, provider: provider, on: app, generation: generation)
-                #expect(try await next.run().credentials == [.carried])
+                let report = try await next.run()
+                #expect(report.credentials == [.carried])
             }
             let third = try Self.provisioning(store, provider: provider, on: app, generation: 3)
-            #expect(try await Self.resolveLabCredential(of: third, on: app) == Self.credential(of: 3))
+            let resolved = try await Self.resolveLabCredential(of: third, on: app)
+            #expect(resolved == Self.credential(of: 3))
 
             try await Self.revokeCredential(of: first, on: app)
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
             await #expect(throws: IntegrationCredentialRepository.Failure.unavailable) {
                 try await Self.resolveLabCredential(of: third, on: app)
             }
             // Each revocation has its own audit event of the administrator.
-            #expect(try await Self.auditActors(of: "integration.platform.credential.revoked", on: app)
-                == Array(repeating: TeamFixtures.platformAdministrator, count: 3))
-            #expect(try await third.run().credentials == [.revoked])
+            let actors = try await Self.auditActors(of: "integration.platform.credential.revoked", on: app)
+            #expect(actors == Array(repeating: TeamFixtures.platformAdministrator, count: 3))
+            let repeated = try await third.run()
+            #expect(repeated.credentials == [.revoked])
             let fourth = try Self.provisioning(store, provider: provider, on: app, generation: 4)
-            #expect(try await fourth.run().credentials == [.previousRevoked])
+            let later = try await fourth.run()
+            #expect(later.credentials == [.previousRevoked])
             #expect(store.versions.withLock { $0.count } == 3)
             #expect(provider.reads.withLock { $0 } == 1)
         }
@@ -188,12 +199,16 @@ extension InferenceProvisioningTests {
             try await Self.refusingAudits(of: revocation, target: Self.credential(of: 3), on: app) {
                 await #expect(throws: (any Error).self) { try await Self.revokeCredential(of: first, on: app) }
             }
-            #expect(try await Self.usableCredentials(on: app).count == 3)
-            #expect(try await Self.auditActors(of: revocation, on: app).isEmpty)
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.count == 3)
+            let actors = try await Self.auditActors(of: revocation, on: app)
+            #expect(actors.isEmpty)
 
             try await Self.revokeCredential(of: first, on: app)
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
-            #expect(try await Self.auditActors(of: revocation, on: app).count == 3)
+            let remaining = try await Self.usableCredentials(on: app)
+            #expect(remaining.isEmpty)
+            let revocations = try await Self.auditActors(of: revocation, on: app)
+            #expect(revocations.count == 3)
         }
     }
 
@@ -213,9 +228,12 @@ extension InferenceProvisioningTests {
                 return Data(Self.key.utf8)
             }
             await #expect(throws: IntegrationCredentialRepository.Failure.unavailable) { try await resumed.run() }
-            #expect(try await InferencePlatformDefault.read(on: settings).revision == selected.revision)
-            #expect(try await Self.grantedTeams(on: app).isEmpty)
-            #expect(try await first.run() == .init(registrations: [.unchanged], credentials: [.revoked]))
+            let current = try await InferencePlatformDefault.read(on: settings)
+            #expect(current.revision == selected.revision)
+            let granted = try await Self.grantedTeams(on: app)
+            #expect(granted.isEmpty)
+            let report = try await first.run()
+            #expect(report == .init(registrations: [.unchanged], credentials: [.revoked]))
         }
     }
 
@@ -247,14 +265,18 @@ extension InferenceProvisioningTests {
             store.beforeNextReadAnswer.withLock {
                 $0 = { try await Self.revokeCredential(of: first, on: app) }
             }
-            #expect(try await second.run().credentials == [.revoked])
+            let report = try await second.run()
+            #expect(report.credentials == [.revoked])
 
-            #expect(try await Self.versionStates(credential, on: app) == ["uncertain"])
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states == ["uncertain"])
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
             await #expect(throws: IntegrationCredentialRepository.Failure.unavailable) {
                 try await Self.resolveLabCredential(of: second, on: app)
             }
-            #expect(try await second.run() == .init(registrations: [.unchanged], credentials: [.revoked]))
+            let repeated = try await second.run()
+            #expect(repeated == .init(registrations: [.unchanged], credentials: [.revoked]))
         }
     }
 
@@ -269,9 +291,12 @@ extension InferenceProvisioningTests {
                 $0 = { try await Self.revokeCredential(of: first, on: app) }
             }
             let second = try Self.provisioning(store, provider: provider, on: app, generation: 2)
-            #expect(try await second.run() == .init(registrations: [.advanced], credentials: [.revoked]))
-            #expect(try await Self.versionStates(Self.credential(of: 2), on: app) == ["confirmed"])
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
+            let report = try await second.run()
+            #expect(report == .init(registrations: [.advanced], credentials: [.revoked]))
+            let states = try await Self.versionStates(Self.credential(of: 2), on: app)
+            #expect(states == ["confirmed"])
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
         }
     }
 }
@@ -298,7 +323,8 @@ extension InferenceProvisioningTests {
                 return activation
             }
             await #expect(throws: IntegrationCredentialRepository.Failure.unavailable) { try await activation.value }
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
         }
     }
 
@@ -314,7 +340,8 @@ extension InferenceProvisioningTests {
                 return activation
             }
             try await activation.value
-            #expect(try await Self.versionStates(Self.credential(of: 2), on: app) == ["active"])
+            let states = try await Self.versionStates(Self.credential(of: 2), on: app)
+            #expect(states == ["active"])
         }
     }
 
@@ -331,8 +358,10 @@ extension InferenceProvisioningTests {
             case let .failure(error):
                 #expect(error as? IntegrationCredentialRepository.Failure == .unavailable)
             }
-            #expect(try await Self.usableCredentials(on: app).isEmpty)
-            #expect(try await second.run().credentials == [.revoked])
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable.isEmpty)
+            let report = try await second.run()
+            #expect(report.credentials == [.revoked])
         }
     }
 }
@@ -347,12 +376,16 @@ extension InferenceProvisioningTests {
             let first = try Self.provisioning(store, provider: provider, on: app)
             try await Self.interrupt(first, by: .lostResponse, store: store)
             let second = try Self.provisioning(store, provider: provider, on: app, generation: 2)
-            #expect(try await second.run().credentials == [.imported])
+            let report = try await second.run()
+            #expect(report.credentials == [.imported])
 
             try await Self.revokeCredential(of: first, on: app)
-            #expect(try await Self.usableCredentials(on: app) == [Self.credential(of: 2).uuidString.lowercased()])
-            #expect(try await second.run() == .init(registrations: [.unchanged], credentials: [.kept]))
-            #expect(try await Self.resolveLabCredential(of: second, on: app) == Self.credential(of: 2))
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable == [Self.credential(of: 2).uuidString.lowercased()])
+            let repeated = try await second.run()
+            #expect(repeated == .init(registrations: [.unchanged], credentials: [.kept]))
+            let resolved = try await Self.resolveLabCredential(of: second, on: app)
+            #expect(resolved == Self.credential(of: 2))
         }
     }
 
@@ -364,12 +397,15 @@ extension InferenceProvisioningTests {
             let first = try Self.provisioning(store, provider: provider, on: app)
             _ = try await first.run()
             let second = try Self.provisioning(store, provider: provider, on: app, generation: 2)
-            #expect(try await second.run().credentials == [.carried])
+            let report = try await second.run()
+            #expect(report.credentials == [.carried])
             try await Self.replaceKey(of: second, on: app)
 
             try await Self.revokeCredential(of: first, on: app)
-            #expect(try await Self.usableCredentials(on: app) == [Self.credential(of: 2).uuidString.lowercased()])
-            #expect(try await second.run().credentials == [.kept])
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable == [Self.credential(of: 2).uuidString.lowercased()])
+            let repeated = try await second.run()
+            #expect(repeated.credentials == [.kept])
         }
     }
 
@@ -389,11 +425,14 @@ extension InferenceProvisioningTests {
                     try await Self.revokeCredential(of: first, on: app)
                 }
             }
-            #expect(try await second.run() == .init(
+            let report = try await second.run()
+            #expect(report == .init(
                 registrations: [.advanced], credentials: [.kept], assignments: 1, defaultSelected: true, eligibilityGrants: 1
             ))
-            #expect(try await Self.usableCredentials(on: app) == [Self.credential(of: 2).uuidString.lowercased()])
-            #expect(try await Self.resolveLabCredential(of: second, on: app) == Self.credential(of: 2))
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable == [Self.credential(of: 2).uuidString.lowercased()])
+            let resolved = try await Self.resolveLabCredential(of: second, on: app)
+            #expect(resolved == Self.credential(of: 2))
         }
     }
 
@@ -406,7 +445,8 @@ extension InferenceProvisioningTests {
             _ = try await first.run()
             let second = try Self.provisioning(store, provider: provider, on: app, generation: 2)
             store.refusesNextWrite.withLock { $0 = true }
-            #expect(try await second.run().credentials == [.refused("ThrottlingException")])
+            let repeated = try await second.run()
+            #expect(repeated.credentials == [.refused("ThrottlingException")])
             // An administrator writes a different key, and the request stops before the activation.
             let administrator = try await Self.administrator(of: second)
             let rotation = InferenceConnectionService.PlatformCredentialRotationRequest(
@@ -426,7 +466,8 @@ extension InferenceProvisioningTests {
             let report = try await second.run()
             #expect(report.credentials == [.recovered])
             #expect(report.assignments == 1)
-            #expect(try await Self.usableCredentials(on: app) == [Self.credential(of: 2).uuidString.lowercased()])
+            let usable = try await Self.usableCredentials(on: app)
+            #expect(usable == [Self.credential(of: 2).uuidString.lowercased()])
         }
     }
 }

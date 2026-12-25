@@ -25,7 +25,8 @@ extension InferenceProvisioningTests {
         switch interruption {
         case .lostResponse:
             store.lostResponses.withLock { $0 = 1 }
-            #expect(try await provisioning.run().credentials == [.unconfirmed])
+            let report = try await provisioning.run()
+            #expect(report.credentials == [.unconfirmed])
         case .stoppedBeforeActivation:
             store.beforeNextWriteAnswer.withLock {
                 $0 = { withUnsafeCurrentTask { $0?.cancel() } }
@@ -79,13 +80,15 @@ extension InferenceProvisioningTests {
                 try Self.provisioning(store, provider: provider, on: app), by: .stoppedBeforeActivation, store: store
             )
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
-            #expect(try await Self.versionStates(credential, on: app) == ["confirmed"])
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states == ["confirmed"])
 
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(
                 registrations: [.unchanged], credentials: [.recovered], assignments: 1, defaultSelected: true, eligibilityGrants: 1
             ))
-            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            let settled = try await Self.versionStates(credential, on: app)
+            #expect(settled == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
             #expect(provider.reads.withLock { $0 } == 1)
         }
@@ -112,12 +115,14 @@ extension InferenceProvisioningTests {
             let report = try await Self.provisioning(store, provider: provider, on: app, generation: 2).run()
             #expect(report == .init(registrations: [.unchanged], credentials: [.revoked]))
             let next = InferenceProvisioning.credentialID(routeID: "gateway", generation: 2)
-            #expect(try await Self.strings("id", on: app, """
+            let identifiers = try await Self.strings("id", on: app, """
                 SELECT id FROM integration_credentials WHERE id = \(bind: next) AND revocation_audit_id IS NOT NULL
-                """).count == 1)
-            #expect(try await Self.strings("id", on: app, """
+                """)
+            #expect(identifiers.count == 1)
+            let found = try await Self.strings("id", on: app, """
                 SELECT id FROM integration_credential_assignments WHERE credential_id = \(bind: next)
-                """).isEmpty)
+                """)
+            #expect(found.isEmpty)
             #expect(provider.reads.withLock { $0 } == 1)
         }
     }
@@ -137,13 +142,15 @@ extension InferenceProvisioningTests {
             await #expect(throws: ManagedCredentialVault.Failure.unavailable) {
                 try await Self.provisioning(generation: 1, on: app, vault: store.vault) { throw ManagedCredentialVault.Failure.unavailable }.run()
             }
-            #expect(try await Self.versionStates(credential, on: app).isEmpty)
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states.isEmpty)
             #expect(store.versions.withLock { $0.isEmpty })
 
             let report = try await Self.provisioning(store, provider: Provider(), on: app).run()
             #expect(report.credentials == [.imported])
             #expect(report.assignments == 1)
-            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            let settled = try await Self.versionStates(credential, on: app)
+            #expect(settled == ["active"])
         }
     }
 
@@ -153,12 +160,15 @@ extension InferenceProvisioningTests {
             let store = SecretStore()
             let provider = Provider()
             let overtaken = try Self.provisioning(generation: 1, on: app, vault: store.vault) {
-                #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.imported])
+                let other = try await Self.provisioning(store, provider: provider, on: app).run()
+                #expect(other.credentials == [.imported])
                 return Data(Self.key.utf8)
             }
-            #expect(try await overtaken.run() == .init(registrations: [.registered], credentials: [.kept]))
+            let overtakenReport = try await overtaken.run()
+            #expect(overtakenReport == .init(registrations: [.registered], credentials: [.kept]))
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
-            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(registrations: [.unchanged], credentials: [.kept]))
@@ -172,14 +182,16 @@ extension InferenceProvisioningTests {
             let provider = Provider()
             store.beforeNextWriteAnswer.withLock {
                 $0 = {
-                    #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.recovered])
+                    let other = try await Self.provisioning(store, provider: provider, on: app).run()
+                    #expect(other.credentials == [.recovered])
                 }
             }
             // The other run settled the write, so this one finds the credential complete.
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(registrations: [.registered], credentials: [.kept]))
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
-            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
             #expect(provider.reads.withLock { $0 } == 1)
         }
@@ -199,14 +211,16 @@ extension InferenceProvisioningTests {
             store.beforeNextWriteAnswer.withLock {
                 $0 = {
                     try await Self.stop(try Self.provisioning(store, provider: provider, on: app), before: stop, on: app)
-                    #expect(try await Self.versionStates(credential, on: app) == [state])
+                    let states = try await Self.versionStates(credential, on: app)
+                    #expect(states == [state])
                 }
             }
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(
                 registrations: [.registered], credentials: [outcome], assignments: 1, defaultSelected: true, eligibilityGrants: 1
             ))
-            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            let settled = try await Self.versionStates(credential, on: app)
+            #expect(settled == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
             #expect(provider.reads.withLock { $0 } == 1)
         }
@@ -287,7 +301,8 @@ extension InferenceProvisioningTests {
             store.beforeNextLocateAnswer.withLock {
                 $0 = {
                     release.continuation.finish()
-                    #expect(try await refused.value.credentials == [.refused("ThrottlingException")])
+                    let refusal = try await refused.value
+                    #expect(refusal.credentials == [.refused("ThrottlingException")])
                     try await Self.interrupt(try Self.provisioning(store, provider: provider, on: app), by: .lostResponse, store: store)
                 }
             }
@@ -296,7 +311,8 @@ extension InferenceProvisioningTests {
                 registrations: [.unchanged], credentials: [.recovered], assignments: 1, defaultSelected: true, eligibilityGrants: 1
             ))
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
-            #expect(try await Self.versionStates(credential, on: app) == ["aborted", "active"])
+            let states = try await Self.versionStates(credential, on: app)
+            #expect(states == ["aborted", "active"])
             #expect(store.locates.withLock { $0 } == 2)
             #expect(store.versions.withLock { $0.count } == 1)
             #expect(provider.reads.withLock { $0 } == 2)
@@ -308,7 +324,8 @@ extension InferenceProvisioningTests {
         try await Self.withApp { app in
             let provider = Provider()
             let route = Self.routeJSON(teams: [Self.lab, Self.absent])
-            #expect(try await Self.provisioning(route, provider: provider, on: app).run().missingTeams == [Self.absent])
+            let first = try await Self.provisioning(route, provider: provider, on: app).run()
+            #expect(first.missingTeams == [Self.absent])
             try await Group(name: "Absent", icon: TeamSettings.defaultIcon, id: Self.absent).create(on: app.db)
             let report = try await Self.provisioning(route, provider: provider, on: app).run()
             #expect(report == .init(registrations: [.unchanged], credentials: [.kept], assignments: 1, eligibilityGrants: 1))
