@@ -83,13 +83,13 @@ struct InferenceProvisioning: Sendable {
     enum Credential: Equatable, Sendable {
         /// The provider key from the source was written and activated in this run.
         case imported
-        /// A first write of an earlier run, whose response was lost, was located, verified and activated in this run.
+        /// A first write that was interrupted before this run, such as one whose response was lost, was activated in this run.
         case recovered
         /// The key of the previous generation's active credential was written and activated in this run.
         case carried
-        /// The credential had an active or retired version before this run.
+        /// The credential had an active or retired version before this run, or another run activated one meanwhile.
         case kept
-        /// An administrator revoked the credential.
+        /// An administrator revoked the credential, or one that its key was carried from.
         case revoked
         /// An administrator revoked the previous generation's credential, so this generation gets none.
         case previousRevoked
@@ -318,10 +318,10 @@ extension InferenceProvisioning {
                 route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
             )
             try await service.activateConfirmedPlatformCredential(request, access: access)
-            outcome = .imported
+            outcome = .recovered
         } else {
             let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
-            guard [.imported, .carried].contains(written) else {
+            guard [.imported, .carried, .kept].contains(written) else {
                 return written
             }
             outcome = written
@@ -395,16 +395,22 @@ extension InferenceProvisioning {
             && row.actorSubject?.utf8.elementsEqual(actor.subject.utf8) == true
     }
 
+    /// Selects the route and grants its teams the default, each only while the credential is unrevoked.
     private func selectDefault(
         _ route: RouteRegistration, configured: InferenceConnectionService.Route, report: inout Report
     ) async throws {
         guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
+        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
         var current = try await currentDefault(on: sql)
         let follows = try current.routeID?.utf8.elementsEqual(route.id.utf8) == true
             && (current.routeGeneration ?? route.generation) < route.generation && selectedByProvisioning(current)
         if current.routeID == nil || follows {
             _ = try await service.setPlatformDefault(.init(
-                expectedRevision: current.revision, routeID: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
+                expectedRevision: current.revision,
+                routeID: route.id,
+                generation: route.generation,
+                evidenceSHA256: route.evidenceSHA256,
+                credentialID: credentialID
             ), access: access)
             report.defaultSelected = true
             current = try await currentDefault(on: sql)
@@ -425,9 +431,9 @@ extension InferenceProvisioning {
             guard recorded == nil, try await !defaultWasRevoked(groupID, routeID: route.id, on: sql) else {
                 continue
             }
-            _ = try await service.setPlatformDefaultEligibility(
-                .init(groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true), access: access
-            )
+            _ = try await service.setPlatformDefaultEligibility(.init(
+                groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true, credentialID: credentialID
+            ), access: access)
             report.eligibilityGrants += 1
         }
     }

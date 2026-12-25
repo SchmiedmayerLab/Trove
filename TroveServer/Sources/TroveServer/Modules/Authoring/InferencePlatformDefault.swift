@@ -44,6 +44,18 @@ extension InferenceConnectionService {
         let routeID: String
         let generation: Int64
         let evidenceSHA256: String
+        /// A credential that must be unrevoked when the selection commits.
+        var credentialID: UUID?
+    }
+
+    /// Locks the credential of a reviewed route until the transaction ends and refuses a revoked one. The caller holds the
+    /// platform settings row, which other transactions also lock before a credential.
+    static func requireUnrevoked(_ credentialID: UUID?, routeID: String, route: Route, on transaction: any Database) async throws {
+        guard let credentialID else {
+            return
+        }
+        let reviewed = ReviewedCredentialRoute(id: routeID, generation: route.generation, evidenceSHA256: route.evidenceSHA256)
+        _ = try await IntegrationCredentialRepository.lockPlatformCredential(credentialID, target: reviewed.target(), on: transaction)
     }
 
     func setPlatformDefault(
@@ -76,6 +88,7 @@ extension InferenceConnectionService {
                 .first(decoding: InferencePlatformDefault.self) else {
                 throw ServerError.conflict("Platform inference settings changed. Reload the current selection.")
             }
+            try await Self.requireUnrevoked(request.credentialID, routeID: request.routeID, route: route, on: transaction)
             _ = try access.currentActor()
             return selection
         }

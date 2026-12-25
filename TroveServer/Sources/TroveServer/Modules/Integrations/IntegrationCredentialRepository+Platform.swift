@@ -82,7 +82,23 @@ extension IntegrationCredentialRepository {
         id: UUID, target: Target, expected: ReviewedVersions, on transaction: any Database, refreshAuthority: RefreshPlatformAuthority
     ) async throws {
         let sql = try await lockPlatformCredential(id, target: target, on: transaction, includeRevoked: true)
-        let state = try await sql.raw("""
+        let state = try await revocationState(id, on: sql)
+        let authorize = try await refreshAuthority()
+        let actor = try authorize()
+        guard let state else { throw Failure.unavailable }
+        let conflict = ServerError.conflict("Credential versions changed. Reload before revoking.")
+        if state.revoked {
+            guard state.receipt == expected.auditBinding else { throw conflict }
+            return
+        }
+        guard state.active == expected.active, state.pending == expected.pending else { throw conflict }
+        try await recordRevocation(id, versions: expected, actor: actor, on: transaction, sql: sql)
+        try await revokeCarriedKeys(from: id, actor: actor, on: transaction, sql: sql)
+        _ = try authorize()
+    }
+
+    private static func revocationState(_ id: UUID, on sql: any SQLDatabase) async throws -> RevocationState? {
+        try await sql.raw("""
             SELECT credential.revocation_audit_id IS NOT NULL AS revoked,
                 audit.target_version AS receipt, active.id AS active, pending.id AS pending
             FROM integration_credentials AS credential
@@ -93,20 +109,16 @@ extension IntegrationCredentialRepository {
             WHERE credential.id = \(bind: id)
             """)
             .first(decoding: RevocationState.self)
-        let authorize = try await refreshAuthority()
-        let actor = try authorize()
-        guard let state else { throw Failure.unavailable }
-        let conflict = ServerError.conflict("Credential versions changed. Reload before revoking.")
-        if state.revoked {
-            guard state.receipt == expected.auditBinding else { throw conflict }
-            return
-        }
-        guard state.active == expected.active, state.pending == expected.pending else { throw conflict }
+    }
+
+    private static func recordRevocation(
+        _ id: UUID, versions: ReviewedVersions, actor: AuditEvent.Context, on transaction: any Database, sql: any SQLDatabase
+    ) async throws {
         let event = try await AuditRepository.recordMutation(.init(
             context: actor,
             action: .platformIntegrationCredentialRevoked,
             scope: .platform,
-            target: .init(id: id, version: expected.auditBinding)
+            target: .init(id: id, version: versions.auditBinding)
         ), on: transaction)
         let changed = try await sql.raw("""
             UPDATE integration_credentials SET revocation_audit_id = \(bind: event.id)
@@ -114,7 +126,61 @@ extension IntegrationCredentialRepository {
             """)
             .first()
         guard changed != nil else { throw Failure.unavailable }
-        _ = try authorize()
+    }
+
+    /// Revokes every credential whose active or pending version carries the key of a revoked one, through all generations.
+    /// Each later step on such a version first locks the credential that the key came from, as `lockCarriedSource` does, so
+    /// it either precedes this revocation, which then finds the version, or is refused. A version that was replaced since
+    /// holds another key and does not count.
+    private static func revokeCarriedKeys(
+        from source: UUID, actor: AuditEvent.Context, on transaction: any Database, sql: any SQLDatabase
+    ) async throws {
+        let carried: SQLQueryString = """
+            SELECT credential_id FROM integration_credential_versions
+            WHERE carried_from_credential_id = \(bind: source) AND state IN ('active', 'dispatching', 'uncertain', 'confirmed')
+            """
+        let lock: SQLQueryString = sql.dialect.name == "postgresql" ? "FOR UPDATE" : ""
+        for id in try await sql.raw("\(carried) ORDER BY credential_id").all(decodingColumn: "credential_id", as: UUID.self) {
+            let locked = try await sql.raw("""
+                SELECT id FROM integration_credentials WHERE id = \(bind: id) AND revocation_audit_id IS NULL \(lock)
+                """)
+                .first()
+            // An administrator may have replaced the version before the lock was granted.
+            let current = try await sql.raw("\(carried) AND credential_id = \(bind: id)").first()
+            guard locked != nil, current != nil else {
+                continue
+            }
+            guard let state = try await revocationState(id, on: sql) else { throw Failure.unavailable }
+            let versions = ReviewedVersions(active: state.active, pending: state.pending)
+            try await recordRevocation(id, versions: versions, actor: actor, on: transaction, sql: sql)
+            try await revokeCarriedKeys(from: id, actor: actor, on: transaction, sql: sql)
+        }
+    }
+
+    /// Locks the credential whose key the version carries and refuses the step when that credential is revoked. The caller
+    /// locks the version's own credential afterwards, in the order of a revocation. The version names its source once it
+    /// is recorded; before that, the caller does.
+    static func lockCarriedSource(_ carriedFrom: UUID?, versionID: UUID, on transaction: any Database) async throws {
+        guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
+        try await lockSQLiteCredentialWriter(on: sql)
+        let recorded = try await sql.raw("""
+            SELECT carried_from_credential_id FROM integration_credential_versions WHERE id = \(bind: versionID)
+            """)
+            .first()
+        let source: UUID? = if let recorded {
+            try recorded.decode(column: "carried_from_credential_id", as: UUID?.self)
+        } else {
+            carriedFrom
+        }
+        guard let source else {
+            return
+        }
+        let lock: SQLQueryString = sql.dialect.name == "postgresql" ? "FOR UPDATE" : ""
+        let current = try await sql.raw("""
+            SELECT id FROM integration_credentials WHERE id = \(bind: source) AND revocation_audit_id IS NULL \(lock)
+            """)
+            .first()
+        guard current != nil else { throw Failure.unavailable }
     }
 
     /// The adapter holds its reviewed target lock and supplies current platform authority.

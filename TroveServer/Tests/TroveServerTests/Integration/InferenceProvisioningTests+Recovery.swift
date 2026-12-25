@@ -25,6 +25,12 @@ extension InferenceProvisioningTests {
         /// The next writes that are stored but whose response is lost.
         let lostResponses = Mutex(0)
         let locates = Mutex(0)
+        /// Runs once when the next write is answered, after it was stored.
+        let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next read is answered.
+        let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Whether the next write is refused without an effect.
+        let refusesNextWrite = Mutex(false)
 
         func vault(for credentialID: UUID, encryption: CredentialEncryption) throws -> ManagedCredentialVault {
             let name = "trove-test-inference-platform-\(credentialID.uuidString.lowercased())"
@@ -33,6 +39,9 @@ extension InferenceProvisioningTests {
             return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, ownedSecretARN in
                 let version = attempt.uuidString.lowercased()
                 return {
+                    guard !self.takeRefusal() else {
+                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ThrottlingException") }, cancel: {})
+                    }
                     guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
                         return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})
                     }
@@ -42,6 +51,7 @@ extension InferenceProvisioningTests {
                         return remaining > 0
                     }
                     return .init(response: {
+                        try await self.runWriteHook()
                         guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
                         return .init(resource: resource.name, version: version, secretARN: arn)
                     }, cancel: {})
@@ -49,6 +59,7 @@ extension InferenceProvisioningTests {
             } prepareRead: { reference in
                 {
                     .init(response: {
+                        try await self.runReadHook()
                         guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
                             throw ManagedCredentialVault.Failure.unavailable
                         }
@@ -69,31 +80,65 @@ extension InferenceProvisioningTests {
             }
         }
 
+        private func takeRefusal() -> Bool {
+            refusesNextWrite.withLock { refuses in
+                defer { refuses = false }
+                return refuses
+            }
+        }
+
+        private func runWriteHook() async throws {
+            let hook = beforeNextWriteAnswer.withLock { hook in
+                defer { hook = nil }
+                return hook
+            }
+            try await hook?()
+        }
+
+        private func runReadHook() async throws {
+            let hook = beforeNextReadAnswer.withLock { hook in
+                defer { hook = nil }
+                return hook
+            }
+            try await hook?()
+        }
+
         func removeAll() {
             names.withLock { $0.removeAll() }
             versions.withLock { $0.removeAll() }
         }
     }
 
-    private static func provisioning(_ store: SecretStore, provider: Provider, on app: Application) throws -> InferenceProvisioning {
-        let configuration = try configuration(routeJSON(teams: [lab]))
+    static func provisioning(
+        _ store: SecretStore, provider: Provider, on app: Application, generation: Int64 = 1
+    ) throws -> InferenceProvisioning {
+        try provisioning(generation: generation, on: app, vault: store.vault) {
+            provider.reads.withLock { $0 += 1 }
+            return Data(key.utf8)
+        }
+    }
+
+    static func provisioning(
+        generation: Int64,
+        on app: Application,
+        vault: @escaping @Sendable (UUID, CredentialEncryption) throws -> ManagedCredentialVault,
+        readCredential: @escaping InferenceProvisioning.ReadCredential
+    ) throws -> InferenceProvisioning {
+        let configuration = try configuration(routeJSON(teams: [lab], generation: generation))
         let registration = try InferenceProvisioning.RouteRegistration(try #require(configuration.routes.first))
         let encryption = configuration.encryption
         let route = InferenceConnectionService.Route(
-            generation: 1,
+            generation: generation,
             revision: registration.revision,
             evidenceSHA256: registration.evidenceSHA256,
             platformTeams: [lab],
-            platformCredentialVault: { credentialID in try store.vault(for: credentialID, encryption: encryption) }
+            platformCredentialVault: { credentialID in try vault(credentialID, encryption) }
         )
         return try InferenceProvisioning(
             allowances: [],
             routes: [registration],
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: [Data("gateway".utf8): route]),
-            readCredential: {
-                provider.reads.withLock { $0 += 1 }
-                return Data(key.utf8)
-            },
+            readCredential: readCredential,
             access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment)
         )
     }
@@ -177,8 +222,12 @@ extension InferenceProvisioningTests {
         )
         #expect(value == Data(Self.key.utf8))
         #expect(requests.withLock { $0 } == [#"secretsmanager.GetSecretValue {"SecretId":"inference-provider-key"}"#])
+        let foreignAccount = arn.replacingOccurrences(of: "123456789012", with: "123456789013")
+        let foreignRegion = arn.replacingOccurrences(of: "us-west-2", with: "us-east-1")
         for body in [
             #"{"ARN":"arn:aws:secretsmanager:us-west-2:123456789012:secret:other-AbCdEf","Name":"inference-provider-key","SecretString":"k"}"#,
+            #"{"ARN":"\#(foreignAccount)","Name":"inference-provider-key","SecretString":"k"}"#,
+            #"{"ARN":"\#(foreignRegion)","Name":"inference-provider-key","SecretString":"k"}"#,
             #"{"ARN":"\#(arn)","Name":"inference-provider-key","SecretBinary":"aw=="}"#,
             #"{"ARN":"\#(arn)","Name":"other","SecretString":"k"}"#
         ] {

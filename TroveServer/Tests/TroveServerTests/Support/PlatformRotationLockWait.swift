@@ -103,7 +103,7 @@ extension PlatformRotationLockWait {
         return rotation
     }
 
-    private static func expectBlockedActivation(on sql: any SQLDatabase) async throws {
+    static func expectBlockedActivation(on sql: any SQLDatabase) async throws {
         let limit = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < limit {
             let waiting = try await sql.raw("""
