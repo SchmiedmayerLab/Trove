@@ -2305,6 +2305,9 @@ class PausedCluster(FakeCommands):
         super().__init__(environment)
         self.root = root_document(annotations=operator.set_aws_revision.patch(
             REVISION, environment.digests, VALIDATOR)["spec"]["source"]["kustomize"]["commonAnnotations"])
+        self.root["metadata"].update(name="root-aws", namespace="argocd")
+        self.root["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site values"}]
+        self.applied_root, self.activation, self.lock = copy.deepcopy(self.root), {"generation": None, "candidate": None, "ready": False}, False
         # A restore that was opened leaves the explicit value true in the root.
         self.apps = {name: {"metadata": {"name": name}, "spec": {"syncPolicy": {"automated": {"prune": True, "selfHeal": True}}},
                             "status": {"sync": {"status": "Synced"}, "operationState": {"phase": "Succeeded"}}}
@@ -2316,6 +2319,7 @@ class PausedCluster(FakeCommands):
         self.pods = dict(self.replicas)
         self.stuck, self.changes, self.count, self.killed_at = set(), [], 0, None
         self.on_apply = lambda: None
+        self.failure = lambda *_: None
 
     def state(self):
         return copy.deepcopy(({name: app["spec"]["syncPolicy"]["automated"] for name, app in self.apps.items()}, self.replicas, self.pods))
@@ -2332,10 +2336,17 @@ class PausedCluster(FakeCommands):
 
     def aws(self, *args, **kwargs):
         self.step()
+        if bootstrap_aws_certificate.LOCK_KEY in args:
+            return {"Versions": [{"Key": bootstrap_aws_certificate.LOCK_KEY, "IsLatest": True}]} if self.lock else {}
         return super().aws(*args, **kwargs)
 
     def tofu(self, *args):
         self.step()
+        if args == ("aws-cluster", "state", "pull"):
+            return operator.encode({"resources": [
+                {"mode": "managed", "type": kind, "name": name, "instances": [{"attributes": attributes} | index]} for kind, name, attributes, index in (
+                    ("terraform_data", "certificate_activation", {"input": self.activation}, {"index_key": 0}),
+                    ("kubernetes_manifest", "root", {"object": self.applied_root}, {}))]})
         return super().tofu(*args)
 
     def deployments(self, namespace):
@@ -2373,6 +2384,7 @@ class PausedCluster(FakeCommands):
 
     def run(self, *args, **kwargs):
         self.step()
+        self.failure(*args)
         if str(operator.TOOLS / "bootstrap_aws_certificate.py") in args:
             return self.bootstrap(*args)
         if args[0] == "kubectl" and "--raw" in args:
@@ -2567,7 +2579,7 @@ class RegistrationPauseTests(unittest.TestCase):
                 self.configure()
                 self.plan()
                 self.c.on_apply = Mock(side_effect=Killed)
-                with patch.object(self.setup, "resume_controllers", side_effect=Killed), self.assertRaises(Killed):
+                with self.killed_cleanup(), self.assertRaises(Killed):
                     self.apply()
                 self.operator()
                 self.c.count, self.c.killed_at = 0, point
@@ -2583,6 +2595,15 @@ class RegistrationPauseTests(unittest.TestCase):
             if stage != self.STAGE:
                 with self.subTest(stage), self.assertRaisesRegex(operator.Stop, "Plan certificate-registration, which starts them again"):
                     self.setup.prerequisites(stage)
+        for stage in ("infrastructure", "refresh", "credentials", "external-credentials", "github"):
+            with self.subTest(stage), patch.object(self.setup.e, "external_sources", [("inference",)]), \
+                    self.assertRaisesRegex(operator.Stop, "Plan certificate-registration, which starts them again"):
+                self.setup.prerequisites(stage)
+        # An approval that was already used takes another way.
+        with patch.object(self.setup, "approval", return_value=({"record_id": "a" * 32}, Mock(exists=lambda: True))), \
+                patch.object(self.setup, "resume") as resume, self.assertRaisesRegex(operator.Stop, "Plan certificate-registration"):
+            self.setup.apply("certificate-issuance", self.record, "b" * 64)
+        resume.assert_not_called()
         self.assertFalse(self.c.changes)
         # The pause of a cluster that was removed says nothing about its successor.
         self.pause.rename(self.pause.with_name(f"registration-pause-{SERVING_UID}.json"))
@@ -2607,7 +2628,7 @@ class RegistrationPauseTests(unittest.TestCase):
         for name, change, reason in (
                 ("not synced", lambda: compare(self.c.apps["infrastructure"]), "infrastructure is Unknown, not Synced. ComparisonError: failed calling webhook"),
                 ("still syncing", lambda: self.c.apps["cert-manager"].update(operation={"sync": {}}), "running syncs did not end.*cert-manager still synchronizes"),
-                ("webhook", lambda: rollout(self.c.pods), "webhook external-secrets-operator-webhook must run")):
+                ("webhook", lambda: rollout(self.c.pods), "webhook external-secrets-operator-webhook must run.*minimum availability")):
             with self.subTest(name):
                 self.configure()
                 self.plan()
@@ -2615,12 +2636,14 @@ class RegistrationPauseTests(unittest.TestCase):
                 change()
                 scale = self.setup.resume_controllers
 
-                def recover(path, scale=scale, healthy=healthy):
+                def recover(*args, scale=scale, healthy=healthy):
+                    if not self.pause.exists():
+                        return
                     for app, former in zip(self.c.apps.values(), healthy[0].values()):
                         app.update(status=former["status"])
                         app.pop("operation", None)
                     self.c.pods.update(healthy[1])
-                    scale(path)
+                    scale(*args)
                 with patch.object(self.setup, "resume_controllers", side_effect=recover), self.assertRaisesRegex(operator.Stop, reason):
                     self.apply()
                 self.assertNotIn("register", self.c.changes)
@@ -2645,18 +2668,152 @@ class RegistrationPauseTests(unittest.TestCase):
 
     def test_lost_connection_does_not_leave_the_controllers_stopped(self):
         self.plan()
-        run, lost = self.c.run, []
+        lost = []
 
-        def connection(*args, **kwargs):
+        def connection(*args):
             if "register" in self.c.changes and args[0] == "kubectl" and len(lost) < 5:
                 lost.append(args)
                 raise operator.Settling("kubectl failed (exit 1).")
-            return run(*args, **kwargs)
-        # The cluster UID that names the record is read once more before the first change.
-        with patch.object(self.setup, "pause_path", return_value=self.pause), patch.object(self.c, "run", side_effect=connection):
-            self.apply()
+        self.c.failure = connection
+        self.apply()
         self.assertEqual(len(lost), 5)
         self.assert_resumed()
+
+    def killed_cleanup(self):
+        """The command ends where it would end the pause. Without a pause it only looks for one."""
+        def resume(*_):
+            if self.pause.exists():
+                raise Killed
+        return patch.object(self.setup, "resume_controllers", side_effect=resume)
+
+    def interrupt(self, registered):
+        """Kill the command during the pause, before or after the registration is confirmed."""
+        self.plan()
+        if not registered:
+            self.c.on_apply = Mock(side_effect=Killed)
+        with self.killed_cleanup(), self.assertRaises(Killed):
+            self.apply()
+        self.assertEqual(self.c.registered, registered)
+        self.c.changes.clear()
+
+    def test_pause_requires_held_sync_and_no_desired_replicas(self):
+        for name, change, reason in (
+                ("sync", lambda: self.c.apps["cert-manager"]["spec"]["syncPolicy"]["automated"].pop("enabled"), "sync of cert-manager is not held"),
+                ("replicas", lambda: self.c.replicas.update({"cert-manager/cert-manager": 2}), "controller cert-manager is set to 2 replicas")):
+            with self.subTest(name):
+                self.configure()
+                self.plan()
+
+                def failure(*args, change=change):
+                    if args[-1].endswith("/applications") and len(self.c.changes) == 8:
+                        self.c.failure = lambda *_: None
+                        change()
+                self.c.failure = failure
+                with self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                self.assertNotIn("register", self.c.changes)
+
+    def test_repeated_approval_starts_nothing_in_a_later_or_changed_site(self):
+        def reached(**values):
+            self.c.activation = {"generation": "generation-example", "candidate": {}, "ready": False} | values
+        for name, change, reason in (
+                ("issuance", reached, "already in the stage certificate-issuance"),
+                ("cluster", lambda: reached(ready=True), "already in the stage cluster"),
+                ("state", lambda: self.c.state_versions.update({"aws-cluster": "cluster-two"}), "changed since the approval"),
+                ("root", lambda: self.c.root["spec"]["source"].update(targetRevision="4" * 40), "changed since the approval"),
+                ("site values", lambda: self.c.root["spec"]["source"]["kustomize"].update(patches=[{"patch": "other"}]), "applied specification differs")):
+            with self.subTest(name):
+                self.configure()
+                self.interrupt(registered=True)
+                self.operator()
+                change()
+                with patch.object(self.setup, "restart_given_up_syncs") as restart, self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                restart.assert_not_called()
+                self.assertFalse(self.c.changes)
+                self.assertTrue(self.pause.exists())
+                self.pause.unlink()
+
+    def test_write_that_arrives_after_its_interruption_is_undone(self):
+        self.plan()
+        automated = self.c.apps["root-aws"]["spec"]["syncPolicy"]["automated"]
+        reads = []
+
+        def late(*args):
+            if "patch" in args:
+                self.c.failure = arrive
+                raise KeyboardInterrupt
+
+        def arrive(*args):
+            # The first inventory still shows the former state, and the write lands behind it.
+            if args[-1].endswith("/applications"):
+                reads.append(args)
+                if len(reads) == 2:
+                    automated["enabled"] = False
+        self.c.failure = late
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.c.changes, [("root-aws", True)])
+        self.assertGreaterEqual(self.now, 2 * operator.SETTLE_INTERVAL)
+        self.assert_resumed()
+
+    def test_change_right_before_the_pause_is_refused(self):
+        self.plan()
+        check, seen = self.setup.pausable_controllers, []
+
+        def changed(path):
+            seen.append(path)
+            if len(seen) == 2:
+                self.c.replicas["cert-manager/cert-manager"] = self.c.pods["cert-manager/cert-manager"] = 1
+            return check(path)
+        with patch.object(self.setup, "pausable_controllers", side_effect=changed), self.assertRaisesRegex(operator.Stop, "after the last check"):
+            self.apply()
+        self.assertFalse(self.c.changes)
+        self.assertFalse(self.pause.exists())
+
+    def test_replicas_that_something_else_changes_are_not_overwritten_repeatedly(self):
+        key = "cert-manager/cert-manager"
+        for value, attempts in ((1, 1), (0, 2)):
+            with self.subTest(value=value):
+                self.configure()
+                self.interrupt(registered=False)
+
+                def reconcile(*args, value=value):
+                    if args[-1].endswith("/applications") and (key, 2) in self.c.changes:
+                        self.c.replicas[key] = self.c.pods[key] = value
+                self.c.failure = reconcile
+                with self.assertRaisesRegex(operator.Stop, f"Something else changed {key}.*restore stopped"):
+                    self.setup.prerequisites(self.STAGE)
+                self.assertEqual(self.c.changes.count((key, 2)), attempts)
+                self.assertTrue(self.pause.exists())
+                self.pause.unlink()
+
+    def test_confirmed_registration_with_a_remaining_lock_is_not_complete(self):
+        self.interrupt(registered=True)
+        self.c.lock = True
+        self.operator()
+        with self.assertRaisesRegex(operator.Stop, "confirmed and the controllers run again, but the registration lock remains.*Registration Lock"):
+            self.apply()
+        self.assert_resumed()
+        self.assertFalse((self.record / "apply-completed").exists())
+        self.c.lock = False
+        self.apply()
+        self.assertTrue((self.record / "apply-completed").exists())
+
+    def test_launcher_waits_for_the_cleanup_of_an_interrupted_stage(self):
+        process = Mock()
+        process.wait.side_effect = [KeyboardInterrupt, KeyboardInterrupt, 1]
+        with patch.object(operator.subprocess, "Popen", return_value=process), self.assertRaises(KeyboardInterrupt):
+            operator.invoke_stage(self.environment, "apply", self.STAGE)
+        self.assertEqual(process.wait.call_count, 3)
+        process.kill.assert_not_called()
+
+    def test_failed_kubectl_command_names_its_sanitized_reason(self):
+        failed = Mock(returncode=1, stdout=b"", stderr=b"warning\nError from server: token=synthetic-value is refused\n")
+        with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
+            operator.Commands(self.environment).run("kubectl", "get", "pods")
+        self.assertRegex(str(raised.exception), r"^kubectl .*failed \(exit 1\)\. Error from server: token=\[redacted\]")
+        self.assertNotIn("synthetic-value", str(raised.exception))
 
     def test_controllers_that_are_already_paused_are_refused(self):
         for name, change, reason in (
@@ -2676,14 +2833,10 @@ class RegistrationPauseTests(unittest.TestCase):
                     self.assertFalse((self.record / "apply-started").exists())
 
     def test_changes_of_others_during_an_open_pause_are_not_undone(self):
-        self.plan()
-        self.c.on_apply = Mock(side_effect=Killed)
-        with patch.object(self.setup, "resume_controllers", side_effect=Killed), self.assertRaises(Killed):
-            self.apply()
-        self.c.changes.clear()
+        self.interrupt(registered=False)
         # A restore holds infrastructure without its automated sync.
         self.c.apps["infrastructure"]["spec"]["syncPolicy"]["automated"] = None
-        with self.assertRaisesRegex(operator.Stop, "Something else changed infrastructure.*(?s:.)*still open"):
+        with self.assertRaisesRegex(operator.Stop, "(?s)Something else changed infrastructure.*still open"):
             self.setup.prerequisites(self.STAGE)
         self.assertFalse(self.c.changes)
         self.assertTrue(self.pause.exists())

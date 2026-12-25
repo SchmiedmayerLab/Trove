@@ -473,7 +473,9 @@ stages; when a long run outlasts it, end the run and resume with `run --from-sta
 
 Repeat an interrupted `apply` of `certificate-registration` with its record and approval as well. It ends the
 [controller pause](#controller-pause) and completes the stage if the registration was confirmed. Otherwise it registers
-nothing and asks for a new plan.
+nothing and asks for a new plan. If the registration is confirmed but its lock remains, the command says so; remove the lock as
+under [Registration Lock](#registration-lock) and repeat it. It starts nothing if the site has reached a later stage or the
+state, cluster or root Application changed since the approval.
 
 OpenTofu applies the new site values before it changes the root Application. When an apply of `certificate-issuance` or
 `cluster` ends in between, the root still shows the earlier values. The repeated command then plans what is left, applies
@@ -652,7 +654,7 @@ UID is still pending. Resume at `certificate-ready` after successful publication
 and the required evidence has been recorded.
 
 If registration or readiness confirmation was interrupted, independently reconcile
-the registration lock and verify the original authorization and exact pending
+the [registration lock](#registration-lock) and verify the original authorization and exact pending
 `BootstrapIntent`. Pass that intent using `--resume-intent INTENT` to both the new
 `plan` and its approved `apply`, or to `run --from-stage certificate-registration`
 or `run --from-stage certificate-ready` for a fresh interactive approval. The
@@ -892,10 +894,10 @@ While `certificate-registration` seeds the TLS Secrets and registers them, no co
 2. It sets `spec.syncPolicy.automated.enabled` to `false` for `root-aws`, `infrastructure`, `cert-manager` and `external-secrets-operator`, and waits until their running syncs have ended. The `automated` object stays, because without it a child differs from Git and the root is not `Synced`.
 3. It scales the reconciling controllers to zero and leaves the admission webhooks running. It waits until the controller pods are gone, the webhooks are available, and `root-aws` and `infrastructure` are `Synced`.
 4. It registers the certificate.
-5. It restores the recorded replicas and automated sync, the root last, waits until the controllers run, and deletes the record. This also happens after a failure or Ctrl-C.
+5. It restores the recorded replicas and automated sync, the root last, waits until the controllers run, and deletes the record when two checks 15 seconds apart show the former state. This also happens after a failure or Ctrl-C.
 6. It verifies the registration and the closed site.
 
-Each wait ends after 5 minutes with its cause. If the command is killed, or the controllers do not run again in time, the record stays. The next `plan` or `apply` of `certificate-registration` first ends the pause, and every other cluster stage is refused until then. If something else changed the replicas or the automated sync meanwhile, the command starts nothing and names what differs.
+A wait that is not met after 5 minutes ends with its cause. The check that then runs is completed first and accepted if it succeeds. If the command is killed, or the controllers do not run again in time, the record stays. The next `plan` or `apply` of `certificate-registration` first ends the pause, and every other stage that uses the cluster is refused until then. If something else changes the replicas or the automated sync meanwhile, the command stops the restore and names what differs. Restore the values of the record, or delete the record if the present state is intended. The record belongs to the operator directory, so keep that directory with the descriptor when you move it.
 
 | Namespace | Scaled to zero | Keeps running |
 | --- | --- | --- |
@@ -907,6 +909,20 @@ Argo CD compares `infrastructure` with a server-side dry run, which calls both w
 The webhooks answer admission requests and do not reconcile Certificates or ExternalSecrets. The service account of `cert-manager-webhook` can create Secrets in the namespace `cert-manager`, update its own `cert-manager-webhook-ca` there and create SubjectAccessReviews. Its mutating webhook applies only to new CertificateRequests. The service account `external-secrets-webhook` has no role binding. Neither has an AWS role or permission to write in the namespace `trove`.
 
 The Certificate does not exist before `certificate-issuance`, so the restart of cert-manager requests none. The stage refuses an existing platform Certificate before and after the registration.
+
+#### Registration Lock
+
+A registration that was killed can leave its lock in the state bucket, also after it was confirmed. No command removes it. Confirm on every operator machine that no registration runs, then read the lock from `TroveInfrastructure/aws/account`, with `BUCKET` as `trove-ENVIRONMENT-tofu-state-ACCOUNT`:
+
+```sh
+./aws-operator.sh aws s3api head-object --bucket "$BUCKET" --key operator-locks/tls-registration.lock
+```
+
+`LastModified` must be the time of the interrupted registration. After approval, delete exactly this lock with its `ETag`, including the quotation marks:
+
+```sh
+./aws-operator.sh aws s3api delete-object --bucket "$BUCKET" --key operator-locks/tls-registration.lock --if-match "$ETAG"
+```
 
 ### Certificate Verification
 

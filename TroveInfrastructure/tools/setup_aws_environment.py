@@ -619,8 +619,10 @@ class Commands:
         if result.returncode != 0:
             message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
-                # A lost connection. The AWS CLI repeats its requests itself.
-                raise Settling(message)
+                # A lost connection. The AWS CLI repeats its requests itself. The last line of kubectl names the reason.
+                import check_aws_environment_runtime as observer
+                lines = (result.stderr or b"").decode(errors="replace").strip().splitlines()
+                raise Settling(f"{message} {observer.redacted(lines[-1])}" if lines else message)
             raise CommandFailed(message, result.returncode, result.stderr)
         return result.stdout
 
@@ -1290,6 +1292,7 @@ class Setup:
         else:
             require(states["aws"] is not None, "Existing EKS cluster has no verified infrastructure state.")
             path = self.kubeconfig(self.outputs(refreshed=stage not in ("infrastructure", "refresh")), check=not self.e.private_api)
+        self.require_no_open_pause(path)
         require(self.state_objects() == states, "Infrastructure state changed during API connection verification.")
         return path
 
@@ -2135,7 +2138,8 @@ class Setup:
                                for name in bootstrap.PAUSED_APPLICATIONS}, "replicas": {}}
         syncing = [f"The Application {name} still synchronizes." for name in bootstrap.PAUSED_APPLICATIONS if apps[name].get("operation") or
                    (apps[name].get("status", {}).get("operationState") or {}).get("phase") in ("Running", "Terminating")]
-        running, unavailable = [], []
+        running, unavailable = [f"Automated sync of {name} is not held." for name, policy in state["automated"].items()
+                                if policy is None or policy.get("enabled") is not False], []
         for name in ("root-aws", "infrastructure"):
             status = apps[name].get("status", {})
             if status.get("sync", {}).get("status") != "Synced":
@@ -2149,13 +2153,15 @@ class Setup:
                 wanted, status = item["spec"].get("replicas", 1), item.get("status", {})
                 if name != webhook:
                     state["replicas"][f"{namespace}/{name}"] = wanted
+                    if wanted:
+                        running.append(f"The controller {name} is set to {wanted} replicas.")
                     if status.get("replicas"):
                         running.append(f"The controller {name} still has {status['replicas']} replicas.")
                 if status.get("observedGeneration") != item["metadata"].get("generation") or status.get("availableReplicas", 0) < max(wanted, 1):
                     causes = [observer.redacted(c.get("message") or c["type"]) for c in status.get("conditions") or [] if c["status"] == "False"]
                     unavailable.append(" ".join((f"The Deployment {name} has {status.get('availableReplicas', 0)} available replicas.", *causes)))
                     if name == webhook:
-                        running.append(f"The admission webhook {name} must run and is not available.")
+                        running.append(" ".join((f"The admission webhook {name} must run and is not available.", *causes)))
             for name, pod in items(f"/api/v1/namespaces/{namespace}/pods").items():
                 if pod.get("status", {}).get("phase") not in ("Succeeded", "Failed") and pod["spec"].get("serviceAccountName") != account:
                     since = pod["metadata"].get("deletionTimestamp")
@@ -2199,7 +2205,10 @@ class Setup:
     def paused_controllers(self, kubeconfig, before):
         """Stop what writes certificates and Secrets, and start it again however the registration ends."""
         import bootstrap_aws_certificate as bootstrap
-        exclusive_file(self.pause_path(kubeconfig), encode(before))
+        path = self.pause_path(kubeconfig)
+        require(self.pausable_controllers(kubeconfig) == before,
+                "The controllers or their automated sync changed after the last check. Nothing was paused or registered; plan again.")
+        exclusive_file(path, encode(before))
         try:
             print("Holding automated sync and stopping the controllers of cert-manager and External Secrets.", flush=True)
             for name in bootstrap.PAUSED_APPLICATIONS:
@@ -2212,36 +2221,44 @@ class Setup:
             yield
         except BaseException as error:
             try:
-                self.resume_controllers(kubeconfig)
+                self.resume_controllers(kubeconfig, path)
             except (Stop, OSError, ValueError, LookupError, TypeError) as failed:
                 raise Stop("\n".join(str(item) if isinstance(item, Stop) else INVALID for item in (error, failed))) from error
             raise
-        self.resume_controllers(kubeconfig)
+        self.resume_controllers(kubeconfig, path)
 
-    def resume_controllers(self, kubeconfig):
+    def resume_controllers(self, kubeconfig, path=None):
         """End the pause, also one that an interrupted call left open."""
-        path = self.pause_path(kubeconfig)
+        path = path or self.pause_path(kubeconfig)
         if not path.exists():
             return
-        before, checked = read_object(path.read_bytes()), False
+        before, written, confirmed = read_object(path.read_bytes()), {}, False
+
+        def write(name, command, value):
+            command(kubeconfig, name, value)
+            written[name] = written.get(name, 0) + 1
 
         def remaining():
-            nonlocal checked
+            nonlocal confirmed
             state, blockers = self.controllers(kubeconfig)
             changed = [name for name, value in state["automated"].items() if value not in (
                            before["automated"][name], before["automated"][name] | {"enabled": False})] + \
                       [name for name, value in state["replicas"].items() if value not in (before["replicas"][name], 0)]
-            require(checked or not changed, f"Something else changed {', '.join(changed)} during the pause of the certificate registration, so "
-                    "nothing was started again. Restore the former state, or delete its file if the present state is intended.")
-            checked = True
             stopped = [name for name, value in state["replicas"].items() if value != before["replicas"][name]]
-            for name in stopped:
-                self.scale_controller(kubeconfig, name, before["replicas"][name])
-            # The root comes last, so that it shows a pause that is still open.
             held = [name for name in reversed(state["automated"]) if state["automated"][name] != before["automated"][name]]
+            # A write of the pause can still arrive after its command was interrupted, but only once.
+            changed += [name for name in stopped + held if name not in changed and written.get(name, 0) > 1]
+            require(not changed, f"Something else changed {', '.join(changed)} during the pause of the certificate registration, so the "
+                    "restore stopped. Restore the former state, or delete its file if the present state is intended.")
+            for name in stopped:
+                write(name, self.scale_controller, before["replicas"][name])
+            # The root comes last, so that it shows a pause that is still open.
             for name in held:
-                self.hold_sync(kubeconfig, name, before["automated"][name].get("enabled"))
-            return [f"{name} is not as before the pause." for name in stopped + held] or blockers["unavailable"]
+                write(name, self.hold_sync, before["automated"][name].get("enabled"))
+            reasons = [f"{name} is not as before the pause." for name in stopped + held] or blockers["unavailable"]
+            # Only a second look some seconds later excludes such a late write.
+            confirmed, first = not reasons, not confirmed
+            return reasons or (["The former state is checked once more."] if first else [])
 
         try:
             self.wait_for_controllers(remaining, "The controllers did not run again")
@@ -2251,14 +2268,47 @@ class Setup:
         path.unlink()
         print("The controllers run again, and automated sync is as before.", flush=True)
 
-    def finish_registration(self, stage, record):
+    def require_no_open_pause(self, kubeconfig):
+        # Without any record no cluster is asked. The record of a removed cluster says nothing about its successor.
+        require(kubeconfig is None or not any(self.e.work.glob("registration-pause-*.json")) or not self.pause_path(kubeconfig).exists(),
+                "An interrupted certificate-registration left the controllers of cert-manager and External Secrets paused. "
+                "Plan certificate-registration, which starts them again.")
+
+    def require_approved_site(self, metadata, kubeconfig):
+        """The site is still where the registration was approved, so that a repeated approval starts nothing of a later stage."""
+        import check_aws_environment_runtime as observer
+        marker = observer.resource(read_object(self.c.tofu("aws-cluster", "state", "pull")), "terraform_data", "certificate_activation", 0)
+        require(marker is not None, "The closed root Application is not applied. Nothing was started.")
+        applied = marker["input"]
+        require(applied["generation"] is None and applied["ready"] is False,
+                f"The site is already in the stage {'cluster' if applied['ready'] else 'certificate-issuance'}, after the approved registration. "
+                "Nothing was started. Continue with that stage.")
+        approved, root = metadata["prerequisites"], self.live_root(kubeconfig)
+        require(root is not None and self.state_objects() == approved["states"] and self.cluster_uid(kubeconfig) == approved["cluster_uid"] and
+                {"uid": root["metadata"]["uid"], "source": root_source(root)} == approved["root"],
+                "The state, cluster or root Application changed since the approval. The certificate issuance is still closed. Nothing was "
+                "started; plan certificate-registration again.")
+        self.require_applied_root(root)
+
+    def require_released_lock(self):
+        """The helper confirms the registration before it releases its lock."""
+        import bootstrap_aws_certificate as bootstrap
+        found = self.c.aws("s3api", "list-object-versions", "--bucket", self.e.bucket, "--prefix", bootstrap.LOCK_KEY,
+                           "--expected-bucket-owner", self.e.account)
+        require(not any(item["Key"] == bootstrap.LOCK_KEY and item["IsLatest"] for item in found.get("Versions", [])),
+                "The registration is confirmed and the controllers run again, but the registration lock remains. Remove it as AWS.md, "
+                "Registration Lock, describes, and repeat this apply command.")
+
+    def finish_registration(self, stage, record, metadata):
         """Complete a registration of this approval that was interrupted after it was confirmed. Without that, only end its pause."""
         kubeconfig = self.kubeconfig(self.outputs())
+        self.require_approved_site(metadata, kubeconfig)
         self.resume_controllers(kubeconfig)
         intent = self.certificate_state()["tags"].get("BootstrapIntent")
         require(intent and intent.startswith("registered:"), "The interrupted registration was not confirmed. The controllers are not paused. "
                 "Reconcile the registration lock and plan the stage again" + (f" with --resume-intent {intent}." if intent else "."))
         self.require_registered(stage, kubeconfig)
+        self.require_released_lock()
         self.restart_given_up_syncs(kubeconfig)
         self.runtime_check(stage, kubeconfig, phase="verify")
         (record / "apply-completed").touch(exist_ok=False)
@@ -2389,10 +2439,10 @@ class Setup:
             self.observe_keyrings(versions)
             return versions
         kubeconfig = self.kubeconfig(values)
-        if self.pause_path(kubeconfig).exists():
-            require(stage == "certificate-registration", "An interrupted certificate-registration left the controllers of cert-manager and "
-                    "External Secrets paused. Plan certificate-registration, which starts them again.")
+        if stage == "certificate-registration":
             self.resume_controllers(kubeconfig)
+        else:
+            self.require_no_open_pause(kubeconfig)
         if stage in CLUSTER_STAGES:
             self.runtime_evidence = self.runtime_check(stage, kubeconfig)
             if stage == "cluster" and self.runtime_evidence["consumer_gate"] == "closed":
@@ -2733,8 +2783,9 @@ class Setup:
         metadata, used = self.approval(stage, record, approval)
         if used.exists():
             if stage == "certificate-registration":
-                self.finish_registration(stage, record)
+                self.finish_registration(stage, record, metadata)
                 return
+            self.require_no_open_pause(self.kubeconfig(self.outputs()))
             (self.complete if self.applied_path(metadata).exists() else self.resume)(stage, record, metadata)
             return
         before = self.prerequisites(stage)
@@ -2859,7 +2910,18 @@ class Setup:
 
 def invoke_stage(environment, *arguments):
     command = [sys.executable, str(Path(__file__).resolve()), str(environment.path), *map(str, arguments)]
-    require(subprocess.call(command) == 0, f"{arguments[0]} stage stopped.")
+    process, interrupted = subprocess.Popen(command), False
+    while True:
+        try:
+            status = process.wait()
+            break
+        except KeyboardInterrupt:
+            # Ctrl-C reaches the stage as well. It still starts paused controllers again, for which it needs the tunnel.
+            interrupted = True
+            print("Waiting until the stage has ended.", flush=True)
+    if interrupted:
+        raise KeyboardInterrupt
+    require(status == 0, f"{arguments[0]} stage stopped.")
 
 
 def require_terminal(environment, action):
