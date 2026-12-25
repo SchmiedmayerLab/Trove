@@ -330,36 +330,46 @@ audit intent; request fewer outputs to reduce page size.
 `POST /studies/{studyId}/exports` captures eligible clinical outputs and task
 occurrences for participants whose enrollment has not been withdrawn. It includes
 occurrences whose performance windows open at or before `capturedAt`, with the state
-each had at capture. Creation, execution, every manifest and index read,
-and every download require a researcher in the study group's `data-reader` and
-`principal-investigator` subgroups, recheck every member under the participant and
-enrollment locks, and record audit intent before returning anything. The development
+each had at capture. Every request requires a researcher in the study group's
+`data-reader` and `principal-investigator` subgroups, and a disclosure records its audit
+intent before it returns anything. The development
 realm templates include an empty `principal-investigator` subgroup; existing realms
 need the same explicit identity-administrator setup, and no user is assigned to it
-automatically. A withdrawn enrollment, a retracted record or a changed accepted
-result denies the whole export. Execution writes one NDJSON file once; later
-downloads return the same bytes. The executed file, at most the configured page byte
-limit, stays stored with its export job.
+automatically. A withdrawn enrollment or a retracted record denies the whole export, and
+so does a changed accepted result wherever every member is rechecked under locks.
+Execution writes one tar archive with NDJSON files to object storage once; later downloads
+return the same bytes. The archive stays stored with its export job and has no size limit.
 
 Export transactions use their own database connections: three for preparation and three
 for disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends
 no statement for five minutes or runs one statement for 15 minutes. Rendering locks no
-participant. These steps lock the study and the participants of the export while they check its
-records and ask Keycloak for the current access: creation, publication, the request to prepare the
-export, its index pages, the start of its download, and its manifest unless the export is being
-prepared or published. Creation, publication and an execution with `background=false` wait for
-these locks. The other export requests, uploads of these participants, new enrollments, and the
-status, data and draft requests of the study wait for five seconds. They are then answered with
-503 and can be repeated. An export request that finds no free connection within ten seconds is
-also answered with 503.
+participant. These steps lock the study and the participants of the export while they recheck
+every member and ask Keycloak for the current access: creation, publication, the request to
+prepare the export, its index pages, the start and the release of its download, and its manifest
+unless the export is being prepared or published. Creation, publication and an execution with
+`background=false` wait for these locks. The other export requests, uploads of these participants,
+new enrollments, and the status, data and draft requests of the study wait for five seconds. They
+are then answered with 503 and can be repeated. An export request that finds no free connection
+within ten seconds is also answered with 503.
 
-The manifest of an export that is being prepared or published is read without locks. Each further
-part of a download checks access, clinical retractions and the participants again without locks. A
-change during this check takes effect from the next part, so a change during the check of the last
-part does not stop a direct download. A part waits up to a minute for a free connection, and then
-the download ends. A failed preparation is repeated after 30 seconds, and after each further
-failure the wait doubles up to 15 minutes. While they follow a preparation, the web app and the
-CLI repeat a status request that is answered with 503.
+The manifest of an export that is being prepared or published, and each further part of a download,
+are checked without locks: the participants first, then clinical retractions, then the researcher's
+access. They do not check accepted results again. A change during this check takes effect from the
+next part, so a change during the check of the last part does not stop a direct download. A part
+waits up to a minute for a free connection, and then the download ends.
+
+An attempt to prepare an export renews its lease every minute until its file is published. A failed
+attempt is repeated after 30 seconds, and after each further failure the wait doubles up to 15 minutes.
+An attempt whose process stopped counts as failed once its lease of five minutes has expired. An
+attempt that could not start, for example because Keycloak or a connection was unavailable, is repeated
+after 30 seconds and does not count.
+
+While they follow a preparation, the web app and the CLI repeat a status request that is answered with
+503. The web app stops after 90 such answers in a row. The CLI counts every request toward its limit,
+also those that succeeded. When the release of a browser download is answered with 503, the
+download stays ready and the web app repeats the release for about 15 minutes. Each release is
+authorized completely. A download without a new release expires after 90 seconds, or after
+15 minutes if the server stops while it authorizes one.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On
