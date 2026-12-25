@@ -49,7 +49,7 @@ struct HealthDataStorageTests {
         let root = URL.temporaryDirectory.appending(path: "health-withdrawal-test-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let enrollmentID = UUID()
-        try await HealthDataStorage.stopCollection(for: enrollmentID, scope: Self.scope, root: root)
+        try await HealthDataStorage.stopCollection(for: enrollmentID, scope: Self.scope, root: root, fence: .init())
         let opened = try await HealthDataStorage.open(scope: Self.scope, root: root, create: false)
         let journal = try #require(opened)
         let state = try await journal.collectionState()
@@ -59,6 +59,37 @@ struct HealthDataStorageTests {
         await journal.close()
         let other = EventDeliveryJournal.Scope(backend: Self.scope.backend, issuer: Self.scope.issuer, subject: "other")
         #expect(try await HealthDataStorage.open(scope: other, root: root, create: false) == nil)
+    }
+
+    @MainActor
+    @Test(arguments: [Self.scope.subject, "other"])
+    func replacedSessionCannotPersistStopAfterValidation(replacementSubject: String) async throws {
+        let root = URL.temporaryDirectory.appending(path: "health-stop-test-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opened = try await HealthDataStorage.open(scope: Self.scope, root: root, create: true)
+        let journal = try #require(opened)
+        let previousStop = UUID()
+        try await journal.stopCollection(for: previousStop)
+        await journal.close()
+
+        let lifecycle = KeycloakSessionLifecycle()
+        let issuer = try #require(URL(string: Self.scope.issuer))
+        try lifecycle.install(subject: Self.scope.subject, issuer: issuer, for: lifecycle.generation)
+        let session = try #require(lifecycle.snapshot)
+        try lifecycle.validate(session)
+        let fence = lifecycle.collectionFence
+        let generation = lifecycle.invalidate()
+        try lifecycle.install(subject: replacementSubject, issuer: issuer, for: generation)
+        let enrollmentID = UUID()
+        await #expect(throws: ParticipantCollectionRefresh.RefreshError.authenticationRequired) {
+            try await HealthDataStorage.stopCollection(for: enrollmentID, scope: Self.scope, root: root, fence: fence)
+        }
+
+        let restored = try await HealthDataStorage.open(scope: Self.scope, root: root, create: false)
+        let reopened = try #require(restored)
+        let after = try await reopened.collectionState()
+        #expect(after.stoppedEnrollmentIDs == [previousStop])
+        await reopened.close()
     }
 
     @Test
@@ -82,7 +113,7 @@ struct HealthDataStorageTests {
         let snapshot = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [id])
         try await journal.retainCollectionSnapshot(snapshot, replacing: journal.collectionState())
         await journal.close()
-        try await HealthDataStorage.stopCollection(for: id, scope: Self.scope, root: root)
+        try await HealthDataStorage.stopCollection(for: id, scope: Self.scope, root: root, fence: .init())
         let restored = try await HealthDataStorage.collections(scope: Self.scope, root: root)
         #expect(restored.map(\.plan) == [plan])
         #expect(restored.first?.isStopped == true)

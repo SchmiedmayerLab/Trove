@@ -12,6 +12,7 @@ import PDFKit
 import PencilKit
 import Testing
 @testable import Trove
+import TroveAPIClient
 
 
 @MainActor
@@ -51,6 +52,19 @@ struct ConsentExportBridgeTests {
     }
 
     @Test
+    func drawingAboveTheContractBoundAsksForANewSignature() throws {
+        let points = (0..<40_000).map { index in
+            strokePoint(at: CGPoint(x: Double.random(in: 0...200), y: Double.random(in: 0...80)), time: Double(index) / 240)
+        }
+        let large = drawing(points)
+        try #require(large.dataRepresentation().base64EncodedString().count > PendingConsentCommand.maximumSignatureLength)
+        let responses = try fixture(drawing: large, size: [200, 80])
+        #expect(throws: ConsentFailure.signatureTooLarge) {
+            try ConsentExportBridge.responses(responses)
+        }
+    }
+
+    @Test
     func exportedPDFRetainsStructuredConsentText() throws {
         let text = "# Review this study.\n\nParticipation is **voluntary**.\n\n- Ask questions\n- Withdraw at any time"
         let document = try ConsentDocument(markdown: text)
@@ -75,18 +89,23 @@ struct ConsentExportBridgeTests {
     }
 
     private func drawing() -> PKDrawing {
-        let points = [CGPoint(x: 20, y: 30), CGPoint(x: 120, y: 50)].enumerated().map { index, point in
-            PKStrokePoint(
-                location: point,
-                timeOffset: Double(index) / 10,
-                size: CGSize(width: 3, height: 3),
-                opacity: 1,
-                force: 1,
-                azimuth: 0,
-                altitude: .pi / 2
-            )
-        }
-        return PKDrawing(strokes: [
+        drawing([strokePoint(at: CGPoint(x: 20, y: 30), time: 0), strokePoint(at: CGPoint(x: 120, y: 50), time: 0.1)])
+    }
+
+    private func strokePoint(at location: CGPoint, time: TimeInterval) -> PKStrokePoint {
+        PKStrokePoint(
+            location: location,
+            timeOffset: time,
+            size: CGSize(width: 3, height: 3),
+            opacity: 1,
+            force: 1,
+            azimuth: 0,
+            altitude: .pi / 2
+        )
+    }
+
+    private func drawing(_ points: [PKStrokePoint]) -> PKDrawing {
+        PKDrawing(strokes: [
             PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: .distantPast))
         ])
     }

@@ -33,7 +33,13 @@ private enum StorageError: LocalizedError {
 /// `supportedKeys` through this provider. The provider maps `AccountDetails` to
 /// `Trove.Profile` via ``ProfileMapping``.
 @MainActor
+@Observable
 public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAccessible {
+    enum ProfileLoadState {
+        case loading
+        case failed
+    }
+
     struct Requests {
         var session: @MainActor () -> KeycloakSessionSnapshot?
         var fetch: @MainActor (KeycloakSessionSnapshot) async throws -> Trove.Profile?
@@ -41,15 +47,15 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
         var publish: @MainActor (String, AccountDetails) -> Void
     }
 
-    @Dependency(TroveAPIModule.self) private var apiModule
-    @Dependency(ExternalAccountStorage.self) private var storage
+    @ObservationIgnored @Dependency(TroveAPIModule.self) private var apiModule
+    @ObservationIgnored @Dependency(ExternalAccountStorage.self) private var storage
 
     private let requests: Requests?
     private var session: KeycloakSessionSnapshot?
     private var generation = UUID()
     private var cache: AccountDetails?
     private var hasServerRecord = false
-    private var fetchTask: Task<Void, Never>?
+    private(set) var fetchTask: Task<Void, Never>?
     private var mutationID: UUID?
 
     private var currentSession: KeycloakSessionSnapshot? {
@@ -81,6 +87,13 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
             }
         }
         return nil
+    }
+
+    func profileLoadState(for snapshot: KeycloakSessionSnapshot) -> ProfileLoadState? {
+        guard currentSession == snapshot, session == snapshot, cache == nil, mutationID == nil else {
+            return nil
+        }
+        return fetchTask == nil ? .failed : .loading
     }
 
     public func store(_ accountId: String, _ modifications: AccountModifications) async throws {

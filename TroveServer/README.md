@@ -797,8 +797,8 @@ append-only consent record. Later uploads and plan reads use those literal bound
 not the current draft, device time zone or a newly computed lookback. A historical
 scope can grant an already retained eligible measurement to another study: the client
 submits the same bytes for that study, and the server adds a grant to the retained record. The published
-policy archive uses schema version 6 and RFC 3339 dates at API microsecond precision;
-unknown or older policy contracts fail explicitly.
+policy archive uses schema version 7 and RFC 3339 dates at API microsecond precision;
+unknown or older policy schemas and contracts fail explicitly.
 
 The selected scope is included in the retained consent markdown and therefore its
 presentation digest and exported document. Collection summaries support

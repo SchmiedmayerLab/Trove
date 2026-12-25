@@ -28,6 +28,7 @@ Package.resolved
 */Package.resolved
 !/TroveAPI/Package.resolved
 !/TroveServer/Package.resolved
+!/TroveParticipant/Package.resolved
 !/TroveiOS/Trove.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 .build/
 TroveServer/Packages/

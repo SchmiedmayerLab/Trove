@@ -246,6 +246,82 @@ struct TroveAccountStorageTests {
         #expect(requests.saveCount == 0)
         #expect(requests.publications.isEmpty)
     }
+}
+
+
+extension TroveAccountStorageTests {
+    @Test
+    func failedProfileLoadCanBeRetriedWithoutDuplicateRequest() async throws {
+        let requests = try ProfileRequests()
+        requests.fetchError = URLError(.notConnectedToInternet)
+        let initialGate = ProfileRequestGate()
+        requests.fetchGate = initialGate
+        defer { initialGate.release() }
+        let storage = requests.makeStorage()
+        let snapshot = try #require(requests.snapshot)
+        #expect(await storage.load(snapshot.subject, []) == nil)
+        let initialFetch = try #require(storage.fetchTask)
+        try await initialGate.waitUntilStarted()
+        #expect(storage.profileLoadState(for: snapshot) == .loading)
+        initialGate.release()
+        await initialFetch.value
+        #expect(storage.profileLoadState(for: snapshot) == .failed)
+        #expect(requests.publications.isEmpty)
+
+        let gate = ProfileRequestGate()
+        requests.fetchGate = gate
+        requests.fetchError = nil
+        defer { gate.release() }
+        try await KeycloakSessionScope.$expected.withValue(snapshot) {
+            #expect(await storage.load(snapshot.subject, []) == nil)
+            let retry = try #require(storage.fetchTask)
+            try await gate.waitUntilStarted()
+            #expect(storage.profileLoadState(for: snapshot) == .loading)
+            #expect(await storage.load(snapshot.subject, []) == nil)
+            gate.release()
+            await retry.value
+        }
+        #expect(storage.profileLoadState(for: snapshot) == nil)
+        #expect(requests.fetchCount == 2)
+        #expect(requests.publications.count == 1)
+        let cached = await storage.load(snapshot.subject, [])
+        #expect(cached?.name?.givenName == "Alice")
+        #expect(requests.saveCount == 0)
+    }
+
+    @Test(arguments: [nil, "alice", "bob"] as [String?])
+    func profileRetryCannotPublishAfterSessionChanges(replacementSubject: String?) async throws {
+        let requests = try ProfileRequests()
+        requests.fetchError = URLError(.notConnectedToInternet)
+        let storage = requests.makeStorage()
+        let snapshot = try #require(requests.snapshot)
+        #expect(await storage.load(snapshot.subject, []) == nil)
+        let initialFetch = try #require(storage.fetchTask)
+        await initialFetch.value
+
+        let gate = ProfileRequestGate()
+        requests.fetchGate = gate
+        requests.fetchError = nil
+        defer { gate.release() }
+        try await KeycloakSessionScope.$expected.withValue(snapshot) {
+            #expect(await storage.load(snapshot.subject, []) == nil)
+            let retry = try #require(storage.fetchTask)
+            try await gate.waitUntilStarted()
+            #expect(storage.profileLoadState(for: snapshot) == .loading)
+            requests.snapshot = replacementSubject.map { .init(generation: UUID(), issuer: snapshot.issuer, subject: $0) }
+            #expect(storage.profileLoadState(for: snapshot) == nil)
+            if let replacement = requests.snapshot {
+                #expect(storage.profileLoadState(for: replacement) == nil)
+            }
+            gate.release()
+            await retry.value
+            #expect(storage.profileLoadState(for: snapshot) == nil)
+            #expect(await storage.load(snapshot.subject, []) == nil)
+        }
+        #expect(requests.fetchCount == 2)
+        #expect(requests.publications.isEmpty)
+        #expect(requests.saveCount == 0)
+    }
 
     @Test
     func initialFetchErrorDoesNotExposeTransportDetails() async throws {

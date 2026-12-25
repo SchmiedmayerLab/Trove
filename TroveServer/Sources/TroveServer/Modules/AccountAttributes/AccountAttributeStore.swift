@@ -47,11 +47,9 @@ enum AccountAttributeStore {
         return result
     }
 
-    /// Admits a read stamped up to the forward skew ahead of the server clock. Older reads are admitted at their own time.
+    /// Admits a read stamped up to the forward skew ahead of the server clock and defers a later one until then.
+    /// Older reads are admitted at their own time. An invalid value is refused for good.
     static func validate(_ observation: Components.Schemas.AccountAttributeObservation, at now: Date, forwardSkew: TimeInterval) throws {
-        guard observation.observedAt <= now.addingTimeInterval(forwardSkew) else {
-            throw ServerError.badRequest("Observation is ahead of the server clock")
-        }
         let value = observation.value
         let maximum: Int
         switch observation.attribute {
@@ -65,10 +63,23 @@ enum AccountAttributeStore {
                   day.formatted(.iso8601).prefix(10) == value, day <= now else {
                 throw ServerError.badRequest("Invalid birth date")
             }
+            try requireReached(observation.observedAt, at: now, forwardSkew: forwardSkew)
             return
         }
         guard let code = Int(value), (1...maximum).contains(code), String(code) == value else {
             throw ServerError.badRequest("Unknown characteristic value")
+        }
+        try requireReached(observation.observedAt, at: now, forwardSkew: forwardSkew)
+    }
+
+    private static func requireReached(_ observedAt: Date, at now: Date, forwardSkew: TimeInterval) throws {
+        guard observedAt <= now.addingTimeInterval(forwardSkew) else {
+            throw ServerError.deferred(
+                until: observedAt.addingTimeInterval(-forwardSkew),
+                asOf: now,
+                title: "Observation Time Not Reached",
+                detail: "Retry when server time reaches the observation time"
+            )
         }
     }
 

@@ -1,0 +1,236 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Accepted by the study" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von der Studie angenommen"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abbrechen"
+          }
+        }
+      }
+    },
+    "Choose a language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache auswählen"
+          }
+        }
+      }
+    },
+    "Questionnaire" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragebogen"
+          }
+        }
+      }
+    },
+    "Questionnaire language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache des Fragebogens"
+          }
+        }
+      }
+    },
+    "Report Incomplete" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Als nicht abgeschlossen melden"
+          }
+        }
+      }
+    },
+    "Report an incomplete task?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine nicht abgeschlossene Aufgabe melden?"
+          }
+        }
+      }
+    },
+    "Resume Questionnaire" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragebogen fortsetzen"
+          }
+        }
+      }
+    },
+    "Saved on this device" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Gerät gespeichert"
+          }
+        }
+      }
+    },
+    "Start Questionnaire" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragebogen starten"
+          }
+        }
+      }
+    },
+    "The study did not accept this submission" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Studie hat diese Einreichung nicht angenommen"
+          }
+        }
+      }
+    },
+    "The study has recorded an outcome." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Studie hat ein Ergebnis erfasst."
+          }
+        }
+      }
+    },
+    "The study will receive an incomplete outcome for this attempt." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Studie wird dieser Versuch als nicht abgeschlossen gemeldet."
+          }
+        }
+      }
+    },
+    "This questionnaire couldn’t be loaded." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Fragebogen konnte nicht geladen werden."
+          }
+        }
+      }
+    },
+    "This questionnaire is outside its available time window." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Fragebogen ist zu diesem Zeitpunkt nicht verfügbar."
+          }
+        }
+      }
+    },
+    "This questionnaire is unavailable in the selected language." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Fragebogen ist in der ausgewählten Sprache nicht verfügbar."
+          }
+        }
+      }
+    },
+    "This task is closed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Aufgabe ist geschlossen"
+          }
+        }
+      }
+    },
+    "This task is closed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Aufgabe ist geschlossen."
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut versuchen"
+          }
+        }
+      }
+    },
+    "Unable to Complete" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufgabe kann nicht abgeschlossen werden"
+          }
+        }
+      }
+    },
+    "Upload Now" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt hochladen"
+          }
+        }
+      }
+    },
+    "Your consent is still being sent" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Einwilligung wird noch gesendet"
+          }
+        }
+      }
+    },
+    "You can start this task once the study has received your consent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie können diese Aufgabe beginnen, sobald die Studie Ihre Einwilligung erhalten hat."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

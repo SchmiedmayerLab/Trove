@@ -54,6 +54,24 @@ struct AccountAttributeTests {
         #expect(admits(3600, skew: 3600) && !admits(3601, skew: 3600))
     }
 
+    /// A read ahead of the server clock becomes admissible later; an invalid value never does.
+    @Test
+    func onlyAReadAheadOfTheClockIsDeferred() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func refusal(_ attribute: Components.Schemas.AccountAttribute, _ value: String, ahead: TimeInterval) throws -> ServerError {
+            try #require(throws: ServerError.self) {
+                try AccountAttributeStore.validate(Self.read(attribute, value, at: now.addingTimeInterval(ahead)), at: now, forwardSkew: 300)
+            }
+        }
+        for (attribute, value) in [(Components.Schemas.AccountAttribute.bloodType, "1"), (.dateOfBirth, "1990-01-31")] {
+            let deferred = try refusal(attribute, value, ahead: 310)
+            #expect(deferred.status == .serviceUnavailable && deferred.clockWait == 10)
+        }
+        for (attribute, value) in [(Components.Schemas.AccountAttribute.bloodType, "9"), (.dateOfBirth, "1990-02-30")] {
+            #expect(try refusal(attribute, value, ahead: 310).status == .badRequest)
+        }
+    }
+
     @Test
     func lastWithdrawalKeepsAccountHistoryAndRefusesStudyDisclosure() async throws {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
@@ -366,7 +384,7 @@ extension AccountAttributeTests {
             let unseen = Self.read(.bloodType, "1", at: observation.observedAt)
             await #expect {
                 try await AccountAttributeStore.observe(unseen, sourceID: fixture.source.id, proof: fixture.installation, settings: tight, on: app.db)
-            } throws: { ($0 as? ServerError)?.status.code == 400 }
+            } throws: { ($0 as? ServerError)?.clockWait != nil }
         }
     }
 

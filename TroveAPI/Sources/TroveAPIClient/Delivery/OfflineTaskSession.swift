@@ -59,6 +59,10 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             if let retained = try readTaskSession(id: assignment.id, enrollment: enrollment) {
                 return retained
             }
+            // The server may already have adopted the submitted revision. An assignment of the earlier one could then not start.
+            guard try pendingConsentIdentity(for: enrollment, expectedScope: expectedScope) == nil else {
+                throw JournalError.consentPending
+            }
             let transcoder = TroveDateTranscoder()
             let startedAt = try transcoder.decode(transcoder.encode(time))
             guard assignment.state == .assigned, assignment.version > 0,
@@ -103,6 +107,31 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 return try Self.decodeRetainedTaskSession(DeliverySQLite.blob(row, 1), id: id, enrollment: enrollment).assignment
             }
         }
+    }
+
+    /// Whether the assignment has a local session, also after a stop.
+    public func startedTaskSession(id: String, enrollment: UUID, expectedScope: DeliveryScope) throws -> Bool {
+        guard scope == expectedScope else { throw JournalError.wrongScope }
+        return try readTaskSession(id: id, enrollment: enrollment) != nil
+    }
+
+    /// The started sessions without a confirmation from the server.
+    func unconfirmedTaskSessions(
+        enrollment: UUID, startedIn period: Range<Date>, expectedScope: DeliveryScope
+    ) throws -> [OfflineTaskSession] {
+        guard scope == expectedScope else { throw JournalError.wrongScope }
+        return try database.query(
+            """
+            SELECT task_id, content FROM task_session AS s WHERE enrollment_id = ? AND NOT EXISTS (
+                SELECT 1 FROM task_outcome_outbox AS o
+                WHERE o.task_id = s.task_id AND o.confirmation <> zeroblob(\(DeliveryJournalSchema.taskConfirmationBytes))
+            ) ORDER BY task_id
+            """,
+            [.text(enrollment.uuidString.lowercased())]
+        ) { row in
+            try Self.decodeRetainedTaskSession(DeliverySQLite.blob(row, 1), id: DeliverySQLite.text(row, 0), enrollment: enrollment)
+        }
+        .filter { period.contains($0.startedAt) }
     }
 
     func checkTaskEnrollment(_ enrollment: UUID) throws {

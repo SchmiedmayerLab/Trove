@@ -24,6 +24,7 @@ INPUTS = {
     "documentation/requirements.txt": ("documentation/requirements.txt", "pip"),
     "TroveAPI/Package.resolved": ("TroveAPI/Package.resolved", "swift"),
     "TroveServer/Package.resolved": ("TroveServer/Package.resolved", "swift"),
+    "TroveParticipant/Package.resolved": ("TroveParticipant/Package.resolved", "swift"),
     "TroveiOS/Trove.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved":
         ("TroveiOS/Package.resolved", "swift"),
     "TroveWeb/package-lock.json": ("TroveWeb/package-lock.json", "npm"),

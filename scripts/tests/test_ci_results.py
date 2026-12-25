@@ -25,11 +25,12 @@ assert SPEC is not None and SPEC.loader is not None
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 
-SELECTORS = ("api", "server", "web", "ios", "ios_ui", "infrastructure", "devstack")
+SELECTORS = ("api", "participant", "server", "web", "ios", "ios_ui", "infrastructure", "devstack")
 JOBS = ("changes", "api", "api-macos", "server", "web", "ios", "ios-ui", "infrastructure",
         "dev-stack", "native-line-coverage", "coverage", "secret-scan", "vulnerability-scan")
 EXPECTED = {
     "api": {"api", "api-macos", "coverage"},
+    "participant": {"api-macos"},
     "server": {"server", "dev-stack", "coverage"},
     "web": {"web", "dev-stack", "coverage"},
     "ios": {"ios", "native-line-coverage", "coverage"},
@@ -142,6 +143,11 @@ class CIResultTests(unittest.TestCase):
                               ("ios", "ios"), ("ios_ui", "ios-ui"), ("infrastructure", "infrastructure")):
             self.assertEqual(jobs[job]["needs"], "changes")
             self.assertEqual(jobs[job]["if"], f"needs.changes.outputs.{selector} == 'true'")
+        native = jobs["api-macos"]
+        self.assertEqual(native["if"], "needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'")
+        participant = next(step for step in native["steps"] if step.get("working-directory") == "TroveParticipant")
+        self.assertEqual(participant["if"], "needs.changes.outputs.participant == 'true'")
+        self.assertEqual(participant["run"], "swift test --force-resolved-versions")
         self.assertEqual(jobs["dev-stack"]["needs"], "changes")
         self.assertEqual(" ".join(jobs["dev-stack"]["if"].split()), " || ".join(
             f"needs.changes.outputs.{name} == 'true'" for name in ("server", "web", "infrastructure", "devstack")

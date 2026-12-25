@@ -33,6 +33,8 @@ public enum DeliveryJournalError: Error, Equatable {
     case unknownDelivery
     case receiptConflict
     case taskOutcomeConflict
+    /// The enrollment has a consent submission without an answer, so no new task session starts.
+    case consentPending
 }
 
 

@@ -12,45 +12,29 @@ import TroveAPITypes
 @testable import TroveServer
 
 
-/// Policies accepted before requirement levels and unavailable requirements existed stay interpretable.
+/// Only the current collection policy schema is read.
 struct PublicationSchemaVersionTests {
     private static let studyID = UUID(uuidString: "6C2B1F0E-6E8B-4C33-9D0B-0D4C49A50A11")!  // swiftlint:disable:this force_unwrapping
 
-    /// The exact archive form of a version 6 policy, as publications before requirement levels wrote it.
-    private static let version6 = """
-        {"collectionWindow":"retained-measurement-window","contractRevision":"805da4180ac1c42e8d5383a0e74d0f1e91a62a83",\
-        "contractVersion":"0.9.0","enrollmentPeriod":{"calendar":"gregorian","timeZone":"UTC"},\
-        "receivesDeviceUnitIdentifiers":false,"requirements":[{"includeWorkoutRoutes":false,\
-        "profile":"https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate","sourceKind":"participant-app",\
-        "sourceTypeIdentifier":"HKQuantityTypeIdentifierHeartRate"}],\
-        "revision":1,"schemaVersion":6,"studyID":"6C2B1F0E-6E8B-4C33-9D0B-0D4C49A50A11","valueShape":"profiled-observation"}
-        """
-
     @Test
-    func versionSixPoliciesRemainInterpretable() throws {
-        let policy = try JSONDecoder().decode(PublishedCollectionPolicy.self, from: Data(Self.version6.utf8))
-        #expect(policy.schemaVersion == 6 && policy.unavailableRequirements.isEmpty)
-        let requirements = try policy.validatedRequirements(studyID: Self.studyID, revision: 1)
-        #expect(requirements.map(\.requirement) == [.required])
-        let acceptedAt = Date(timeIntervalSince1970: 1_750_000_000)
-        #expect(try policy.permits(
-            studyID: Self.studyID,
-            revision: 1,
+    func previousPolicySchemaIsRefused() throws {
+        let heartRate = CollectionRequirement(
             profile: CollectionObservationProfile.heartRate.rawValue,
             sourceKind: .participantApp,
-            effectiveAt: acceptedAt,
-            consentAcceptedAt: acceptedAt,
-            scope: AcceptedCollectionScope(requirements: requirements, acceptedAt: acceptedAt),
             sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
-        ))
-    }
-
-    @Test
-    func versionSixPoliciesCannotNameUnavailableRequirements() throws {
-        var json = try #require(JSONSerialization.jsonObject(with: Data(Self.version6.utf8)) as? [String: Any])
-        json["unavailableRequirements"] = json["requirements"]
-        let policy = try JSONDecoder().decode(PublishedCollectionPolicy.self, from: JSONSerialization.data(withJSONObject: json))
-        #expect(throws: ServerError.self) { try policy.validatedRequirements(studyID: Self.studyID, revision: 1) }
+        )
+        let policy = try PublishedCollectionPolicy.compile(
+            studyID: Self.studyID, revision: 1, requirements: [heartRate], receivesDeviceUnitIdentifiers: false
+        )
+        var json = try #require(JSONSerialization.jsonObject(with: policy.archiveBytes()) as? [String: Any])
+        json["schemaVersion"] = 6
+        let previous = try JSONDecoder().decode(PublishedCollectionPolicy.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(throws: ServerError.self) { try previous.validatedRequirements(studyID: Self.studyID, revision: 1) }
+        // Version 6 archives have no unavailable requirements.
+        json["unavailableRequirements"] = nil
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(PublishedCollectionPolicy.self, from: JSONSerialization.data(withJSONObject: json))
+        }
     }
 
     @Test

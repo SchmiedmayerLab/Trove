@@ -139,10 +139,8 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
     private static var missingScope: ServerError { .internalServerError("Exact accepted collection scope is unavailable") }
 
     static let filename = "collection-policy.json"
-    /// Version 7 adds requirement levels and the unavailable optional requirements. Version 6 policies, which have
-    /// neither, remain readable: each of their requirements is required, and none is unavailable.
+    /// Version 7 records requirement levels and the unavailable optional requirements.
     static let currentSchemaVersion = 7
-    static let readableSchemaVersions: Set<Int> = [6, 7]
 
     let enrollmentPeriod: EnrollmentPeriod
     let schemaVersion: Int
@@ -215,7 +213,7 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
 
     /// Unknown policy fails; an empty array explicitly means no collection.
     func validatedRequirements(studyID: UUID, revision: Int) throws -> [CollectionRequirement] {
-        guard Self.readableSchemaVersions.contains(schemaVersion), schemaVersion == 7 || unavailableRequirements.isEmpty,
+        guard schemaVersion == Self.currentSchemaVersion,
               contractVersion == FHIRValidationClient.contractVersion,
               contractRevision == FHIRValidationClient.contractRevision,
               self.studyID == studyID, self.revision == revision,
@@ -314,31 +312,5 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
                 && (rowExtent.map { (try? $0.isSelected(windowStart: requirement.start, windowEnd: requirement.end)) == true } ?? true)
                 && (!requiresWorkoutRoute || requirement.includeWorkoutRoutes)
         }
-    }
-}
-
-
-extension PublishedCollectionPolicy {
-    private enum CodingKeys: String, CodingKey {
-        case enrollmentPeriod, schemaVersion, contractVersion, contractRevision, studyID, revision, valueShape, collectionWindow
-        case requirements, receivesDeviceUnitIdentifiers, unavailableRequirements
-    }
-
-    /// Reads version 6 policies, which have no unavailable requirements, as well as the current version.
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            enrollmentPeriod: try container.decode(EnrollmentPeriod.self, forKey: .enrollmentPeriod),
-            schemaVersion: try container.decode(Int.self, forKey: .schemaVersion),
-            contractVersion: try container.decode(String.self, forKey: .contractVersion),
-            contractRevision: try container.decode(String.self, forKey: .contractRevision),
-            studyID: try container.decode(UUID.self, forKey: .studyID),
-            revision: try container.decode(Int.self, forKey: .revision),
-            valueShape: try container.decode(String.self, forKey: .valueShape),
-            collectionWindow: try container.decode(String.self, forKey: .collectionWindow),
-            requirements: try container.decode([CollectionRequirement].self, forKey: .requirements),
-            receivesDeviceUnitIdentifiers: try container.decode(Bool.self, forKey: .receivesDeviceUnitIdentifiers),
-            unavailableRequirements: try container.decodeIfPresent([CollectionRequirement].self, forKey: .unavailableRequirements) ?? []
-        )
     }
 }
