@@ -21,7 +21,6 @@ actor StudyExportWorkerLoop {
             requester: AuditActor,
             clientID: String?,
             using authority: GrantorAuthorityProvider,
-            tokenExpiry: Date? = nil,
             sessionID: String? = nil
         ) async throws -> AuthContext {
             guard let clientID, (try? clientPolicy.access(for: clientID)) == .interactive else { throw ServerError.forbidden }
@@ -39,7 +38,6 @@ actor StudyExportWorkerLoop {
                 participantRole: participantRole,
                 auditConfiguration: auditConfiguration,
                 executingClientID: clientID,
-                tokenExpiresAt: tokenExpiry,
                 sessionID: sessionID
             )
         }

@@ -164,11 +164,11 @@ struct AuthContext: Sendable {
         return context
     }
 
-    /// The same actor with the expiry of a token that was verified later in its session.
-    func renewed(until expiry: Date) -> AuthContext {
-        var renewed = self
-        renewed.tokenExpiresAt = expiry
-        return renewed
+    /// The same actor without the expiry of its token, for work that checks the live session with every decision instead.
+    func authorizedBySession() -> AuthContext {
+        var actor = self
+        actor.tokenExpiresAt = nil
+        return actor
     }
 
     func hasExactGroupRole(_ role: GroupRole, groupName: String) -> Bool {

@@ -12,12 +12,35 @@ import Vapor
 struct StudyExportDispatchDatabaseTests {
     private static let scheduled = Date(timeIntervalSince1970: 1_800_000_000)
 
-    static func insert(_ job: UUID, on sql: any SQLDatabase, scheduled: Date = StudyExportDispatchDatabaseTests.scheduled) async throws {
+    static func insert(_ job: UUID, on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             INSERT INTO study_export_dispatch (job_id, requester_issuer, requester_subject, not_before)
             VALUES (\(bind: job), \(bind: TestApp.issuer), 'synthetic-requester', \(bind: scheduled))
             """)
             .run()
+    }
+
+    /// Inserts a request that is due on the clock of the database.
+    static func insertDue(_ job: UUID, on sql: any SQLDatabase) async throws {
+        try await insert(job, on: sql)
+        try await makeDue(job, on: sql)
+    }
+
+    static func makeDue(_ job: UUID, on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
+            UPDATE study_export_dispatch SET not_before = \(StudyExportDispatch(sql: sql).clock) WHERE job_id = \(bind: job)
+            """)
+            .run()
+    }
+
+    /// How long the request still waits on the clock of the database.
+    static func remainingWait(of job: UUID, on sql: any SQLDatabase) async throws -> Double {
+        let clock = StudyExportDispatch(sql: sql).clock
+        let wait: SQLQueryString = sql.dialect.name == "sqlite"
+            ? "not_before - \(clock)"
+            : "EXTRACT(EPOCH FROM not_before - \(clock))::double precision"
+        let row = try await sql.raw("SELECT \(wait) AS wait FROM study_export_dispatch WHERE job_id = \(bind: job)").first()
+        return try #require(row).decode(column: "wait", as: Double.self)
     }
 
     static func expectReschedule(_ job: UUID, on sql: any SQLDatabase) async throws {
@@ -107,7 +130,7 @@ struct StudyExportDispatchDatabaseTests {
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
-            try await Self.insert(job, on: sql, scheduled: .now)
+            try await Self.insertDue(job, on: sql)
             let dispatch = StudyExportDispatch(sql: sql)
             let candidate = try #require(try await dispatch.next())
             let (lease, failure) = try await database.transaction { transaction in
@@ -140,7 +163,7 @@ struct StudyExportDispatchDatabaseTests {
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
-            try await Self.insert(job, on: sql, scheduled: .now)
+            try await Self.insertDue(job, on: sql)
             let dispatch = StudyExportDispatch(sql: sql)
             let candidate = try #require(try await dispatch.next())
             let execution = StudyExportExecution(sql: sql)
@@ -177,7 +200,7 @@ struct StudyExportDispatchDatabaseTests {
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
-            try await Self.insert(job, on: sql, scheduled: .now)
+            try await Self.insertDue(job, on: sql)
             let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
             try #require(try await StudyExportExecution(sql: sql).claim(job) != nil)
             try await Self.setLease(of: job, to: "clock_timestamp() - interval '1 second'", on: sql)
@@ -187,12 +210,39 @@ struct StudyExportDispatchDatabaseTests {
                 try await transactionSQL.raw("SELECT id FROM study_export_executions WHERE id = \(bind: job) FOR UPDATE").run()
                 let claim = Task { try await Self.expectRefused(candidate, on: database) }
                 try await Self.waitForBlockedSession(on: transactionSQL)
-                return (Date(), claim)
+                let clock = try #require(try await transactionSQL.raw("SELECT clock_timestamp() AS time").first())
+                return (try clock.decode(column: "time", as: Date.self), claim)
             }
             try await claim.value
-            let row = try #require(try await sql.raw("SELECT not_before FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
-            // The database keeps microseconds.
-            #expect(try row.decode(column: "not_before", as: Date.self) >= blocked.addingTimeInterval(29.999))
+            let started = try await sql.raw("""
+                SELECT 1 FROM study_export_dispatch
+                WHERE job_id = \(bind: job) AND not_before >= \(bind: blocked) + interval '29.999 seconds'
+                """)
+                .first()
+            #expect(started != nil)
+        }
+    }
+
+    /// The failure waits for the request, so it cannot leave an uncommitted one due at once.
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
+    func aFailureCountsForARequestThatCommitsFirst() async throws {
+        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
+            let database = app.db
+            let sql = try #require(database as? any SQLDatabase)
+            let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+            let failure = try await database.transaction { transaction in
+                let transactionSQL = try #require(transaction as? any SQLDatabase)
+                try await StudyExportExecution.readCommitted(on: transactionSQL)
+                try #require(try await StudyExportDispatch(sql: transactionSQL).enqueue(job, by: FrozenTaskExportTests.exportActor()))
+                let failure = Task { try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: database) }
+                try await Self.waitForBlockedSession(on: transactionSQL)
+                return failure
+            }
+            try await failure.value
+            let row = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
+            #expect(try row.decode(column: "failures", as: Int64.self) == 1)
+            #expect(try await StudyExportDispatch(sql: sql).next() == nil)
         }
     }
 

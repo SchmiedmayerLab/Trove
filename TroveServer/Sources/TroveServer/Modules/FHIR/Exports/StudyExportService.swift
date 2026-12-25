@@ -232,7 +232,7 @@ extension StudyService {
     }
 
     func queueStudyExport(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
-        try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
+        try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true, readCommitted: true) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let live = try await self.liveExportActor(job.study, actor: actor, on: database)
             if try await job.manifest().status == .queued, try await StudyExportDispatch(sql: sql).enqueue(id, by: live) {

@@ -143,7 +143,8 @@ struct StudyExportBrowserDownloadTests {
         session: UUID,
         subject: String = "researcher-test-user",
         role: String = TestApp.researcherRole,
-        groups: [String] = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+        groups: [String] = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"],
+        expiration: Date = Date().addingTimeInterval(3600)
     ) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
@@ -152,6 +153,7 @@ struct StudyExportBrowserDownloadTests {
             subject: subject,
             roles: [role],
             groups: role == TestApp.researcherRole ? groups : [],
+            expiration: expiration,
             sessionID: session.uuidString
         )
     }

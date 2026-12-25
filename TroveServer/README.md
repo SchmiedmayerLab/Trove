@@ -376,12 +376,14 @@ of a browser download is answered with 503, the web app repeats the request up t
 seconds after each answer. Each of these requests checks the session and the current access to the
 study, and the release authorizes the export completely. A ready download expires 90 seconds after
 it became ready, or 15 minutes after the last request to release it. The authorization of a release
-has to end within these 15 minutes. If no request gets a connection for 90 seconds, a ready download
-ends and has to be started again.
+has to end within these 15 minutes, also when its access token expires meanwhile. If no request gets
+a connection for 90 seconds, a ready download ends and has to be started again.
 
-The next part of a download is refused once its access token has expired. A browser download
-continues with the later tokens that the same session presents when it asks for progress or for the
-release.
+The next part of a download is refused once its access token has expired. A browser download does
+not depend on the token that started it: a request needs a valid token when it starts, and then each
+part, each answer to a progress request and the end of a release ask Keycloak whether the session is
+active and the researcher still has access to the study. While Keycloak does not answer, a part is
+asked for again up to five times, ten seconds apart, and then the download ends.
 
 SQLite serves only tests and the iOS UI tests. It allows one writer, so a lease is not renewed while
 a publication writes, and a publication there has to finish within five minutes.

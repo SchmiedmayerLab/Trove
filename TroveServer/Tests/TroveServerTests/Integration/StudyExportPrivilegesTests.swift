@@ -413,8 +413,8 @@ extension StudyExportPrivilegesTests {
             let job = try await StudyExportExecutionTests.createJob(on: fixture.database, sql: sql)
             try await StudyExportDispatchDatabaseTests.insert(job, on: sql)
             try await StudyExportDispatchDatabaseTests.expectReschedule(job, on: sql)
-            try await StudyExportDispatchDatabaseTests.insert(
-                try await StudyExportExecutionTests.createJob(on: fixture.database, sql: sql), on: sql, scheduled: .now
+            try await StudyExportDispatchDatabaseTests.insertDue(
+                try await StudyExportExecutionTests.createJob(on: fixture.database, sql: sql), on: sql
             )
             let dispatch = StudyExportDispatch(sql: sql)
             let candidate = try #require(try await dispatch.next())

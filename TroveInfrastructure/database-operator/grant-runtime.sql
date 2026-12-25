@@ -224,7 +224,7 @@ GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_re
     public.trove_renew_study_export(uuid, uuid), public.trove_expire_study_export(uuid),
     public.trove_seal_study_export_index(uuid, uuid) TO :"runtime_name";
 GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO :"runtime_name";
-GRANT UPDATE (state, bytes_sent, expires_at, token_expires_at) ON public.browser_export_transfers TO :"runtime_name";
+GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO :"runtime_name";
 GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO :"runtime_name";
 GRANT SELECT, INSERT ON public.published_studies, public.enrollment_consents TO :"runtime_name";
 -- Language approvals are written once; a trigger admits only their revocation afterwards.

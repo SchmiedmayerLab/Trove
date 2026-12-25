@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import OpenAPIRuntime
 import SQLKit
 import Synchronization
 import Testing
@@ -20,63 +21,94 @@ extension StudyExportBrowserDownloadTests.Transfer {
             .first()
         return try #require(row).decode(column: "remaining", as: Double.self)
     }
-
-    /// Lets the token end that authorizes the attachment.
-    fileprivate func expireToken(on app: Application) async throws {
-        let sql = try #require(app.db as? any SQLDatabase)
-        try await sql.raw("UPDATE browser_export_transfers SET token_expires_at = 1 WHERE id = \(bind: download)").run()
-    }
-
-    fileprivate func hasCurrentToken(on app: Application) async throws -> Bool {
-        let sql = try #require(app.db as? any SQLDatabase)
-        let row = try await sql.raw("""
-            SELECT id FROM browser_export_transfers
-            WHERE id = \(bind: download) AND token_expires_at > \(StudyExportBrowserDownloads.now(on: sql))
-            """)
-            .first()
-        return row != nil
-    }
 }
 
 
 extension StudyExportBrowserDownloadTests {
-    /// A large archive takes longer than an access token lasts. The attachment continues while its session presents newer ones.
+    /// Takes the first part of the attachment and returns the iterator that asks for the rest.
+    private static func startedAttachment(
+        _ transfer: Transfer, configuration: StudyExportBrowserDownloads.Configuration, on app: Application
+    ) async throws -> (prefix: HTTPBody.ByteChunk, rest: HTTPBody.AsyncIterator) {
+        let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
+        let controller = Controller(grove: app.grove, browserDownloads: downloads)
+        let manifest = transfer.export.manifest
+        let response = try await controller.redeemStudyExportBrowserDownload(.init(
+            path: .init(studyId: manifest.studyId, exportId: manifest.id), body: .urlEncodedForm(transfer.form)
+        ))
+        var chunks = try response.ok.body.binary.makeAsyncIterator()
+        let prefix = try #require(try await chunks.next())
+        return (prefix, chunks)
+    }
+
+    /// The session decides about each part, also after its last request was still authorized. An identity provider that does not
+    /// answer has not confirmed the session, so the part waits for it.
     @Test(arguments: [true, false])
-    func anAttachmentContinuesWithTheLatestTokenOfItsSession(isRenewed: Bool) async throws {
-        let configuration = try Self.configuration(Sessions())
+    func eachPartRequiresTheLiveSession(isRevoked: Bool) async throws {
+        let sessions = Sessions()
+        let configuration = try Self.configuration(sessions)
         try await PublicationWorkflowFixtures.withApp(
             validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
         ) { app, researcher in
             let owner = try await Self.token(session: UUID())
             let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
             let transfer = try await Self.transfer(on: app, export: export, owner: owner)
-            let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
-            let response = try await Controller(grove: app.grove, browserDownloads: downloads).redeemStudyExportBrowserDownload(.init(
-                path: .init(studyId: export.manifest.studyId, exportId: export.manifest.id), body: .urlEncodedForm(transfer.form)
-            ))
-            var chunks = try response.ok.body.binary.makeAsyncIterator()
-            let prefix = try #require(try await chunks.next())
-            try await transfer.expireToken(on: app)
+            let started = try await Self.startedAttachment(transfer, configuration: configuration, on: app)
             #expect(try await transfer.progress(on: app).state == .streaming)
-            #expect(try await transfer.hasCurrentToken(on: app))
-
+            var chunks = started.rest
+            let waits = Mutex(0)
             try await StudyExportBrowserDownloads.$waitForReleasePoll.withValue({
-                try await transfer.expireToken(on: app)
                 try #require(try await transfer.release(on: app).status == .noContent)
-                try #require(try await transfer.hasCurrentToken(on: app))
-                if !isRenewed {
-                    try await transfer.expireToken(on: app)
-                }
+                if isRevoked { await sessions.revoke() } else { await sessions.makeUnavailableOnce() }
             }) {
-                if isRenewed {
-                    let tail = try #require(try await chunks.next())
-                    #expect(Data(prefix) + Data(tail) == export.data)
-                } else {
-                    await #expect {
-                        _ = try await chunks.next()
-                    } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+                try await StudyService.$waitForIdentityProvider.withValue({ waits.withLock { $0 += 1 } }) {
+                    if isRevoked {
+                        await #expect {
+                            _ = try await chunks.next()
+                        } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+                    } else {
+                        let tail = try #require(try await chunks.next())
+                        #expect(Data(started.prefix) + Data(tail) == export.data)
+                    }
                 }
             }
+            #expect(waits.withLock { $0 } == (isRevoked ? 0 : 1))
+        }
+    }
+
+    /// The token only has to be valid when a request starts. The release holds its transaction until the token has expired.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil))
+    func aDownloadOutlastsTheTokenThatStartedIt() async throws {
+        let sessions = Sessions()
+        let configuration = try Self.configuration(sessions)
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
+        ) { app, researcher in
+            let session = UUID()
+            let owner = try await Self.token(session: session)
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let expiration = Date().addingTimeInterval(20)
+            let short = try await Self.token(session: session, expiration: expiration)
+            let transfer = try await Self.transfer(on: app, export: export, owner: short)
+            async let attachment = transfer.redeem(on: app)
+            try await transfer.checkBeforeRelease(on: app)
+            await sessions.pauseVerification()
+            async let release = transfer.release(on: app)
+            do {
+                for _ in 0..<120 {
+                    if await sessions.isWaiting { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                try #require(await sessions.isWaiting)
+                try await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow) + 1))
+            } catch {
+                await sessions.resumeVerification()
+                throw error
+            }
+            await sessions.resumeVerification()
+            #expect(try await release.status == .noContent)
+            #expect(try await transfer.release(on: app).status == .unauthorized)
+            let saved = try await attachment
+            #expect(Data(saved.body.readableBytesView) == export.data)
         }
     }
 
@@ -87,7 +119,7 @@ extension StudyExportBrowserDownloadTests {
         try await PublicationWorkflowFixtures.withApp(
             validator: QuestionnaireWorkerReply.validator(),
             grantorAuthority: .init { actor in
-                let groups = hasAccess.withLock { $0 } ? FrozenStudyExportTests.groups : ["/Test Group/researcher"]
+                let groups = ["/Test Group/admin"] + (hasAccess.withLock { $0 } ? FrozenStudyExportTests.groups : [])
                 return .init(
                     issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups
                 )

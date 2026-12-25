@@ -234,7 +234,8 @@ struct StudyExportDispatchTests {
             }
             let dispatch = StudyExportDispatch(sql: sql)
             #expect(try await dispatch.next() == nil)
-            #expect(try await dispatch.next(now: Date().addingTimeInterval(60))?.jobID == job.id)
+            let wait = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+            #expect(wait > 0 && wait <= 30)
             await authority.restore()
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
             try await Self.expectUnpublished(on: sql)
@@ -284,7 +285,7 @@ extension StudyExportDispatchTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let initial: Components.Schemas.FrozenExportPreparation = blocked ? .blocked : .awaiting
             if blocked {
-                try await StudyExportDispatchDatabaseTests.insert(job.id, on: sql, scheduled: .now)
+                try await StudyExportDispatchDatabaseTests.insertDue(job.id, on: sql)
                 let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
                 try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: app.db)
                 #expect(try await Self.status(job.path, app: app, token: token).preparation == initial)
@@ -401,22 +402,22 @@ extension StudyExportDispatchTests {
             _ = try await Self.submit(job.path, app: app, token: token)
             let sql = try #require(app.db as? any SQLDatabase)
             let dispatch = StudyExportDispatch(sql: sql)
-            var due = Date()
             for wait in [30.0, 60, 120, 240, 480, 900, 900] {
-                let candidate = try #require(try await dispatch.next(now: due))
                 let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: app.db, now: { [due] in due })
-                #expect(try await dispatch.next(now: due.addingTimeInterval(wait - 1)) == nil)
-                due = due.addingTimeInterval(wait + 1)
+                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: app.db)
+                #expect(try await dispatch.next() == nil)
+                let remaining = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+                #expect(remaining > wait - 25 && remaining <= wait)
+                try await StudyExportDispatchDatabaseTests.makeDue(job.id, on: sql)
 
-                let unstarted = try #require(try await dispatch.next(now: due))
-                try await StudyExportDispatch.recordFailure(toStart: unstarted, denied: false, on: app.db, now: { [due] in due })
-                #expect(try await dispatch.next(now: due.addingTimeInterval(29)) == nil)
-                due = due.addingTimeInterval(31)
+                let unstarted = try #require(try await dispatch.next())
+                try await StudyExportDispatch.recordFailure(toStart: unstarted, denied: false, on: app.db)
+                let shortest = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+                #expect(shortest > 5 && shortest <= 30)
+                try await StudyExportDispatchDatabaseTests.makeDue(job.id, on: sql)
             }
-            let candidate = try #require(try await dispatch.next(now: due))
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-            try await StudyExportDispatch.recordFailure(of: lease, denied: true, on: app.db, now: { [due] in due })
+            try await StudyExportDispatch.recordFailure(of: lease, denied: true, on: app.db)
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
             let retried = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch").first())
             #expect(try retried.decode(column: "failures", as: Int64.self) == 0)
@@ -441,7 +442,8 @@ extension StudyExportDispatchTests {
             let dispatch = try #require(try await sql.raw("SELECT denied FROM study_export_dispatch").first())
             #expect(try !dispatch.decode(column: "denied", as: Bool.self))
             await authority.restore()
-            #expect(try await StudyExportDispatch(sql: sql).next(now: Date().addingTimeInterval(60))?.jobID == job.id)
+            let wait = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+            #expect(wait > 0 && wait <= 30)
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
         }
     }

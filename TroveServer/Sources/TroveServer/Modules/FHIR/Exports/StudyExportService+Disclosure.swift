@@ -10,6 +10,11 @@ import TroveAPIServer
 
 
 extension StudyService {
+    /// The pause before a part of a browser download asks an unavailable identity provider again.
+    @TaskLocal static var waitForIdentityProvider: @Sendable () async throws -> Void = {
+        try await Task.sleep(for: .seconds(10))
+    }
+
     private static func checkOwners(_ receipt: StudyExportCaptureStore.Receipt, on database: any Database) async throws {
         let header = receipt.header
         try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: false)
@@ -101,19 +106,20 @@ extension StudyService {
         try await openArchiveDownload(studyID: studyID, id: id).body
     }
 
-    /// A download ends with the token that started it, unless `tokenExpiry` reads the one its session has presented since.
+    /// A download ends with the token of its actor. A browser download has an actor without one, and `verifySession` confirms the
+    /// live session for each part instead.
     func openArchiveDownload(
         studyID: UUID,
         id: UUID,
         expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil,
-        tokenExpiry: (@Sendable () async throws -> Date)? = nil
+        verifySession: (@Sendable () async throws -> Void)? = nil
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
         // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
         return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
-            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor, tokenExpiry: tokenExpiry)
+            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor, verifySession: verifySession)
         }
     }
 
@@ -121,7 +127,7 @@ extension StudyService {
         _ descriptor: StudyExportArchiveStorage.Descriptor,
         job: AuthorizedExport,
         actor: AuthContext,
-        tokenExpiry: (@Sendable () async throws -> Date)?
+        verifySession: (@Sendable () async throws -> Void)?
     ) throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let studyID = job.snapshot.studyID
         let id = job.snapshot.id
@@ -129,20 +135,25 @@ extension StudyService {
             var waits = 0
             while true {
                 do {
-                    let current = if let tokenExpiry { try await actor.renewed(until: tokenExpiry()) } else { actor }
-                    try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: current)
+                    try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, verifySession: verifySession)
                     return
                 } catch is ConnectionPoolTimeoutError where waits < 5 {
                     // The response has started, so the client cannot repeat only this part. Each wait takes ten seconds.
                     waits += 1
                     try Task.checkCancellation()
+                } catch where verifySession != nil && waits < 5 && ServerError.isTemporary(error) {
+                    // An identity provider that does not answer has not confirmed the session. A long download can wait for it.
+                    waits += 1
+                    try await Self.waitForIdentityProvider()
                 }
             }
         }
         return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
     }
 
-    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext) async throws {
+    func authorizeArchiveSegment(
+        studyID: UUID, id: UUID, actor: AuthContext, verifySession: (@Sendable () async throws -> Void)? = nil
+    ) async throws {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
         try await exportDatabases.disclosure.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
@@ -155,10 +166,11 @@ extension StudyService {
             let study = try await self.exportStudy(studyID, on: database)
             // The transaction ends before the part is sent, so locks could not keep a change from committing in between.
             // Without them, a download does not wait for another export and asks Keycloak while it holds no lock. A participant
-            // or record that changes after its check stops the next part. The researcher's access comes last, right before the part.
+            // or record that changes after its check stops the next part. The researcher's access and session come last.
             try await Self.checkOwners(receipt, on: database)
             try await store.requireNoClinicalRetractions(receipt)
             _ = try await self.liveExportActor(study, actor: actor, on: database)
+            try await verifySession?()
         }
     }
 }

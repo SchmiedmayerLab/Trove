@@ -32,7 +32,7 @@ extension DatabaseRuntimePrivilegesTests {
             GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO \(ident: role)
             """)
             .run()
-        try await sql.raw("GRANT UPDATE (state, bytes_sent, expires_at, token_expires_at) ON public.browser_export_transfers TO \(ident: role)").run()
+        try await sql.raw("GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO \(ident: role)").run()
         try await sql.raw("GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO \(ident: role)").run()
     }
 }

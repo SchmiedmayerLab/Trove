@@ -22,9 +22,9 @@ extension DatabaseRuntimePrivileges {
                 ('study_export_executions', TRUE, FALSE, FALSE, ARRAY['id'], '{}', ARRAY['id', 'attempt_id', 'lease_expires_at'], '{}'),
                 ('study_export_attempts', FALSE, FALSE, FALSE, '{}', '{}', ARRAY['job_id', 'attempt_id', 'cleanup_after'], '{}'),
                 ('study_export_dispatch', TRUE, TRUE, FALSE, '{}', ARRAY['not_before', 'denied', 'dispatch_version', 'failures'], '{}', '{}'),
-                ('browser_export_transfers', TRUE, TRUE, TRUE, '{}', ARRAY['state', 'bytes_sent', 'expires_at', 'token_expires_at'], '{}', ARRAY[
+                ('browser_export_transfers', TRUE, TRUE, TRUE, '{}', ARRAY['state', 'bytes_sent', 'expires_at'], '{}', ARRAY[
                     'id', 'study_id', 'export_id', 'session_key', 'issuer', 'subject', 'client_id', 'session_id',
-                    'token_expires_at', 'capability_hash', 'descriptor', 'state', 'bytes_sent', 'expires_at'
+                    'capability_hash', 'descriptor', 'state', 'bytes_sent', 'expires_at'
                 ]),
                 ('browser_export_session_fences', TRUE, TRUE, TRUE, '{}', ARRAY['closed', 'expires_at'], '{}',
                     ARRAY['session_key', 'closed', 'expires_at'])

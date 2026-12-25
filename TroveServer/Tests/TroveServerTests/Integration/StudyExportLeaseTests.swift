@@ -43,7 +43,7 @@ struct StudyExportLeaseTests {
     private static func queuedJob(on app: Application) async throws -> (id: UUID, sql: any SQLDatabase) {
         let sql = try #require(app.db as? any SQLDatabase)
         let job = try await StudyExportExecutionTests.createJob(on: app.db, sql: sql)
-        try await StudyExportDispatchDatabaseTests.insert(job, on: sql, scheduled: .now)
+        try await StudyExportDispatchDatabaseTests.insertDue(job, on: sql)
         return (job, sql)
     }
 
@@ -71,7 +71,6 @@ struct StudyExportLeaseTests {
     func aFailureThatCannotBeRecordedKeepsItsLease() async throws {
         try await TestApp.withApp { app, _ in
             let (job, sql) = try await Self.queuedJob(on: app)
-            let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
             if sql.dialect.name == "sqlite" {
                 try await sql.raw("""
@@ -118,9 +117,9 @@ struct StudyExportLeaseTests {
                 }
                 #expect(try await Self.failures(of: job, on: sql) == .init(count: count, denied: false, version: count + 1))
                 #expect(try await StudyExportExecution(sql: sql).release(lease) == false)
-                #expect(try await dispatch.next(now: .now.addingTimeInterval(wait - 10)) == nil)
-                #expect(try await dispatch.next(now: .now.addingTimeInterval(wait + 10)) != nil)
-                try await sql.raw("UPDATE study_export_dispatch SET not_before = \(bind: Date()) WHERE job_id = \(bind: job)").run()
+                let remaining = try await StudyExportDispatchDatabaseTests.remainingWait(of: job, on: sql)
+                #expect(remaining > wait - 25 && remaining <= wait)
+                try await StudyExportDispatchDatabaseTests.makeDue(job, on: sql)
             }
         }
     }
@@ -208,7 +207,7 @@ struct StudyExportLeaseTests {
             let (study, id) = try await Self.captured(on: app)
             let service = app.grove[StudyService.self]
             let sql = try #require(app.db as? any SQLDatabase)
-            try await StudyExportDispatchDatabaseTests.insert(id, on: sql, scheduled: .now)
+            try await StudyExportDispatchDatabaseTests.insertDue(id, on: sql)
             let ticks = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { ticks.continuation.finish() }
             let export = try await gate.hold({
@@ -264,7 +263,7 @@ extension StudyExportLeaseTests {
         try await TestApp.withApp(grantorAuthority: FrozenStudyExportTests.live) { app, _ in
             let (study, id) = try await Self.captured(on: app)
             let sql = try #require(app.db as? any SQLDatabase)
-            try await StudyExportDispatchDatabaseTests.insert(id, on: sql, scheduled: .now)
+            try await StudyExportDispatchDatabaseTests.insertDue(id, on: sql)
             let service = app.grove[StudyService.self]
             await #expect(throws: ServerError.self) {
                 try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
@@ -275,9 +274,8 @@ extension StudyExportLeaseTests {
             }
             // The refusal of another researcher does not block the request of its requester.
             #expect(try await Self.failures(of: id, on: sql) == .init(count: 1, denied: false, version: 2))
-            let dispatch = StudyExportDispatch(sql: sql)
-            #expect(try await dispatch.next(now: .now.addingTimeInterval(20)) == nil)
-            #expect(try await dispatch.next(now: .now.addingTimeInterval(40)) != nil)
+            let remaining = try await StudyExportDispatchDatabaseTests.remainingWait(of: id, on: sql)
+            #expect(remaining > 0 && remaining <= 30)
         }
     }
 
