@@ -101,6 +101,7 @@ extension StudyService {
         }
     }
 
+    /// Holds the owner locks. Rendering decodes each stored event and checks its rows before the export has any content.
     func captureClinical(
         versions: StudyDataQuery.Versions,
         scope: ExportScope,
@@ -111,7 +112,6 @@ extension StudyService {
         let studyID = writer.header.studyID
         guard let sql = query.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let selection = try scope.outputPredicate(on: sql)
-        let authorities = StudyDataQuery.RowSelectionAuthorities()
         var candidates = try await StudyDataQuery.CaptureEvents(studyID: studyID, versions: versions, scope: scope, on: sql)
         while true {
             try Task.checkCancellation()
@@ -131,19 +131,11 @@ extension StudyService {
             for first in outputs where seen.insert(first.eventID).inserted {
                 guard let eventOutputs = events[first.eventID], let enrollment = ends[first.enrollmentID] else { throw ServerError.unexpectedError }
                 let ids = eventOutputs.map(\.nodeID)
-                let event = try await StudyDataExportStore(database: query.database).retainedEvent(id: first.eventID, forStudyDisclosure: true)
                 try await writer.appendEvent(eventOutputs, enrollment: enrollment, receiving: receiving.contains(first.eventID)) { after in
-                    let grants = if let after {
-                        try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
-                    } else {
-                        firstPages[first.eventID] ?? []
+                    guard let after else {
+                        return firstPages[first.eventID] ?? []
                     }
-                    if !grants.isEmpty {
-                        try await self.checkExportRows(
-                            eventOutputs, event: event, grants: grants, scope: scope, studyID: studyID, query: query, authorities: authorities
-                        )
-                    }
-                    return grants
+                    return try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
                 }
             }
         }

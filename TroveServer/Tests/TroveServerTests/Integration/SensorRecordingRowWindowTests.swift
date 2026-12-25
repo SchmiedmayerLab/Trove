@@ -182,6 +182,27 @@ struct SensorRecordingRowWindowTests {
         }
     }
 
+    /// Creation does not decode the recording. Preparation refuses the rows outside the window before the export has any content.
+    @Test
+    func aGrantForRowsOutsideItsWindowIsRefusedByThePreparation() async throws {
+        try await TestApp.withApp(
+            token: .participant(subject: "test-participant"),
+            validator: ClinicalEventBatchTests.validator(),
+            grantorAuthority: FrozenStudyExportTests.live
+        ) { app, token in
+            let scenario = try await Scenario(app: app, token: token), study = scenario.source.studyIDs[1]
+            let whole = try await scenario.submit(rowCount: 4, studies: [0])
+            _ = try await scenario.submit(rowCount: 2, studies: [1]).eventID
+            _ = try await Self.forgeGrant(study: study, fullURL: whole.payload.recordingURL, on: app)
+            let bearer = try await FrozenTaskExportTests.exporter()
+            let path = try await FrozenTaskExportTests.create(study, app: app, bearer: bearer)
+            let refused = try await app.sendRequest(.POST, path + "/execution?background=false") { $0.bearerAuth(bearer) }
+            #expect(refused.status == .forbidden)
+            let sql = try #require(app.db as? any SQLDatabase)
+            #expect(try await sql.raw("SELECT id FROM study_export_files").all().isEmpty)
+        }
+    }
+
     /// The server never discards a retained recording. The altered row shows that each request still looks at it.
     @Test
     func anUnavailableRecordingRefusesAPreparedExport() async throws {

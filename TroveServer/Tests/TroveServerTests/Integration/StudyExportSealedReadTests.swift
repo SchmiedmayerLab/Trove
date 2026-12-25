@@ -142,6 +142,31 @@ struct StudyExportSealedReadTests {
         }
     }
 
+    /// Members are inserted in groups of 64, and the second export fills its last group exactly.
+    @Test
+    func creationNeitherReadsNorInsertsEachRecordOnItsOwn() async throws {
+        try await Self.withCountedApp { app, bearer, count in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            var created: [Int] = []
+            var accepted = 0
+            for total in [3, StudyExportCaptureStore.membersPerInsert, 70] {
+                for sequence in (accepted + 1)...total {
+                    try await StudyDataFixture.accept(fixture, on: app, sequence: UInt64(sequence), recordID: "record-\(sequence)")
+                }
+                accepted = total
+                let request = UUID()
+                created.append(try await count.during {
+                    _ = try await FrozenTaskExportTests.create(fixture.studyIDs[0], app: app, bearer: bearer, request: request)
+                })
+                let path = try await FrozenTaskExportTests.create(fixture.studyIDs[0], app: app, bearer: bearer, request: request)
+                #expect(try await FrozenTaskExportTests.execute(path, app: app, bearer: bearer).members.count == total)
+            }
+            try #require(created.allSatisfy { $0 > 0 })
+            #expect(created[1] - created[0] < 61)
+            #expect(created[2] - created[0] < 67)
+        }
+    }
+
     @Test
     func statementsDoNotGrowWithTheTasksOfAnExport() async throws {
         try await Self.withCountedApp { app, bearer, count in
