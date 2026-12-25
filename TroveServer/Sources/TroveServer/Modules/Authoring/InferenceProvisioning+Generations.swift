@@ -68,7 +68,11 @@ extension InferenceProvisioning {
     /// Writes the first version of the generation's credential: the key of the previous generation's active credential, and
     /// otherwise the key from the source.
     func writeFirstVersion(
-        _ route: RouteRegistration, registered: Bool, previous: PreviousCredential?, configured: InferenceConnectionService.Route
+        _ version: UUID,
+        of route: RouteRegistration,
+        registered: Bool,
+        previous: PreviousCredential?,
+        configured: InferenceConnectionService.Route
     ) async throws -> Credential {
         let carriedFrom: UUID?
         let source: ReadCredential
@@ -87,7 +91,7 @@ extension InferenceProvisioning {
             try await service.changePlatformCredential(.register(id: credentialID, label: Self.credentialLabel), route: reviewed, access: access)
         }
         let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-            route: reviewed, credentialID: credentialID, versionID: UUID(), expectedVersionID: nil, carriedFrom: carriedFrom
+            route: reviewed, credentialID: credentialID, versionID: version, expectedVersionID: nil, carriedFrom: carriedFrom
         )
         do {
             _ = try await service.rotatePlatformCredential(request, credential: try await source(), access: access)

@@ -25,7 +25,7 @@ extension InferenceProvisioningTests {
         /// The next writes that are stored but whose response is lost.
         let lostResponses = Mutex(0)
         let locates = Mutex(0)
-        /// Runs once when the next write is answered, after it was stored.
+        /// Runs once when the next write is answered, after it was stored or refused.
         let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Runs once when the next read is answered.
         let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
@@ -42,7 +42,10 @@ extension InferenceProvisioningTests {
                 let version = attempt.uuidString.lowercased()
                 return {
                     guard !self.takeRefusal() else {
-                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ThrottlingException") }, cancel: {})
+                        return .init(response: {
+                            try await self.runHook(self.beforeNextWriteAnswer)
+                            throw ManagedCredentialVault.Failure.rejected("ThrottlingException")
+                        }, cancel: {})
                     }
                     guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
                         return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})

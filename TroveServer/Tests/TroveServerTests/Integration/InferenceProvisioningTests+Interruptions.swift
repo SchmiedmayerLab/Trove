@@ -264,6 +264,46 @@ extension InferenceProvisioningTests {
     }
 
     @Test
+    func aWriteThatReplacedTheOneLookedForIsRecovered() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            let writer = try Self.provisioning(store, provider: provider, on: app)
+            let reserved = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            store.refusesNextWrite.withLock { $0 = true }
+            store.beforeNextWriteAnswer.withLock {
+                $0 = {
+                    reserved.continuation.finish()
+                    for await _ in release.stream {}
+                }
+            }
+            let refused = Task {
+                defer { reserved.continuation.finish() }
+                return try await writer.run()
+            }
+            for await _ in reserved.stream {}
+            // During the lookup of the first write, the store refuses that write, and another run's write loses its response.
+            store.beforeNextLocateAnswer.withLock {
+                $0 = {
+                    release.continuation.finish()
+                    #expect(try await refused.value.credentials == [.refused("ThrottlingException")])
+                    try await Self.interrupt(try Self.provisioning(store, provider: provider, on: app), by: .lostResponse, store: store)
+                }
+            }
+            let report = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(report == .init(
+                registrations: [.unchanged], credentials: [.recovered], assignments: 1, defaultSelected: true, eligibilityGrants: 1
+            ))
+            let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
+            #expect(try await Self.versionStates(credential, on: app) == ["aborted", "active"])
+            #expect(store.locates.withLock { $0 } == 2)
+            #expect(store.versions.withLock { $0.count } == 1)
+            #expect(provider.reads.withLock { $0 } == 2)
+        }
+    }
+
+    @Test
     func aTeamThatIsCreatedLaterGetsTheCredentialAndTheDefault() async throws {
         try await Self.withApp { app in
             let provider = Provider()

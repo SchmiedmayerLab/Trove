@@ -66,59 +66,63 @@ extension InferenceProvisioning {
     /// Takes the step that the stored state asks for, and derives the outcome of a step that activated no version from the
     /// state after it, because another run or an administrator may have changed the credential meanwhile.
     func settleCredential(_ route: RouteRegistration, configured: InferenceConnectionService.Route) async throws -> Credential {
-        var ended: Result<Credential, any Error>?
-        // Each step runs once, and only a refused activation is repeated.
+        var ended: (version: UUID, result: Result<Credential, any Error>)?
+        // Each step runs once per version, and only a refused activation is repeated.
         for _ in 0..<5 {
-            let step: () async throws -> Credential
+            let attempt: UUID
+            let step: () async throws -> Credential?
             switch try await observe(route) {
             case let .settled(credential):
                 return credential
             case let .confirmed(version):
+                attempt = version
                 step = {
                     try await service.activateConfirmedPlatformCredential(firstWrite(version, of: route), access: access)
                     return .recovered
                 }
             case let .pending(version):
-                if let ended {
-                    return try ended.get()
+                if let ended, ended.version == version {
+                    return try ended.result.get()
                 }
+                attempt = version
                 step = { try await recover(version, of: route) }
             case let .empty(registered, previous):
                 // An unconfirmed write that is gone was refused in the run that sent it, so this run writes.
-                if let credential = try ended?.get(), credential != .unconfirmed {
+                if let credential = try ended?.result.get(), credential != .unconfirmed {
                     return credential
                 }
+                let version = UUID()
+                attempt = version
                 step = {
-                    try await writeFirstVersion(route, registered: registered, previous: previous, configured: configured)
+                    try await writeFirstVersion(version, of: route, registered: registered, previous: previous, configured: configured)
                 }
             }
             do {
                 let credential = try await step()
-                if credential.isUsable {
+                if let credential, credential.isUsable {
                     return credential
                 }
-                ended = .success(credential)
+                ended = credential.map { (version: attempt, result: .success($0)) }
             } catch where !(error is CancellationError) {
-                ended = .failure(error)
+                ended = (version: attempt, result: .failure(error))
             }
         }
-        _ = try ended?.get()
+        _ = try ended?.result.get()
         throw InferenceConnectionService.Failure.unavailable
     }
 
     /// Recovers a pending write. The run that reserved it may still store the version after a lookup found none, so only a
-    /// second lookup, once that run can no longer be writing, makes the write unconfirmed.
-    private func recover(_ version: UUID, of route: RouteRegistration) async throws -> Credential {
+    /// second lookup, once that run can no longer be writing, makes the write unconfirmed. Nil when the version is no longer
+    /// the pending one, so the caller reads the state again.
+    private func recover(_ version: UUID, of route: RouteRegistration) async throws -> Credential? {
         let request = firstWrite(version, of: route)
         if try await service.recoverPlatformCredentialFirstWrite(request, access: access) {
             return .recovered
         }
         try await Task.sleep(for: longestWrite)
-        guard case let .pending(current) = try await observe(route) else {
-            // The write was settled meanwhile, and the caller reads its state.
-            return .unconfirmed
+        guard case let .pending(current) = try await observe(route), current == version else {
+            return nil
         }
-        guard current == version else { throw InferenceConnectionService.Failure.unavailable }
         return try await service.recoverPlatformCredentialFirstWrite(request, access: access) ? .recovered : .unconfirmed
     }
 
