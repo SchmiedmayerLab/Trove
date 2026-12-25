@@ -18,7 +18,7 @@ final class StudyService: Module, @unchecked Sendable {
     @Dependency(RecordingDownloadService.self) var recordingDownloads
     @Dependency(ObjectStorageService.self) var exportStorage
     let exportDatabases: StudyExportDatabases
-    private let exportLeaseHeartbeat: StudyExportExecution
+    let exportLeaseHeartbeat: StudyExportExecution
     let exportLimits: StudyExportLimits
     let authoringValidator: FHIRValidationClient
     let authoringExtractor: AuthoringExtractor
@@ -35,10 +35,6 @@ final class StudyService: Module, @unchecked Sendable {
         self.exportDatabases = exportDatabases
         self.exportLeaseHeartbeat = exportLeaseHeartbeat
         self.exportLimits = exportLimits
-    }
-
-    func renewExportLease(_ lease: StudyExportExecution.Lease) async throws -> Bool {
-        try await exportLeaseHeartbeat.renew(lease)
     }
 
     func getStudy(id: UUID) async throws -> Study {

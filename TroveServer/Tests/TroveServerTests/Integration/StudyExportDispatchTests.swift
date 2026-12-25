@@ -50,7 +50,7 @@ private actor ExportAuthorityFixture {
 struct StudyExportDispatchTests {
     private static let groups = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
 
-    private static func identity() throws -> StudyExportWorkerLoop.Identity {
+    static func identity() throws -> StudyExportWorkerLoop.Identity {
         try .init(
             researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
@@ -59,7 +59,7 @@ struct StudyExportDispatchTests {
         )
     }
 
-    private static func worker(_ app: Application) throws -> StudyExportWorkerLoop {
+    static func worker(_ app: Application) throws -> StudyExportWorkerLoop {
         try .init(studies: app.grove[StudyService.self], identity: identity())
     }
 
@@ -221,7 +221,7 @@ struct StudyExportDispatchTests {
             await authority.makeUnavailable()
             let sql = try #require(app.db as? any SQLDatabase)
             // Even after many failures, an unavailable identity provider keeps the shortest wait.
-            try await sql.raw("UPDATE study_export_dispatch SET dispatch_version = 8").run()
+            try await sql.raw("UPDATE study_export_dispatch SET dispatch_version = 8, failures = 8").run()
             let worker = try Self.worker(app)
             await #expect(throws: ServerError.self) {
                 try await worker.tick()
@@ -321,7 +321,7 @@ struct StudyExportDispatchTests {
 
 
 extension StudyExportDispatchTests {
-    private static func leaseAdvances(for job: UUID, tick: AsyncStream<Void>.Continuation, on sql: any SQLDatabase) async throws -> Bool {
+    static func leaseAdvances(for job: UUID, tick: AsyncStream<Void>.Continuation, on sql: any SQLDatabase) async throws -> Bool {
         let query: SQLQueryString = """
             SELECT lease_expires_at FROM study_export_executions WHERE id = \(bind: job)
             """
@@ -356,7 +356,7 @@ extension StudyExportDispatchTests {
             let ticks = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { ticks.continuation.finish() }
 
-            // The pending upload keeps execution from publishing or renewing in the publication transaction.
+            // The pending upload keeps execution from publishing.
             await storage.beforeNextUpload {
                 try await repository.database.transaction { transaction in
                     let pinnedSQL = try #require(transaction as? any SQLDatabase)
@@ -381,64 +381,33 @@ extension StudyExportDispatchTests {
 
 
 extension StudyExportDispatchTests {
-    /// The database's clock, `seconds` from now.
-    private static func databaseTime(in seconds: Int, on sql: any SQLDatabase) -> SQLQueryString {
-        sql.dialect.name == "sqlite"
-            ? "\(StudyExportExecution.sqliteClock) + \(literal: seconds) / 86400.0"
-            : "\(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: seconds))"
-    }
-
+    /// Only attempts that had the lease count. The requester's retry starts again with the shortest wait.
     @Test
     func aFailingExportWaitsLongerAfterEveryAttempt() async throws {
         try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, token in
             let job = try await Self.create(app: app, token: token)
             _ = try await Self.submit(job.path, app: app, token: token)
-            let dispatch = StudyExportDispatch(sql: try #require(app.db as? any SQLDatabase))
+            let sql = try #require(app.db as? any SQLDatabase)
+            let dispatch = StudyExportDispatch(sql: sql)
             var due = Date()
             for wait in [30.0, 60, 120, 240, 480, 900, 900] {
                 let candidate = try #require(try await dispatch.next(now: due))
-                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, now: due)
+                let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
+                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, of: lease, now: due)
                 #expect(try await dispatch.next(now: due.addingTimeInterval(wait - 1)) == nil)
                 due = due.addingTimeInterval(wait + 1)
+
+                let unstarted = try #require(try await dispatch.next(now: due))
+                try await StudyExportDispatch.recordFailure(unstarted, denied: false, on: app.db, now: due)
+                #expect(try await dispatch.next(now: due.addingTimeInterval(29)) == nil)
+                due = due.addingTimeInterval(31)
             }
             let candidate = try #require(try await dispatch.next(now: due))
-            try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, temporary: true, now: due)
-            #expect(try await dispatch.next(now: due.addingTimeInterval(31)) != nil)
-        }
-    }
-
-    /// The heartbeat has stopped when publication authorizes the captured pages again, which can take longer than the lease.
-    @Test
-    func publicationRenewsTheLeaseWhileItReadsTheCapturedPages() async throws {
-        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, token in
-            let job = try await Self.create(app: app, token: token)
-            let service = app.grove[StudyService.self]
-            let sql = try #require(app.db as? any SQLDatabase)
-            let row = try #require(try await sql.raw("SELECT study_id FROM study_export_jobs WHERE id = \(bind: job.id)").first())
-            let study = try row.decode(column: "study_id", as: UUID.self)
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-            let load: @Sendable (StudyExportExecution.Lease?) async throws -> Void = { lease in
-                _ = try await service.exportTransaction(studyID: study) { actor, database, sql, _ in
-                    try await service.loadExport(studyID: study, id: job.id, actor: actor, on: database, sql: sql, lease: lease).outputCount
-                }
-            }
-            try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
-                for renews in [false, true] {
-                    try await sql.raw("""
-                        UPDATE study_export_executions SET lease_expires_at = \(Self.databaseTime(in: 60, on: sql)) WHERE id = \(bind: job.id)
-                        """)
-                        .run()
-                    try await load(renews ? lease : nil)
-                    let renewed = try await sql.raw("""
-                        SELECT id FROM study_export_executions
-                        WHERE id = \(bind: job.id) AND lease_expires_at > \(Self.databaseTime(in: 120, on: sql))
-                        """)
-                        .first()
-                    #expect((renewed != nil) == renews)
-                }
-                // Another worker's attempt replaced the lease.
-                await #expect(throws: ServerError.self) { try await load(.init(jobID: job.id, attemptID: UUID())) }
-            }
+            try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db, of: lease, now: due)
+            #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
+            let retried = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch").first())
+            #expect(try retried.decode(column: "failures", as: Int64.self) == 0)
         }
     }
 

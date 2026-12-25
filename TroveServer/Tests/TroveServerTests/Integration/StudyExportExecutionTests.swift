@@ -66,7 +66,7 @@ struct StudyExportExecutionTests {
                 UPDATE study_export_executions SET lease_expires_at = \(earlyDeadline) WHERE id = \(bind: job)
                 """)
                 .run()
-            #expect(try await app.grove[StudyService.self].renewExportLease(lease))
+            #expect(try await app.grove[StudyService.self].exportLeaseHeartbeat.renew(lease))
             let extended = try await sql.raw("""
                 SELECT id FROM study_export_executions
                 WHERE id = \(bind: job) AND attempt_id = \(bind: lease.attemptID) AND lease_expires_at > \(earlyDeadline)
@@ -290,6 +290,9 @@ extension StudyExportExecutionTests {
         }
         #expect(first.deleted == 1)
         #expect(first.failed == 1)
+        // The cleanup of its objects leaves an expired attempt for the export worker, which counts it as a failure.
+        let retained = try #require(try await sql.raw("SELECT attempt_id FROM study_export_executions WHERE id = \(bind: job)").first())
+        #expect(try retained.decode(column: "attempt_id", as: UUID?.self) == expired.attemptID)
         #expect(try await execution.renew(expired) == false)
         #expect(try await Self.insertFile(job, attempt: expired.attemptID, on: sql) == nil)
 
@@ -405,9 +408,9 @@ extension StudyExportExecutionTests {
             try await primary.transaction { transaction in
                 try await repository.lockStudy(id: studyID, on: transaction)
                 // Competing jobs share the heartbeat pool while the primary slot is occupied.
-                async let renewed = service.renewExportLease(active)
-                async let otherRenewed = service.renewExportLease(other)
-                async let staleRenewed = service.renewExportLease(stale)
+                async let renewed = service.exportLeaseHeartbeat.renew(active)
+                async let otherRenewed = service.exportLeaseHeartbeat.renew(other)
+                async let staleRenewed = service.exportLeaseHeartbeat.renew(stale)
                 let (valid, otherValid, staleValid) = try await (renewed, otherRenewed, staleRenewed)
                 #expect(valid)
                 #expect(otherValid)

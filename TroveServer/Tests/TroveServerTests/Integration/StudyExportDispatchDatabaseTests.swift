@@ -69,7 +69,7 @@ struct StudyExportDispatchDatabaseTests {
         #expect(try row.decode(column: "job_id", as: UUID.self) == job)
     }
 
-    private static func waitForBlockedFailure(on sql: any SQLDatabase) async throws {
+    static func waitForBlockedSession(on sql: any SQLDatabase) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
         while clock.now < deadline {
@@ -84,7 +84,7 @@ struct StudyExportDispatchDatabaseTests {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        Issue.record("Failure recording did not wait for the database lock")
+        Issue.record("No session waited for the lock")
     }
 
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
@@ -104,7 +104,7 @@ struct StudyExportDispatchDatabaseTests {
                 let failure = Task {
                     try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
                 }
-                try await Self.waitForBlockedFailure(on: sql)
+                try await Self.waitForBlockedSession(on: sql)
                 return (lease, failure)
             }
             try await failure.value
@@ -141,7 +141,7 @@ struct StudyExportDispatchDatabaseTests {
                 let failure = Task {
                     try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
                 }
-                try await Self.waitForBlockedFailure(on: transactionSQL)
+                try await Self.waitForBlockedSession(on: transactionSQL)
                 return failure
             }
             try await failure.value

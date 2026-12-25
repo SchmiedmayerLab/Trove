@@ -36,18 +36,6 @@ extension StudyService {
         guard actor.tokenExpiresAt.map({ $0 > Date() }) ?? true else { throw ServerError.forbidden }
     }
 
-    private func maintainExportLease(
-        _ lease: StudyExportExecution.Lease, wait: @Sendable () async throws -> Void
-    ) async throws -> Never {
-        while true {
-            try await wait()
-            try Task.checkCancellation()
-            guard try await renewExportLease(lease) else {
-                throw ServerError.conflict("Export execution lease expired or was replaced")
-            }
-        }
-    }
-
     func liveExportActor(_ study: Study, actor: AuthContext, on database: any Database) async throws -> AuthContext {
         let live = try await authorizationService.grantorAuthority.fetch(actor.auditContext.actor)
         guard live.enabled, live.issuer.utf8.elementsEqual(actor.issuer.utf8), live.subject.utf8.elementsEqual(actor.subject.utf8),
@@ -179,10 +167,10 @@ extension StudyService {
     }
 
     func loadExport(
-        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase, lease: StudyExportExecution.Lease? = nil
+        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase
     ) async throws -> AuthorizedExport {
         let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
-        return try await authorizeExport(receipt, actor: actor, on: database, sql: sql, lease: lease)
+        return try await authorizeExport(receipt, actor: actor, on: database, sql: sql)
     }
 
     /// Without owner locks, the result only allows staging private bytes. Publication and the start of every disclosure need the locks.
@@ -191,7 +179,6 @@ extension StudyService {
         actor: AuthContext,
         on database: any Database,
         sql: any SQLDatabase,
-        lease: StudyExportExecution.Lease? = nil,
         locksOwners: Bool = true,
         consumer: ClinicalGrantConsumer = { _, _, _, _ in }
     ) async throws -> AuthorizedExport {
@@ -199,7 +186,7 @@ extension StudyService {
         let scope = try ExportScope(header.scope)
         let studyID = header.studyID
         let query = StudyDataQuery(database: database)
-        let store = StudyExportCaptureStore(sql: sql, lease: lease)
+        let store = StudyExportCaptureStore(sql: sql)
         try await query.checkFrozenOwners(header, scope: scope, locking: locksOwners)
         let study = if locksOwners {
             try await repository.lockStudy(id: studyID, on: database)
@@ -277,25 +264,35 @@ extension StudyService {
         case .render(let claimed): render = claimed
         }
         guard let sql = repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        let execution = StudyExportExecution(sql: sql)
         do {
-            let ready = try await withThrowingTaskGroup(of: PreparedExport.self) { workers in
+            // The heartbeat runs until publication has committed or failed. It returns nothing, so the manifest ends the group.
+            return try await withThrowingTaskGroup(of: Components.Schemas.FrozenExport?.self) { workers in
                 workers.addTask {
-                    try await self.renderExport(render, segmentSize: archiveSegmentSize)
+                    let ready = try await self.renderExport(render, segmentSize: archiveSegmentSize)
+                    return try await self.publishExport(ready, studyID: studyID, lease: render.lease, discloseManifest: discloseManifest)
                 }
                 workers.addTask {
                     try await self.maintainExportLease(render.lease, wait: waitForHeartbeat)
+                    return nil
                 }
                 defer { workers.cancelAll() }
-                guard let result = try await workers.next() else { throw ServerError.unexpectedError }
-                return result
+                while let result = try await workers.next() {
+                    if let result {
+                        return result
+                    }
+                }
+                throw ServerError.unexpectedError
             }
-            // The group has joined both children, including any in-flight renewal.
-            // Publication renews inside its own transaction after the heartbeat has stopped.
-            return try await publishExport(ready, studyID: studyID, lease: render.lease, discloseManifest: discloseManifest)
         } catch {
             // Both workers have stopped. The locator survives cancellation, ambiguous commits and late PUTs.
-            try? await execution.release(render.lease)
+            // If neither statement succeeds, the lease expires and whoever finds it counts the attempt.
+            if let dispatch, !Task.isCancelled {
+                try? await StudyExportDispatch.recordFailure(
+                    dispatch, denied: StudyExportDispatch.isDenial(error), on: repository.database, of: render.lease
+                )
+            } else {
+                _ = try? await StudyExportExecution(sql: sql).release(render.lease)
+            }
             // The worker can observe a committed file on its next iteration without disclosing it.
             guard discloseManifest, let recovered = try await recoverStudyExport(studyID: studyID, lease: render.lease) else { throw error }
             return recovered
@@ -371,8 +368,9 @@ extension StudyService {
         _ ready: PreparedExport, studyID: UUID, lease: StudyExportExecution.Lease, discloseManifest: Bool
     ) async throws -> Components.Schemas.FrozenExport {
         try Task.checkCancellation()
-        return try await exportTransaction(studyID: studyID, preparing: true) { actor, database, sql, _ in
-            let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql, lease: lease)
+        // A lost lease must also stop publication.
+        return try await exportTransaction(studyID: studyID, preparing: true, relaysCancellation: true) { actor, database, sql, _ in
+            let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql)
             try Task.checkCancellation()
             try await ready.file.insert(content: ready.content, on: database)
             // The ready row is still private. A requester who lost access while the index

@@ -84,6 +84,7 @@ struct CreateStudyExports: AsyncMigration {
         let deniedCheck: SQLQueryString = sqlite ? "CHECK (denied IN (0, 1))" : ""
         let versionType: SQLQueryString = sqlite ? "INTEGER" : "bigint"
         let versionCheck: SQLQueryString = sqlite ? "typeof(dispatch_version) = 'integer' AND dispatch_version > 0" : "dispatch_version > 0"
+        let failuresCheck: SQLQueryString = sqlite ? "typeof(failures) = 'integer' AND failures >= 0" : "failures >= 0"
         let tableOptions: SQLQueryString = sqlite ? "WITHOUT ROWID" : ""
         try await sql.raw("""
             CREATE TABLE study_export_dispatch (
@@ -93,7 +94,8 @@ struct CreateStudyExports: AsyncMigration {
                 requester_client_id TEXT,
                 not_before \(dateType) NOT NULL,
                 denied boolean NOT NULL DEFAULT FALSE \(deniedCheck),
-                dispatch_version \(versionType) NOT NULL DEFAULT 1 CHECK (\(versionCheck))
+                dispatch_version \(versionType) NOT NULL DEFAULT 1 CHECK (\(versionCheck)),
+                failures \(versionType) NOT NULL DEFAULT 0 CHECK (\(failuresCheck))
             ) \(tableOptions)
             """)
             .run()
@@ -139,13 +141,14 @@ struct CreateStudyExports: AsyncMigration {
             """)
             .run()
         try await sql.raw("""
-            CREATE FUNCTION public.trove_release_study_export(job uuid, attempt uuid) RETURNS void
+            CREATE FUNCTION public.trove_release_study_export(job uuid, attempt uuid) RETURNS boolean
             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
             BEGIN
                 PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
                 UPDATE public.study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
                 WHERE id = job AND attempt_id = attempt
                     AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job);
+                RETURN FOUND;
             END;
             $$
             """)
@@ -189,12 +192,8 @@ struct CreateStudyExports: AsyncMigration {
                         WHERE id = job AND attempt_id = attempt AND lease_expires_at > \(StudyExportExecution.postgresClock)
                     )
                     AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job AND attempt_id = attempt);
-                IF NOT FOUND THEN
-                    RETURN false;
-                END IF;
-                UPDATE public.study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
-                WHERE id = job AND attempt_id = attempt;
-                RETURN true;
+                -- An expired attempt stays with its execution, so that the export worker still counts it as a failure.
+                RETURN FOUND;
             END;
             $$
             """)

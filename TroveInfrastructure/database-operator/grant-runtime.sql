@@ -218,7 +218,7 @@ GRANT SELECT, INSERT ON public.study_export_capture_members TO :"runtime_name";
 GRANT SELECT ON public.study_export_executions TO :"runtime_name";
 GRANT INSERT (id) ON public.study_export_executions TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_export_dispatch TO :"runtime_name";
-GRANT UPDATE (not_before, denied, dispatch_version) ON public.study_export_dispatch TO :"runtime_name";
+GRANT UPDATE (not_before, denied, dispatch_version, failures) ON public.study_export_dispatch TO :"runtime_name";
 GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
     public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid) TO :"runtime_name";
 GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO :"runtime_name";

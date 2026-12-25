@@ -83,19 +83,44 @@ struct StudyExportExecution: Sendable {
         return file != nil
     }
 
-    /// Relinquishes only the given attempt, including a failed attempt that has already expired.
-    func release(_ lease: Lease) async throws {
+    /// Whether the attempt still has an unexpired lease. Takes no lock, so the heartbeat can continue.
+    func holds(_ lease: Lease) async throws -> Bool {
+        let clock = sql.dialect.name == "sqlite" ? Self.sqliteClock : Self.postgresClock
+        let execution = try await sql.raw("""
+            SELECT 1 FROM study_export_executions
+            WHERE id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID) AND lease_expires_at > \(clock)
+            """)
+            .first()
+        return execution != nil
+    }
+
+    /// Relinquishes only the given attempt, including a failed attempt that has already expired. Returns whether it still had the job.
+    @discardableResult
+    func release(_ lease: Lease) async throws -> Bool {
         if sql.dialect.name == "sqlite" {
-            try await sql.raw("""
+            let updated = try await sql.raw("""
                 UPDATE study_export_executions
                 SET attempt_id = NULL, lease_expires_at = NULL
                 WHERE id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID)
                   AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: lease.jobID))
+                RETURNING id
                 """)
-                .run()
-        } else {
-            try await sql.raw("SELECT public.trove_release_study_export(\(bind: lease.jobID), \(bind: lease.attemptID))").run()
+                .first()
+            return updated != nil
         }
+        let row = try await sql.raw("""
+            SELECT public.trove_release_study_export(\(bind: lease.jobID), \(bind: lease.attemptID)) AS released
+            """)
+            .first()
+        return try row?.decode(column: "released", as: Bool.self) == true
+    }
+
+    /// Orders this transaction after claims, renewals and publication of the job. SQLite serializes its writers.
+    func lock(_ jobID: UUID) async throws {
+        guard sql.dialect.name != "sqlite" else {
+            return
+        }
+        try await sql.raw("SELECT public.trove_lock_study_export_execution(\(bind: jobID))").run()
     }
 
     private func sweep(limit: Int, deletePrefix: (String) async throws -> Void) async throws -> ArtifactCleanupReport {

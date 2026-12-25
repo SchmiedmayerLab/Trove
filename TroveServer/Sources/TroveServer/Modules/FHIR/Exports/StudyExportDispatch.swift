@@ -15,6 +15,8 @@ struct StudyExportDispatch: Sendable {
         let requester: AuditActor
         let clientID: String?
         let version: Int64
+        /// The attempt of a worker that stopped without recording its failure. Its lease has expired.
+        let abandoned: StudyExportExecution.Lease?
     }
 
     let sql: any SQLDatabase
@@ -23,27 +25,36 @@ struct StudyExportDispatch: Sendable {
         sql.dialect.name == "sqlite" ? StudyExportExecution.sqliteClock : StudyExportExecution.postgresClock
     }
 
-    /// Do not change dispatch after another worker claims or publishes it, or the requester retries.
-    /// A temporary failure keeps the shortest wait.
+    /// A denied preparation waits for its requester instead of repeating itself.
+    static func isDenial(_ error: any Error) -> Bool {
+        (error as? ServerError)?.status == .forbidden
+    }
+
+    /// Records why a preparation did not finish. An attempt that had the lease gives it up in the same transaction and counts as
+    /// a failure. Without an attempt, nothing had started, and the next one follows after the shortest wait.
+    /// Changes nothing after another worker claimed or published the export, or after the requester retried.
     static func recordFailure(
-        _ candidate: Candidate, denied: Bool, on database: any Database, temporary: Bool = false, now: Date = .now
+        _ candidate: Candidate, denied: Bool, on database: any Database, of attempt: StudyExportExecution.Lease? = nil, now: Date = .now
     ) async throws {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        if sql.dialect.name == "sqlite" {
-            // SQLite serializes writers before the UPDATE reads the lease.
-            try await Self(sql: sql).updateFailure(candidate, denied: denied, temporary: temporary, now: now)
-            return
-        }
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let dispatch = Self(sql: sql)
-            guard try await dispatch.lockEligible(candidate, now: now) else {
-                return
-            }
+            let execution = StudyExportExecution(sql: sql)
             // Claims lock dispatch before execution. Renewals and publication lock execution only.
-            try await sql.raw("SELECT public.trove_lock_study_export_execution(\(bind: candidate.jobID))").run()
+            let isCurrent = try await dispatch.lockEligible(candidate, now: now)
+            if let attempt {
+                // A late worker no longer has the job, so it cannot count against the attempt that followed.
+                guard try await execution.release(attempt), isCurrent else {
+                    return
+                }
+            } else {
+                guard isCurrent else {
+                    return
+                }
+                try await execution.lock(candidate.jobID)
+            }
             // A new statement sees both the lease and any ready file committed while waiting.
-            try await dispatch.updateFailure(candidate, denied: denied, temporary: temporary, now: now)
+            try await dispatch.updateFailure(candidate, isAttempt: attempt != nil, denied: denied, now: now)
         }
     }
 
@@ -60,7 +71,7 @@ struct StudyExportDispatch: Sendable {
         }
         // Only the original requester can retry a blocked preparation of this capture.
         let retried = try await sql.raw("""
-            UPDATE study_export_dispatch SET denied = FALSE, not_before = \(bind: now), dispatch_version = dispatch_version + 1
+            UPDATE study_export_dispatch SET denied = FALSE, not_before = \(bind: now), failures = 0, dispatch_version = dispatch_version + 1
             WHERE job_id = \(bind: jobID) AND denied = TRUE AND requester_issuer = \(bind: actor.issuer)
               AND requester_subject = \(bind: actor.subject)
               AND requester_client_id IS NOT DISTINCT FROM \(bind: actor.executingClientID)
@@ -73,7 +84,7 @@ struct StudyExportDispatch: Sendable {
 
     func next(now: Date = .now) async throws -> Candidate? {
         guard let row = try await sql.raw("""
-            SELECT d.job_id, j.study_id, d.requester_issuer, d.requester_subject, d.requester_client_id, d.dispatch_version
+            SELECT d.job_id, j.study_id, d.requester_issuer, d.requester_subject, d.requester_client_id, d.dispatch_version, e.attempt_id
             FROM study_export_dispatch d
             JOIN study_export_jobs j ON j.id = d.job_id
             JOIN study_export_executions e ON e.id = d.job_id
@@ -83,12 +94,14 @@ struct StudyExportDispatch: Sendable {
             ORDER BY d.not_before, d.job_id LIMIT 1
             """)
             .first() else { return nil }
+        let job = try row.decode(column: "job_id", as: UUID.self)
         return try .init(
-            jobID: row.decode(column: "job_id"),
+            jobID: job,
             studyID: row.decode(column: "study_id"),
             requester: .init(issuer: row.decode(column: "requester_issuer"), subject: row.decode(column: "requester_subject")),
             clientID: row.decode(column: "requester_client_id"),
-            version: row.decode(column: "dispatch_version")
+            version: row.decode(column: "dispatch_version"),
+            abandoned: row.decode(column: "attempt_id", as: UUID?.self).map { .init(jobID: job, attemptID: $0) }
         )
     }
 
@@ -105,20 +118,30 @@ struct StudyExportDispatch: Sendable {
         return row != nil
     }
 
-    /// Foreground claims share the dispatch lock when a background request already exists.
+    /// Foreground claims share the dispatch lock when a background request already exists. A claim that takes over an abandoned
+    /// attempt counts it as a failure and changes the version, so its worker can no longer change the request.
     func lockForForegroundClaim(_ jobID: UUID) async throws {
-        guard sql.dialect.name != "sqlite" else {
-            return
+        if sql.dialect.name != "sqlite" {
+            _ = try await sql.raw("SELECT job_id FROM study_export_dispatch WHERE job_id = \(bind: jobID) FOR UPDATE").first()
         }
-        _ = try await sql.raw("SELECT job_id FROM study_export_dispatch WHERE job_id = \(bind: jobID) FOR UPDATE").first()
+        try await sql.raw("""
+            UPDATE study_export_dispatch SET failures = failures + 1, dispatch_version = dispatch_version + 1
+            WHERE job_id = \(bind: jobID)
+              AND EXISTS (SELECT 1 FROM study_export_executions WHERE id = \(bind: jobID) AND lease_expires_at <= \(leaseClock))
+            """)
+            .run()
     }
 
-    private func updateFailure(_ candidate: Candidate, denied: Bool, temporary: Bool, now: Date) async throws {
-        // Every change of the request raises its version. An export that keeps failing locks its participants less and less often.
-        let delay = temporary ? 30 : min(30 * pow(2, Double(min(candidate.version, 10) - 1)), 900)
-        let next = now.addingTimeInterval(delay)
+    private func updateFailure(_ candidate: Candidate, isAttempt: Bool, denied: Bool, now: Date) async throws {
+        guard let row = try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: candidate.jobID)").first() else {
+            throw ServerError.unexpectedError
+        }
+        let failures = try row.decode(column: "failures", as: Int64.self) + (isAttempt ? 1 : 0)
+        // An export that keeps failing reads and locks its participants less and less often.
+        let delay = isAttempt ? min(30 * pow(2, Double(min(failures, 6) - 1)), 900) : 30
         try await sql.raw("""
-            UPDATE study_export_dispatch SET not_before = \(bind: next), denied = \(bind: denied), dispatch_version = dispatch_version + 1
+            UPDATE study_export_dispatch SET not_before = \(bind: now.addingTimeInterval(delay)), denied = \(bind: denied),
+                failures = \(bind: failures), dispatch_version = dispatch_version + 1
             WHERE job_id = \(bind: candidate.jobID) AND dispatch_version = \(bind: candidate.version) AND denied = FALSE
               AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: candidate.jobID))
               AND NOT EXISTS (

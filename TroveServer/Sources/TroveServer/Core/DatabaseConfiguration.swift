@@ -95,8 +95,12 @@ public enum DatabaseConfiguration: Sendable {
             as: exportDisclosuresID,
             isDefault: false
         )
+        var lease = configuration
+        // Publication holds the execution of its export until it commits. The heartbeat skips that renewal, because the
+        // connection also serves the other exports.
+        lease.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "2s"))
         app.databases.use(
-            .postgres(configuration: configuration, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
+            .postgres(configuration: lease, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
         )
     }
 

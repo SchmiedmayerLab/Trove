@@ -93,11 +93,14 @@ actor StudyExportWorkerLoop {
         guard let candidate = try await dispatch.next() else {
             return
         }
-        // Until the requester is resolved, a failure has read and locked no record, so the next attempt needs no longer wait.
-        var resolved = false
+        if let abandoned = candidate.abandoned {
+            // The worker of this attempt stopped before it could record a failure. Without this, an export that stops its
+            // process every time would start again as soon as its lease expires.
+            try await StudyExportDispatch.recordFailure(candidate, denied: false, on: studies.repository.database, of: abandoned)
+            return
+        }
         do {
             let actor = try await identity.resolve(candidate, using: studies.authorizationService.grantorAuthority)
-            resolved = true
             try Task.checkCancellation()
             try await AuthContext.$current.withValue(actor) {
                 _ = try await studies.executeStudyExport(
@@ -106,10 +109,9 @@ actor StudyExportWorkerLoop {
             }
         } catch {
             try Task.checkCancellation()
-            let denied = (error as? ServerError)?.status == .forbidden
-            try await StudyExportDispatch.recordFailure(
-                candidate, denied: denied, on: studies.repository.database, temporary: !resolved || ServerError.busy(for: error) != nil
-            )
+            let denied = StudyExportDispatch.isDenial(error)
+            // An attempt that had started recorded its failure and changed the request, so this applies only to one that had not.
+            try await StudyExportDispatch.recordFailure(candidate, denied: denied, on: studies.repository.database)
             if !denied {
                 throw error
             }

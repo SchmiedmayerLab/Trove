@@ -24,7 +24,7 @@ struct StudyExportPrivilegesTests {
         try await sql.raw("GRANT SELECT ON public.study_export_executions TO \(ident: role)").run()
         try await sql.raw("GRANT INSERT (id) ON public.study_export_executions TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT, INSERT ON public.study_export_dispatch TO \(ident: role)").run()
-        try await sql.raw("GRANT UPDATE (not_before, denied, dispatch_version) ON public.study_export_dispatch TO \(ident: role)").run()
+        try await sql.raw("GRANT UPDATE (not_before, denied, dispatch_version, failures) ON public.study_export_dispatch TO \(ident: role)").run()
         try await sql.raw("""
             GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
                 public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid) TO \(ident: role)
@@ -231,7 +231,7 @@ struct StudyExportPrivilegesTests {
         }
     }
 
-    @Test(arguments: ["SELECT", "INSERT", "UPDATE (not_before)", "UPDATE (denied)", "UPDATE (dispatch_version)"])
+    @Test(arguments: ["SELECT", "INSERT", "UPDATE (not_before)", "UPDATE (denied)", "UPDATE (dispatch_version)", "UPDATE (failures)"])
     func missingRuntimeDispatchGrantsAreRejected(privilege: String) async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
             try await fixture.admin.raw("REVOKE \(unsafeRaw: privilege) ON public.study_export_dispatch FROM \(ident: fixture.role)").run()
@@ -414,7 +414,8 @@ extension StudyExportPrivilegesTests {
             )
             let dispatch = StudyExportDispatch(sql: sql)
             let candidate = try #require(try await dispatch.next())
-            try await StudyExportDispatch.recordFailure(candidate, denied: true, on: fixture.database)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(candidate.jobID))
+            try await StudyExportDispatch.recordFailure(candidate, denied: true, on: fixture.database, of: lease)
             #expect(try await dispatch.preparation(for: candidate.jobID) == .blocked)
             await #expect {
                 try await StudyExportDispatchDatabaseTests.insert(UUID(), on: sql)

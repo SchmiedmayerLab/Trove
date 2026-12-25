@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import AsyncKit
 import Fluent
 import Foundation
 import GroveFHIRContract
@@ -12,64 +13,48 @@ import TroveAPIClient
 import VaporTesting
 
 
-/// Holds the next callers of `pass`. The authority check after `arm` is the one that publication makes while it holds its locks.
-private actor ExportGate {
-    private var expected = 0
-    private var held: [CheckedContinuation<Void, Never>] = []
-    private let reached = AsyncStream<Void>.makeStream()
-
-    func arm(_ count: Int = 1) {
-        expected = count
-    }
-
-    func pass() async {
-        guard expected > 0 else {
-            return
-        }
-        expected -= 1
-        if expected == 0 { reached.continuation.finish() }
-        await withCheckedContinuation { held.append($0) }
-    }
-
-    func waitUntilReached() async {
-        for await _ in reached.stream {}
-    }
-
-    func open() {
-        expected = 0
-        held.forEach { $0.resume() }
-        held = []
-    }
-
-    nonisolated func authority() -> GrantorAuthorityProvider {
-        GrantorAuthorityProvider { actor in
-            await self.pass()
-            return try await FrozenStudyExportTests.live.fetch(actor)
-        }
-    }
-}
-
-
 /// An export must not take the connections of other work, and work that has to wait for its locks can be repeated.
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil), .timeLimit(.minutes(5)))
 struct ExportConnectionTests {
+    private struct Pool {
+        let sql: any SQLDatabase
+        let limit: Int
+        let timeouts: [String]
+    }
+
     @Test
     func eachPoolKeepsItsLimitAndTimeouts() async throws {
         try await TestApp.withApp { app, _ in
-            let exports = app.grove[StudyService.self].exportDatabases
-            var sessions: Set<Int> = []
-            for (database, limit, timeouts) in [
-                (app.db, DatabaseConfiguration.ConnectionLimit.requests, ["5s", "0", "0"]),
-                (exports.preparation, DatabaseConfiguration.ConnectionLimit.exports, ["0", "15min", "5min"]),
-                (exports.disclosure, DatabaseConfiguration.ConnectionLimit.exportDisclosures, ["5s", "15min", "5min"])
-            ] {
-                let sql = try #require(database as? any SQLDatabase)
-                let used = try await Self.sessions(starting: 2 * limit, on: sql)
-                #expect(used.count == limit)
-                #expect(sessions.isDisjoint(with: used))
-                sessions.formUnion(used)
-                for (setting, value) in zip(["lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"], timeouts) {
-                    let row = try #require(try await sql.raw("SELECT current_setting(\(bind: setting)) AS value").first())
+            let service = app.grove[StudyService.self]
+            let exports = service.exportDatabases
+            let pools = try [
+                Pool(sql: #require(app.db as? any SQLDatabase), limit: DatabaseConfiguration.ConnectionLimit.requests, timeouts: ["5s", "0", "0"]),
+                Pool(
+                    sql: #require(exports.preparation as? any SQLDatabase),
+                    limit: DatabaseConfiguration.ConnectionLimit.exports,
+                    timeouts: ["0", "15min", "5min"]
+                ),
+                Pool(
+                    sql: #require(exports.disclosure as? any SQLDatabase),
+                    limit: DatabaseConfiguration.ConnectionLimit.exportDisclosures,
+                    timeouts: ["5s", "15min", "5min"]
+                ),
+                Pool(sql: service.exportLeaseHeartbeat.sql, limit: DatabaseConfiguration.ConnectionLimit.exportLease, timeouts: ["2s", "0", "0"])
+            ]
+            let used = try await withThrowingTaskGroup(of: (limit: Int, sessions: Set<Int>).self) { group in
+                for pool in pools {
+                    group.addTask { (pool.limit, try await Self.sessions(filling: pool.sql, to: pool.limit)) }
+                }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+            #expect(used.count == pools.count)
+            for pool in used {
+                #expect(pool.sessions.count == pool.limit)
+            }
+            #expect(used.reduce(into: Set<Int>()) { $0.formUnion($1.sessions) }.count == pools.reduce(0) { $0 + $1.limit })
+            for pool in pools {
+                for (setting, value) in zip(["lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"], pool.timeouts) {
+                    let row = try #require(try await pool.sql.raw("SELECT current_setting(\(bind: setting)) AS value").first())
                     let current = try row.decode(column: "value", as: String.self)
                     #expect(current == value, "\(setting)")
                 }
@@ -88,22 +73,20 @@ struct ExportConnectionTests {
                 let id = try await service.createStudyExport(studyID: study, input: Self.request()).id.requireId()
                 let gate = ExportGate()
                 await gate.arm(DatabaseConfiguration.ConnectionLimit.exports)
-                let holders = Task {
+                let preparation = service.exportDatabases.preparation
+                let holders = try await gate.hold({
                     try await withThrowingTaskGroup(of: Void.self) { group in
                         for _ in 0..<DatabaseConfiguration.ConnectionLimit.exports {
-                            group.addTask {
-                                try await service.exportDatabases.preparation.transaction { _ in await gate.pass() }
-                            }
+                            group.addTask { try await preparation.transaction { _ in await gate.pass() } }
                         }
                         try await group.waitForAll()
                     }
-                }
-                await gate.waitUntilReached()
-                #expect(try await service.studyExportManifest(studyID: study, id: id).status == .queued)
-                let refusal = await #expect(throws: (any Error).self) { try await service.executeStudyExport(studyID: study, id: id) }
-                #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
-                await gate.open()
-                try await holders.value
+                }, while: {
+                    #expect(try await service.studyExportManifest(studyID: study, id: id).status == .queued)
+                    let refusal = await #expect(throws: (any Error).self) { try await service.executeStudyExport(studyID: study, id: id) }
+                    #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
+                })
+                try holders.get()
                 #expect(try await service.executeStudyExport(studyID: study, id: id).status == .ready)
             }
         }
@@ -120,21 +103,20 @@ struct ExportConnectionTests {
             let service = app.grove[StudyService.self]
             let gate = ExportGate()
             await gate.arm()
-            let export = Task {
+            let export = try await gate.hold({
                 try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
                     let capture = try await service.createStudyExport(studyID: study, input: Self.request())
                     try await StudyService.$renderTransactionEnds.withValue({ await gate.pass() }) {
                         _ = try await service.executeStudyExport(studyID: study, id: capture.id.requireId())
                     }
                 }
-            }
-            await gate.waitUntilReached()
-            try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "during-rendering")
-            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
-            }
-            await gate.open()
-            let refusal = await #expect(throws: ServerError.self) { try await export.value }
+            }, while: {
+                try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "during-rendering")
+                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
+                }
+            })
+            let refusal = #expect(throws: ServerError.self) { try export.get() }
             #expect(refusal?.status == .forbidden)
             let sql = try #require(app.db as? any SQLDatabase)
             #expect(try await sql.raw("SELECT id FROM study_export_files").all().isEmpty)
@@ -286,16 +268,29 @@ struct ExportConnectionTests {
 
 
 extension ExportConnectionTests {
-    private static func sessions(starting count: Int, on sql: any SQLDatabase) async throws -> Set<Int> {
-        try await withThrowingTaskGroup(of: Int.self) { group in
-            for _ in 0..<count {
-                group.addTask {
-                    let row = try await sql.raw("SELECT pg_backend_pid() AS pid, pg_sleep(0.5)::text").first()
-                    return try #require(row).decode(column: "pid", as: Int.self)
+    /// Holds as many connections as the pool may open and requires that a further statement gets none.
+    private static func sessions(filling sql: any SQLDatabase, to limit: Int) async throws -> Set<Int> {
+        let database = try #require(sql as? any Database)
+        let gate = ExportGate()
+        await gate.arm(limit)
+        let sessions = try await gate.hold({
+            try await withThrowingTaskGroup(of: Int.self) { group in
+                for _ in 0..<limit {
+                    group.addTask {
+                        try await database.transaction { transaction in
+                            let sql = try #require(transaction as? any SQLDatabase)
+                            let row = try #require(try await sql.raw("SELECT pg_backend_pid() AS pid").first())
+                            await gate.pass()
+                            return try row.decode(column: "pid", as: Int.self)
+                        }
+                    }
                 }
+                return try await group.reduce(into: Set<Int>()) { $0.insert($1) }
             }
-            return try await group.reduce(into: Set<Int>()) { $0.insert($1) }
-        }
+        }, while: {
+            await #expect(throws: ConnectionPoolTimeoutError.self) { try await sql.raw("SELECT 1").run() }
+        })
+        return try sessions.get()
     }
 
     /// Reads the manifest several times at once and returns for each read whether it was refused as busy.
@@ -372,22 +367,15 @@ extension ExportConnectionTests {
             try await service.createStudyExport(studyID: study, input: request(subjects: [fixture.enrollmentIDs[0]])).id.requireId()
         }
         await gate.arm()
-        let export = Task {
+        let export = try await gate.hold({
             try await AuthContext.$current.withValue(actor) { try await service.executeStudyExport(studyID: study, id: id) }
-        }
-        await gate.waitUntilReached()
-        // Work that does not need the locked rows continues, such as the search of the export worker.
-        let sql = try #require(app.db as? any SQLDatabase)
-        #expect(try await StudyExportDispatch(sql: sql).next() == nil)
-        do {
+        }, while: {
+            // Work that does not need the locked rows continues, such as the search of the export worker.
+            let sql = try #require(app.db as? any SQLDatabase)
+            #expect(try await StudyExportDispatch(sql: sql).next() == nil)
             try await body(id)
-        } catch {
-            await gate.open()
-            _ = try? await export.value
-            throw error
-        }
-        await gate.open()
-        #expect(try await export.value.status == .ready)
+        })
+        #expect(try export.get().status == .ready)
     }
 
     private static func withJournal(_ operation: (EventDeliveryJournal) async throws -> Void) async throws {
