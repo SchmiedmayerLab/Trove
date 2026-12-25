@@ -111,6 +111,7 @@ struct StudyReadinessCheckTests {
     @Test(arguments: [
         (["en"], ["en-US"]),
         (["en"], ["en-GB"]),
+        (["en-GB"], ["en-US"]),
         (["en-GB", "de"], ["en-GB", "de-AT", "fr-FR"]),
         (["zh-Hant"], ["zh-HK"])
     ])
@@ -125,7 +126,7 @@ struct StudyReadinessCheckTests {
         MissingConsent(languages: ["en", "de"], texts: ["en-US": "Text"], paths: ["consent.de-DE"]),
         MissingConsent(languages: ["en", "de"], texts: ["de-DE": "Text"], paths: ["consent.en-US"]),
         MissingConsent(languages: ["en", "de"], paths: ["consent.de-DE", "consent.en-US"]),
-        MissingConsent(languages: ["en-GB"], texts: ["en-US": "Text"], paths: ["consent.en-GB"]),
+        MissingConsent(languages: ["en-GB", "de"], texts: ["en-US": "Text"], paths: ["consent.de-DE"]),
         MissingConsent(languages: ["zh-Hant"], texts: ["zh-CN": "Text"], paths: ["consent.zh-TW"])
     ])
     func aMissingOrBlankConsentIsABlockerForItsLanguage(missing: MissingConsent) throws {

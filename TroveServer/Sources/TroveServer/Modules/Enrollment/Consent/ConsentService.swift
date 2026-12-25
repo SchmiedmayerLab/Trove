@@ -74,7 +74,14 @@ final class ConsentService: Module, @unchecked Sendable {
         guard let published = try await publishedStudyRepository.find(studyId: enrollment.$study.id, revision: revision) else {
             throw ServerError.notFound("Reviewed study revision not found")
         }
-        return try ConsentPresentation(published: published, locale: locale)
+        // The publication does not record the study's main language, so the current draft provides it.
+        let study = try await Study.find(enrollment.$study.id, on: repository.database)
+        guard let selected = ConsentPresentation.locale(
+            for: locale, sourceLanguage: study?.details.sourceLanguage, in: published.consentSnapshot
+        ) else {
+            throw ServerError.conflict("The study revision has no consent presentation")
+        }
+        return try ConsentPresentation(published: published, locale: selected.description)
     }
 
     // The endpoint's explicit command fields are grouped internally after authorization.

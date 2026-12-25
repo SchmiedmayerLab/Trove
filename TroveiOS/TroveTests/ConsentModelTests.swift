@@ -151,7 +151,7 @@ struct ConsentModelTests {
         let fixture = Fixture()
         switch field {
         case "digest": fixture.value.presentation.digest = String(repeating: "0", count: 64)
-        case "locale": fixture.value.presentation.locale = "de-DE"
+        case "locale": fixture.value.presentation.locale = ""
         case "revision": fixture.value.revision = 2
         default: fixture.value.enrollmentStateVersion = 0
         }
@@ -195,7 +195,7 @@ struct ConsentModelTests {
         switch field {
         case "enrollment": record.enrollmentId = UUID().uuidString
         case "proof": record.presentation = nil
-        case "locale": record.presentation?.locale = "de-DE"
+        case "locale": record.presentation?.locale = ""
         case "digest": record.presentation?.digest = "invalid"
         case "version": record.acceptedEnrollmentVersion = 0
         default: record.id = "invalid"

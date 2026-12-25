@@ -403,19 +403,13 @@ extension ConsentSafetyIntegrationTests {
     }
 
     @Test
-    func unavailableLocaleCannotIssuePresentationOrAcceptNewConsent() async throws {
+    func aLocaleThatWasNotShownCannotBeSubmitted() async throws {
         try await TestApp.withApp(token: .participant(subject: Self.subject)) { app, token in
             let enrollment = try await Self.fixture(on: app)
             let id = try enrollment.requireId().uuidString
-            var presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: id, token: token)
+            var presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: id, token: token, locale: "de-DE")
+            #expect(presentation.presentation.locale == "en-US")
             presentation.presentation.locale = "de-DE"
-            try await app.test(
-                .GET,
-                "\(apiBasePath)/participant/enrollments/\(id)/consent-presentation?locale=de-DE",
-                beforeRequest: { $0.bearerAuth(token) }
-            ) { response in
-                #expect(response.status == .conflict)
-            }
             try await app.test(.POST, "\(apiBasePath)/participant/enrollments/\(id)/consents", beforeRequest: { request in
                 request.bearerAuth(token)
                 try request.encodeMultipartConsentBody(
