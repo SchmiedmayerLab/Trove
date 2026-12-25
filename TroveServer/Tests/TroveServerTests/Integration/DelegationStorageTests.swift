@@ -53,7 +53,7 @@ struct DelegationStorageTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let studyID = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId()).requireId()
             let service = app.grove[DelegationService.self]
-            let instant = TaskClock.now()
+            let instant = Date().flooredToMicrosecond
             try await AuthContext.$current.withValue(context(subject: "owner", admin: true)) {
                 let grant = try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
                     try await create(service: service, studyID: studyID)

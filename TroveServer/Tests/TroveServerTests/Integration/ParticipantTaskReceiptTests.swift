@@ -183,7 +183,7 @@ struct ParticipantTaskReceiptTests {
             let service = app.grove[ConsentService.self]
             let session = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) { try await Fixture.start(task, on: app) }
             let command = UUID()
-            let instant = TaskClock.now().addingTimeInterval(1)
+            let instant = Date().addingTimeInterval(1).flooredToMicrosecond
             let expected = try TroveDateTranscoder().encode(instant)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
@@ -209,7 +209,7 @@ struct ParticipantTaskReceiptTests {
     func aWithdrawalTimeFinerThanTheDatabaseStoresReadsTheSameLater() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let enrollmentID = try await Fixture.assign(app: app, researcher: researcher).task.enrollmentId.requireId()
-            let instant = TaskClock.now()
+            let instant = Date().flooredToMicrosecond
             let withdrawn = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
                     try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: enrollmentID)
