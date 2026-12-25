@@ -1,0 +1,122 @@
+// This source file is part of the Trove open-source project
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+import Fluent
+import Foundation
+import SQLKit
+
+
+/// Brings the credential of a route generation to an active version, also while other runs and administrators change it.
+extension InferenceProvisioning {
+    private enum CredentialState: Sendable {
+        /// No further step is needed or allowed.
+        case settled(Credential)
+        case confirmed(UUID)
+        case pending(UUID)
+        case empty(registered: Bool, previous: PreviousCredential?)
+    }
+
+    private struct VersionRow: Decodable {
+        enum CodingKeys: String, CodingKey {
+            case revoked, state
+            case versionID = "version_id"
+        }
+
+        let revoked: Bool
+        let versionID: UUID?
+        let state: String?
+    }
+
+    /// Reads the credential with all of its versions in one statement, after the previous credential. In this order, a key
+    /// that another run carried before the previous credential was revoked is always seen.
+    private func observe(_ route: RouteRegistration) async throws -> CredentialState {
+        try await service.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            guard let sql = transaction as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
+            let previous = try await previousCredential(route, on: sql)
+            let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
+            let rows = try await sql.raw("""
+                SELECT credential.revocation_audit_id IS NOT NULL AS revoked, version.id AS version_id, version.state
+                FROM integration_credentials AS credential
+                LEFT JOIN integration_credential_versions AS version ON version.credential_id = credential.id
+                WHERE credential.id = \(bind: credentialID)
+                """)
+                .all(decoding: VersionRow.self)
+            func version(in states: Set<String>) -> UUID? {
+                rows.first { states.contains($0.state ?? "") }?.versionID
+            }
+            let state: CredentialState = if rows.contains(where: \.revoked) {
+                .settled(.revoked)
+            } else if version(in: ["active", "retired"]) != nil {
+                .settled(.kept)
+            } else if let confirmed = version(in: ["confirmed"]) {
+                .confirmed(confirmed)
+            } else if let pending = version(in: ["dispatching", "uncertain"]) {
+                .pending(pending)
+            } else if previous?.revoked == true {
+                .settled(.previousRevoked)
+            } else {
+                .empty(registered: !rows.isEmpty, previous: previous)
+            }
+            return state
+        }
+    }
+
+    /// Takes the step that the stored state asks for, and derives the outcome of a step that activated no version from the
+    /// state after it, because another run or an administrator may have changed the credential meanwhile.
+    func settleCredential(_ route: RouteRegistration, configured: InferenceConnectionService.Route) async throws -> Credential {
+        var ended: Result<Credential, any Error>?
+        // Each step runs once, and only a refused activation is repeated.
+        for _ in 0..<5 {
+            let step: () async throws -> Credential
+            switch try await observe(route) {
+            case let .settled(credential):
+                return credential
+            case let .confirmed(version):
+                step = {
+                    try await service.activateConfirmedPlatformCredential(firstWrite(version, of: route), access: access)
+                    return .recovered
+                }
+            case let .pending(version):
+                if let ended {
+                    return try ended.get()
+                }
+                step = {
+                    let recovered = try await service.recoverPlatformCredentialFirstWrite(firstWrite(version, of: route), access: access)
+                    return recovered ? .recovered : .unconfirmed
+                }
+            case let .empty(registered, previous):
+                // An unconfirmed write that is gone was refused in the run that sent it, so this run writes.
+                if let credential = try ended?.get(), credential != .unconfirmed {
+                    return credential
+                }
+                step = {
+                    try await writeFirstVersion(route, registered: registered, previous: previous, configured: configured)
+                }
+            }
+            do {
+                let credential = try await step()
+                if credential.isUsable {
+                    return credential
+                }
+                ended = .success(credential)
+            } catch where !(error is CancellationError) {
+                ended = .failure(error)
+            }
+        }
+        _ = try ended?.get()
+        throw InferenceConnectionService.Failure.unavailable
+    }
+
+    private func firstWrite(
+        _ version: UUID, of route: RouteRegistration
+    ) -> InferenceConnectionService.PlatformCredentialRotationRequest {
+        .init(
+            route: reviewed(route),
+            credentialID: Self.credentialID(routeID: route.id, generation: route.generation),
+            versionID: version,
+            expectedVersionID: nil
+        )
+    }
+}

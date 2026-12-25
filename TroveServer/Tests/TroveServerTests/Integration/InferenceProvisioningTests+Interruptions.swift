@@ -63,6 +63,13 @@ extension InferenceProvisioningTests {
         try await sql.raw("DROP TRIGGER refuse_provisioning_audit \(table)").run()
     }
 
+    /// Runs the provisioning, which stops because the audit event of the action is refused.
+    static func stop(_ provisioning: InferenceProvisioning, before action: String, on app: Application) async throws {
+        try await refusingAudits(of: action, target: nil, on: app) {
+            await #expect(throws: (any Error).self) { try await provisioning.run() }
+        }
+    }
+
     @Test
     func aRunStoppedBeforeTheActivationIsCompletedByTheNextOne() async throws {
         try await Self.withApp { app in
@@ -178,29 +185,56 @@ extension InferenceProvisioningTests {
         }
     }
 
-    @Test
-    func aRunActivatesItsWriteThatAnotherOneConfirmedAndLeft() async throws {
+    @Test(arguments: [
+        ("integration.platform.credential.activated", "confirmed", InferenceProvisioning.Credential.recovered),
+        ("integration.credential.assigned", "active", InferenceProvisioning.Credential.kept)
+    ])
+    func aRunCompletesItsWriteThatAnotherOneConfirmedAndLeft(
+        stop: String, state: String, outcome: InferenceProvisioning.Credential
+    ) async throws {
         try await Self.withApp { app in
             let store = SecretStore()
             let provider = Provider()
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
             store.beforeNextWriteAnswer.withLock {
                 $0 = {
-                    // The other run confirms the write and fails to activate it.
-                    try await Self.refusingAudits(of: "integration.platform.credential.activated", target: nil, on: app) {
-                        await #expect(throws: (any Error).self) {
-                            try await Self.provisioning(store, provider: provider, on: app).run()
-                        }
-                    }
-                    #expect(try await Self.versionStates(credential, on: app) == ["confirmed"])
+                    try await Self.stop(try Self.provisioning(store, provider: provider, on: app), before: stop, on: app)
+                    #expect(try await Self.versionStates(credential, on: app) == [state])
                 }
             }
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(
-                registrations: [.registered], credentials: [.imported], assignments: 1, defaultSelected: true, eligibilityGrants: 1
+                registrations: [.registered], credentials: [outcome], assignments: 1, defaultSelected: true, eligibilityGrants: 1
             ))
             #expect(try await Self.versionStates(credential, on: app) == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
+            #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    @Test
+    func aLookupThatFoundNothingFollowsAWriteThatWasCompletedMeanwhile() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            try await Self.interrupt(try Self.provisioning(store, provider: provider, on: app), by: .lostResponse, store: store)
+            // The store has no version when it looks, and another run completes the write before the answer arrives.
+            let written = store.versions.withLock { versions in
+                defer { versions.removeAll() }
+                return versions
+            }
+            store.beforeNextLocateAnswer.withLock {
+                $0 = {
+                    store.versions.withLock { $0 = written }
+                    try await Self.stop(
+                        try Self.provisioning(store, provider: provider, on: app), before: "integration.credential.assigned", on: app
+                    )
+                }
+            }
+            let report = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(report == .init(
+                registrations: [.unchanged], credentials: [.kept], assignments: 1, defaultSelected: true, eligibilityGrants: 1
+            ))
             #expect(provider.reads.withLock { $0 } == 1)
         }
     }

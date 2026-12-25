@@ -83,7 +83,7 @@ struct InferenceProvisioning: Sendable {
     enum Credential: Equatable, Sendable {
         /// The provider key from the source was written and activated in this run.
         case imported
-        /// A first write that was interrupted before this run, such as one whose response was lost, was activated in this run.
+        /// An interrupted first write, such as one whose response was lost, was activated in this run.
         case recovered
         /// The key of the previous generation's active credential was written and activated in this run.
         case carried
@@ -99,6 +99,11 @@ struct InferenceProvisioning: Sendable {
         case refused(String)
         /// The deployment names no credential source.
         case noSource
+
+        /// Whether the credential has an active version that the route's teams can use.
+        var isUsable: Bool {
+            [.imported, .recovered, .carried, .kept].contains(self)
+        }
     }
 
     struct Report: Equatable, Sendable {
@@ -157,7 +162,7 @@ struct InferenceProvisioning: Sendable {
             }
             let credential = try await provisionCredential(route, configured: configured, report: &report)
             report.credentials.append(credential)
-            if [.imported, .recovered, .carried, .kept].contains(credential) {
+            if credential.isUsable {
                 selectable.append((route, configured))
             }
         }
@@ -271,63 +276,24 @@ extension InferenceProvisioning {
 
 
 extension InferenceProvisioning {
-    private struct VersionRow: Decodable {
-        let id: UUID
-        let state: String
-    }
-
     private static func teamExists(_ groupID: UUID, on sql: any SQLDatabase) async throws -> Bool {
         let row = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: groupID)").first()
         return row != nil
     }
 
-    private func reviewed(_ route: RouteRegistration) -> InferenceConnectionService.ReviewedCredentialRoute {
+    func reviewed(_ route: RouteRegistration) -> InferenceConnectionService.ReviewedCredentialRoute {
         .init(id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256)
     }
 
     private func provisionCredential(
         _ route: RouteRegistration, configured: InferenceConnectionService.Route, report: inout Report
     ) async throws -> Credential {
-        guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
-        let reviewed = reviewed(route)
-        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
-        let registered = try await sql.raw("""
-            SELECT revocation_audit_id IS NOT NULL AS revoked FROM integration_credentials WHERE id = \(bind: credentialID)
-            """)
-            .first(decodingColumn: "revoked", as: Bool.self)
-        if registered == true {
-            return .revoked
+        let credential = try await settleCredential(route, configured: configured)
+        if credential.isUsable {
+            let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
+            try await assign(credentialID, route: reviewed(route), teams: configured.platformTeams, report: &report)
         }
-        let versions = try await sql.raw("""
-            SELECT id, state FROM integration_credential_versions WHERE credential_id = \(bind: credentialID)
-            """)
-            .all(decoding: VersionRow.self)
-        let outcome: Credential
-        if versions.contains(where: { ["active", "retired"].contains($0.state) }) {
-            outcome = .kept
-        } else if let pending = versions.first(where: { ["dispatching", "uncertain"].contains($0.state) }) {
-            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-                route: reviewed, credentialID: credentialID, versionID: pending.id, expectedVersionID: nil
-            )
-            guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
-                return .unconfirmed
-            }
-            outcome = .recovered
-        } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
-            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-                route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
-            )
-            try await service.activateConfirmedPlatformCredential(request, access: access)
-            outcome = .recovered
-        } else {
-            let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
-            guard [.imported, .carried, .kept].contains(written) else {
-                return written
-            }
-            outcome = written
-        }
-        try await assign(credentialID, route: reviewed, teams: configured.platformTeams, report: &report)
-        return outcome
+        return credential
     }
 
     /// Assigns the credential to each route team that exists and never had an assignment of it.

@@ -1507,7 +1507,7 @@ The latest decision of an administrator stays: after an administrator revoked th
 Revoking an earlier credential at any time also revokes every later one that still holds the key carried from it, so register the provider's new key on the current generation before revoking an old credential of a route in use.
 A key that a person enters counts as a new key in every route, so the revocation does not find a key that was entered again by hand. To withdraw a key itself, revoke it at the provider as well.
 A credential that never held a key, such as an unconfirmed one that was revoked, does not count as a revoked key.
-A write that the secret store refuses fails the Job, so the sync runs it again.
+A write or a lookup that the secret store refuses fails the Job, so the sync runs it again.
 Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.
 When the Job reports an unconfirmed credential, revoke it as a platform administrator and register one with the provider's key.
 

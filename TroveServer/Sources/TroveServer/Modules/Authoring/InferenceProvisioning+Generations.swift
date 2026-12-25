@@ -65,30 +65,24 @@ extension InferenceProvisioning {
         .max { $0.0 < $1.0 }?.1
     }
 
-    /// Writes the first version of the generation's credential: the key of the previous generation's active credential,
-    /// none when an administrator revoked that credential, and otherwise the key from the source.
+    /// Writes the first version of the generation's credential: the key of the previous generation's active credential, and
+    /// otherwise the key from the source.
     func writeFirstVersion(
-        _ route: RouteRegistration, credentialID: UUID, registered: Bool, configured: InferenceConnectionService.Route
+        _ route: RouteRegistration, registered: Bool, previous: PreviousCredential?, configured: InferenceConnectionService.Route
     ) async throws -> Credential {
-        guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
-        let reviewed = InferenceConnectionService.ReviewedCredentialRoute(
-            id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
-        )
         let carriedFrom: UUID?
         let source: ReadCredential
-        switch try await previousCredential(route, on: sql) {
-        case let previous? where previous.revoked:
-            return .previousRevoked
-        case let previous? where previous.active != nil:
+        if let previous, previous.active != nil {
             carriedFrom = previous.id
             source = { try await carriedKey(previous, configured: configured) }
-        default:
-            guard let readCredential else {
-                return .noSource
-            }
+        } else if let readCredential {
             carriedFrom = nil
             source = readCredential
+        } else {
+            return .noSource
         }
+        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
+        let reviewed = reviewed(route)
         if !registered {
             try await service.changePlatformCredential(.register(id: credentialID, label: Self.credentialLabel), route: reviewed, access: access)
         }
@@ -100,48 +94,9 @@ extension InferenceProvisioning {
             return carriedFrom == nil ? .imported : .carried
         } catch let ManagedCredentialVault.Failure.rejected(code) {
             return .refused(code)
-        } catch where !(error is CancellationError) {
-            return try await outcome(of: error, request: request, route: route, on: sql)
-        }
-    }
-
-    /// The state of the credential after a first write that this run could not complete, because an administrator revoked a
-    /// credential or another run settled the version meanwhile. Any other error is thrown again.
-    private func outcome(
-        of error: any Error,
-        request: InferenceConnectionService.PlatformCredentialRotationRequest,
-        route: RouteRegistration,
-        on sql: any SQLDatabase
-    ) async throws -> Credential {
-        if try await previousCredential(route, on: sql)?.revoked == true {
-            return .previousRevoked
-        }
-        let revoked = try await sql.raw("""
-            SELECT id FROM integration_credentials WHERE id = \(bind: request.credentialID) AND revocation_audit_id IS NOT NULL
-            """)
-            .first()
-        if revoked != nil {
-            return .revoked
-        }
-        let settled = try await sql.raw("""
-            SELECT id FROM integration_credential_versions
-            WHERE credential_id = \(bind: request.credentialID) AND state IN ('active', 'retired')
-            """)
-            .first()
-        if settled != nil {
-            return .kept
-        }
-        guard case ManagedCredentialVault.Failure.writeUnconfirmed = error else { throw error }
-        let confirmed = try await sql.raw("""
-            SELECT id FROM integration_credential_versions WHERE id = \(bind: request.versionID) AND state = 'confirmed'
-            """)
-            .first()
-        guard confirmed != nil else {
+        } catch ManagedCredentialVault.Failure.writeUnconfirmed {
             return .unconfirmed
         }
-        // Another run confirmed this attempt and stopped before the activation.
-        try await service.activateConfirmedPlatformCredential(request, access: access)
-        return request.carriedFrom == nil ? .imported : .carried
     }
 
     /// Reads the key of the previous generation's active version from the vault and checks its binding.

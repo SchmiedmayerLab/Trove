@@ -29,6 +29,8 @@ extension InferenceProvisioningTests {
         let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Runs once when the next read is answered.
         let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next lookup is answered, after the store looked.
+        let beforeNextLocateAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Whether the next write is refused without an effect.
         let refusesNextWrite = Mutex(false)
 
@@ -51,7 +53,7 @@ extension InferenceProvisioningTests {
                         return remaining > 0
                     }
                     return .init(response: {
-                        try await self.runWriteHook()
+                        try await self.runHook(self.beforeNextWriteAnswer)
                         guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
                         return .init(resource: resource.name, version: version, secretARN: arn)
                     }, cancel: {})
@@ -59,7 +61,7 @@ extension InferenceProvisioningTests {
             } prepareRead: { reference in
                 {
                     .init(response: {
-                        try await self.runReadHook()
+                        try await self.runHook(self.beforeNextReadAnswer)
                         guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
                             throw ManagedCredentialVault.Failure.unavailable
                         }
@@ -70,8 +72,10 @@ extension InferenceProvisioningTests {
                 {
                     self.locates.withLock { $0 += 1 }
                     let version = attempt.uuidString.lowercased()
+                    let found = self.versions.withLock { $0[version] != nil }
                     return .init(response: {
-                        guard self.versions.withLock({ $0[version] }) != nil else {
+                        try await self.runHook(self.beforeNextLocateAnswer)
+                        guard found else {
                             throw ManagedCredentialVault.Failure.rejected("ResourceNotFoundException")
                         }
                         return .init(resource: resource.name, version: version, secretARN: arn)
@@ -87,16 +91,8 @@ extension InferenceProvisioningTests {
             }
         }
 
-        private func runWriteHook() async throws {
-            let hook = beforeNextWriteAnswer.withLock { hook in
-                defer { hook = nil }
-                return hook
-            }
-            try await hook?()
-        }
-
-        private func runReadHook() async throws {
-            let hook = beforeNextReadAnswer.withLock { hook in
+        private func runHook(_ next: borrowing Mutex<(@Sendable () async throws -> Void)?>) async throws {
+            let hook = next.withLock { hook in
                 defer { hook = nil }
                 return hook
             }

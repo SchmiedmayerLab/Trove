@@ -511,7 +511,8 @@ to a first write is lost, the next run locates the version that the attempt crea
 request identifier, verifies it and activates it, which AWS Secrets Manager supports. When the
 vault cannot locate it, as with Google Secret Manager or when the attempt created no version,
 the command reports the credential as unconfirmed: a platform administrator revokes it and
-registers a credential with the provider's key.
+registers a credential with the provider's key. A lookup that the secret store refuses leaves
+the write pending and fails the command, so the next run looks again.
 
 ## Directory Lookup
 

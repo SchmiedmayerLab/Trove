@@ -221,7 +221,8 @@ extension InferenceConnectionService {
     }
 
     /// Settles a first write whose outcome is unknown by locating the version that its attempt created, reading it and
-    /// verifying its binding. False when the vault cannot locate versions or the attempt created none.
+    /// verifying its binding. False when the vault cannot locate versions or the attempt created none. A lookup that the
+    /// secret store refuses is an error and leaves the attempt pending.
     func recoverPlatformCredentialFirstWrite(
         _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
     ) async throws -> Bool {
@@ -229,7 +230,7 @@ extension InferenceConnectionService {
         let located: ManagedCredentialVault.Reference?
         do {
             located = try await rotation.locateFirstWrite(binding)
-        } catch ManagedCredentialVault.Failure.rejected {
+        } catch ManagedCredentialVault.Failure.rejected("ResourceNotFoundException") {
             return false
         }
         guard let located else {

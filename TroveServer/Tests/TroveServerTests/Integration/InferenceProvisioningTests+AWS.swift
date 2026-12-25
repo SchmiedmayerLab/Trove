@@ -110,6 +110,20 @@ extension InferenceProvisioningTests {
         }
     }
 
+    @Test(arguments: ["ThrottlingException", "AccessDeniedException"])
+    func aRefusedLookupLeavesTheWriteToTheNextRun(code: String) async throws {
+        try await Self.withApp { app in
+            let aws = SecretsManagerStandIn()
+            aws.nextAnswer.withLock { $0 = (.internalServerError, #"{"__type":"InternalServiceError"}"#) }
+            #expect(try await Self.provisioning(aws, on: app).run().credentials == [.unconfirmed])
+
+            aws.nextAnswer.withLock { $0 = (.badRequest, #"{"__type":"\#(code)"}"#) }
+            await #expect(throws: ManagedCredentialVault.Failure.rejected(code)) { try await Self.provisioning(aws, on: app).run() }
+            #expect(try await Self.strings("state", on: app, "SELECT state FROM integration_credential_versions") == ["uncertain"])
+            #expect(try await Self.provisioning(aws, on: app).run().credentials == [.recovered])
+        }
+    }
+
     @Test
     func aRequestThatSecretsManagerRefusesIsWrittenAgain() async throws {
         try await Self.withApp { app in
