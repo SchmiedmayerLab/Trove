@@ -1093,6 +1093,22 @@ def database_identity(name: str) -> dict:
     return identity
 
 
+def wait_for_base_backup(context: Context, name: str, deadline: float) -> None:
+    """Wait for a completed base backup of the database in the generation. A failed one is not repeated here."""
+    while True:
+        phases = {item["metadata"]["name"]: item.get("status", {}).get("phase") or "pending"
+                  for item in reset.base_backups(name, context.generation)}
+        if "completed" in phases.values():
+            return
+        found = ", ".join(f"{backup} {phase}" for backup, phase in sorted(phases.items())) or "none"
+        require(any(phase != "failed" for phase in phases.values()), f"No base backup of {name} runs or has completed in the new "
+                f"generation: {found}. Repeat the finishing reset or restore, which starts one.")
+        require(time.monotonic() < deadline, f"No base backup of {name} has completed in the new generation in time: {found}. "
+                "Repeat verify.")
+        print(f"Waiting for the base backup of {name}: {found}.", flush=True)
+        time.sleep(15)
+
+
 def write_data_authority(context: Context, mode: str, identities: dict, recovered: dict, reconciled: dict | None) -> None:
     """The proof of the activation record: the only one that check_aws_environment_runtime.py accepts."""
     record = {"schema_version": 1, "account": context.account, "environment": context.records.identity["environment"],
@@ -1147,6 +1163,7 @@ def verify(context: Context, arguments) -> None:
     if "keycloak-db" in restored_databases:
         require(reset_record is not None and not any(sessions(realm) for realm in REALMS),
                 "A realm has sessions after the restore; repeat sign-in-reset.")
+    deadline = time.monotonic() + arguments.wait_seconds
     identities = {name: database_identity(name) for name in DATABASES}
     for name in DATABASES:
         live = cluster(name)
@@ -1157,8 +1174,7 @@ def verify(context: Context, arguments) -> None:
         # Without the check, a lost database would come back from its old recovery point, with the accounts and sessions of then.
         require(SKIP_EMPTY_ARCHIVE_CHECK not in (live["metadata"].get("annotations") or {}),
                 f"{name} turns off the check that a new database starts with an empty archive.")
-        require(any(item.get("status", {}).get("phase") == "completed" for item in reset.base_backups(name, context.generation)),
-                f"No base backup of {name} has completed in the new generation. Repeat verify, or restore when it failed.")
+        wait_for_base_backup(context, name, deadline)
         source = restored_databases.get(name, {}).get("source")
         component, values = rendered_cluster_values(name)
         require(context.names[name] in values and (source is None or component and source in values),
@@ -1280,6 +1296,8 @@ def main(argv=None) -> int:
                                 help="continue without usable accounts; deletions and disables after the restored time are lost")
     for name in ("reconcile", "verify"):
         step[name].add_argument("--reset-record", type=Path, help="after a reset, the inventory record of reset_aws_database.py")
+    step["verify"].add_argument("--wait-seconds", type=int, default=1800,
+                                help="how long the base backups may take (default 1800)")
     step["verify"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed end of a recovery")
     step["restore"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed deletion or end of a recovery")
     step["side-restore"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed deletion")
@@ -1291,6 +1309,9 @@ def main(argv=None) -> int:
     step["side-restore"].add_argument("--archive-generation", type=generation_argument,
                                       help="the archive to read (default: the applied generation)")
     arguments = parser.parse_args(argv)
+    if arguments.environment != "dev" and getattr(arguments, "confirm", None) and not sys.stdin.isatty():
+        print(f"{arguments.step} stopped: Outside dev, enter the confirmation token at a terminal.", file=sys.stderr)
+        return 1
     try:
         require(yaml is not None, "The Python environment has no PyYAML, which verify reads the root Application with.")
         STEPS[arguments.step](Context(arguments.environment, arguments.records, arguments.step), arguments)

@@ -90,6 +90,8 @@ PROVIDERS = {
 
 # Marks the reason of the runtime observer among the lines of its standard error.
 REFUSED = "Refused: "
+# The same for the plan verifier, verify_aws_runtime_plan.py.
+PLAN_REJECTED = "AWS infrastructure plan rejected: "
 INVALID = "Invalid configuration, evidence or operator command result."
 
 
@@ -715,7 +717,7 @@ class Commands:
             # still needs explicit termination and verification.
             pass
 
-    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None, open_public_access=False):
+    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None, open_public_access=False, close_public_access=False):
         # Invoke exactly the operator verifier used by tofu-operator.sh, in the
         # same already authenticated provisioning session and backend directory.
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
@@ -725,9 +727,16 @@ class Commands:
             options.extend(["--approved-receipt-sha256", receipt_sha256])
         if open_public_access:
             options.append("--open-public-access")
-        return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
-                        "--operator", action, "--configuration", str(INFRA / "terraform" / root),
-                        "--plan-file", str(plan), *args, env=env)
+        if close_public_access:
+            options.append("--close-public-access")
+        try:
+            return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
+                            "--operator", action, "--configuration", str(INFRA / "terraform" / root),
+                            "--plan-file", str(plan), *args, env=env)
+        except CommandFailed as error:
+            # Only the marked lines are the verifier's own reason. OpenTofu can print configuration values around them.
+            reasons = [line for line in error.diagnostic.decode(errors="replace").splitlines() if line.startswith(PLAN_REJECTED)]
+            raise Stop("\n".join((f"OpenTofu {action} of {root} failed (exit {error.returncode}).", *reasons))) from None
 
     def tofu(self, root, *args):
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
@@ -949,6 +958,16 @@ def verify_root_change(change, initial, live):
             root_source(before.get("manifest")) == configured and root_source(before.get("object")) == expected and
             provider_root_source(after.get("object"), unknown.get("object", {}), expected) == expected,
             "The cluster plan would change deployment-owned root source, revision or annotations.")
+
+
+def site_value_changes(plan):
+    """The rendered site values that a cluster plan changes, as [before, after] by name."""
+    for item in plan.get("resource_changes", []):
+        if item["address"] == "terraform_data.site_values":
+            before, after = ((item["change"].get(key) or {}).get("input") or {} for key in ("before", "after"))
+            return {name: [before.get(name), after.get(name)] for name in sorted(before.keys() | after.keys())
+                    if before.get(name) != after.get(name)}
+    return {}
 
 
 def safe_plan(plan, stage, *, revision=None, live_root=None, certificate_inputs=None):
@@ -2198,6 +2217,8 @@ class Setup:
                 metadata["initial_revision"] = initial_revision_change(document, stage, self.e.revision, None)
             if root == "aws":
                 self.runtime_plan(raw, stage)
+            else:
+                metadata["site_values"] = site_value_changes(document)
             if stage == "infrastructure":
                 metadata["archive_sha256"] = self.reviewed_archive(document, record)
             metadata["plan_sha256"] = sha(plan.read_bytes())
@@ -2477,6 +2498,11 @@ def invoke_stage(environment, *arguments):
     require(subprocess.call(command) == 0, f"{arguments[0]} stage stopped.")
 
 
+def require_terminal(environment, action):
+    """Outside dev a person enters the approval of a deletion or an opening. The check is for a terminal, not for who types."""
+    require(environment == "dev" or sys.stdin.isatty(), f"Outside dev, enter the approval of {action} at a terminal.")
+
+
 def approve_interactively(message, approval):
     print(message, flush=True)
     print(f"Approval SHA-256: {approval}", flush=True)
@@ -2594,6 +2620,8 @@ def main(argv=None):
         return 0
     require(not environment.data["runtime_lifecycle"]["runtime_access_fenced"],
             "Ordinary setup is blocked by the runtime access fence; independent closed recovery is required.")
+    if args.action == "apply" and args.stage == "cluster" and environment.activation_record is not None:
+        require_terminal(environment.name, "public access")
     if args.action == "run":
         require(not args.operator_session, "Run refreshes the provisioning role for each stage.")
         interactive_run(environment, args.from_stage, args.resume_intent)

@@ -342,7 +342,8 @@ class RecoverTests(unittest.TestCase):
                 (recover.reset, "automated", lambda _name: {"prune": True, "selfHeal": True} | ({} if world.enabled else {"enabled": False})),
                 (recover.reset, "paused", lambda name: not world.enabled if name == "root-aws" else world.children_paused),
                 (recover.reset, "start_generation", world.start_generation),
-                (recover.reset, "base_backups", lambda name, _generation: [{"status": {"phase": world.backup_phase}}] if name in world.backups else []),
+                (recover.reset, "base_backups", lambda name, _generation: [
+                    {"metadata": {"name": f"{name}-backup"}, "status": {"phase": world.backup_phase}}] if name in world.backups else []),
                 (recover.reset, "empty_prefix", lambda _bucket, _account, prefix: not any(
                     archive.startswith(prefix) for archive in world.archives)),
                 (recover.reset, "aws", world.aws), (recover.reset, "ebs_volume_exists", lambda *_: True),
@@ -1025,6 +1026,12 @@ class RecoverTests(unittest.TestCase):
         self.step("verify")
         self.assertEqual((self.records / "data-authority.json").read_bytes(), first)
 
+    def test_a_confirmation_outside_dev_is_entered_at_a_terminal(self):
+        arguments = ["--environment", "staging", "--records", str(self.records), "restore", "--confirm", "0" * 16]
+        with patch("sys.stdin", io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(recover.main(arguments), 1)
+        self.assertIn("at a terminal", errors.getvalue())
+
     def test_verify_refuses_every_open_fact(self):
         self.restored("both")
         self.unchanged("verify", fails="Run reconcile first")
@@ -1044,7 +1051,8 @@ class RecoverTests(unittest.TestCase):
                 (self.world.answers, {"SELECT last_failed_time": "f"}, "does not archive"),
                 (keycloak["status"], {"conditions": []}, "does not archive"),
                 (keycloak["metadata"], {"annotations": {recover.SKIP_EMPTY_ARCHIVE_CHECK: "enabled"}}, "turns off the check"),
-                (self.world.__dict__, {"backup_phase": "running"}, "No base backup"),
+                (self.world.__dict__, {"backup_phase": "running"}, "in time: trove-db-backup running. Repeat verify"),
+                (self.world.__dict__, {"backup_phase": "failed"}, "trove-db-backup failed. Repeat the finishing reset"),
                 (self.world.__dict__, {"backups": ["trove-db"]}, "No base backup of keycloak-db"),
                 (self.world.__dict__, {"root_generation": OTHER}, "does not render"),
                 (self.world.__dict__, {"bootstraps": {"trove-db": f"trove-db-{SOURCE}"}}, "does not render"),

@@ -1596,6 +1596,29 @@ class SetupTests(unittest.TestCase):
         expected.extend(("--fhir-validator-identity", VALIDATOR))
         self.assertEqual(calls, [tuple(expected)])
 
+    def test_a_rejected_plan_names_the_reason_of_the_verifier_only(self):
+        commands = operator.Commands.__new__(operator.Commands)
+        commands.environment, commands.env = self.environment, {}
+        failure = operator.CommandFailed("python", 1, b"password = hunter2\nAWS infrastructure plan rejected: Unexpected change.\n")
+        with patch.object(commands, "run", side_effect=failure) as run, self.assertRaises(operator.Stop) as stopped:
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan", close_public_access=True)
+        self.assertIn("--close-public-access", run.call_args.args)
+        self.assertIn("rejected: Unexpected change.", str(stopped.exception))
+        self.assertNotIn("hunter2", str(stopped.exception))
+
+    def test_public_access_outside_dev_is_approved_at_a_terminal(self):
+        self.ready_activation()
+        self.environment.name = "staging"
+        arguments = [str(self.descriptor), "apply", "cluster", "--record", str(self.record), "--approve", "a" * 64]
+        with patch.object(operator, "Environment", return_value=self.environment), patch.object(operator.os, "execve") as execute:
+            with patch("sys.stdin", io.StringIO()), self.assertRaisesRegex(operator.Stop, "public access at a terminal"):
+                operator.main(arguments)
+            execute.assert_not_called()
+            execute.side_effect = SystemExit
+            with patch("sys.stdin") as terminal, self.assertRaises(SystemExit):
+                terminal.isatty.return_value = True
+                operator.main(arguments)
+
     def test_a_stage_that_did_not_settle_is_completed_by_another_plan(self):
         self.seed_initialized_credentials()
         self.c.root = root_document()
