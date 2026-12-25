@@ -36,8 +36,9 @@ server and the seed adds the bilingual Questionnaire with a daily schedule and w
 English and German approved. The journey then completes one task in German and one
 in English with the follow-up question enabled, and compares the linkIds and answer
 codes that both languages offer. It attaches a screenshot of the first question and
-runs the XCTest accessibility audit on that screen in each language. It also checks the order of the elements in the accessibility tree of
-the consent, task and questionnaire screens.
+runs the XCTest accessibility audit on that screen in each language. It also checks
+the order of the elements in the accessibility tree of the consent, task and
+questionnaire screens.
 The simulator audit excludes the contrast check. CI runs the scenario in this mode with
 the validator that [`scripts/start-ui-test-validator.sh`](scripts/start-ui-test-validator.sh)
 serves from its prepared assets.

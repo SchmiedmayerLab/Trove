@@ -68,8 +68,8 @@ extension TroveUITests {
         var offered = ["visited": try offeredAnswers(to: "visited", asking: administration.visited, in: app)]
         let negative = app.buttons["Choice:false"]
         let positive = app.buttons["Choice:true"]
-        XCTAssertTrue(negative.label.contains(administration.negative))
-        XCTAssertTrue(positive.label.contains(administration.positive))
+        XCTAssertTrue(negative.label.hasPrefix("Option: \(administration.negative),"))
+        XCTAssertTrue(positive.label.hasPrefix("Option: \(administration.positive),"))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "\(administration.language) Questionnaire"
         screenshot.lifetime = .keepAlways
@@ -82,8 +82,7 @@ extension TroveUITests {
         negative.tap()
         app.swipeUp()
         XCTAssertFalse(app.descendants(matching: .any)["Task:drink"].exists, "The negative answer must not enable the follow-up question.")
-        for _ in 0..<3 where !positive.isHittable { app.swipeDown() }
-        positive.tap()
+        positive.tap() // Scrolls back by itself. A swipe down at the top would dismiss the sheet.
         offered["drink"] = try offeredAnswers(to: "drink", asking: administration.drink, in: app)
         let coffee = app.buttons[Self.coffee]
         coffee.tap()
