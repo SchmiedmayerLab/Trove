@@ -316,7 +316,7 @@ extension DeviceUnitDisclosureTests {
     }
 
     /// Publishes revision 2 of `study`, which withholds unit facts, and grants the admitted record under it as well.
-    private static func grantUnderAWithholdingRevision(
+    static func grantUnderAWithholdingRevision(
         study: UUID, source: ClinicalEventStoreTests.Fixture, app: Application
     ) async throws {
         let draft = try #require(try await Study.find(study, on: app.db))

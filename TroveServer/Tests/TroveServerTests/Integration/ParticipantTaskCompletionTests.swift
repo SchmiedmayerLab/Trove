@@ -49,6 +49,27 @@ struct ParticipantTaskCompletionTests {
         try check(policy: deadline, enrollment: enrollmentEnd, expected: enrollmentEnd)
     }
 
+    /// Nothing is recorded, and the app sends the same command and response again.
+    @Test(arguments: StorageFault.allCases)
+    func aResponseTheStorageDidNotKeepCanBeSentAgain(fault: StorageFault) async throws {
+        let storage = ConsentEvidenceStorage()
+        try await PublicationWorkflowFixtures.withApp(storageProvider: storage, validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let task = try await Fixture.assign(app: app, researcher: researcher).task
+            let owner = try await Fixture.token()
+            let session = try await Fixture.startHTTPSession(task, owner: owner, language: "en-US", on: app)
+            let response = try Fixture.response(for: session)
+            let command = UUID()
+            await storage.failNextUpload(fault)
+            for status in [HTTPResponseStatus.serviceUnavailable, .ok, .ok] {
+                let completed = try await Fixture.completeHTTP(
+                    task.id, session: session, bytes: response, bearer: owner, command: command, on: app
+                )
+                #expect(completed.status == status)
+                #expect(try await Fixture.count("task_completions", on: app) == (status == .ok ? 1 : 0))
+            }
+        }
+    }
+
     @Test
     func completionWindowIsHalfOpenAndOpenEndedWithoutAnEnd() throws {
         let opens = Date(timeIntervalSince1970: 100)

@@ -9,11 +9,13 @@ import TroveAPITypes
 
 
 extension TaskExportMember {
-    /// Records read once per enrollment and publication while members are authorized in one call.
-    struct AuthorizationCache {
-        fileprivate var enrollments: [UUID: Enrollment] = [:]
-        fileprivate var publications: [UUID: PublishedStudy] = [:]
-        fileprivate var histories: [UUID: [ConsentCollectionTimeline.Window]] = [:]
+    /// Everything that the authorization of a page of members reads, loaded with a fixed number of statements.
+    private struct Evidence {
+        var enrollments: [UUID: Enrollment] = [:]
+        var publications: [UUID: PublishedStudy] = [:]
+        var histories: [UUID: [ConsentCollectionTimeline.Window]] = [:]
+        var approvals: [QuestionnaireLanguageApproval] = []
+        var responses: [UUID: StoredArtifact] = [:]
     }
 
     struct ExportPage: Sendable {
@@ -127,7 +129,7 @@ extension TaskExportMember {
     private static func decode(
         _ rows: [any SQLRow], study: UUID, on database: any Database, pauses: PauseHistory, sealedCancellations: [String: Self] = [:]
     ) async throws -> [Self] {
-        var enrollments: [UUID: Enrollment] = [:]
+        let enrollments = try await Self.enrollments(rows.map { try $0.decode(column: "enrollment_id", as: UUID.self) }, on: database)
         var members: [Self] = []
         for row in rows {
             try Task.checkCancellation()
@@ -135,13 +137,7 @@ extension TaskExportMember {
                 throw ServerError.internalServerError("Stored task occurrence opening time is unavailable")
             }
             let id = try row.decode(column: "enrollment_id", as: UUID.self)
-            if enrollments[id] == nil {
-                guard let enrollment = try await Enrollment.find(id, on: database), enrollment.withdrawnAt == nil else {
-                    throw ServerError.forbidden
-                }
-                enrollments[id] = enrollment
-            }
-            guard let enrollment = enrollments[id] else { throw ServerError.unexpectedError }
+            guard let enrollment = enrollments[id], enrollment.withdrawnAt == nil else { throw ServerError.forbidden }
             let occurrence = try row.decode(column: "id", as: String.self)
             members.append(try Self(
                 row: row, study: study, enrollment: enrollment, pauses: pauses, sealedCancellation: sealedCancellations[occurrence]
@@ -216,57 +212,91 @@ extension TaskExportMember {
             sealedCancellations: cancellations
         )
         let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.occurrence, $0) })
-        var cache = AuthorizationCache()
         for member in tasks {
             guard let now = byID[member.occurrence], now.assignment == member.assignment, now.instrument == member.instrument,
                   now.assignedAt == member.assignedAt, now.window == member.window,
                   member.status == .ready || now == member else { throw ServerError.forbidden }
-            try await member.authorize(group: study.$group.id, cache: &cache, on: database)
         }
+        try await authorize(tasks, group: study.$group.id, on: database)
     }
 
-    /// A disclosure holds the owner locks of the export, which include this member's enrollment. Rendering holds none and
-    /// only locks response artifacts, which are immutable once they are retained.
-    func authorize(group: UUID, cache: inout AuthorizationCache, on database: any Database) async throws {
-        guard database.inTransaction else { throw ServerError.forbidden }
-        if cache.enrollments[enrollment] == nil { cache.enrollments[enrollment] = try await Enrollment.find(enrollment, on: database) }
-        if cache.publications[instrument.publicationID] == nil {
-            cache.publications[instrument.publicationID] = try await PublishedStudy.find(instrument.publicationID, on: database)
+    private static func enrollments(_ ids: [UUID], on database: any Database) async throws -> [UUID: Enrollment] {
+        guard !ids.isEmpty else {
+            return [:]
         }
-        guard let enrollmentRow = cache.enrollments[enrollment],
+        let found = try await Enrollment.query(on: database).filter(\.$id ~~ Array(Set(ids))).all()
+        return try Dictionary(uniqueKeysWithValues: found.map { try ($0.requireID(), $0) })
+    }
+
+    private static func evidence(for tasks: [Self], on database: any Database) async throws -> Evidence {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        var evidence = Evidence()
+        evidence.enrollments = try await enrollments(tasks.map(\.enrollment), on: database)
+        let publications = try await PublishedStudy.query(on: database).filter(\.$id ~~ Array(Set(tasks.map(\.instrument.publicationID)))).all()
+        evidence.publications = try Dictionary(uniqueKeysWithValues: publications.map { try ($0.requireID(), $0) })
+        let outcomes = tasks.filter { $0.outcomeAdmission != nil }
+        guard !outcomes.isEmpty else {
+            return evidence
+        }
+        var seen: Set<UUID> = []
+        let participants = outcomes.compactMap { seen.insert($0.enrollment).inserted ? evidence.enrollments[$0.enrollment] : nil }
+        evidence.histories = try await ConsentCollectionTimeline.load(enrollments: participants, on: database, asOf: Date())
+        let approvals = Set(outcomes.compactMap { $0.outcomeAdmission?.approval })
+        evidence.approvals = try await QuestionnaireLanguageApproval.query(on: database).filter(\.$id ~~ Array(approvals)).all()
+        let artifacts = outcomes.compactMap { $0.completion?.responseArtifact }
+        guard !artifacts.isEmpty else {
+            return evidence
+        }
+        // Capture and disclosure hold custody until commit.
+        let lock: SQLQueryString = sql.dialect.name == "postgresql" ? "ORDER BY id FOR SHARE" : ""
+        let responses = try await sql.raw("SELECT * FROM stored_artifacts WHERE id IN (\(binds: artifacts)) \(lock)")
+            .all(decodingFluent: StoredArtifact.self)
+        evidence.responses = try Dictionary(uniqueKeysWithValues: responses.map { try ($0.requireID(), $0) })
+        return evidence
+    }
+
+    /// A disclosure holds the owner locks of the export, which include the members' enrollments. Rendering holds none and
+    /// only locks response artifacts, which are immutable once they are retained.
+    static func authorize(_ tasks: [Self], group: UUID, on database: any Database) async throws {
+        guard database.inTransaction else { throw ServerError.forbidden }
+        guard !tasks.isEmpty else {
+            return
+        }
+        let evidence = try await evidence(for: tasks, on: database)
+        for task in tasks { try task.authorize(group: group, evidence: evidence) }
+    }
+
+    private func authorize(group: UUID, evidence: Evidence) throws {
+        guard let enrollmentRow = evidence.enrollments[enrollment],
               enrollmentRow.withdrawnAt == nil, enrollmentRow.$participant.id == participant,
               enrollmentRow.$study.id == instrument.studyID,
-              let publication = cache.publications[instrument.publicationID],
+              let publication = evidence.publications[instrument.publicationID],
               publication.$study.id == instrument.studyID, publication.revision == instrument.revision,
               publication.artifactID == instrument.artifactID else { throw ServerError.forbidden }
         guard let outcome = outcomeAdmission else {
             return
         }
-        if cache.histories[enrollment] == nil {
-            cache.histories[enrollment] = try await ConsentCollectionTimeline.load(enrollment: enrollmentRow, on: database, asOf: Date())
-        }
-        let history = cache.histories[enrollment] ?? []
-        guard let interval = history.first(where: {
+        guard let interval = evidence.histories[enrollment]?.first(where: {
             $0.acceptance.consentID == outcome.consent && $0.acceptance.publicationID == instrument.publicationID &&
                 $0.acceptance.revision == instrument.revision
         }) else { throw ServerError.forbidden }
         let consentWindow = TaskWindow(opensAt: interval.acceptance.acceptedAt, cutoffAt: interval.end)
         guard consentWindow.admits(outcome.startedAt) else { throw ServerError.forbidden }
-        try await authorizeLanguage(outcome, publication: publication, on: database)
-        if let completion { _ = try await responseReference(completion, group: group, on: database) }
+        try authorizeLanguage(outcome, publication: publication, approvals: evidence.approvals)
+        if let completion { _ = try responseReference(completion, group: group, stored: evidence.responses[completion.responseArtifact]) }
     }
 
     private func authorizeLanguage(
-        _ outcome: OutcomeAdmission, publication: PublishedStudy, on database: any Database
-    ) async throws {
+        _ outcome: OutcomeAdmission, publication: PublishedStudy, approvals: [QuestionnaireLanguageApproval]
+    ) throws {
         guard let language = LanguageTag(rawValue: outcome.language), publication.taskPlan.schedules.contains(where: {
             $0.schedule.id == schedule && $0.schedule.componentId == instrument.componentID
                 && $0.questionnaireSHA256 == instrument.sha256 && $0.language == instrument.baseLanguage
                 && $0.administrationLanguages.contains(language.rawValue)
         }) else { throw ServerError.forbidden }
         do {
-            let approval = try await TaskLanguageEvidence.approval(
-                publication: publication, instrument: instrument, language: language, startedAt: outcome.startedAt, on: database
+            let approval = try TaskLanguageEvidence.approval(
+                publication: publication, instrument: instrument, language: language, startedAt: outcome.startedAt, stored: approvals
             )
             guard approval == outcome.approval else { throw ServerError.forbidden }
         } catch let error as ServerError where error.status == .conflict {
@@ -274,17 +304,12 @@ extension TaskExportMember {
         }
     }
 
-    private func responseReference(_ completion: Completion, group: UUID, on database: any Database) async throws -> ArtifactReference {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        // Capture and disclosure hold custody until commit. Private rendering reads outside the transaction.
-        let lock: SQLQueryString = database.inTransaction && sql.dialect.name == "postgresql" ? "FOR SHARE" : ""
-        let row = try await sql.raw("SELECT * FROM stored_artifacts WHERE id = \(bind: completion.responseArtifact) \(lock)")
-            .first(decodingFluent: StoredArtifact.self)
-        guard let row, row.state == .retained,
-              row.ownerID == enrollment, row.purpose == .taskResponse, row.digest == completion.responseDigest,
-              (1...FHIRValidationClient.maximumBytes).contains(row.byteCount),
-              try row.reference().scope == .study(.init(studyID: instrument.studyID, groupID: group)) else { throw ServerError.forbidden }
-        return try row.reference()
+    private func responseReference(_ completion: Completion, group: UUID, stored: StoredArtifact?) throws -> ArtifactReference {
+        guard let stored, stored.state == .retained,
+              stored.ownerID == enrollment, stored.purpose == .taskResponse, stored.digest == completion.responseDigest,
+              (1...FHIRValidationClient.maximumBytes).contains(stored.byteCount),
+              try stored.reference().scope == .study(.init(studyID: instrument.studyID, groupID: group)) else { throw ServerError.forbidden }
+        return try stored.reference()
     }
 
     /// The accepted response bytes, read from retained storage and checked against the receipt digest.
@@ -292,7 +317,8 @@ extension TaskExportMember {
         guard let completion else {
             return nil
         }
-        let reference = try await responseReference(completion, group: group, on: artifacts.database)
+        let stored = try await StoredArtifact.find(completion.responseArtifact, on: artifacts.database)
+        let reference = try responseReference(completion, group: group, stored: stored)
         return try await artifacts.download(
             id: completion.responseArtifact,
             ownerID: enrollment,

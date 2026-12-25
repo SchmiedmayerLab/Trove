@@ -61,14 +61,12 @@ struct StudyExportOmissionCountTests {
 
     @Test(arguments: Forgery.allCases)
     private func sealedCaptureRejectsForgedOrMissingEvidence(_ forgery: Forgery) async throws {
-        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, bearer in
+        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, _ in
             guard let job = try await Self.forgedSeal(forgery, on: app) else {
                 return
             }
-            let path = "\(apiBasePath)/studies/\(job.studyID)/exports/\(job.id)"
-            let download = try await app.sendRequest(.GET, path + "/download") { $0.bearerAuth(bearer) }
-            #expect(download.status == (forgery == .differentStudy ? .forbidden : .internalServerError))
-            #expect(!String(decoding: download.body.readableBytesView, as: UTF8.self).contains("omission-counts.ndjson"))
+            let refusal = try await FrozenCaptureIntegrityTests.refusal(study: job.studyID, job: job.id, app: app)
+            #expect(refusal == (forgery == .differentStudy ? .forbidden : .internalServerError))
         }
     }
 
