@@ -439,9 +439,10 @@ def stopped_site():
                            "not being deleted, the reset can also be abandoned as AWS.md describes under Abandoning a Reset.") from error
 
 
-def stop_credential_writers(wait_seconds: float = 600) -> None:
+def stop_credential_writers(wait_seconds: float = 600, last_check=lambda: None) -> None:
     """Stop the server, which the next sync starts again, and wait until neither it nor the operator Job runs."""
     if get("deployment", SERVER_DEPLOYMENT, "--namespace", NAMESPACE) is not None:
+        last_check()
         kubectl("scale", "deployment", SERVER_DEPLOYMENT, "--namespace", NAMESPACE, "--replicas=0")
     deadline = time.monotonic() + wait_seconds
 
@@ -954,10 +955,9 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
         require_reviewed(found, credentials)
         with stopped_site():
             stop_automated_sync()
-            if not deletion_started(record, get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE)):
-                # Ending the syncs can take minutes. Until here the server still runs.
-                require_outage_outside_backup_window()
-            stop_credential_writers()
+            started = deletion_started(record, get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE))
+            # Ending the syncs can take minutes. Until the last check the server still runs.
+            stop_credential_writers(last_check=(lambda: None) if started else require_outage_outside_backup_window)
             # Recheck after ending any Argo operation that could have changed the databases or started a backup.
             found = inventory(artifact_bucket, backup_bucket)
             if not require_reviewed(found, platform_credentials()):

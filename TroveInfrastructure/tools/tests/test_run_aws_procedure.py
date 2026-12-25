@@ -1021,11 +1021,22 @@ class ProcedureTests(unittest.TestCase):
         self.assertEqual(self.world.load()["applies"], ["aws", "aws-cluster"])
 
     def test_a_changed_policy_of_the_automated_sync_is_refused_before_anything_changes(self):
-        with self.world.state() as state:
-            state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = {"prune": False, "selfHeal": True}
-        with self.assertRaisesRegex(operator.Stop, r"(?s)root Application field spec.syncPolicy.automated.prune.*Nothing was changed"):
-            self.attempt()
-        self.assertNotIn("applies", self.world.load())
+        def automated(policy):
+            with self.world.state() as state:
+                state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = policy
+
+        for policy in ({}, {"prune": False, "selfHeal": True}, {"prune": True, "selfHeal": True, "allowEmpty": True}):
+            automated(policy)
+            with self.subTest(policy=policy), self.assertRaisesRegex(operator.Stop, "sync of root-aws has other settings"):
+                self.attempt()
+            self.assertNotIn("applies", self.world.load())
+        automated({"prune": True, "selfHeal": True, "enabled": True})
+        deletion = self.until("deletion")
+        # The check is repeated before the deletion.
+        automated({})
+        with self.assertRaisesRegex(operator.Stop, "sync of root-aws has other settings"):
+            self.attempt(deletion)
+        self.assertIsNotNone(self.world.load()["cluster"])
 
     def test_the_renewal_margin_covers_a_sync_that_outlasts_its_session(self):
         values = (Path(__file__).resolve().parents[2] / "bootstrap/helm-values/aws.yaml").read_text()
