@@ -108,35 +108,28 @@ class QuestionnaireValidationTests(unittest.TestCase):
         status, response = self.validate()
         self.assertEqual((status, response["status"], response["diagnostics"][0]["severity"]), (422, "invalid", "error"))
 
-    def test_every_route_runs_exclusively_and_delivers_before_restarting_the_engine(self):
+    def test_every_route_validates_and_delivers_inside_the_lock(self):
         validator = object.__new__(worker.Validator)
-        validator.engine = Mock()
         events = []
-        for method in ("validate", "validate_questionnaire", "validate_questionnaire_response"):
+        for method in ("validate", "validate_questionnaire", "validate_questionnaire_response", "validate_response_structure"):
             setattr(validator, method, Mock(side_effect=lambda raw: events.append(("validate", worker.VALIDATION_LOCK.locked())) or (200, {})))
-        validator.engine.start.side_effect = lambda: events.append(("start", worker.VALIDATION_LOCK.locked()))
 
         def deliver(*_reply):
             events.append(("deliver", worker.VALIDATION_LOCK.locked()))
-        for ready in (True, False):
-            validator.engine.ready = ready
+        for route in worker.ROUTES:
             events.clear()
-            validator.respond(worker.ROUTES[2], b"{}", deliver)
-            self.assertEqual(events, [("validate", True), ("deliver", True)] + ([] if ready else [("start", True)]))
-        validator.engine.start.side_effect = ValueError("Engine initialization failed")
-        validator.respond(worker.ROUTES[1], b"{}", deliver)
-        events.clear()
-        validator.respond(worker.ROUTES[0], b"{}", deliver, restore=False)
-        self.assertEqual(events, [("validate", True), ("deliver", True)])
-        self.assertFalse(worker.VALIDATION_LOCK.locked())
+            validator.respond(route, b"{}", deliver)
+            self.assertEqual(events, [("validate", True), ("deliver", True)])
+            self.assertFalse(worker.VALIDATION_LOCK.locked())
 
-    def test_engine_is_restarted_even_when_delivery_fails(self):
+    def test_failed_delivery_releases_the_lock_without_starting_the_engine(self):
         validator = object.__new__(worker.Validator)
-        validator.engine = Mock(ready=False)
+        validator.engine = Mock(ready=False, idle_after_pair=False)
         validator.validate = Mock(return_value=(200, {}))
         with self.assertRaises(BrokenPipeError):
             validator.respond(worker.ROUTES[0], b"{}", Mock(side_effect=BrokenPipeError()))
-        validator.engine.start.assert_called_once()
+        self.assertFalse(worker.VALIDATION_LOCK.locked())
+        validator.engine.start.assert_not_called()
 
     def test_companion_failure_to_read_is_invalid(self):
         self.validator.questionnaire_rules.side_effect = TypeError("private")
@@ -307,6 +300,42 @@ class QuestionnaireResponseValidationTests(unittest.TestCase):
                             self.assertRaises(subprocess.TimeoutExpired):
                         self.validator.pair_outcomes([self.questionnaire, self.response])
                 self.assertEqual([name for name, _, _ in self.validator.engine.mock_calls], ["close"])
+
+    def test_consecutive_pairs_leave_the_shared_engine_idle_until_needed(self):
+        validator = self.validator
+        validator.engine = worker.Engine(validator.assets, validator.manifest, validator.home)
+        outcomes = [file_outcome("q"), file_outcome("r")]
+        deliver = Mock()
+        with patch.object(validator, "run_pair", return_value=outcomes) as pair, \
+                patch.object(validator.engine, "start") as start:
+            self.assertFalse(validator.healthy())
+            for _ in range(2):
+                validator.respond(worker.ROUTES[2], self.raw(), deliver)
+                self.assertTrue(validator.healthy())
+                self.assertFalse(validator.engine.ready)
+            self.assertEqual(pair.call_count, 2)
+            self.assertEqual([args[0] for args, _ in deliver.call_args_list], [200, 200])
+            start.assert_not_called()
+
+            start.side_effect = OSError("synthetic startup failure")
+            with patch.object(worker.signal, "alarm"):
+                validator.respond(worker.ROUTES[3], self.response, deliver)
+            start.assert_called_once_with()
+            self.assertEqual(deliver.call_args.args[0], 503)
+            self.assertFalse(validator.healthy())
+
+    def test_failed_pair_defers_recovery_and_a_following_pair_can_succeed(self):
+        validator = self.validator
+        validator.engine = worker.Engine(validator.assets, validator.manifest, validator.home)
+        outcomes = [file_outcome("q"), file_outcome("r")]
+        deliver = Mock()
+        with patch.object(validator, "run_pair", side_effect=[outcomes, OSError(), outcomes]), \
+                patch.object(validator.engine, "start") as start:
+            for status in (200, 503, 200):
+                validator.respond(worker.ROUTES[2], self.raw(), deliver)
+                self.assertEqual(deliver.call_args.args[0], status)
+                self.assertEqual(validator.healthy(), status == 200)
+            start.assert_not_called()
 
     def test_framing_breakout_makes_the_framed_bundle_invalid_json(self):
         questionnaire = b'{"resourceType":"Questionnaire","meta":{"profile":["' + worker.QUESTIONNAIRE_PROFILE.encode() + b'"]},"title":"abc'
@@ -494,13 +523,22 @@ class StrictJSONTests(unittest.TestCase):
                 self.assertEqual(handler.send_result.call_args.args[0], status)
                 handler.server.validator.validate.assert_not_called()
 
-    def test_health_requires_a_live_engine_and_does_not_expose_other_routes(self):
+    def test_health_accepts_a_ready_or_intentionally_idle_engine(self):
         handler = object.__new__(worker.Handler)
-        handler.server = Mock()
+        validator = object.__new__(worker.Validator)
+        validator.engine = Mock()
+        validator.validate = Mock()
+        handler.server = SimpleNamespace(validator=validator)
         handler.send_result = Mock()
-        for path, ready, status in (("/health", True, 200), ("/health", False, 503), ("/stop", True, 404)):
+        for path, ready, idle, status in (
+            ("/health", True, False, 200),
+            ("/health", False, True, 200),
+            ("/health", False, False, 503),
+            ("/stop", True, False, 404),
+        ):
             handler.path = path
             handler.server.validator.engine.ready = ready
+            handler.server.validator.engine.idle_after_pair = idle
             handler.do_GET()
             handler.send_result.assert_called_with(status, {"ready": status == 200})
         handler.server.validator.validate.assert_not_called()

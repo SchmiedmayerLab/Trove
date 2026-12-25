@@ -240,6 +240,7 @@ class Engine:
         self.assets, self.manifest, self.home = assets, manifest, home
         self.process = None
         self.port = None
+        self.idle_after_pair = False
 
     @property
     def ready(self):
@@ -248,6 +249,7 @@ class Engine:
     def close(self):
         process = self.process
         self.port = None
+        self.idle_after_pair = False
         if process is not None:
             if process.poll() is None:
                 try:
@@ -346,6 +348,9 @@ class Validator:
             self.close()
             raise
 
+    def healthy(self):
+        return self.engine.ready or self.engine.idle_after_pair
+
     def close(self):
         self.engine.close()
         shutil.rmtree(self.home)
@@ -355,19 +360,14 @@ class Validator:
         return dict(zip(ROUTES, (self.validate, self.validate_questionnaire, self.validate_questionnaire_response,
                                  self.validate_response_structure)))[path]
 
-    def respond(self, path, raw, deliver, restore=True):
-        """Validate, deliver the result, then start a stopped engine before any other request runs.
+    def respond(self, path, raw, deliver):
+        """Validate and deliver one result at a time.
 
-        One validation at a time: the response route stops the shared engine, so no other validation may
-        use it until it is started again. The HTTP server is single-threaded as well; this does not rely on it.
-        The result is delivered before the restart, so a client never waits for the engine to start.
+        A request that needs the shared engine starts it within its own validation budget.
+        Starting it after delivery would occupy the only request slot without a caller waiting.
         """
         with VALIDATION_LOCK:
-            try:
-                deliver(*self.route(path)(raw))
-            finally:
-                if restore and not self.engine.ready:
-                    self.restart_engine()
+            deliver(*self.route(path)(raw))
 
     def response(self, raw, valid=False, code=None):
         result = {
@@ -527,17 +527,12 @@ class Validator:
         """One offline validator process over both documents; raises unless its outcomes are trustworthy.
 
         The reusable engine is stopped first so that both Java processes never share the memory limit;
-        `respond` starts it again after the result is delivered.
+        a later single-resource validation starts it only if needed.
         """
         self.engine.close()
-        return self.run_pair(documents)
-
-    def restart_engine(self):
-        """Start the reusable engine; on failure the next request starts it, and `/health` reports it unready."""
-        try:
-            self.engine.start()
-        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
-            pass
+        outcomes = self.run_pair(documents)
+        self.engine.idle_after_pair = True
+        return outcomes
 
     def run_pair(self, documents):
         with tempfile.TemporaryDirectory(prefix="validator-pair-") as directory:
@@ -663,7 +658,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.server.validator.respond(self.path, raw, self.send_result)
 
     def do_GET(self):
-        ready = self.path == "/health" and self.server.validator.engine.ready
+        ready = self.path == "/health" and self.server.validator.healthy()
         self.send_result((200 if ready else 503) if self.path == "/health" else 404, {"ready": ready})
 
 
@@ -700,7 +695,7 @@ def main():
             route = ROUTES[3] if arguments.questionnaire_response_structure else ROUTES[2] if arguments.questionnaire_response \
                 else ROUTES[1] if arguments.questionnaire else ROUTES[0]
             replies = []
-            validator.respond(route, sys.stdin.buffer.read(MAX_BODY + 1), lambda *reply: replies.append(reply), restore=False)
+            validator.respond(route, sys.stdin.buffer.read(MAX_BODY + 1), lambda *reply: replies.append(reply))
             status, result = replies[0]
             print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
             return 0 if status == 200 else 1 if status == 422 else 2
