@@ -132,7 +132,7 @@ struct ParticipantTaskReceiptTests {
             let end = try #require(try await Enrollment.find(enrollmentID, on: app.db)?.endsAt)
             let service = app.grove[ConsentService.self]
             let afterEnd = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await TaskClock.$now.withValue({ end }) {
+                try await TaskClock.$source.withValue({ end }) {
                     try await service.taskReceipt(task: task.id, session: session.id.requireId(), command: command)
                 }
             }
@@ -171,6 +171,54 @@ struct ParticipantTaskReceiptTests {
             let withdrawn = try await Self.lookup(task.id, session: session.id, command: command, bearer: owner, on: app)
             #expect(withdrawn.status == .conflict && !withdrawn.body.string.contains(accepted.id))
             #expect(try await Self.disclosureCount(accepted.id, on: app) == 1)
+        }
+    }
+
+    /// The response, the receipt lookup and the export state the same time, also when the clock is finer than the database.
+    @Test
+    func aTimeFinerThanTheDatabaseStoresReadsTheSameEverywhere() async throws {
+        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let assignment = try await Fixture.assign(app: app, researcher: researcher)
+            let task = assignment.task
+            let service = app.grove[ConsentService.self]
+            let session = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) { try await Fixture.start(task, on: app) }
+            let command = UUID()
+            let instant = TaskClock.now().addingTimeInterval(1)
+            let expected = try TroveDateTranscoder().encode(instant)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
+                    let bytes = try Fixture.response(for: session)
+                    let accepted = try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command)
+                    #expect(try TroveDateTranscoder().encode(accepted.acceptedAt) == expected)
+                    let receipt = try await service.taskReceipt(task: task.id, session: session.id.requireId(), command: command)
+                    guard case .TaskCompletionReceipt(let stored) = receipt else {
+                        Issue.record("The lookup did not return the completion")
+                        return
+                    }
+                    #expect(try TroveDateTranscoder().encode(stored.acceptedAt) == expected)
+                }
+            }
+            let path = try await FrozenTaskExportTests.capture(assignment.study, at: instant.addingTimeInterval(1), app: app)
+            let export = try await FrozenTaskExportTests.execute(path, app: app, bearer: FrozenTaskExportTests.exporter())
+            let exported = try FrozenStudyExportTests.task(FrozenStudyExportTests.lines(export.data), id: task.id)
+            #expect(try #require(exported.resources.first)["lastModified"]?.string == expected)
+        }
+    }
+
+    @Test
+    func aWithdrawalTimeFinerThanTheDatabaseStoresReadsTheSameLater() async throws {
+        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let enrollmentID = try await Fixture.assign(app: app, researcher: researcher).task.enrollmentId.requireId()
+            let instant = TaskClock.now()
+            let withdrawn = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
+                    try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: enrollmentID)
+                }
+            }
+            let stored = try #require(try await Enrollment.find(enrollmentID, on: app.db)?.withdrawnAt)
+            let expected = try TroveDateTranscoder().encode(instant)
+            #expect(try TroveDateTranscoder().encode(#require(withdrawn.withdrawnAt)) == expected)
+            #expect(try TroveDateTranscoder().encode(stored) == expected)
         }
     }
 }

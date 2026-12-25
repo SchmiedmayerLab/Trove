@@ -359,7 +359,7 @@ extension ParticipantTaskCompletionTests {
             let enrollmentRow = try #require(try await Enrollment.find(enrollment, on: app.db))
             let end = try #require(enrollmentRow.endsAt)
             #expect(try await Fixture.count("task_sessions", on: app) == 0)
-            let confirmedAtEnd = try await TaskClock.$now.withValue({ end }) { try await confirm(id: id, at: startedAt) }
+            let confirmedAtEnd = try await TaskClock.$source.withValue({ end }) { try await confirm(id: id, at: startedAt) }
             #expect(UUID(uuidString: confirmedAtEnd.consentId) == assignment.consent)
         }
         let sessionA = try await confirm(id: id, at: startedAt)
@@ -391,7 +391,7 @@ extension ParticipantTaskCompletionTests {
         let authored = StudyPointExport.timestamp(task.dueAt)
         let bytes = try Fixture.response(for: session, authored: authored)
         let command = UUID()
-        let receipt = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(60) }) {
+        let receipt = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(60) }) {
             let receipt = try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command)
             #expect(try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command) == receipt)
             return receipt

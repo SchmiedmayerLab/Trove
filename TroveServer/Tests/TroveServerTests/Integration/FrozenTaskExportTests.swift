@@ -309,7 +309,7 @@ extension FrozenTaskExportTests {
     static func capture(
         _ study: UUID, at time: Date, app: Application, request: UUID = UUID(), scope: Components.Schemas.FrozenExportScope? = nil
     ) async throws -> String {
-        let manifest = try await TaskClock.$now.withValue({ time }) {
+        let manifest = try await TaskClock.$source.withValue({ time }) {
             try await AuthContext.$current.withValue(exportActor()) {
                 try await app.grove[StudyService.self].createStudyExport(
                     studyID: study, input: .init(requestId: request.uuidString, versions: .current, scope: scope)

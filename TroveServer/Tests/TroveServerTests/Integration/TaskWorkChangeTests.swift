@@ -141,7 +141,7 @@ struct TaskWorkChangeTests {
                 #expect(assigned.count == 1 && next.revision == task.revision + 1 && next.dueAt > cutoff)
 
                 let later = max(next.opensAt, cutoff).addingTimeInterval(7200)
-                try await TaskClock.$now.withValue({ later }) {
+                try await TaskClock.$source.withValue({ later }) {
                     if answersBoth {
                         let second = try await Fixture.start(next, on: app)
                         _ = try await Fixture.complete(next.id, session: second, bytes: Fixture.response(for: second), on: app)

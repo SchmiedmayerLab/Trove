@@ -60,6 +60,7 @@ struct ProviderWorkerTests {
     }
 
     /// SQLite reads this time back later than it was written. The clock on Linux returns such times.
+    /// PostgreSQL never stores a time later than the given one, so the test proves the rule on SQLite only.
     @Test
     func aTimeFinerThanTheDatabaseStoresStartsTheFeedAndItsNextPass() async throws {
         try await TestApp.withApp { app, _ in
@@ -69,7 +70,7 @@ struct ProviderWorkerTests {
             let worker = try ProviderIngestionFixture.worker(
                 on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
-            let now = TaskClock.cutToMicrosecond(Date()).addingTimeInterval(0.000_000_7)
+            let now = Date().flooredToMicrosecond.addingTimeInterval(0.000_000_7)
             #expect(try await worker.run(connectionID: prepared.connection.id, now: now))
             #expect(try await worker.run(connectionID: prepared.connection.id, now: now))
             #expect(await upstream.requests == 2)

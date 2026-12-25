@@ -24,7 +24,7 @@ extension ParticipantTaskOutcomeTests {
             let enrollment = try await Enrollment.find(assignment.task.enrollmentId.requireId(), on: app.db)
             try #require(enrollment?.endsAt == end)
             let clock = MovableClock(moment == "at" ? end : end.addingTimeInterval(-60).flooredToSecond)
-            try await TaskClock.$now.withValue({ clock.now }) {
+            try await TaskClock.$source.withValue({ clock.now }) {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     let service = app.grove[ConsentService.self]
                     let english = try #require(LanguageTag(rawValue: "en-US"))
@@ -53,7 +53,7 @@ extension ParticipantTaskOutcomeTests {
             let assignment = try await EnrollmentFixture.assign(app: app, researcher: researcher)
             #expect(assignment.task.cutoffAt == nil)
             let later = Date().addingTimeInterval(400 * 86_400).flooredToSecond
-            try await TaskClock.$now.withValue({ later }) {
+            try await TaskClock.$source.withValue({ later }) {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     let session = try await EnrollmentFixture.start(assignment.task, on: app)
                     #expect(session.performanceWindow.end == nil)

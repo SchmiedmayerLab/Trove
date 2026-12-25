@@ -193,7 +193,7 @@ struct StudyExportOmissionCountTests {
             let service = app.grove[StudyService.self]
             let request = Components.Schemas.FrozenExportRequest(requestId: UUID().uuidString, versions: .current)
             let captured = try await AuthContext.$current.withValue(Self.downloadResearcher) {
-                try await TaskClock.$now.withValue({ capturedAt }) {
+                try await TaskClock.$source.withValue({ capturedAt }) {
                     try await service.createStudyExport(studyID: study, input: request)
                 }
             }

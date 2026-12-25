@@ -25,7 +25,7 @@ final class DelegationService: Module, @unchecked Sendable {
     func create(studyID: UUID, clientID: String, preset: DelegationPreset, expiresAt: Date) async throws -> DelegationGrant {
         let context = try AuthContext.checkIsResearcher()
         guard clientPolicy.permitsDelegation(to: clientID) else { throw ServerError.badRequest("Client does not support draft delegation") }
-        let now = Date()
+        let now = TaskClock.now()
         guard expiresAt > now, expiresAt.timeIntervalSince(now) <= 86_400 else {
             throw ServerError.badRequest("Delegation expiry must be within the next 24 hours")
         }

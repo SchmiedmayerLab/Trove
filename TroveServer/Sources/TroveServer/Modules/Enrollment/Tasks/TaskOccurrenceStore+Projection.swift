@@ -40,4 +40,10 @@ extension Date {
     var flooredToSecond: Date {
         Date(timeIntervalSinceReferenceDate: timeIntervalSinceReferenceDate.rounded(.down))
     }
+
+    /// The `Date` nearest to the start of this instant's microsecond. `Date` values lie about 0.1 microseconds apart,
+    /// so the result can be that much later than an instant just before the next microsecond.
+    var flooredToMicrosecond: Date {
+        Date(timeIntervalSinceReferenceDate: (timeIntervalSinceReferenceDate * 1_000_000).rounded(.down) / 1_000_000)
+    }
 }

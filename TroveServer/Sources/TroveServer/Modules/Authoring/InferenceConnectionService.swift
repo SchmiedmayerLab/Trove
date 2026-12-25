@@ -368,7 +368,7 @@ extension InferenceConnectionService {
         let access = try await authorizedGroupAccess(.approvePolicy, groupID: groupID)
         let principalScope = try Self.encodePrincipalScope(request.allowedActors)
         let approvalID = UUID()
-        return try await database.transaction { transaction in
+        return try await TaskClock.transaction(on: database) { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let connection = try await Self.lockConnection(groupID: groupID, connectionID: connectionID, on: sql)
             try await InferenceRouteRegistration.lock(connection.routeID, on: transaction)
@@ -381,7 +381,7 @@ extension InferenceConnectionService {
                   route.evidenceSHA256.utf8.elementsEqual(request.evidenceSHA256.utf8),
                   try await InferenceRouteRegistration.matches(connection.routeID, route, on: sql) else { throw Failure.policyChanged }
             try await settings.requireTeamRoute(connection.routeID, route: route, groupID: groupID, defaultGrant: connection.defaultGrant, on: sql)
-            let now = Date()
+            let now = TaskClock.now()
             let validUntil = request.validUntil
             guard validUntil > now, validUntil.timeIntervalSinceReferenceDate.isFinite else { throw Failure.unavailable }
             let approval = PolicyApproval(
