@@ -144,7 +144,7 @@ class World:
         state["shown"] = state["site"]
         self.image = PREVIOUS_IMAGE
         root = setups.root_document(annotations={"troveplatform.org/revision": candidate["sourceRevision"]})
-        root["metadata"].update(name="root-aws", resourceVersion="5")
+        root["metadata"].update(name="root-aws", namespace="argocd", resourceVersion="5")
         root["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True}}
         state["apps"]["root-aws"] = root
         self.attempts, self.unsettled, self.extra_change, self.lost_applies, self.observed = 0, set(), None, 0, []
@@ -254,6 +254,9 @@ class Commands(setups.FakeCommands):
         world = self.world
         if args == ("output", "-json"):
             return operator.encode({name: {"value": value} for name, value in (self.values | world.load()["outputs"]).items()})
+        if args == ("state", "pull") and root == "aws-cluster":
+            root = world.load()["applied_root"]
+            return operator.encode({"resources": [runtimes.resource("kubernetes_manifest", "root", {"object": runtimes.stored_object(root)})]})
         if args[0] == "plan":
             variables = json.loads(Path(next(item for item in args if item.startswith("-var-file=")).split("=", 1)[1]).read_bytes())
             state = world.load()
@@ -321,6 +324,7 @@ class Commands(setups.FakeCommands):
                 source["source"]["kustomize"]["patches"] = [{"patch": "".join(
                     f'value: "{name}-{generation}"\n' for name in ("trove-db", "keycloak-db"))}]
                 source["syncPolicy"]["automated"] = {"prune": True, "selfHeal": True}
+                state["applied_root"] = copy.deepcopy(state["apps"]["root-aws"])
             world.sync()
             return b""
         return super().tofu(root, *args)
@@ -341,8 +345,8 @@ class Commands(setups.FakeCommands):
         data.mkdir(exist_ok=True)
         (data / "terraform.tfstate").write_text(json.dumps({"backend": {"type": "s3", "config": {
             "bucket": self.e.bucket, "region": setups.REGION, "key": "aws/terraform.tfstate"}}}))
-        result = subprocess.run(args, capture_output=True, timeout=60, env={
-            **os.environ, **env, "PATH": f"{self.world.directory}:{os.environ['PATH']}",
+        result = subprocess.run([sys.executable, "-c", resets.RUNNER, *arguments], capture_output=True, timeout=60, env={
+            **os.environ, **env, "FAKE_CLOCK": self.world.clock().isoformat(), "PATH": f"{self.world.directory}:{os.environ['PATH']}",
             "FAKE_LOG": str(self.world.log), "FAKE_STATE": str(self.world.path)})
         if result.returncode:
             raise operator.CommandFailed(f"{name} failed", result.returncode, result.stderr)
@@ -423,9 +427,15 @@ class Run(procedure.Reset):
                 self.interrupted.append(step)
                 raise Interrupted("the connection was lost")
 
-    def certificates(self, kind):
-        state = self.world.load()
-        return state["requests"] if kind == "certificaterequests" else state.get("live_certificates", [])
+    def read(self, *arguments):
+        """kubectl fails without the kubeconfig that a session writes."""
+        try:
+            assert operator.read_object((self.p.work / "kubeconfig.json").read_bytes())["kind"] == "Config"
+        except (OSError, ValueError, operator.Stop):
+            return subprocess.CompletedProcess(arguments, 1, b"", b"error: no configuration has been provided")
+        state, kind = self.world.load(), arguments[1].partition(".")[0]
+        items = state["requests"] if kind == "certificaterequests" else state.get("live_certificates", [])
+        return subprocess.CompletedProcess(arguments, 0, operator.encode({"items": items}), b"")
 
 
 class ProcedureTests(unittest.TestCase):
@@ -451,6 +461,7 @@ class ProcedureTests(unittest.TestCase):
         self.site.write_bytes(operator.encode(data))
         self.world = World(self.root / "world", setups.candidate())
         self.clock = NOON
+        self.world.clock = lambda: self.clock
         for target, name, value in (
                 (operator, "GLOBAL_ROOT", self.root / "global"), (operator, "INFRA", self.root / "infrastructure"),
                 (procedure, "now", lambda: self.clock), (procedure.Session, "head", staticmethod(lambda: setups.CONFIG)),
@@ -907,6 +918,152 @@ class ProcedureTests(unittest.TestCase):
             refused(public, "public")
         self.clock = NOON
         self.assertIsNone(self.attempt())
+
+    def test_a_renewal_that_becomes_due_while_a_stage_is_planned_stops_its_apply(self):
+        approval = self.until("deletion")
+        original = Run.setup
+        for step, stage in (("certificate-issuance", "certificate-issuance"), ("internal", "cluster")):
+            def late(run, action, name, *arguments, stage=stage):
+                original(run, action, name, *arguments)
+                if (action, name) == ("plan", stage):
+                    self.clock = datetime(2026, 2, 28, 23, 3, tzinfo=timezone.utc)
+
+            with self.subTest(step=step), patch.object(Run, "setup", late), \
+                 self.assertRaisesRegex(operator.Stop, f"so the step {step} would request a new certificate"):
+                self.attempt(approval)
+            # Only the closed site, and for the second round also the issuance, is applied.
+            self.assertEqual(self.world.load()["applies"], ["aws", "aws-cluster"] + ["aws-cluster"] * (step == "internal"))
+            self.clock, approval = NOON, None
+        # The sync of the finish run can create the Certificate as well.
+        original_step = Run.step
+
+        def slow(run, name):
+            if name == "finish":
+                self.fail("The sync started.")
+            original_step(run, name)
+
+        apply = Run.stage
+
+        def late_after(run, name):
+            apply(run, name)
+            if name == "internal":
+                self.clock = datetime(2026, 2, 28, 23, 3, tzinfo=timezone.utc)
+
+        with patch.object(Run, "stage", late_after), patch.object(Run, "step", slow), \
+             self.assertRaisesRegex(operator.Stop, "so the step finish would request a new certificate"):
+            self.attempt()
+        self.clock = NOON
+        self.assertIn("Approval of public", self.attempt() and self.output)
+
+    def test_a_renewal_after_the_activation_record_makes_the_record_and_the_plan_again(self):
+        public = self.until("public")
+        before = procedure.Procedure(self.site).state["records"]["public"]
+        site = json.loads(self.site.read_bytes())
+        version, leaf = "f" * 32, "d" * 64
+        site["certificate"].update(current_version=version, leaf_sha256=leaf)
+        self.site.write_bytes(operator.encode(site))
+        with self.world.state() as state:
+            state["live_certificates"] = [{"metadata": {"name": procedure.CERTIFICATE}, "status": {"renewalTime": "2026-05-01T00:00:00Z"}}]
+        with patch.object(setups, "CERT_VERSION", version), patch.object(setups, "CERT_FINGERPRINT", leaf):
+            # The approval of the earlier plan opens nothing.
+            with self.assertRaisesRegex(operator.Stop, "does not match public"):
+                self.attempt(public)
+            self.assertNotEqual(self.attempt(), public)
+            self.assertIn("Approval of public", self.output)
+            state, site = procedure.Procedure(self.site).state, json.loads(self.site.read_bytes())
+            self.assertNotEqual(state["records"]["public"], before)
+            activation = json.loads((self.site.parent / site["activation_evidence"]["path"]).read_bytes())
+            self.assertEqual((activation["certificate"]["version"], activation["certificate"]["leaf_sha256"]), (version, leaf))
+            self.assertIsNone(self.attempt(re.search("--approve ([0-9a-f]{64})", self.output)[1]))
+        self.assertEqual((self.world.gate(), self.world.load()["applies"]), ("ready", ["aws"] + ["aws-cluster"] * 4))
+
+    def test_the_guard_renews_an_unreadable_kubeconfig(self):
+        deletion = self.until("deletion")
+        path = procedure.Procedure(self.site).work / "kubeconfig.json"
+        for content in (b'{"kind": "Con', None):
+            path.write_bytes(content) if content else path.unlink()
+            self.assertIsNotNone(self.attempt())
+            self.assertEqual(operator.read_object(path.read_bytes())["kind"], "Config")
+        # A cluster that does not answer is reported.
+        with patch.object(Run, "read", lambda *_: subprocess.CompletedProcess((), 1, b"", b"")), \
+             self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
+            self.attempt(deletion)
+
+    def test_a_changed_live_root_stops_every_automatic_step(self):
+        def force(change=("Force=true",)):
+            with self.world.state() as state:
+                policy = state["apps"]["root-aws"]["spec"]["syncPolicy"]
+                policy.pop("syncOptions", None) if change is None else policy.update(syncOptions=list(change))
+
+        force()
+        with self.assertRaisesRegex(operator.Stop, "(?s)root Application field spec.syncPolicy.syncOptions.*Nothing was changed"):
+            self.attempt()
+        force(None)
+        deletion = self.until("deletion")
+        force()
+        with self.assertRaisesRegex(operator.Stop, "root Application field spec.syncPolicy.syncOptions"):
+            self.attempt(deletion)
+        self.assertIsNotNone(self.world.load()["cluster"])
+        force(None)
+        original = Run.stage
+
+        def changed(run, name):
+            force()
+            try:
+                original(run, name)
+            finally:
+                force(None)
+
+        with patch.object(Run, "stage", changed), self.assertRaisesRegex(operator.Stop, "root Application field spec.syncPolicy.syncOptions"):
+            self.attempt(deletion)
+        self.assertEqual(self.world.load()["applies"], ["aws", "aws-cluster"])
+
+    def test_the_finish_step_synchronizes_only_the_applied_root_with_the_candidate(self):
+        deletion, original = self.until("deletion"), Run.step
+
+        def changed(change):
+            def step(run, name):
+                kept = self.world.load()["apps"]["root-aws"]
+                if name == "finish":
+                    with self.world.state() as state:
+                        change(state["apps"]["root-aws"]["spec"])
+                try:
+                    original(run, name)
+                finally:
+                    if name == "finish":
+                        with self.world.state() as state:
+                            state["apps"]["root-aws"] = kept
+            return patch.object(Run, "step", step)
+
+        for change in (lambda spec: spec["source"].update(targetRevision="9" * 40),
+                       lambda spec: spec["source"]["kustomize"].pop("commonAnnotations"),
+                       lambda spec: spec["source"]["kustomize"]["patches"].append({"patch": "other"}),
+                       lambda spec: spec["syncPolicy"].update(syncOptions=["Force=true"])):
+            with changed(change), self.assertRaisesRegex(operator.Stop, "root|candidate"):
+                self.attempt(deletion)
+            deletion = None
+            self.assertEqual(self.world.load().get("created", []), [])
+            self.assertEqual(procedure.Procedure(self.site).state["completed"][-1], "internal")
+        self.assertIn("Approval of public", self.attempt() and self.output)
+
+    def test_a_deletion_that_reached_nothing_repeats_every_check(self):
+        deletion = self.until("deletion")
+        with self.world.state() as state:
+            state["delete_fails"] = True
+        with self.assertRaisesRegex(operator.Stop, "Unable to connect"):
+            self.attempt(deletion)
+        record = json.loads((procedure.Procedure(self.site).directory / "reset.json").read_bytes())
+        self.assertIn("started", record)
+        self.clock = NOON.replace(hour=4, minute=10)
+        with self.assertRaisesRegex(operator.Stop, "would touch the daily backup window"):
+            self.attempt()
+        self.clock = NOON
+        with self.world.state() as state:
+            state["secrets"][CREDENTIAL].update(versions=["version-2"], scheduled="window")
+        with self.assertRaisesRegex(operator.Stop, "has changed since its approval. Nothing was deleted"):
+            self.attempt()
+        self.assertIsNotNone(self.world.load()["cluster"])
+        self.assertIn(CREDENTIAL, self.world.load()["secrets"])
 
     def test_a_due_renewal_stops_the_first_and_the_repeated_issuance(self):
         approval = self.until("deletion")

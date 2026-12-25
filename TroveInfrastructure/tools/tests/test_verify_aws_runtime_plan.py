@@ -2091,6 +2091,21 @@ class RuntimePlanTests(unittest.TestCase):
                     self.assertNotEqual(validator.variable_inputs(root, explicit), original)
                 path.write_text("synthetic")
 
+    def test_an_interrupted_write_leaves_no_ledger_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory)
+            # A partial record would stop every later plan.
+            for name, mode in (("interrupted.issued", 0o400), ("interrupted.trove-receipt", 0o600)):
+                with patch.object(validator.os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                with patch.object(validator.json, "dump", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                self.assertFalse([path for path in ledger.iterdir() if "interrupted" in path.name])
+                validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                self.assertRaises(FileExistsError, validator.write_ledger_entry, ledger / name, {"plan": "another"}, mode)
+                self.assertEqual(((ledger / name).stat().st_mode & 0o777, json.loads((ledger / name).read_text())), (mode, {"plan": "other"}))
+                (ledger / name).unlink()
+
     def test_operator_verifies_before_apply(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "TroveInfrastructure"
