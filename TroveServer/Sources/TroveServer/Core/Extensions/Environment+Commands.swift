@@ -27,6 +27,10 @@ extension Environment {
         commandInput.arguments.first == TaskObservationDrainCommand.name
     }
 
+    var isInferenceProvisioning: Bool {
+        commandInput.arguments.first == ProvisionInferenceCommand.name
+    }
+
     var isDatabaseMigration: Bool {
         ["migrate", "revert"].contains(commandInput.arguments.first ?? "serve")
     }

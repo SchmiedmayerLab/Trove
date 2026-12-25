@@ -37,7 +37,8 @@ enum Entrypoint {
         } catch {
             app.logger.report(error: error)
             try? await app.asyncShutdown()
-            if env.isTaskObservationDrain {
+            // An error thrown from main ends in a crash with a backtrace, which can exceed a Job's memory limit and hide the cause.
+            if env.isTaskObservationDrain || env.isInferenceProvisioning {
                 exit(EXIT_FAILURE)
             }
             throw error
