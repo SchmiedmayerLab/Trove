@@ -108,22 +108,17 @@ with the Grove Questionnaire and the Grove QuestionnaireResponse embedded byte f
 byte. The engine's single-resource route cannot resolve a study's Questionnaire, so
 the worker writes both documents to a private temporary directory and runs one offline
 validator process over them, which resolves the response's canonical against that
-Questionnaire only. Before it starts, the reusable engine is stopped so that the two
-Java processes never share the memory limit. The result is sent first; the engine is
-then started again, also after the process failed or timed out, before the worker
-takes the next request. With the 0.8.2 image on a 2-CPU, 4 GB container, a
-bilingual pair replied after 13 to 17 seconds and the engine restart took another 13
-to 19 seconds (a cold first start took 28 seconds). Validations are serialized: while
-a pair runs, the worker answers no other request, including `/health`; afterwards it
-is ready unless the engine fails to start. The Compose healthcheck (5-second interval,
-3-second timeout, 12 retries) tolerates that measured interval of about 30 seconds,
-but a pair that runs into the 120-second process timeout followed by a slow engine
-start can mark the container unhealthy until the engine is back. Do
-not send participant responses to this pair route on the worker that gates event
-admission; task admission uses the structure route below. The
-official validator stops without a result on some responses whose answer type
-contradicts a condition; the route then reports `unavailable` for that input on every
-attempt, so callers bound their retries. The server runs Grove's pair rules itself.
+Questionnaire only.
+The worker stops the reusable engine before starting the pair so the two Java processes never share the memory limit.
+After the pair returns attributable outcomes, the reusable engine remains idle and the worker can handle the next pair immediately.
+The next single-resource validation starts the reusable engine within its request budget.
+After a failed pair or engine startup, the next request that needs the reusable engine attempts recovery within its own validation budget.
+The worker handles one request at a time, including health checks.
+A pair that runs into its 120-second process timeout can exceed the Compose healthcheck window.
+Do not send participant responses to this pair route on the worker that gates event admission; task admission uses the structure route below.
+The official validator stops without a result on some responses whose answer type contradicts a condition.
+The pair route reports `unavailable` for those inputs and callers bound their retries.
+The server runs Grove's pair rules itself.
 
 `POST /validate/questionnaire-response-structure` validates one Grove
 QuestionnaireResponse without its Questionnaire, with the reusable engine. The server
@@ -190,7 +185,7 @@ The exchange route's response is smaller than 2 KiB:
 }
 ```
 
-HTTP 200 means both validation layers passed and the official outcome belongs to this input. HTTP 422 returns `valid: false` and a coarse `invalid_json` or `invalid_fhir` code. Missing, malformed, oversized or unsuccessful engine results return HTTP 503 (`validator_unavailable`). Framing errors return 400, 413 or 415. A connection failure, timeout, unexpected response or mismatched digest is never an admission result. `GET /health` reports whether the initialized engine process is alive; it does not replace a real valid/invalid fixture smoke test.
+HTTP 200 means both validation layers passed and the official outcome belongs to this input. HTTP 422 returns `valid: false` and a coarse `invalid_json` or `invalid_fhir` code. Missing, malformed, oversized or unsuccessful engine results return HTTP 503 (`validator_unavailable`). Framing errors return 400, 413 or 415. A connection failure, timeout, unexpected response or mismatched digest is never an admission result. `GET /health` reports readiness when the initialized engine is alive or is intentionally idle after a completed pair; it does not replace a real valid/invalid fixture smoke test.
 
 `--stdin` runs the identical operation without HTTP, suitable for a `docker run --network none` verification. Exit codes are 0 for valid, 1 for invalid and 2 for unavailable. Run only synthetic fixtures in diagnostic tooling. `rekey_fixture.py` is a test-only producer: it calls the pinned IG identity helpers to bind a synthetic fixture to a real test source registration. It does not attest validation or bypass the worker.
 

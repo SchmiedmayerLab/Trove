@@ -138,6 +138,52 @@ jq --null-input '{collectionRequirements: [{
         --data-binary @-
 )"
 updated_revision="$(jq --exit-status --raw-output '.draftRevision' <<< "$updated_study")"
+
+if [[ "${TROVE_UI_TEST_BILINGUAL:-0}" == 1 ]]; then
+    bilingual="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json"
+    questionnaire="$(jq -ce '.url = "https://questionnaires.trove.test/fhir/Questionnaire/bilingual-de"' "$bilingual")"
+    questionnaire_hash="$(printf '%s' "$questionnaire" | shasum -a 256 | cut -d ' ' -f 1)"
+    created_questionnaire="$(
+        jq --null-input --arg questionnaire "$questionnaire" '{
+            name: "Questionnaire",
+            data: {questionnaire: $questionnaire},
+            administrationLanguages: ["en-US", "de"]
+        }' | curl --fail-with-body --silent --show-error \
+            --request POST "$SERVER_URL/studies/$study_id/components/questionnaire" \
+            --header "Authorization: Bearer $researcher_token" \
+            --header "If-Match: \"$updated_revision\"" \
+            --header 'Content-Type: application/json' \
+            --data-binary @-
+    )"
+    component_id="$(jq --exit-status --raw-output '.id' <<< "$created_questionnaire")"
+    for language in en-US de; do
+        jq --null-input --arg sha "$questionnaire_hash" --arg language "$language" '{sha256: $sha, language: $language}' \
+            | curl --fail-with-body --silent --show-error \
+                --request POST "$SERVER_URL/studies/$study_id/components/$component_id/language-approvals" \
+                --header "Authorization: Bearer $researcher_token" \
+                --header 'Content-Type: application/json' \
+                --data-binary @- > /dev/null
+    done
+
+    draft_revision() {
+        curl --fail-with-body --silent --show-error --header "Authorization: Bearer $researcher_token" "$SERVER_URL/studies/$study_id" \
+            | jq --exit-status --raw-output '.draftRevision'
+    }
+
+    updated_revision="$(draft_revision)"
+    jq --null-input '{
+        scheduleDefinition: {type: "repeated", pattern: {type: "daily", hour: 8}},
+        completionPolicy: "anytime",
+        notification: false
+    }' | curl --fail-with-body --silent --show-error \
+        --request POST "$SERVER_URL/studies/$study_id/components/$component_id/schedules" \
+        --header "Authorization: Bearer $researcher_token" \
+        --header "If-Match: \"$updated_revision\"" \
+        --header 'Content-Type: application/json' \
+        --data-binary @- > /dev/null
+    updated_revision="$(draft_revision)"
+fi
+
 validation="$(
     curl --fail-with-body --silent --show-error \
         --request POST "$SERVER_URL/studies/$study_id/draft/validations" \

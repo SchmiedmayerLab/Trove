@@ -212,6 +212,11 @@ jobs:
             "$SWIFT_IMAGE" bash -euo pipefail -c '
               apt-get update
               apt-get install --yes --no-install-recommends python3 pkg-config libsqlite3-dev
+              # The bilingual study scenario publishes and downloads its export with the actual CLI.
+              cli=(swift build --package-path TroveAPI --build-system native --force-resolved-versions --jobs 4)
+              "${cli[@]}" --product trove
+              TROVE_TEST_CLI_PATH="$("${cli[@]}" --show-bin-path)/trove"
+              export TROVE_TEST_CLI_PATH
               exec bash scripts/check swift TroveServer
             '
           remaining="$(docker exec "$DATABASE_CONTAINER" psql -U trove_test -d postgres \

@@ -12,6 +12,8 @@ import errno
 import importlib.util
 import pathlib
 import socket
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -32,6 +34,15 @@ class UITestPortTests(unittest.TestCase):
             listener.listen()
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 PORTS.check_ports((listener.getsockname()[1],))
+
+    def test_command_checks_the_named_port(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = str(listener.getsockname()[1])
+            result = subprocess.run([sys.executable, PORTS.__file__, port], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"port {port} is unavailable", result.stderr)
 
     def test_permission_failure_rejects_startup(self):
         with mock.patch.object(PORTS.socket, "socket", side_effect=PermissionError(errno.EACCES, "Permission denied")):

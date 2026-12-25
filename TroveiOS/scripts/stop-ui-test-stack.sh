@@ -30,4 +30,5 @@ stop_process() {
 }
 
 stop_process "Trove server" "${TROVE_SERVER_PID:-}"
+stop_process "FHIR validator" "${TROVE_VALIDATOR_PID:-}"
 stop_process "Keycloak" "${TROVE_KEYCLOAK_PID:-}"

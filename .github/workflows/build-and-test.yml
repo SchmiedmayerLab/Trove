@@ -57,6 +57,7 @@ jobs:
               - "TroveInfrastructure/validator/**"
               - "TroveServer/**"
               - "TroveAPI/**"
+              - "TroveiOS/scripts/verify-synthetic-study-export.py"
               - ".dockerignore"
               - ".github/workflows/swift-package.yml"
               - ".github/workflows/build-and-test.yml"
@@ -87,12 +88,15 @@ jobs:
               - "scripts/native-line-coverage.py"
               - ".github/workflows/build-and-test.yml"
             ios_ui:
+              - "scripts/check-cli.py"
               - "TroveiOS/**"
               - "TroveAPI/**"
               - "TroveServer/**"
               - "scripts/native-line-coverage.py"
               - "TroveInfrastructure/docker/keycloak/realm.json"
+              - "TroveInfrastructure/validator/fetch.py"
               - "TroveInfrastructure/validator/manifest.json"
+              - "TroveInfrastructure/validator/prepare.py"
               - ".github/workflows/build-and-test.yml"
             infrastructure:
               - "TroveInfrastructure/**"
@@ -187,6 +191,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      TROVE_UI_TEST_BILINGUAL: '1'
+      FHIR_VALIDATOR_URL: http://127.0.0.1:18080/validate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -248,8 +255,30 @@ jobs:
           echo "KEYCLOAK_HOME=$installation_root/keycloak-$KEYCLOAK_VERSION" >> "$GITHUB_ENV"
       - name: Start the native test stack
         run: |
+          # The CLI check needs an unreachable validator, and this job starts its own validator on this port later.
+          python3 TroveiOS/scripts/check-ui-test-ports.py 18080
           chmod +x TroveiOS/scripts/start-ui-test-stack.sh
           TroveiOS/scripts/start-ui-test-stack.sh
+      - name: Exercise the native CLI against the macOS test stack
+        run: |
+          swift build --package-path TroveAPI --force-resolved-versions --product trove
+          python3 scripts/check-cli.py "$(swift build --package-path TroveAPI --show-bin-path)/trove" --stack --without-validator
+      - name: Restore pinned public validator artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/validator-artifacts
+          key: fhir-validator-artifacts-v1-${{ hashFiles('TroveInfrastructure/validator/manifest.json') }}
+      - name: Start the pinned validator
+        run: |
+          set -euo pipefail
+          python3 TroveInfrastructure/validator/fetch.py --output "$RUNNER_TEMP/validator-artifacts"
+          source="$RUNNER_TEMP/grove-fhir"
+          git init "$source"
+          git -C "$source" remote add origin https://github.com/SchmiedmayerLab/grove-fhir.git
+          git -C "$source" fetch --depth=1 origin "$(jq -r '.contractRevision' TroveInfrastructure/validator/manifest.json)"
+          python3 TroveInfrastructure/validator/prepare.py --grove-fhir "$source" \
+            --artifacts "$RUNNER_TEMP/validator-artifacts" --output "$RUNNER_TEMP/validator-context"
+          bash TroveiOS/scripts/start-ui-test-validator.sh "$RUNNER_TEMP/validator-context/assets"
       - name: Seed the UI-test study and participant
         run: |
           dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
@@ -268,13 +297,14 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-      - name: Run the real-stack UI test
+      - name: Run the real-stack UI tests
+        id: real-stack-ui
         working-directory: TroveiOS
         env:
           TROVE_UI_SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
           set -o pipefail
-          xcodebuild test \
+          TEST_RUNNER_TROVE_UI_TEST_BILINGUAL="$TROVE_UI_TEST_BILINGUAL" xcodebuild test \
             -project Trove.xcodeproj \
             -scheme Trove \
             -onlyUsePackageVersionsFromResolvedFile \
@@ -296,6 +326,7 @@ jobs:
             | jq --exit-status '
                 .result == "Passed" and .totalTestCount == 3 and .passedTests == 3
                 and .failedTests == 0 and .skippedTests == 0 and .expectedFailures == 0'
+          bash scripts/verify-ui-test-german.sh Trove-iOS-UI-Tests.xcresult
       - name: Verify the consent receipts and retained PDFs
         run: |
           dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"

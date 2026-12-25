@@ -6,14 +6,17 @@
 # SPDX-License-Identifier: MIT
 #
 
-"""Require the native UI stack's loopback ports before starting owned services."""
+"""Require loopback ports before starting owned services: the given ones, or the native UI stack's."""
 
 import contextlib
 import socket
 import sys
 
 
-def check_ports(ports: tuple[int, ...] = (8080, 8180, 9000)) -> None:
+STACK_PORTS = (8080, 8180, 9000)
+
+
+def check_ports(ports: tuple[int, ...] = STACK_PORTS) -> None:
     with contextlib.ExitStack() as sockets:
         for port in ports:
             try:
@@ -26,7 +29,7 @@ def check_ports(ports: tuple[int, ...] = (8080, 8180, 9000)) -> None:
 
 if __name__ == "__main__":
     try:
-        check_ports()
+        check_ports(tuple(map(int, sys.argv[1:])) or STACK_PORTS)
     except RuntimeError as failure:
         print(failure, file=sys.stderr)
         sys.exit(1)

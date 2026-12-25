@@ -25,12 +25,32 @@ simulator with iOS 27.2, after [`scripts/check-xcode.sh`](../scripts/check-xcode
 ## Native UI Test Boundary
 
 The real-stack UI scenario exercises sign-in, enrollment, revised consent, device
-setup, withdrawal and participant state after relaunch. Its synthetic study has no
-Questionnaires. The native launcher binds publication receipts to the checked-in
-validator manifest, but deliberately leaves the validator endpoint unconfigured.
-Adding a Questionnaire therefore requires a real pinned worker; it must fail
-closed without one. This scenario does not establish FHIR validation or clinical
-event admission. The separate validator and receiver checks cover those paths.
+setup, withdrawal and participant state after relaunch. The native launcher binds
+publication receipts to the checked-in validator manifest. Without
+`TROVE_UI_TEST_BILINGUAL=1`, the synthetic study has no Questionnaires and the server
+has no validator endpoint, so publishing a Questionnaire fails closed. The scenario
+does not establish FHIR validation; the separate validator and receiver checks cover it.
+
+With `TROVE_UI_TEST_BILINGUAL=1`, the launcher passes the pinned validator to the
+server and the seed adds the bilingual Questionnaire with a daily schedule and with
+English and German approved. The journey then completes the first task in German,
+attaches a screenshot of the German question and runs the XCTest accessibility audit
+on that screen.
+[`scripts/run-bilingual-ui-test.sh`](scripts/run-bilingual-ui-test.sh) starts the
+stack, seeds it, runs the journey on a new iPhone 18 Pro simulator with iOS 27.2,
+checks the result and the consent receipts, and removes the simulator and the stack:
+
+```sh
+export JAVA_HOME=/absolute/path/to/jdk-21
+export KEYCLOAK_HOME=/absolute/path/to/keycloak-26.8.2
+export FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate
+TROVE_UI_TEST_RESULT=/absolute/path/to/Bilingual.xcresult bash TroveiOS/scripts/run-bilingual-ui-test.sh
+```
+
+Serve the validator image built as described in the
+[validator README](../TroveInfrastructure/validator/README.md#build) on a loopback
+port. Keycloak needs JDK 21. The stack uses the loopback ports 8080, 8180 and 9000, and
+`scripts/start-ui-test-validator.sh` uses 18080.
 
 ## Health Data
 

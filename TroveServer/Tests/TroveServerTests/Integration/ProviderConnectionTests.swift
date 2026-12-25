@@ -114,6 +114,68 @@ struct ProviderConnectionTests {
             }
         }
     }
+
+    @Test
+    func unregisteredRedirectStoresNoLink() async throws {
+        try await TestApp.withApp { app, _ in
+            try await ParticipantFixtures.createParticipant(on: app.db)
+            let service = try ProviderFixture.service(on: app, authorization: .init())
+            let registration = try ProviderFixture.registration()
+            try await ProviderRegistrationStore(database: app.db).configure(
+                registration, approved: true, audit: ClinicalEventStoreTests.researcher.auditContext
+            )
+            await #expect(throws: ProviderFailure.invalidLink) {
+                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    try await service.start(registrationID: registration.id, redirectID: "unregistered")
+                }
+            }
+            let stored = try await ProviderSQL.sql(app.db).raw("SELECT id FROM provider_link_intents").all().count
+            #expect(stored == 0)
+        }
+    }
+
+    @Test
+    func anotherParticipantCannotCompleteALink() async throws {
+        try await TestApp.withApp { app, _ in
+            try await ParticipantFixtures.createParticipant(on: app.db)
+            try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: "other-participant")
+            let authorization = ProviderFixture.Authorization()
+            let service = try ProviderFixture.service(on: app, authorization: authorization)
+            let registration = try ProviderFixture.registration()
+            try await ProviderRegistrationStore(database: app.db).configure(
+                registration, approved: true, audit: ClinicalEventStoreTests.researcher.auditContext
+            )
+            let owner = ClinicalEventStoreTests.participant
+            let other = AuthContext(
+                issuer: owner.issuer,
+                subject: "other-participant",
+                email: "other@example.test",
+                roles: [TestApp.participantRole],
+                groups: [],
+                researcherRole: TestApp.researcherRole,
+                participantRole: TestApp.participantRole
+            )
+            let link = try await AuthContext.$current.withValue(owner) {
+                try await service.start(registrationID: registration.id, redirectID: "native")
+            }
+            let state = try ProviderFixture.state(link)
+            await #expect(throws: ProviderFailure.invalidLink) {
+                try await AuthContext.$current.withValue(other) {
+                    try await service.complete(id: link.id, state: state, code: "synthetic-code")
+                }
+            }
+            #expect(await authorization.exchanges == 0)
+            #expect(try await ProviderSQL.sql(app.db).raw("SELECT id FROM provider_connections").all().isEmpty)
+
+            // The refused attempt leaves the link usable for the participant who started it.
+            let connection = try await AuthContext.$current.withValue(owner) {
+                try await service.complete(id: link.id, state: state, code: "synthetic-code")
+            }
+            #expect(await authorization.exchanges == 1)
+            #expect(connection.registrationID == registration.id)
+        }
+    }
+
     @Test
     func googleAuthorizationUsesOneExplicitOfflineGrantAndPKCEChallenge() async throws {
         try await TestApp.withApp { app, _ in
