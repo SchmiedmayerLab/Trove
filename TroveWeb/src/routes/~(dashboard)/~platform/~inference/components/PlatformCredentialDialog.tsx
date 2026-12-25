@@ -69,7 +69,8 @@ const details = {
   },
   revoke: {
     title: "Revoke credential",
-    description: "This disables the credential and its team assignments.",
+    description:
+      "This disables the credential and its team assignments. Later credentials that use the same carried key are revoked as well.",
   },
 } as const;
 
