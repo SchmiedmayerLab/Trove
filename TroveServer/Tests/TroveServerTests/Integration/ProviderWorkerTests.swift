@@ -59,6 +59,23 @@ struct ProviderWorkerTests {
         }
     }
 
+    /// SQLite reads this time back later than it was written. The clock on Linux returns such times.
+    @Test
+    func aTimeFinerThanTheDatabaseStoresStartsTheFeedAndItsNextPass() async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let worker = try ProviderIngestionFixture.worker(
+                on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
+            )
+            let now = TaskClock.cutToMicrosecond(Date()).addingTimeInterval(0.000_000_7)
+            #expect(try await worker.run(connectionID: prepared.connection.id, now: now))
+            #expect(try await worker.run(connectionID: prepared.connection.id, now: now))
+            #expect(await upstream.requests == 2)
+        }
+    }
+
     @Test
     func aRetryTimeIsKeptWithTheFeedAndPausesTheProvider() async throws {
         try await TestApp.withApp { app, _ in
