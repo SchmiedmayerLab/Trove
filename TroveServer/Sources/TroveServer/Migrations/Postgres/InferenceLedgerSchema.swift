@@ -22,6 +22,16 @@ enum InferenceLedgerSchema {
     /// A request without a known outcome can use tokens only this long after its reservation.
     static let unknownOutcomeCarrySeconds = authoringDispatchWindowSeconds + providerCompletionSeconds
 
+    /// A settlement presents the preimage of the stored digest.
+    ///
+    /// After a restore no process holds the preimage. The schema owner may then settle without usage, which the
+    /// tables admit only as uncertain. An uncertain reservation is charged like an open one, by the time of its reservation.
+    private static let lacksSettlementProof: SQLQueryString = """
+        encode(sha256(convert_to(NEW.settlement_digest, 'UTF8')), 'hex') IS DISTINCT FROM OLD.settlement_digest
+            AND NOT (NEW.settlement_digest = OLD.settlement_digest AND NEW.measured_input IS NULL AND NEW.measured_output IS NULL
+                AND current_user = (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = TG_RELID))
+        """
+
     static var selectionAuditSuffix: SQLQueryString {
         """
         COALESCE('/' || lower(CAST(NEW.credential_selection_audit_id AS TEXT)), '')
@@ -203,7 +213,7 @@ enum InferenceLedgerSchema {
                 END IF;
                 instant := floor(extract(epoch FROM clock_timestamp()))::bigint;
                 IF TG_OP = 'UPDATE' THEN
-                    IF encode(sha256(convert_to(NEW.settlement_digest, 'UTF8')), 'hex') IS DISTINCT FROM OLD.settlement_digest THEN
+                    IF \(lacksSettlementProof) THEN
                         RAISE EXCEPTION 'Invalid settlement proof' USING ERRCODE = '23514';
                     END IF;
                     NEW.settlement_digest := OLD.settlement_digest;

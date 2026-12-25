@@ -79,10 +79,11 @@ RUNTIME_KEYED = {
     "aws_vpc_endpoint.interface": {"s3", "sts", "secretsmanager"},
     "aws_iam_role.workload": {"vpc-cni", "ebs-csi", "load-balancer-controller", "server", "secret-reader",
                               "cert-manager", "trove-db-backup", "keycloak-db-backup", "artifact-backup",
-                              "artifact-cleanup", "database-operator"},
+                              "artifact-cleanup", "database-operator", "trove-db-side-restore"},
     "aws_iam_role_policy_attachment.workload": {"vpc-cni/AmazonEKS_CNI_Policy", "ebs-csi/service-role/AmazonEBSCSIDriverPolicy"},
     "aws_iam_role_policy.workload": {"load-balancer-controller", "server", "secret-reader", "cert-manager",
-                                     "trove-db-backup", "keycloak-db-backup", "artifact-backup", "artifact-cleanup", "database-operator"},
+                                     "trove-db-backup", "keycloak-db-backup", "artifact-backup", "artifact-cleanup", "database-operator",
+                                     "trove-db-side-restore"},
 }
 RUNTIME_RESOURCES = RUNTIME_SINGLETONS | set(RUNTIME_COUNTED) | set(RUNTIME_KEYED)
 RUNTIME_INSTANCES = RUNTIME_SINGLETONS | {
@@ -98,6 +99,15 @@ CERTIFICATE_RUNTIME = {
     'aws_iam_role_policy.workload["certificate-publisher"]',
 }
 RUNTIME_INSTANCES |= CERTIFICATE_RUNTIME
+# The second budget stage deletes these resources, see aws/account/spend_limit.py. A plan that creates one again must
+# know these arguments. Every other value it knows must match too.
+SPEND_LIMIT_REMOVALS = {
+    "aws_nat_gateway.this": {"connectivity_type", "subnet_id", "tags_all"},
+    **dict.fromkeys(("aws_eip.nat", "aws_eip.load_balancer[0]", "aws_eip.load_balancer[1]"), {"domain", "tags_all"}),
+    **dict.fromkeys((f'aws_vpc_endpoint.interface["{service}"]' for service in ("s3", "sts", "secretsmanager")),
+                    {"private_dns_enabled", "security_group_ids", "service_name", "subnet_ids", "tags_all", "vpc_endpoint_type", "vpc_id"}),
+}
+SPEND_LIMIT_REMOVALS['aws_vpc_endpoint.interface["s3"]'] = SPEND_LIMIT_REMOVALS['aws_vpc_endpoint.interface["s3"]'] | {"policy"}
 SESSION_MANAGER = {f"{address}[0]" for address in RUNTIME_COUNTED if "session_manager" in address}
 CLUSTER_ROOT_INSTANCES = {
     "helm_release.argocd", "kubernetes_manifest.project", "kubernetes_manifest.root",
@@ -175,6 +185,11 @@ def verify_certificate_publisher_plan(plan, planned, prior, changes, *, enabled)
         if role_address in prior:
             identity = prior[role_address]["values"]
             change = changes.get(role_address, {})
+            # A removal that stopped has already cleared the output. The state still identifies the role that is left,
+            # and the operator compares it with the live role.
+            if (applied_role_id is None and plan["output_changes"]["runtime_enabled"].get("before") is False and
+                    not any(resource["address"] == role_address for resource in plan.get("resource_drift", []))):
+                applied_role_id = identity.get("unique_id")
             if (not re.fullmatch(ROLE_ID_PATTERN, applied_role_id or "") or identity.get("unique_id") != applied_role_id
                     or change.get("actions") != ["delete"] or change.get("before") != identity):
                 raise ValueError("Removing an existing publisher identity requires separate fenced reconciliation.")
@@ -202,6 +217,10 @@ def verify_certificate_publisher_plan(plan, planned, prior, changes, *, enabled)
             raise ValueError("A new publisher requires the independently retained provisioning-only certificate fence.")
         if store["tags"].get("ActiveGeneration") == generation:
             raise ValueError("A new publisher cannot reuse the already registered generation.")
+        # The end of a registration removes its tag, but the outputs still name the generation of the removed runtime.
+        if (plan["output_changes"]["runtime_enabled"].get("before") is False and
+                plan["output_changes"].get("certificate_publisher_generation", {}).get("before") == generation):
+            raise ValueError("A new publisher cannot reuse the generation of the removed runtime.")
     else:
         if (changes.get(role_address, {}).get("actions", ["no-op"]) != ["no-op"]
                 or identity != prior[role_address]["values"]
@@ -255,16 +274,44 @@ def with_known_data(plan, planned):
     return {address: resource for address, resource in prior.items() if resource["mode"] == "data"} | planned
 
 
+def refreshes_only(plan):
+    """Whether this is a refresh-only plan.
+
+    OpenTofu 1.13.9 writes neither resource changes nor planned resources for one. An ordinary infrastructure plan has
+    both, because it keeps the persistent resources, so any other combination is an incomplete plan.
+    """
+    changes, planned = plan.get("resource_changes"), root_resources(plan["planned_values"])
+    if bool(changes) != bool(planned):
+        raise ValueError("The plan is neither a complete ordinary plan nor a refresh-only plan.")
+    return not changes
+
+
+def planned_resources(plan):
+    """The resources that the state holds after the plan. A refresh-only plan records the refreshed prior state."""
+    if not refreshes_only(plan):
+        return root_resources(plan["planned_values"])
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    return {address: resource for address, resource in prior.items() if resource["mode"] == "managed"}
+
+
+def runtime_flag(plan, name):
+    """A planned boolean variable. OpenTofu records a value from the command line or environment as its text."""
+    value = plan["variables"][name]["value"]
+    if type(value) is str:
+        value = {"true": True, "false": False}.get(value)
+    if type(value) is not bool:
+        raise ValueError(f"The {name} variable must be true or false.")
+    return value
+
+
 def verify_retained_inventory(prior, planned, by_address, drift, *, refresh_only, changing_fence=False):
     for resources in (prior, planned):
         managed = managed_addresses(resources)
         if managed & PERSISTENT_INSTANCES != PERSISTENT_INSTANCES or not managed <= PERSISTENT_INSTANCES | RUNTIME_INSTANCES:
             raise ValueError("The fenced plan must retain exactly the existing persistent resource inventory and known runtime resources.")
     for address in sorted(PERSISTENT_INSTANCES - (BUCKET_POLICIES if changing_fence else set())):
-        if refresh_only:
-            if prior[address]["values"] != planned[address]["values"]:
-                raise ValueError(f"Refresh cannot change the protected inventory: {address}.")
-        else:
+        # A refresh-only plan has no changes. The drift below shows what it would record.
+        if not refresh_only:
             change = by_address.get(address, {})
             if (change.get("actions") != ["no-op"] or change.get("before") is None or
                     change.get("before") != change.get("after") or
@@ -403,7 +450,7 @@ def verify_reopened_access(plan, prior, planned):
             outputs["hostname"]["after"] != hostname or outputs["hosted_zone_id"]["after"] != zone or
             dns.get("name") != hostname or dns.get("zone_id") != zone or dns.get("type") != "A" or
             dns.get("ttl") != 300 or set(dns.get("records") or []) != set(addresses)):
-        raise ValueError("Reopening may only restore the existing hostname to the retained load balancer addresses.")
+        raise ValueError("Reopening may only restore the existing hostname to the load balancer addresses of the fenced runtime.")
     entry = planned["aws_eks_access_entry.deploy_function"]["values"]
     cluster = prior["aws_eks_cluster.this"]["values"]["name"]
     role = prior["aws_iam_role.deploy_function"]["values"]["arn"]
@@ -446,7 +493,7 @@ def verify_recovery_policy(plan, before, flags, *, refresh_only, policy_change, 
              resource["change"].get("before") != resource["change"].get("after"))
             for resource in plan.get("resource_changes", [])) or
             any(resource.get("mode") == "managed" for resource in plan.get("resource_drift", [])) or
-            any(name != "recovery_policy" and not unchanged_output(change)
+            any(name not in ("recovery_policy", "archive_generation") and not unchanged_output(change)
                 for name, change in plan["output_changes"].items())):
         raise ValueError("A recovery policy change must be reviewed separately from other infrastructure changes.")
 
@@ -502,6 +549,37 @@ def has_unknown(value):
     return value is not False
 
 
+def keeps_configuration(after, before, unknown):
+    """Whether every value that the plan knows equals the applied one. The provider reads unset arguments back as empty."""
+    if unknown is True:
+        return True
+    if isinstance(after, dict) and isinstance(before, dict):
+        nested = unknown if isinstance(unknown, dict) else {}
+        return all(keeps_configuration(after.get(name), before.get(name), nested.get(name)) for name in after.keys() | before.keys())
+    if isinstance(after, list) and isinstance(before, list) and len(after) == len(before):
+        nested = unknown if isinstance(unknown, list) else [False] * len(after)
+        return len(nested) == len(after) and all(map(keeps_configuration, after, before, nested))
+    empty = (None, "", [], {})
+    return after == before or after in empty and before in empty
+
+
+def restores_spend_limit_removal(lost, prior, by_address):
+    """Whether the plan creates a resource that the spend limit deleted again, with the configuration last applied."""
+    address = lost["address"]
+    change = by_address.get(address, {})
+    before, after, unknown = lost["change"].get("before"), change.get("after"), change.get("after_unknown")
+    if (address not in SPEND_LIMIT_REMOVALS or address in prior or lost["change"]["actions"] != ["delete"] or
+            change.get("actions") != ["create"] or change.get("before") is not None or
+            any(not isinstance(value, dict) for value in (before, after, unknown)) or
+            any(after.get(name) is None or has_unknown(unknown.get(name, False)) for name in SPEND_LIMIT_REMOVALS[address])):
+        return False
+    # The address of the gateway is unknown only while the plan creates that address again too.
+    if (address == "aws_nat_gateway.this" and unknown.get("allocation_id") is True and
+            by_address.get("aws_eip.nat", {}).get("actions") != ["create"]):
+        return False
+    return keeps_configuration(after, before, unknown)
+
+
 def verify_backup_rules(rules, *, legacy=False):
     # The provider serializes absent optional blocks as empty arrays and
     # unset optional attributes as null. An empty filter covers every key.
@@ -555,10 +633,7 @@ def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial,
             "lifecycle_rule" in configured[0]["expressions"] or
             any(item["address"] == BACKUP_BUCKET for item in drift)):
         raise ValueError("The backup bucket must have no competing inline lifecycle configuration and be free of drift.")
-    if refresh_only:
-        if inline != previous_inline:
-            raise ValueError("Refresh cannot change the backup bucket's inline lifecycle readback.")
-    else:
+    if not refresh_only:
         unknown = bucket_change.get("after_unknown", {})
         if (not bucket_change or not isinstance(unknown, dict) or
                 (bucket_change.get("before") or {}).get("lifecycle_rule") != previous_inline or
@@ -584,8 +659,6 @@ def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial,
         raise ValueError("The protected backup lifecycle must retain its address and bucket without drift.")
     verify_backup_rules(values.get("rule"))
     if refresh_only:
-        if previous != values:
-            raise ValueError("Refresh cannot change the backup lifecycle.")
         return
     action = "create" if initial else "update" if transition else "no-op"
     unknown = change.get("after_unknown", {})
@@ -652,22 +725,70 @@ def verify_retention_transition(plan, prior, planned, by_address, flags, before)
 
 
 def verify_archive_generation_plan(plan):
-    """Ordinary infrastructure plans may preserve an applied binding, never issue one."""
+    """Infrastructure plans keep the applied archive generation or record a new one.
+
+    The value names archives and data and changes no resource. A bounded plan
+    without a generation is refused, so an applied one is never removed.
+    """
     requested = plan["variables"].get("archive_generation", {}).get("value")
     planned = plan["planned_values"]["outputs"].get("archive_generation", {}).get("value")
     change = plan["output_changes"].get("archive_generation", {})
     previous = change.get("before")
-    environment = plan["variables"]["environment"]["value"]
-    policy = plan["variables"]["recovery_policy"]["value"]
-    archive_generation.validate(requested, environment, policy)
+    archive_generation.validate(requested, plan["variables"]["recovery_policy"]["value"])
     archive_generation.names(previous)
     prior = (plan.get("prior_state") or {}).get("values", {}).get("outputs", {}).get("archive_generation", {}).get("value")
-    if prior is not None and prior != previous:
+    # The JSON prior state evaluates the outputs with the planned variables, so it may already hold the new value.
+    if prior not in (None, previous, requested):
         raise ValueError("The previously applied archive generation is inconsistent.")
     if requested != planned or change.get("after") != requested or change.get("after_unknown", False) is not False:
         raise ValueError("The planned archive generation is missing, unknown or inconsistent.")
-    if previous != requested:
-        raise ValueError(archive_generation.TRANSITION_REQUIRED)
+
+
+def verify_recovery_sources(values):
+    """A restored database is created from another archive than the one it writes, and only then has its component."""
+    components = strict_json(values["infrastructure_components"])
+    for cluster, name in archive_generation.names(values["archive_generation"] or None).items():
+        source = values[cluster.replace("-", "_") + "_recovery_source"]
+        if (source != "") != (f"../components/{cluster}-recovery" in components):
+            raise ValueError("A recovery bootstrap requires its component and source archive.")
+        if source and (not values["archive_generation"] or source == name or
+                       not re.fullmatch(rf"{cluster}(-{archive_generation.GENERATION_PATTERN})?", source)):
+            raise ValueError("A restored database archives under another generation than its source.")
+
+
+DATABASE_GENERATION = "TROVE_DATABASE_GENERATION"
+GENERATION_WORKLOADS = {("Deployment", "trove-server"), ("CronJob", "trove-artifact-cleanup")}
+# Empty when the site has none; absent from values applied before the field existed.
+OPTIONAL_SITE_VALUES = ("archive_generation", "trove_db_recovery_source", "keycloak_db_recovery_source")
+
+
+def verify_database_generation(patches, generation):
+    """The server and the artifact cleanup check their database's generation exactly when recovery is bounded.
+
+    The patches of the apps Application set the value in the server's
+    configuration and read it in both workloads.
+    """
+    applications = [patch["patch"] for patch in patches if patch["target"] == {"kind": "Application", "name": "apps"}]
+    if len(applications) != 1:
+        raise ValueError("Expected one apps Application patch.")
+    configured, readers = set(), set()
+    # The verifier runs without a YAML library; the committed template writes each patch as "- target:" with its kind
+    # and name on the next two lines.
+    for block in re.split(r"^ *- target:\n", applications[0], flags=re.MULTILINE)[1:]:
+        if DATABASE_GENERATION not in block:
+            continue
+        target = re.match(r" *kind: (\S+)\n *name: (\S+)\n", block)
+        if target is None:
+            raise ValueError("Unknown target of the database generation.")
+        if target.groups() == ("ConfigMap", "trove-server-config"):
+            configured |= set(re.findall(rf'^ *{DATABASE_GENERATION}: "(.*)"$', block, re.MULTILINE))
+        elif re.search(rf"- name: {DATABASE_GENERATION}\n *valueFrom:\n *configMapKeyRef:\n *name: trove-server-config\n"
+                       rf" *key: {DATABASE_GENERATION}$", block, re.MULTILINE):
+            readers.add(target.groups())
+        else:
+            raise ValueError("A workload does not read the configured database generation.")
+    if (configured, readers) != (({generation}, GENERATION_WORKLOADS) if generation else (set(), set())):
+        raise ValueError("The server and the artifact cleanup must check the database generation exactly when recovery is bounded.")
 
 
 ROOT_ARCHIVE_COMPUTED_FIELDS = {"metadata.annotations", "metadata.labels", "spec.source.targetRevision",
@@ -681,17 +802,13 @@ def canonical_site_patches(values, recovery_mode):
 
     The console runs in an empty private directory without AWS or OpenTofu
     overrides. Site values travel through stdin and are never written to disk.
-    Only the pre-generation template is accepted for legacy state without the
-    generation field. Other historical or customized roots need reconciliation.
+    Site values applied before a generation or recovery field existed render
+    without it. Other historical or customized roots need reconciliation.
     """
     if type(values) is not dict or values.get("recovery_mode") != recovery_mode:
         raise ValueError("Unknown root recovery site values.")
     template = (Path(__file__).resolve().parents[1] / "terraform/aws-cluster/site-patches.yaml.tftpl").read_text()
-    if "archive_generation" not in values:
-        template, count = re.subn(r'^%\{ if archive_generation != "" }\n.*?^%\{ endif }\n', "", template,
-                                  flags=re.MULTILINE | re.DOTALL)
-        if count != 1:
-            raise ValueError("Unknown legacy archive template.")
+    values = {name: "" for name in OPTIONAL_SITE_VALUES} | values
     required = set(re.findall(r"\$\{([a-z_]+)\}", template)) | {"recovery_mode"}
     if set(values) != required or any(type(value) is not str or not value.isprintable() and value != "" for value in values.values()):
         raise ValueError("Missing or noncanonical root site values.")
@@ -702,7 +819,7 @@ def canonical_site_patches(values, recovery_mode):
             expected_type = list if name.endswith("_peers") else dict
             if type(strict_json(value)) is not expected_type:
                 raise ValueError("Invalid root site JSON interpolation.")
-        elif name == "archive_generation" and value == "":
+        elif name in OPTIONAL_SITE_VALUES and value == "":
             continue
         elif not re.fullmatch(r'[A-Za-z0-9:/.,_-]+', value):
             raise ValueError("Noncanonical root site interpolation.")
@@ -712,13 +829,15 @@ def canonical_site_patches(values, recovery_mode):
         raise ValueError("Unexpected archive infrastructure overlay.")
     for field, prefix_order in (
         ("infrastructure_components", ("identity-provider", "directory", "staging-certificate", "certificate-publication",
-                                       "certificate-issuance", "consumers-closed")),
-        ("apps_components", ("inference-provider", "staging-certificate")),
+                                       "certificate-issuance", "consumers-closed", "consumers-internal",
+                                       "trove-db-recovery", "keycloak-db-recovery")),
+        ("apps_components", ("inference-provider", "staging-certificate", "consumers-internal")),
     ):
         components = strict_json(values[field])
         allowed = [f"../components/{name}" for name in prefix_order]
         if type(components) is not list or components != [name for name in allowed if name in components]:
             raise ValueError("Unknown or ambiguous root overlay components.")
+    verify_recovery_sources(values)
     if values["apps_overlay"] not in (overlay.removesuffix("-disposable"), "closed"):
         raise ValueError("Unexpected root application overlay.")
     encoded = base64.b64encode(json.dumps(values).encode()).decode("ascii")
@@ -731,8 +850,10 @@ def canonical_site_patches(values, recovery_mode):
             result = subprocess.run(["tofu", "console", "-no-color"], cwd=directory, env=environment,
                                     input=expression, text=True, capture_output=True, check=True, timeout=120)
             patches = strict_json(strict_json(result.stdout))
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-            raise ValueError("Could not render canonical root archive patches offline.") from None
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+            # The console echoes no input on failure; its message names the template line.
+            detail = (getattr(error, "stderr", None) or "").strip() or type(error).__name__
+            raise ValueError(f"Could not render canonical root archive patches offline: {detail}") from None
     if type(patches) is not list or not patches:
         raise ValueError("Missing canonical root site patches.")
     return patches
@@ -805,7 +926,9 @@ def _root_archive_unknown(mask):
              any(has_unknown(value) for key, value in kustomize.items() if key != "commonAnnotations")))
 
 
-def _verify_root_archive(values, expected, *, mask=None, creating=False):
+def _verify_root_archive(values, expected, *, observed=None, mask=None, creating=False):
+    """`observed` are the patches of the live root, when an interrupted apply has changed it but not the state."""
+    live = observed or expected
     if type(values) is not dict or type(values.get("computed_fields")) is not list or (
             len(values["computed_fields"]) != len(ROOT_ARCHIVE_COMPUTED_FIELDS) or
             set(values["computed_fields"]) != ROOT_ARCHIVE_COMPUTED_FIELDS):
@@ -824,7 +947,7 @@ def _verify_root_archive(values, expected, *, mask=None, creating=False):
         raise ValueError("Unknown effective provider root archive patches.")
     spec_mask = object_mask.get("spec", {}) if type(object_mask) is dict else {}
     source_mask = spec_mask.get("source", {}) if type(spec_mask) is dict else {}
-    _verify_root_document(observed, expected, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
+    _verify_root_document(observed, live, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
 
 
 def _verify_root_archive_revisions(before, after):
@@ -838,16 +961,85 @@ def _verify_root_archive_revisions(before, after):
         raise ValueError("Normal cluster plan changes the root archive source revision.")
 
 
-def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
+def root_sync_off(root):
+    """The live root does not sync by itself, so a change of its patches reaches no workload yet."""
+    policy = root["object"]["spec"].get("syncPolicy")
+    if type(policy) is not dict or "automated" not in policy:
+        return False
+    # The provider returns a removed policy as an object whose members are all null. An empty object turns sync on.
+    automated = policy["automated"]
+    return automated is None or type(automated) is dict and (
+        automated.get("enabled") is False or bool(automated) and not _populated(automated))
+
+
+def verify_public_access(snapshots, environment, authorized, closing=False, rendered=None):
+    """Consumers become public only through the setup tool, which compares the live databases with the reviewed record.
+
+    They stop only when the operator asks for it, so that an incomplete variable file takes no site offline.
+    """
+    after, before = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
+    if after is None:
+        return
+    before = rendered or before or {}
+    # Site values without a recovery source create empty databases.
+    if "kubernetes_manifest.root" not in snapshots[1] and bool(after.get("trove_db_recovery_source")) != bool(
+            after.get("keycloak_db_recovery_source")):
+        raise ValueError("A rebuilt runtime restores both databases or neither.")
+    if (after["public_access"] == "true" and before.get("public_access") != "true" and
+            environment != "tlsrehearsal" and not authorized):
+        raise ValueError("Only the cluster stage of setup_aws_environment.py opens public access, with its activation evidence.")
+    if not closing and (before.get("public_access") == "true" and after["public_access"] != "true" or
+                        before.get("apps_overlay") not in (None, "closed") and after["apps_overlay"] == "closed"):
+        raise ValueError("This plan stops the consumers of a running site. Set public_access and certificate_serving_ready "
+                         "to true in the variable file, or pass --close-public-access to close the site.")
+
+
+def rendered_site_values(snapshots, outputs, earlier):
+    """The site values that the prior root shows: the applied ones, or earlier ones after an interrupted apply.
+
+    OpenTofu records new site values before it changes the root. When an apply ends between the two, the next plan leaves the
+    values as they are and only updates the root. In that plan the root may still be exactly what values rendered that
+    setup_aws_environment.py kept before the apply. They then count as the applied ones in every comparison.
+
+    An OpenTofu process that was killed after the API had accepted the new root leaves the earlier `manifest` in the state,
+    while the refreshed `object` shows the planned values. The state can then also hold the earlier site values. Without
+    recorded values that match the root the result is None, and the root must show the applied ones.
+    """
+    planned, prior = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
+    root = snapshots[1].get("kubernetes_manifest.root")
+    if root is not None and prior is not None and planned == prior:
+        mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
+        applied = canonical_site_patches(planned, mode)
+        for values in (prior, *reversed(earlier)):
+            try:
+                patches = canonical_site_patches(values, mode)
+                _verify_root_archive(root["values"], patches, observed=applied if _root_shows(root["values"], applied) else patches)
+            except (LookupError, TypeError, ValueError):
+                continue
+            return values
+    return prior if prior in earlier else None
+
+
+def _root_shows(values, patches):
+    """The live root, as the provider read it, has exactly these patches."""
+    try:
+        _verify_root_document(values.get("object"), patches)
+    except (LookupError, TypeError, ValueError):
+        return False
+    return True
+
+
+def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
+    """`rendered` are the site values that the prior root shows, when they are not the applied ones."""
     requested = plan["variables"].get("archive_generation", {}).get("value")
-    archive_generation.require_applied(requested, outputs, environment)
+    archive_generation.require_applied(requested, outputs)
     planned, prior = snapshots
     site_address = "terraform_data.site_values"
     root_address = "kubernetes_manifest.root"
     prior_site = prior.get(site_address, {}).get("values")
     planned_site = planned.get(site_address, {}).get("values")
     if "archive_generation" in plan["variables"] or requested is not None or root_address in prior or root_address in planned:
-        archive_generation.require_existing_root(requested, prior_site, root_address in prior)
+        archive_generation.require_existing_root(prior_site)
         if planned_site is not None and archive_generation.site_generation(planned_site.get("input")) != requested:
             raise ValueError("Planned site archive generation differs from the applied binding.")
     if root_address not in prior and root_address not in planned:
@@ -864,9 +1056,15 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
     if planned_site.get("output") is not None and planned_site["output"] != planned_site["input"]:
         raise ValueError("Planned root site values are inconsistent.")
     recovery_mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
-    before_patches = canonical_site_patches(prior_site["input"], recovery_mode) if root_address in prior else None
-    after_patches = (before_patches if before_patches is not None and prior_site["input"] == planned_site["input"] else
+    recorded, rendered = rendered is not None, rendered or (prior_site or {}).get("input")
+    before_patches = canonical_site_patches(rendered, recovery_mode) if root_address in prior else None
+    after_patches = (before_patches if before_patches is not None and rendered == planned_site["input"] else
                      canonical_site_patches(planned_site["input"], recovery_mode))
+    # Only the root of a recorded rendering can already show the planned one. See rendered_site_values.
+    patched = (recorded and before_patches is not None and before_patches != after_patches and
+               _root_shows(prior[root_address]["values"], after_patches))
+    live_patches = after_patches if patched else before_patches
+    verify_database_generation(after_patches, requested)
     changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])}
     drift = {item["address"]: item["change"] for item in plan.get("resource_drift", [])}
     site_change = changes.get(site_address)
@@ -887,7 +1085,7 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
                          change is not None and change.get("actions") not in (["update"], ["no-op"])):
         raise ValueError("Existing root archive binding lacks a known update plan.")
     if before_patches is not None:
-        _verify_root_archive(prior[root_address]["values"], before_patches)
+        _verify_root_archive(prior[root_address]["values"], before_patches, observed=live_patches)
     mask = change.get("after_unknown", {}) if change else {}
     if type(mask) is not dict:
         raise ValueError("Unknown planned root archive state.")
@@ -896,7 +1094,7 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
         _verify_root_archive_revisions(prior[root_address]["values"], planned[root_address]["values"])
     if change is not None:
         if before_patches is not None:
-            _verify_root_archive(change.get("before"), before_patches)
+            _verify_root_archive(change.get("before"), before_patches, observed=live_patches)
         _verify_root_archive(change.get("after"), after_patches, mask=mask, creating=creating)
         if not creating:
             _verify_root_archive_revisions(prior[root_address]["values"], change["before"])
@@ -905,10 +1103,15 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
         if before_patches is None:
             raise ValueError("Unexpected existing root archive drift.")
         _verify_root_archive(drift[root_address].get("before"), before_patches)
-        _verify_root_archive(drift[root_address].get("after"), before_patches)
+        _verify_root_archive(drift[root_address].get("after"), before_patches, observed=live_patches)
+    # The server stops serving at once when its configured generation differs from the one its database holds.
+    if (not creating and not patched and archive_generation.site_generation(rendered) != requested and
+            not root_sync_off(prior[root_address]["values"])):
+        raise ValueError("The archive generation of a running environment changes only while automated sync of the root "
+                         "is off. Run the reset or close first.")
 
 
-def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None, retention_transition=False):
+def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None, retention_transition=False, operator=False):
     if plan.get("errored") is not False:
         raise ValueError("The AWS infrastructure plan is errored or incomplete.")
     verify_archive_generation_plan(plan)
@@ -919,7 +1122,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
     for name in ("runtime_enabled", "runtime_access_fenced"):
         value = outputs[name]["value"]
         if (type(value) is not bool or changes[name].get("after_unknown") is not False or
-                changes[name]["after"] is not value or plan["variables"][name]["value"] is not value):
+                changes[name]["after"] is not value or runtime_flag(plan, name) is not value):
             raise ValueError(f"The planned {name} value is missing, unknown or inconsistent.")
         flags[name] = value
         # OpenTofu's prior_state contains refreshed outputs. output_changes.before
@@ -929,7 +1132,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             raise ValueError(f"The previously applied {name} value is invalid.")
         before[name] = previous
 
-    planned = root_resources(plan["planned_values"])
+    planned = planned_resources(plan)
     prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
     resource_changes = plan.get("resource_changes", [])
     by_address = {resource["address"]: resource["change"] for resource in resource_changes}
@@ -944,9 +1147,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
         raise ValueError("The enabled runtime requires the complete expected runtime certificate publisher inventory.")
     if certificate_enabled:
         verify_certificate_publisher_plan(plan, planned, prior, by_address, enabled=flags["runtime_enabled"])
-    # OpenTofu 1.13.9 omits resource_changes for a saved refresh-only plan;
-    # ordinary AWS plans include no-op entries for the protected inventory.
-    refresh_only = not resource_changes
+    refresh_only = refreshes_only(plan)
     # Ordinary setup has no authority to configure lifecycle or replication for
     # any bucket except the already reviewed backup lifecycle resource.
     for address in set(planned) | set(prior) | set(by_address) | {resource["address"] for resource in drift}:
@@ -1007,8 +1208,12 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             if resource["mode"] == "managed" and (resource["change"]["actions"] not in (["no-op"], ["create"], ["update"]) or
                                                   resource.get("previous_address") or resource["change"].get("importing") is not None):
                 raise ValueError(f"The plan may only create or update resources, not move or adopt them: {resource['address']}.")
+        repair = (before == flags == {"runtime_enabled": True, "runtime_access_fenced": False} and
+                  not (setup or policy_change or retention_transition or refresh_only))
         for resource in drift:
-            if resource.get("mode") == "managed" and any(action in ("delete", "forget") for action in resource.get("change", {}).get("actions", [])):
+            if (resource.get("mode") == "managed" and
+                    any(action in ("delete", "forget") for action in resource.get("change", {}).get("actions", [])) and
+                    not (repair and restores_spend_limit_removal(resource, prior, by_address))):
                 raise ValueError("A missing managed resource requires separate reconciliation before changing the runtime.")
 
     if before["runtime_access_fenced"] is True and flags["runtime_enabled"] and not flags["runtime_access_fenced"]:
@@ -1039,7 +1244,10 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             raise ValueError("Reopening requires a change entry for the complete inventory and both intended access resources.")
         verify_reopened_access(plan, prior, planned)
         verify_bucket_fences(plan, planned, by_address, readback=False, transition_prior=prior, opening=True)
-        raise ValueError("Reopening requires independently verified, single-use recovery authorization. No recovery proof verifier is configured.")
+        # The operator adds reopening_evidence, which a plan alone does not contain.
+        if not operator:
+            raise ValueError("Reopening requires the saved-plan operator, which checks the live archives and the cluster state.")
+        return
 
     if flags["runtime_access_fenced"] and before["runtime_access_fenced"] is not True:
         raise ValueError("Initial fencing requires an existing enabled, open runtime.")
@@ -1067,8 +1275,7 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             return
         if managed_addresses(planned) != PERSISTENT_INSTANCES:
             raise ValueError("Runtime removal must retain exactly the existing persistent resource inventory.")
-        if before["runtime_enabled"] is False and managed_addresses(prior) != PERSISTENT_INSTANCES:
-            raise ValueError("A disabled runtime cannot retain managed runtime instances.")
+        # Applies again to what a removal that stopped has left. Its outputs already describe the disabled runtime.
         deleted = set()
         for resource in resource_changes:
             if resource["mode"] == "managed" and resource["address"] not in PERSISTENT_INSTANCES:
@@ -1188,6 +1395,17 @@ def private_file(path):
     return metadata
 
 
+def recorded_site_values(path):
+    """The site values before the last applies, which setup_aws_environment.py keeps in the operator directory."""
+    if path is None:
+        return []
+    private_file(path)
+    values = strict_json(path.read_text())
+    if type(values) is not list or any(type(item) is not dict for item in values):
+        raise ValueError("The recorded site values are malformed.")
+    return values
+
+
 def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtime"):
     if not arguments or arguments[0] != "plan":
         raise ValueError("A receipt requires a full OpenTofu planning invocation.")
@@ -1257,9 +1475,10 @@ def variable_inputs(directory, explicit):
 
 
 def archive_binding(plan, directory):
-    if not plan["variables"]["runtime_enabled"]["value"]:
+    """The local archive that the apply uploads. A refresh-only apply uploads none, and its state names the deployed one."""
+    if refreshes_only(plan) or not runtime_flag(plan, "runtime_enabled"):
         return None
-    planned = root_resources(plan["planned_values"])
+    planned = planned_resources(plan)
     address = "aws_lambda_function.deploy"
     values = planned[address]["values"]
     filename = values.get("filename")
@@ -1301,14 +1520,20 @@ def ledger_entry(ledger, identifier, kind):
     return ledger / f"{identifier}.{kind}"
 
 
-def write_ledger_entry(path, record):
+def write_ledger_entry(path, record, mode=0o400):
     # Issue and consumption records are written once, flushed before proceeding,
-    # and never removed or overwritten by the wrapper.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-    with os.fdopen(descriptor, "w") as stream:
-        json.dump(record, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
+    # and never removed or overwritten by the wrapper. The link publishes a
+    # complete record or none, and fails when the record exists.
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     descriptor = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -1463,7 +1688,7 @@ def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *
                 "deposed" in resource["instances"][0] for resource in managed)):
             raise ValueError("Interrupted cluster bootstrap requires independently verified exact targeted bootstrap managed state.")
     elif managed:
-        raise ValueError("Runtime removal requires an empty managed cluster state.")
+        raise ValueError("Removing or reopening the runtime requires an empty managed cluster state.")
     return {"backend": cluster_backend, "state_lineage": lineage, "state_serial": serial,
             "managed_inventory": sorted(bootstrap_inventory or [])}
 
@@ -1472,7 +1697,7 @@ def verify_infrastructure_identity(plan, binding, environment):
     identity = binding["identity"]
     outputs = plan["planned_values"]["outputs"]
     caller_address = "data.aws_caller_identity.current"
-    resources = with_known_data(plan, root_resources(plan["planned_values"]))
+    resources = with_known_data(plan, planned_resources(plan))
     caller = resources[caller_address]["values"]
     for resource in plan.get("resource_changes", []):
         if resource["address"] == caller_address and resource["change"]["actions"] != ["no-op"]:
@@ -1685,6 +1910,17 @@ def requires_backup_readback(plan):
             changes["recovery_policy"]["after"]["mode"] == "bounded")
 
 
+def state_digest(state):
+    """Identify a pulled state. OpenTofu writes the check results, and the objects of each, in random order."""
+    def unordered(items):
+        return sorted(items, key=digest_json) if type(items) is list else items
+
+    results = state.get("check_results")
+    if type(results) is list:
+        results = [result | {"objects": unordered(result.get("objects"))} for result in results]
+    return digest_json(state | {"check_results": unordered(results)})
+
+
 def runtime_backup_evidence(plan, directory, binding, environment):
     backend = binding["backend"]
     if backend["key"] != "aws/terraform.tfstate" or backend["workspace"] != "default":
@@ -1703,9 +1939,9 @@ def runtime_backup_evidence(plan, directory, binding, environment):
         raise ValueError("Recovery policy review requires stable applied infrastructure.")
     replaced = next((resource["change"]["before"]["policy"] for resource in plan.get("resource_changes", [])
                      if resource["address"] == BACKUP_POLICY and resource["change"]["actions"] == ["update"]), None)
-    evidence = live_backup_evidence(current, identity, environment, root_resources(plan["planned_values"]),
+    evidence = live_backup_evidence(current, identity, environment, planned_resources(plan),
                                     replaced_policy=replaced)
-    if digest_json(command_json(state)) != digest_json(current):
+    if state_digest(command_json(state)) != state_digest(current):
         raise ValueError("Applied infrastructure changed during backup inspection.")
     return evidence | {"state_sha256": digest_json([current["lineage"], current["serial"]])}
 
@@ -1745,14 +1981,20 @@ def live_fence_evidence(outputs, identity, environment, *, expected_policies=Non
         if (not isinstance(record_sets, list) or records.get("IsTruncated") or records.get("NextToken") or
                 any(record["Name"].rstrip(".").lower() + "." == hostname for record in record_sets)):
             raise ValueError("The runtime hostname must be absent from the live hosted zone before removal.")
-        principal = f"arn:aws:iam::{identity['account']}:role/trove-{environment}-deploy"
-        entries = command_json(aws + ["eks", "list-access-entries", "--cluster-name", cluster])
-        principals = entries["accessEntries"]
-        if (not isinstance(principals, list) or any(not isinstance(value, str) for value in principals) or
-                entries.get("nextToken") or entries.get("NextToken") or principal in principals):
-            raise ValueError("Automated deployment access must be absent from the live cluster before removal.")
-        evidence["access"] = {"hostname": hostname, "zone": zone, "cluster": cluster, "principal": principal}
+        evidence["access"] = {"hostname": hostname, "zone": zone} | absent_deployment_access(identity, environment)
     return evidence
+
+
+def absent_deployment_access(identity, environment):
+    cluster = f"trove-{environment}"
+    principal = f"arn:aws:iam::{identity['account']}:role/{cluster}-deploy"
+    entries = command_json(["aws", "--region", identity["region"], "--output", "json",
+                            "eks", "list-access-entries", "--cluster-name", cluster])
+    principals = entries["accessEntries"]
+    if (not isinstance(principals, list) or any(not isinstance(value, str) for value in principals) or
+            entries.get("nextToken") or entries.get("NextToken") or principal in principals):
+        raise ValueError("Automated deployment access must be absent from the live cluster before removal.")
+    return {"cluster": cluster, "principal": principal}
 
 
 def peer_environment(data_dir):
@@ -1766,7 +2008,7 @@ def peer_environment(data_dir):
 
 
 def publisher_creation_evidence(plan, binding, environment):
-    if not certificate_persistence_enabled(plan) or not plan["variables"]["runtime_enabled"]["value"]:
+    if not certificate_persistence_enabled(plan) or not runtime_flag(plan, "runtime_enabled"):
         return None
     role_address = 'aws_iam_role.workload["certificate-publisher"]'
     if not any(resource["address"] == role_address and resource["change"]["actions"] == ["create"]
@@ -1774,7 +2016,7 @@ def publisher_creation_evidence(plan, binding, environment):
         return None
     arn = plan["variables"]["certificate_secret_arn"]["value"]
     generation = plan["variables"]["certificate_publisher_generation"]["value"]
-    store = with_known_data(plan, root_resources(plan["planned_values"]))["data.aws_secretsmanager_secret.certificate[0]"]["values"]
+    store = with_known_data(plan, planned_resources(plan))["data.aws_secretsmanager_secret.certificate[0]"]["values"]
     aws = ["aws", "--region", binding["identity"]["region"], "--output", "json"]
     info = command_json(aws + ["secretsmanager", "describe-secret", "--secret-id", arn])
     tags = info["Tags"]
@@ -1791,10 +2033,60 @@ def publisher_creation_evidence(plan, binding, environment):
             "policy_sha256": digest_json(retained_policy(arn, environment))}
 
 
+def absent_load_balancer(outputs, region):
+    """Nothing uses the addresses that the preceding fenced plan created, whatever the cluster state records."""
+    aws = ["aws", "--region", region, "--output", "json"]
+    allocations, vpc = outputs.get("load_balancer_allocation_ids"), outputs.get("vpc_id")
+    if (not isinstance(allocations, list) or not allocations or not isinstance(vpc, str) or not vpc or
+            any(not isinstance(value, str) or not value for value in allocations)):
+        raise ValueError("Reopening requires the applied network and load balancer addresses.")
+    response = command_json(aws + ["ec2", "describe-addresses", "--allocation-ids", *allocations])
+    addresses = response["Addresses"]
+    if (sorted(address["AllocationId"] for address in addresses) != sorted(allocations) or
+            any(address.get(key) for address in addresses for key in ("AssociationId", "NetworkInterfaceId", "InstanceId"))):
+        raise ValueError("A load balancer address of the fenced runtime is still associated. Remove the load balancer before reopening.")
+    response = command_json(aws + ["elbv2", "describe-load-balancers"])
+    if response.get("NextMarker") or response.get("NextToken") or any(
+            balancer["VpcId"] == vpc for balancer in response["LoadBalancers"]):
+        raise ValueError("A load balancer remains in the runtime's network. Remove it before reopening.")
+    return {"addresses": sorted(allocations), "vpc": vpc}
+
+
+def reopening_evidence(plan, directory, binding, environment, *, cluster_data_dir=None):
+    """A fenced runtime opens only with an empty cluster state, without a load balancer and with unused archives.
+
+    An empty cluster state alone does not show that the cluster runs nothing.
+    Without a load balancer, whatever still runs has no public address. A
+    runtime with disposable recovery has no archives.
+    """
+    import recovery_inventory
+
+    current = command_json(["tofu", f"-chdir={directory}", "state", "pull"])
+    outputs = {name: value["value"] for name, value in current["outputs"].items()}
+    if outputs.get("runtime_enabled") is not True or outputs.get("runtime_access_fenced") is not True:
+        raise ValueError("Reopening requires the applied, fenced runtime.")
+    planned = plan["planned_values"]["outputs"]
+    generation = planned["archive_generation"]["value"]
+    if planned["recovery_policy"]["value"]["mode"] != "disposable":
+        if generation is None:
+            raise ValueError("Reopening requires a named archive generation.")
+        recovery_inventory.require_empty_archives(environment, applied_backup_bucket(current, outputs, environment),
+                                                  binding["identity"]["account"], generation)
+    cluster = directory.parent / "aws-cluster"
+    cluster_env = peer_environment(cluster_data_dir)
+    cluster_backend = backend_binding(cluster, binding["identity"], environment, env=cluster_env)
+    return {"state_lineage": current["lineage"], "state_serial": current["serial"], "empty_archive_generation": generation,
+            "load_balancer": absent_load_balancer(outputs, binding["identity"]["region"]),
+            "cluster": cluster_state_evidence(cluster, binding["backend"], cluster_backend, env=cluster_env)}
+
+
 def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_data_dir=None):
-    if plan["variables"]["runtime_enabled"]["value"]:
+    if runtime_flag(plan, "runtime_enabled"):
+        if not runtime_flag(plan, "runtime_access_fenced") and (
+                plan["output_changes"]["runtime_access_fenced"].get("before") is True):
+            return reopening_evidence(plan, directory, binding, environment, cluster_data_dir=cluster_data_dir)
         if cluster_data_dir is not None:
-            raise ValueError("The cluster peer directory is only used for a disabled runtime.")
+            raise ValueError("The cluster peer directory is only used for a disabled runtime or to reopen one.")
         return None
     current = command_json(["tofu", f"-chdir={directory}", "state", "pull"])
     lineage, serial = current["lineage"], current["serial"]
@@ -1814,13 +2106,18 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
     for name in names:
         if name not in changes or changes[name].get("before") != outputs.get(name):
             raise ValueError("The applied runtime access identities differ from the reviewed removal plan.")
-    resources = root_resources(plan["planned_values"])
+    resources = planned_resources(plan)
     policies = {}
     for name in PERSISTENT_BUCKETS:
         values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
         policies[name] = (values["bucket"], strict_json(values["policy"]))
     fence = live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)
-    if certificate_persistence_enabled(plan) and outputs.get("runtime_enabled"):
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    # A removal that stopped has cleared the outputs with the hostname and its zone, but the cluster may be left.
+    if not outputs["runtime_enabled"] and "aws_eks_cluster.this" in prior:
+        fence["access"] = absent_deployment_access(binding["identity"], environment)
+    if certificate_persistence_enabled(plan) and (
+            outputs.get("runtime_enabled") or 'aws_iam_role.workload["certificate-publisher"]' in prior):
         fence["publisher"] = publisher_removal_identity(plan, outputs, binding["identity"])
     cluster = directory.parent / "aws-cluster"
     cluster_env = peer_environment(cluster_data_dir)
@@ -1834,9 +2131,12 @@ def publisher_removal_identity(plan, outputs, identity):
     prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
     role = prior.get(role_address, {}).get("values", {})
     name, role_id, arn = role.get("name"), role.get("unique_id"), role.get("arn")
+    applied = outputs.get("certificate_publisher_role_arn"), outputs.get("certificate_publisher_role_id")
+    # A removal that stopped has already cleared both outputs.
+    expected = (None, None) if outputs.get("runtime_enabled") is False else (arn, role_id)
     if (not isinstance(name, str) or not name or not re.fullmatch(ROLE_ID_PATTERN, role_id or "")
             or arn != f"arn:aws:iam::{identity['account']}:role/{name}"
-            or (arn, role_id) != (outputs.get("certificate_publisher_role_arn"), outputs.get("certificate_publisher_role_id"))):
+            or applied != expected):
         raise ValueError("The applied certificate publisher differs from the reviewed removal identity.")
     live = command_json(["aws", "--region", identity["region"], "--output", "json", "iam", "get-role", "--role-name", name])["Role"]
     if (live.get("RoleName"), live.get("RoleId"), live.get("Arn")) != (name, role_id, arn):
@@ -1865,7 +2165,8 @@ def cluster_publisher_evidence(outputs, identity, environment, generation):
     return {"generation": generation, "role_id": role_id, "arn": arn, "issuer": issuer}
 
 
-def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infrastructure_data_dir=None, bootstrap_targets=()):
+def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infrastructure_data_dir=None, bootstrap_targets=(),
+                        open_public_access=False, close_public_access=False, earlier_site_values=()):
     if plan.get("errored") is not False:
         raise ValueError("The AWS cluster plan is errored or incomplete.")
     identity = binding["identity"]
@@ -1926,7 +2227,9 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
     if state["outputs"] != outputs:
         raise ValueError("Current infrastructure outputs differ from the reviewed cluster plan. Create and review a new plan.")
     if not teardown:
-        verify_cluster_archive_generation(plan, snapshots, outputs, environment)
+        rendered = rendered_site_values(snapshots, outputs, earlier_site_values) if earlier_site_values else None
+        verify_cluster_archive_generation(plan, snapshots, outputs, rendered)
+        verify_public_access(snapshots, environment, open_public_access, close_public_access, rendered)
     if certificate_wiring and environment != "tlsrehearsal":
         arn = outputs.get("certificate_secret_arn")
         if not isinstance(arn, str) or not re.fullmatch(
@@ -2017,7 +2320,9 @@ def operator_plan_locked(args, directory, plan_file):
 
     def cluster_evidence(plan):
         return verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown",
-                                   infrastructure_data_dir=args.infrastructure_data_dir, bootstrap_targets=bootstrap_targets)
+                                   infrastructure_data_dir=args.infrastructure_data_dir, bootstrap_targets=bootstrap_targets,
+                                   open_public_access=args.open_public_access, close_public_access=args.close_public_access,
+                                   earlier_site_values=recorded_site_values(args.earlier_site_values))
 
     status = 0
     if args.operator == "plan":
@@ -2071,11 +2376,11 @@ def operator_plan_locked(args, directory, plan_file):
     if cluster:
         record["infrastructure"] = cluster_evidence(plan)
     else:
-        if expected_refresh != (not plan.get("resource_changes")):
+        if expected_refresh != refreshes_only(plan):
             raise ValueError("The saved plan refresh mode does not match the planning invocation.")
         verify_infrastructure_identity(plan, binding, environment)
         verify_runtime_plan(plan, setup=args.mode == "setup", policy_change=args.mode == "policy-change",
-                            desired_policy=args.desired_policy)
+                            desired_policy=args.desired_policy, operator=True)
         if args.mode == "policy-change" or requires_backup_readback(plan):
             record["backup_retention"] = runtime_backup_evidence(plan, directory, binding, environment)
         record["archive"] = archive_binding(plan, directory)
@@ -2087,8 +2392,7 @@ def operator_plan_locked(args, directory, plan_file):
         raise ValueError("The saved plan, configuration or variable inputs changed during validation.")
     if args.operator == "plan":
         write_ledger_entry(ledger_entry(ledger, identifier, "issued"), record)
-        with receipt_file.open("x") as stream:
-            json.dump(record, stream)
+        write_ledger_entry(receipt_file, record, 0o600)
         print("AWS saved plan verified and receipt recorded.", flush=True)
         return status
     if receipt != record:
@@ -2126,6 +2430,11 @@ def main():
     parser.add_argument("--infrastructure-data-dir")
     parser.add_argument("--cluster-data-dir")
     parser.add_argument("--approved-receipt-sha256")
+    parser.add_argument("--open-public-access", action="store_true",
+                        help="set only by setup_aws_environment.py after it checked the activation evidence")
+    parser.add_argument("--close-public-access", action="store_true", help="permit a cluster plan that stops the consumers")
+    parser.add_argument("--earlier-site-values", type=Path,
+                        help="set only by setup_aws_environment.py: the site values that an interrupted apply can have left in the root")
     parser.add_argument("--desired-policy", type=json.loads)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -2140,6 +2449,8 @@ def main():
             if not args.operator:
                 raise ValueError("Separate backend directories require an operator plan or apply.")
             peer_environment(args.infrastructure_data_dir if args.cluster_data_dir is None else args.cluster_data_dir)
+        if (args.open_public_access or args.close_public_access or args.earlier_site_values) and (args.mode != "cluster" or not args.operator):
+            raise ValueError("Public access and site values belong to an operator plan or apply of the cluster.")
         if args.approved_receipt_sha256 is not None and args.operator != "apply":
             raise ValueError("Only apply accepts an approved receipt digest.")
         if args.operator:

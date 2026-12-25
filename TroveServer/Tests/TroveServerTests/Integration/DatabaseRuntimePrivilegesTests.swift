@@ -282,6 +282,7 @@ extension DatabaseRuntimePrivilegesTests {
         let operatorApp: Application
         let admin: any SQLDatabase
         let role: String
+        let password: String
         let databaseName: String
 
         var database: any Database { runtimeApp.db }
@@ -313,7 +314,9 @@ extension DatabaseRuntimePrivilegesTests {
             do {
                 try await Self.grantRuntime(role: role, databaseName: databaseName, on: admin, mode: mode)
                 try await Self.withLogin(role: role, password: password, databaseName: databaseName) { runtimeApp in
-                    try await body(.init(runtimeApp: runtimeApp, operatorApp: app, admin: admin, role: role, databaseName: databaseName))
+                    try await body(.init(
+                        runtimeApp: runtimeApp, operatorApp: app, admin: admin, role: role, password: password, databaseName: databaseName
+                    ))
                 }
             } catch {
                 try await Self.removeRole(role, databaseName: databaseName, on: admin)
@@ -339,6 +342,7 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("GRANT CONNECT ON DATABASE \(ident: databaseName) TO \(ident: role)").run()
         try await revokeRoutines(role: role, on: sql)
         try await sql.raw("GRANT USAGE ON SCHEMA public TO \(ident: role)").run()
+        try await sql.raw("GRANT SELECT ON public.database_generation TO \(ident: role)").run()
         if mode == .cleanup {
             try await StudyExportPrivilegesTests.grantCleanup(role: role, on: sql)
             return
@@ -455,7 +459,7 @@ extension DatabaseRuntimePrivilegesTests {
         return (recordID, bindingID)
     }
 
-    private static func withLogin(
+    static func withLogin(
         role: String,
         password: String,
         databaseName: String,

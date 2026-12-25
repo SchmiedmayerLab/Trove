@@ -17,16 +17,18 @@ For an interrupted operation, reconcile the lock independently and pin the pendi
 --resume-intent with the original authorization on a fresh plan and apply.
 Confirmed intent is registered:<generation>:<cluster UID>:<serving Secret UID>:<empty|ready>.
 First-use readiness retains a pending ready:<proof SHA-256> until verification succeeds.
-Replacement advances replace:<authorization, fence and reconciled history SHA-256> to
-replace:<same SHA-256>:<issued UID>, then replace:<same SHA-256>:<issued UID>:<serving UID>.
 An existing target without its independent UID record requires independent recovery.
---replace-registration and --replace-registration-sha256 pin a reviewed JSON
-record. It contains authorization="replace-retained-certificate-registration",
-environment, account, region, hostname, arn, version, fingerprint, generation and
-cluster_uid and publisher_role_id for the new target. It also pins old_publisher_role_id.
-Its old_registration object contains the previous
-ActiveGeneration, ClusterUID, ServingSecretUID and ServingBootstrap="ready".
-Replacement is blocked without independent lifecycle verification.
+
+--end-registration ends the registration of a removed runtime, before the next one
+is created. Pass the former generation, the current version, fingerprint and public
+roots, and a --record path outside the repository. The certificate must be valid and
+its registration confirmed and "ready". The EKS cluster and every publisher role of
+the environment must be gone and the closed store policy must be in place. The tool
+saves the registration in that file and then removes its five tags. It never writes
+or deletes a certificate version. A repeat with the same record completes an
+interrupted end. The next runtime imports the pair with a retained authorization.
+When a publisher wrote the current version, that authorization must also contain
+"ended_registration", the complete content of that record.
 """
 
 import argparse
@@ -47,7 +49,8 @@ from cryptography.x509.verification import Store
 
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
-from certificate_publisher_identity import (ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
+from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
+import runtime_images
 
 
 NAME = "tls-certificate"
@@ -56,11 +59,27 @@ PUBLISHER = "trove-certificate-publisher"
 COMMAND = ["./TroveServer", "publish-certificate"]
 SERVER_REPOSITORY = "ghcr.io/schmiedmayerlab/trove-server"
 SHA = r"sha256:[0-9a-f]{64}"
-REPLACEMENT = "trove.schmiedmayerlab.org/tls-replacement"
+# The Applications whose automated sync would start the controllers again, the root first, because it synchronizes the others.
+PAUSED_APPLICATIONS = ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator")
+# Per namespace, the controllers that must stop and the admission webhook, with its service account, that may keep
+# running. Argo CD compares the Application infrastructure with a server-side dry run, which fails without the webhooks.
+# Their service accounts cannot write to the namespace trove and have no AWS role.
+LEGACY_OPERATORS = {
+    "cert-manager": (("cert-manager", "cert-manager-cainjector"), "cert-manager-webhook", "cert-manager-webhook"),
+    "external-secrets": (("external-secrets-operator", "external-secrets-operator-cert-controller"),
+                         "external-secrets-operator-webhook", "external-secrets-webhook"),
+}
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def owned(item, kind, uids):
+    """Whether the one owner of the object is its controller and has this kind and one of these UIDs."""
+    refs = item["metadata"].get("ownerReferences", [])
+    return (len(refs) == 1 and refs[0].get("controller") is True and refs[0]["apiVersion"] == "apps/v1"
+            and refs[0]["kind"] == kind and refs[0]["uid"] in uids)
 
 
 def run(command, body=None, *, pass_fds=()):
@@ -82,38 +101,46 @@ def approved_json(path, expected_hash):
     return json.loads(value, object_pairs_hook=unique_fields)
 
 
-def verify_replacement_fence(request):
-    """Read independent lifecycle evidence for this exact request or refuse.
+def save_new(path, value):
+    """Save a private file completely or not at all, and never over an existing one."""
+    with tempfile.NamedTemporaryFile(dir=path.parent) as output:
+        output.write(json.dumps(value, indent=2, sort_keys=True).encode())
+        output.flush()
+        os.fsync(output.fileno())
+        os.link(output.name, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
-    The old writer, including issued sessions, must be permanently barred from
-    staging and promoting. All promotions must have drained, and the receipt
-    must bind the complete reconciled history after the fence took effect. The new cluster's
-    consumers and issuance must stay closed throughout registration. Neither
-    operator input nor a snapshot of Jobs or version labels proves this.
 
-    Return request_sha256=digest(request), both pinned role IDs, history_sha256,
-    a stable 64-hex fence_id and true
-    old_publisher_fenced, promotions_drained, consumers_closed and issuance_closed.
-    Recheck the same fence on every call, including after an interruption.
+def check_ended_registration(tags, generation=None):
+    """Accept only a complete, confirmed and ready registration.
+
+    While it is empty, the first publication was not verified, so its outcome needs independent recovery.
     """
-    raise Refused("Replacement blocked. Independent publisher fencing and drain evidence is unavailable.")
+    require(isinstance(tags, dict) and tags.keys() == REGISTRATION | {INTENT} and all(isinstance(v, str) for v in tags.values())
+            and re.fullmatch(GENERATION_PATTERN, tags["ActiveGeneration"]) and generation in (None, tags["ActiveGeneration"])
+            and re.fullmatch(UID, tags["ClusterUID"]) and re.fullmatch(UID, tags["ServingSecretUID"])
+            and tags["ServingBootstrap"] == "ready" and tags[INTENT] == confirmed_registration_intent(tags),
+            "Expected the complete, confirmed and ready registration of the former generation.")
 
 
 def actions(state):
     if "create_store" in state:
         return ["Create empty tls-certificate store"]
+    if "remaining" in state:
+        return ([] if state["recorded"] else ["Save the former registration"]) + [
+            f"Remove the tag {name}" for name in sorted(state["remaining"])]
     changes = [] if state["namespace"] else ["Create trove namespace"]
     for name in (ISSUED, SERVING):
         if state[name] is None:
             changes.append(f"Create {name}")
-            if state.get("replacement"):
-                changes.append(f"Record {name} receipt UID")
         elif state[name].get("legacy"):
             changes.append(f"Migrate {name} annotations")
     desired = "ready" if state["version"] else "empty"
-    if state.get("replacement") and state["registration"] == state["replacement"]["old_registration"]:
-        changes.append("Replace the fenced registration with the verified target")
-    elif not state["registration"]:
+    if not state["registration"]:
         changes.append(f"Register verified generation and target as {desired}")
     elif state["registration"]["ServingBootstrap"] != desired:
         changes.append("Mark first publication ready")
@@ -137,13 +164,11 @@ class Bootstrap:
         self.bucket = f"{self.cluster}-tofu-state-{a.account}"
         self.site = dict(environment=a.environment, account=a.account, region=a.region, hostname=a.hostname,
                          lock_bucket=self.bucket, lock_key=LOCK_KEY)
-        self.replacement = None
+        self.ended = None
         self.pending = a.resume_intent
-        replacing = a.replace_registration is not None or a.replace_registration_sha256 is not None
-        require(not replacing or not (a.first_use or a.first_use_job or a.retained_authorization or a.retained_authorization_sha256),
-                "Replacement requires a populated store and separate authorization.")
         require(a.resume_intent is None or (a.resume_intent and not a.create_store),
                 "A pending intent can only resume the original bootstrap.")
+        require(not a.end_registration or not (a.first_use or a.create_store), "Only a populated store has a registration to end.")
         proof = (a.first_use_job, a.first_use_job_uid, a.server_image, a.candidate, a.candidate_sha256,
                  a.server_platform_record, a.server_platform_record_sha256, a.server_platform)
         if any(proof):
@@ -171,7 +196,7 @@ class Bootstrap:
             require(len(descriptors) == 1 and re.fullmatch(SHA, descriptors[0]["digest"]),
                     "Publication record has no unique Linux/amd64 runtime manifest.")
             manifest_digest = descriptors[0]["digest"]
-            self.runtime_digests = {manifest_digest}
+            config_digest = None
             if a.server_runtime_manifest:
                 raw = a.server_runtime_manifest.read_bytes()
                 require("sha256:" + hashlib.sha256(raw).hexdigest() == manifest_digest,
@@ -179,10 +204,11 @@ class Bootstrap:
                 manifest = json.loads(raw, object_pairs_hook=unique_fields)
                 require(manifest["schemaVersion"] == 2 and re.fullmatch(SHA, manifest["config"]["digest"]),
                         "Runtime manifest has no verified image configuration.")
-                self.runtime_digests.add(manifest["config"]["digest"])
+                config_digest = manifest["config"]["digest"]
+            self.image_identities = runtime_images.image_identities(SERVER_REPOSITORY, server["digest"], manifest_digest, config_digest)
             self.site.update(first_use_job=a.first_use_job, first_use_job_uid=a.first_use_job_uid, server_image=a.server_image)
             self.site.update(candidate_sha256=a.candidate_sha256, server_platform_record_sha256=a.server_platform_record_sha256,
-                             server_platform=a.server_platform, server_runtime_digests=sorted(self.runtime_digests))
+                             server_platform=a.server_platform, server_runtime_digests=sorted(filter(None, (manifest_digest, config_digest))))
         else:
             require(not a.server_runtime_manifest, "Runtime manifest requires first-use publication evidence.")
         if a.first_use:
@@ -195,58 +221,54 @@ class Bootstrap:
                     "Store creation is separate from cluster registration and requires explicit first use.")
             require(not a.retained_authorization and not a.retained_authorization_sha256, "Unexpected retained authorization.")
             return
+        if a.end_registration:
+            require(a.record and re.fullmatch(GENERATION_PATTERN, a.generation or "") and not any(proof)
+                    and all(v is None for v in (a.kubeconfig, a.cluster_uid, a.publisher_role_id, a.resume_intent,
+                                                a.retained_authorization, a.retained_authorization_sha256)),
+                    "Ending a registration requires the former generation and a record path, and no cluster or publisher.")
+            self.record = a.record.resolve()
+            require(not self.record.is_relative_to(Path(__file__).resolve().parents[2]), "Keep the record outside the repository.")
+            require(self.record.parent.is_dir(), "The directory of the record does not exist.")
+            self.open_store()
+            self.site.update(arn=a.arn, generation=a.generation, version=a.version, fingerprint=a.fingerprint)
+            return
+        require(a.record is None, "A record path is only for the end of a registration.")
         require(a.kubeconfig and re.fullmatch(UID, a.cluster_uid or "")
-                and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", a.generation or "")
+                and re.fullmatch(GENERATION_PATTERN, a.generation or "")
                 and a.generation.lower() != "disabled" and re.fullmatch(ROLE_ID_PATTERN, a.publisher_role_id or ""),
                 "Pin the kubeconfig, cluster UID, generation and immutable publisher role ID.")
-        roots = None
-        if a.trust_roots:
-            pem = a.trust_roots.read_bytes()
-            roots = Store(x509.load_pem_x509_certificates(pem))
-            self.site["roots_sha256"] = hashlib.sha256(pem).hexdigest()
-        self.store = self.check_store(a.arn, roots)
+        self.open_store()
         self.site.update(arn=a.arn, generation=a.generation, cluster_uid=a.cluster_uid,
                          version=a.version, fingerprint=a.fingerprint, publisher_role_id=a.publisher_role_id)
         expected = {k: self.site[k] for k in ("environment", "account", "region", "hostname", "arn", "generation",
                                              "cluster_uid", "version", "fingerprint", "publisher_role_id")}
         self.seed = digest(expected)
-        if replacing:
-            approval = approved_json(a.replace_registration, a.replace_registration_sha256)
-            old = approval["old_registration"]
-            old_role_id = approval["old_publisher_role_id"]
-            require(approval == dict(expected, authorization="replace-retained-certificate-registration", old_registration=old,
-                                     old_publisher_role_id=old_role_id)
-                    and re.fullmatch(ROLE_ID_PATTERN, old_role_id) and old_role_id != a.publisher_role_id
-                    and old.keys() == REGISTRATION and old["ServingBootstrap"] == "ready"
-                    and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", old["ActiveGeneration"])
-                    and old["ActiveGeneration"].lower() != "disabled" and old["ActiveGeneration"] != a.generation
-                    and re.fullmatch(UID, old["ClusterUID"]) and old["ClusterUID"] != a.cluster_uid
-                    and re.fullmatch(UID, old["ServingSecretUID"]), "Pin the exact ready registration and a new cluster and generation.")
-            self.replacement = approval
-            self.site.update(replacement=approval, replacement_sha256=a.replace_registration_sha256)
         if a.retained_authorization or a.retained_authorization_sha256:
             require(not a.first_use and not a.first_use_job, "Retained authorization is only for unregistered legacy material.")
             approval = approved_json(a.retained_authorization, a.retained_authorization_sha256)
+            self.ended = approval.pop("ended_registration", None)
+            if self.ended is not None:
+                former = self.ended["registration"]
+                check_ended_registration(former)
+                require(former["ActiveGeneration"] != a.generation and former["ClusterUID"] != a.cluster_uid,
+                        "An ended registration belongs to another generation and cluster.")
+                # retained() compares the history with the store. The record may have used other reviewed roots.
+                same = ("environment", "account", "region", "hostname", "lock_bucket", "lock_key", "arn", "version", "fingerprint")
+                require(self.ended == {key: self.site[key] for key in same} | {
+                            "generation": former["ActiveGeneration"], "registration": former,
+                            "roots_sha256": self.ended["roots_sha256"], "history_sha256": self.ended["history_sha256"]},
+                        "The ended registration belongs to another certificate or store.")
             require(approval == dict(expected, authorization="register-retained-unregistered-certificate"),
                     "Retained authorization differs from this exact registration.")
             self.site["retained_authorization_sha256"] = a.retained_authorization_sha256
 
-    def check_fence(self):
-        if not self.replacement:
-            return
-        evidence = verify_replacement_fence(self.replacement)
-        require(evidence["request_sha256"] == digest(self.replacement)
-                and evidence["old_publisher_role_id"] == self.replacement["old_publisher_role_id"]
-                and evidence["publisher_role_id"] == self.args.publisher_role_id
-                and evidence["old_publisher_fenced"] is True and evidence["promotions_drained"] is True
-                and evidence["consumers_closed"] is True and evidence["issuance_closed"] is True
-                and re.fullmatch("[0-9a-f]{64}", evidence["fence_id"])
-                and re.fullmatch("[0-9a-f]{64}", evidence["history_sha256"]), "Incomplete replacement fence.")
-        require(self.site.setdefault("fence_id", evidence["fence_id"]) == evidence["fence_id"],
-                "Replacement fence changed.")
-        require(self.site.setdefault("fenced_history_sha256", evidence["history_sha256"]) == evidence["history_sha256"],
-                "The reconciled replacement history changed.")
-        self.replacement_id = digest([self.site["replacement_sha256"], self.site["fence_id"], self.site["fenced_history_sha256"]])
+    def open_store(self):
+        roots = None
+        if self.args.trust_roots:
+            pem = self.args.trust_roots.read_bytes()
+            roots = Store(x509.load_pem_x509_certificates(pem))
+            self.site["roots_sha256"] = hashlib.sha256(pem).hexdigest()
+        self.store = self.check_store(self.args.arn, roots)
 
     def check_store(self, arn, roots=None):
         a = self.args
@@ -293,7 +315,6 @@ class Bootstrap:
         self.confirm_lock()
 
     def confirm_lock(self):
-        self.check_fence()
         current = self.bucket_call("head-object")
         require(current["ETag"] == self.lock_etag and current["VersionId"] == self.lock_version
                 and current["Metadata"] == {"owner": self.lock_token}, "Registration lock ownership changed.")
@@ -311,47 +332,15 @@ class Bootstrap:
                 "Unexpected certificate response.")
         return value
 
-    def retained(self, arn):
-        a = self.args
+    def store_tags(self, arn):
         info = self.aws("secretsmanager", "describe-secret", "--secret-id", arn)
         require(info["ARN"] == arn and info["Name"] == NAME and "DeletedDate" not in info
                 and info.get("RotationEnabled", False) is False, "Unexpected, rotating or retiring certificate store.")
-        values = unique_fields([(tag["Key"], tag["Value"]) for tag in info["Tags"]])
-        registration = {k: values[k] for k in REGISTRATION if k in values}
-        intent = values.get(INTENT)
-        require(values == self.base | registration | ({INTENT: intent} if intent is not None else {})
-                and (not registration or registration.keys() == REGISTRATION),
-                "Incorrect certificate store tags or incomplete registration.")
-        require(not registration or intent, "Missing registration intent. Independent recovery required.")
-        old = self.replacement and registration == self.replacement["old_registration"]
-        if self.replacement:
-            require(registration and registration["ServingBootstrap"] == "ready", "Expected a ready replacement source.")
-        if intent is not None:
-            require(isinstance(intent, str) and intent, "Invalid bootstrap intent.")
-            if intent.startswith("registered:"):
-                require(registration and intent == confirmed_registration_intent(registration),
-                        "Registration metadata was lost or replaced. Independent recovery required.")
-            else:
-                require(intent == self.pending, "Pin the pending intent for an authorized resume.")
-                if self.replacement:
-                    pending = "replace:" + self.replacement_id
-                    pattern = pending + (f"(?::{UID}){{0,2}}" if old else f":{UID}:{UID}")
-                    require(re.fullmatch(pattern, intent),
-                            "Replacement intent differs from the approved operation.")
-                elif intent.startswith("ready:"):
-                    require(registration and a.first_use_job and re.fullmatch("ready:[0-9a-f]{64}", intent),
-                            "Readiness confirmation requires the original first-use publication proof.")
-                else:
-                    require((a.first_use and intent == "empty:" + self.seed)
-                            or (a.retained_authorization and intent == "retained:" + self.seed)
-                            or (not a.first_use and re.fullmatch("legacy:" + UID + ":" + self.seed, intent)),
-                            "Bootstrap intent differs from the approved environment or seed.")
-        if registration and not old:
-            require(registration["ActiveGeneration"] == a.generation and registration["ClusterUID"] == a.cluster_uid,
-                    "Registration differs. Replacement requires independent authorization and fencing.")
-            require(registration["ServingBootstrap"] in ("empty", "ready")
-                    and (not a.first_use or registration["ServingBootstrap"] == "empty"), "Invalid bootstrap state.")
-        require(not a.first_use_job or registration, "First-use Job requires an existing registration.")
+        return info, unique_fields([(tag["Key"], tag["Value"]) for tag in info["Tags"]])
+
+    def version_history(self, arn, info):
+        """Accept only settled versions, of which the pinned one is current."""
+        a = self.args
         listing = self.aws("secretsmanager", "list-secret-version-ids", "--secret-id", arn, "--include-deprecated",
                            "--no-paginate", "--max-results", "100")
         require(listing["ARN"] == arn and listing["Name"] == NAME and not listing.get("NextToken")
@@ -363,13 +352,45 @@ class Bootstrap:
                 and labels.keys() <= {"AWSCURRENT", "AWSPREVIOUS"} and labels.get("AWSCURRENT") == a.version
                 and (not a.first_use or not history),
                 "Unexpected current version, pending candidate or uncertain certificate history.")
-        history_sha256 = digest(history)
-        if self.replacement:
-            require(history_sha256 == self.site["fenced_history_sha256"], "Certificate history differs from the reconciled fence.")
         if "AWSPREVIOUS" in labels:
             dates = {item["VersionId"]: datetime.fromisoformat(item["CreatedDate"]) for item in listing["Versions"]}
             previous = labels["AWSPREVIOUS"]
             require(previous != a.version and dates[previous] <= dates[a.version], "Certificate history moved backwards.")
+        return history, labels
+
+    def retained(self, arn):
+        a = self.args
+        info, values = self.store_tags(arn)
+        registration = {k: values[k] for k in REGISTRATION if k in values}
+        intent = values.get(INTENT)
+        require(values == self.base | registration | ({INTENT: intent} if intent is not None else {})
+                and (not registration or registration.keys() == REGISTRATION),
+                "Incorrect certificate store tags or incomplete registration.")
+        require(not registration or intent, "Missing registration intent. Independent recovery required.")
+        if intent is not None:
+            require(isinstance(intent, str) and intent, "Invalid bootstrap intent.")
+            if intent.startswith("registered:"):
+                require(registration and intent == confirmed_registration_intent(registration),
+                        "Registration metadata was lost or replaced. Independent recovery required.")
+            else:
+                require(intent == self.pending, "Pin the pending intent for an authorized resume.")
+                if intent.startswith("ready:"):
+                    require(registration and a.first_use_job and re.fullmatch("ready:[0-9a-f]{64}", intent),
+                            "Readiness confirmation requires the original first-use publication proof.")
+                else:
+                    require((a.first_use and intent == "empty:" + self.seed)
+                            or (a.retained_authorization and intent == "retained:" + self.seed)
+                            or (not a.first_use and re.fullmatch("legacy:" + UID + ":" + self.seed, intent)),
+                            "Bootstrap intent differs from the approved environment or seed.")
+        if registration:
+            require(registration["ActiveGeneration"] == a.generation and registration["ClusterUID"] == a.cluster_uid,
+                    "Registration differs. End the registration of a removed runtime before the next bootstrap.")
+            require(registration["ServingBootstrap"] in ("empty", "ready")
+                    and (not a.first_use or registration["ServingBootstrap"] == "empty"), "Invalid bootstrap state.")
+        require(not a.first_use_job or registration, "First-use Job requires an existing registration.")
+        history, labels = self.version_history(arn, info)
+        require(self.ended is None or self.ended["history_sha256"] == digest(history),
+                "The certificate history changed after the registration was ended.")
         if a.first_use:
             self.data = {"tls.crt": "", "tls.key": ""}
         else:
@@ -382,12 +403,12 @@ class Bootstrap:
             publisher_versions = {initial_version}
             if "AWSPREVIOUS" in labels:
                 publisher_versions.add(hashlib.sha256("\n".join((a.arn, a.hostname, labels["AWSPREVIOUS"], pair.chain)).encode()).hexdigest())
-            require(registration or a.version not in publisher_versions, "Publisher registration was lost. Independent recovery required.")
+            require(registration or self.ended or a.version not in publisher_versions, "Publisher registration was lost. Independent recovery required.")
             if registration.get("ServingBootstrap") == "empty" or a.first_use_job:
                 require(a.first_use_job and a.version == initial_version, "Expected the deterministic first-use version and Job proof.")
             self.data = {k: base64.b64encode(v.encode("ascii")).decode() for k, v in
                          (("tls.crt", pair.chain), ("tls.key", pair.key))}
-        return registration, history_sha256, intent
+        return registration, digest(history), intent
 
     def connect(self):
         a, name = self.args, self.cluster
@@ -468,23 +489,41 @@ class Bootstrap:
     def check_legacy_disarm(self):
         # Removing a Certificate/PushSecret alone does not stop a controller
         # already reconciling it. Pause the dedicated controller applications
-        # and verify the deployments and their pods actually stopped.
-        evidence = {}
-        for application in ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator"):
+        # and verify that the controllers and their pods actually stopped.
+        # A plan changes nothing. It only pins the Applications, so the pause can start after the approval.
+        evidence, applying = {}, self.args.action == "apply"
+        for application in PAUSED_APPLICATIONS:
             app = self.kube("get", "application", application, "-n", "argocd", "--ignore-not-found")
-            if app is not None:
+            if app is not None and applying:
                 automated = app["spec"].get("syncPolicy", {}).get("automated")
                 require((automated is None or automated.get("enabled") is False) and not app.get("operation")
                         and app.get("status", {}).get("operationState", {}).get("phase") not in ("Running", "Terminating"),
                         "Pause legacy controller reconciliation before migration.")
             evidence[application] = app["metadata"]["uid"] if app else None
-        for namespace in ("cert-manager", "external-secrets"):
+        if not applying:
+            return evidence
+        for namespace, (controllers, webhook, account) in LEGACY_OPERATORS.items():
             deployments = self.kube("get", "deployments", "-n", namespace)["items"]
+            jobs = self.kube("get", "jobs", "-n", namespace)["items"]
+            replicasets = self.kube("get", "replicasets", "-n", namespace)["items"]
             pods = self.kube("get", "pods", "-n", namespace)["items"]
-            require(all(deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
-                        for deploy in deployments)
-                    and all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed") for pod in pods),
-                    "Stop legacy controller deployments and pods before migration.")
+            webhooks = [deploy for deploy in deployments if deploy["metadata"]["name"] == webhook]
+            require(all(deploy["metadata"]["name"] in controllers and deploy["spec"].get("replicas", 1) == 0
+                        and not deploy.get("status", {}).get("replicas") for deploy in deployments if deploy not in webhooks)
+                    and all(deploy["spec"]["template"]["spec"].get("serviceAccountName") == account for deploy in webhooks),
+                    "Stop legacy controller deployments before migration. Only the admission webhooks may run.")
+            require(not self.kube("get", "statefulsets,daemonsets,cronjobs", "-n", namespace)["items"]
+                    and all(any(c["type"] in ("Complete", "Failed") and c["status"] == "True"
+                                for c in job.get("status", {}).get("conditions", [])) for job in jobs)
+                    and all(owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in deployments}) for item in replicasets),
+                    "Remove unexpected workloads from the operator namespaces before migration.")
+            # A pod belongs to the webhook through its ReplicaSet. Its name and labels prove nothing.
+            revisions = {item["metadata"]["uid"] for item in replicasets
+                         if owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in webhooks})}
+            require(all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed")
+                        or owned(pod, "ReplicaSet", revisions) and pod["spec"].get("serviceAccountName") == account
+                        for pod in pods),
+                    "Stop legacy controller pods before migration. Only the pods of the admission webhooks may run.")
         return evidence
 
     @staticmethod
@@ -577,13 +616,11 @@ class Bootstrap:
                     and node["status"]["nodeInfo"]["architecture"] == "amd64", "Publisher ran on an unexpected platform.")
             status = pod["status"]
             containers = status["containerStatuses"]
-            image_id = containers[0]["imageID"] if len(containers) == 1 else ""
-            image_digest = image_id.rsplit("@", 1)[-1].removeprefix("containerd://").removeprefix("docker://")
+            image_digest = self.image_identities.get(containers[0]["imageID"]) if len(containers) == 1 else None
             require(status["phase"] == "Succeeded" and len(containers) == 1
                     and containers[0]["name"] == "publish-certificate"
                     and containers[0].get("restartCount") == 0 and not containers[0].get("lastState")
-                    and image_digest in self.runtime_digests
-                    and ("@" not in image_id or image_id.rsplit("@", 1)[0].removeprefix("docker-pullable://") == SERVER_REPOSITORY)
+                    and image_digest
                     and containers[0]["state"]["terminated"]["exitCode"] == 0
                     and re.fullmatch(UID, pod["metadata"]["uid"])
                     and not pod["metadata"].get("deletionTimestamp")
@@ -606,8 +643,6 @@ class Bootstrap:
         annotations = ISSUER.copy() if name == ISSUED else {GENERATION: self.args.generation}
         if name == SERVING and not self.args.first_use:
             annotations[VERSION] = self.args.version
-        if self.replacement:
-            annotations[REPLACEMENT] = self.replacement_id
         return annotations
 
     def target(self, item, name, *, allow_legacy=False):
@@ -634,6 +669,8 @@ class Bootstrap:
         a = self.args
         self.operator()
         self.check_bucket()
+        if a.end_registration:
+            return self.inspect_former_registration()
         if a.create_store:
             found = self.aws("secretsmanager", "list-secrets", "--include-planned-deletion", "--filters", "Key=name,Values=" + NAME)
             require(not found.get("NextToken") and all(item["Name"] != NAME for item in found["SecretList"]),
@@ -642,9 +679,8 @@ class Bootstrap:
         config = self.connect()
         self.cluster_uid()
         self.check_publisher_identity()
-        self.check_fence()
         registration, history, intent = self.retained(a.arn)
-        self.check_writers(bool(registration) and intent.startswith(("registered:", "ready:")) and not self.replacement)
+        self.check_writers(bool(registration) and intent.startswith(("registered:", "ready:")))
         namespace = self.kube("get", "namespace", "trove", "--ignore-not-found")
         state = dict(self.site, config_sha256=config, history_sha256=history, registration=registration, intent=intent,
                      namespace=self.identity(namespace, "Namespace", "trove")["uid"] if namespace is not None else None)
@@ -654,22 +690,7 @@ class Bootstrap:
             require(item is None or namespace, "Missing target namespace.")
             state[name] = self.target(item, name, allow_legacy=allow_legacy) if item is not None else None
         issued, serving = state[ISSUED], state[SERVING]
-        replacing = self.replacement and registration == self.replacement["old_registration"]
-        if self.replacement:
-            require(not serving or (issued and serving["uid"] != issued["uid"]
-                                    and serving["uid"] != self.replacement["old_registration"]["ServingSecretUID"]),
-                    "Unexpected replacement target identities.")
-            if replacing:
-                if intent.startswith("registered:"):
-                    require(not (issued or serving), "Replacement requires absent targets before recording intent.")
-                    state["intent_pending"] = "replace:" + self.replacement_id
-                else:
-                    require(intent.split(":")[2:] == [target["uid"] for target in (issued, serving) if target],
-                            "Replacement target is unrecorded, missing or changed. Independent recovery required.")
-            elif intent.startswith("replace:"):
-                require(issued and serving and intent.split(":")[2:] == [issued["uid"], serving["uid"]],
-                        "Replacement target changed before confirmation.")
-        if registration and not replacing:
+        if registration:
             require(issued and serving and registration["ServingSecretUID"] == serving["uid"],
                     "Registered TLS target missing or replaced. Independent recovery required.")
         if not registration and intent is None:
@@ -689,7 +710,7 @@ class Bootstrap:
             state["intent_pending"] = intent
             if intent.startswith("legacy:"):
                 require(serving and serving["uid"] == intent.split(":")[1], "Legacy serving target was replaced.")
-        if self.replacement or state.get("intent_pending") or a.first_use or a.first_use_job:
+        if state.get("intent_pending") or a.first_use or a.first_use_job:
             state["publication"] = self.check_publication()
         if a.first_use_job and (registration["ServingBootstrap"] == "empty" or intent.startswith("ready:")):
             pending = "ready:" + digest([self.site, history, issued, serving, state["publication"]])
@@ -697,16 +718,68 @@ class Bootstrap:
                     "First-use publication proof or target changed before confirmation.")
             require(intent.startswith(("registered:", "ready:")), "Expected the original empty registration or pending readiness.")
             state["intent_pending"] = pending
-        if state.get("intent_pending", "").startswith(("legacy:", "retained:")):
+        if state.get("intent_pending", "").startswith(("empty:", "legacy:", "retained:")):
             state["legacy_disarm"] = self.check_legacy_disarm()
         self.cluster_uid()
         self.check_publisher_identity()
         require(self.retained(a.arn) == (registration, history, intent), "Store changed during target verification.")
-        self.check_fence()
+        return state
+
+    def check_former_runtime(self):
+        """No cluster or publisher role is left, and the store admits only the provisioning role.
+
+        The policy is evaluated for every request, so it also stops sessions
+        that the former publisher role was issued.
+        """
+        a = self.args
+        clusters = self.aws("eks", "list-clusters")
+        roles = self.aws("iam", "list-roles")
+        require(isinstance(clusters["clusters"], list) and not clusters.get("nextToken") and self.cluster not in clusters["clusters"],
+                "The former cluster still exists. Remove the runtime first.")
+        require(isinstance(roles["Roles"], list) and roles["Roles"] and not roles.get("IsTruncated")
+                and not any(role["RoleName"].startswith(self.cluster + "-certpub-") for role in roles["Roles"]),
+                "A certificate publisher role still exists. Remove the runtime first.")
+        try:
+            verify_retained_policy(self.aws, arn=a.arn, environment=a.environment, role_id=None)
+        except (ValueError, KeyError, TypeError):
+            raise Refused("The certificate store is not closed.") from None
+
+    def inspect_former_registration(self):
+        a, names = self.args, REGISTRATION | {INTENT}
+        self.check_former_runtime()
+        info, values = self.store_tags(a.arn)
+        remaining = {name: value for name, value in values.items() if name in names}
+        require(values == self.base | remaining, "Incorrect certificate store tags.")
+        record = None
+        if self.record.exists():
+            record = json.loads(self.record.read_bytes(), object_pairs_hook=unique_fields)
+        registration = remaining if record is None else record.get("registration")
+        check_ended_registration(registration, a.generation)
+        require(remaining.items() <= registration.items(), "The store has another registration than the record.")
+        history, _ = self.version_history(a.arn, info)
+        require(self.store.read(self, a.version).fingerprint == a.fingerprint, "Unexpected certificate fingerprint.")
+        self.former = dict(self.site, history_sha256=digest(history), registration=registration)
+        require(record in (None, self.former), "The record belongs to another registration or certificate history.")
+        self.check_former_runtime()
+        return dict(self.former, record=str(self.record), recorded=record is not None, remaining=remaining)
+
+    def end_registration(self, state):
+        if not state["recorded"]:
+            self.confirm_lock()
+            save_new(self.record, self.former)
+            state["recorded"] = True
+        require(self.inspect() == state, "The former registration changed after it was saved.")
+        if state["remaining"]:
+            self.confirm_lock()
+            self.aws("secretsmanager", "untag-resource", "--secret-id", self.args.arn, "--tag-keys", *sorted(state["remaining"]))
+            state["remaining"] = {}
+            require(self.inspect() == state, "The end of the registration was not confirmed.")
         return state
 
     def apply(self, state):
         a = self.args
+        if a.end_registration:
+            return self.end_registration(state)
         if a.create_store:
             self.confirm_lock()
             receipt = self.aws("secretsmanager", "create-secret", "--name", NAME, "--tags", tags(self.base))
@@ -742,16 +815,6 @@ class Bootstrap:
                     "metadata": {"name": name, "namespace": "trove", "annotations": self.annotations(name)}})
             state[name] = self.target(item, name)
             require(not before or state[name]["uid"] == before["uid"], "Legacy target changed.")
-            if self.replacement:
-                # Record receipt UIDs independently of the cluster before another
-                # target can be created or the old registration can be changed.
-                require(self.retained(a.arn) == (state["registration"], state["history_sha256"], state["intent"]),
-                        "Replacement binding or version changed before recording a target.")
-                pending = state["intent"] + ":" + state[name]["uid"]
-                self.confirm_lock()
-                self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn, "--tags", tags({INTENT: pending}))
-                state["intent"] = state["intent_pending"] = self.pending = pending
-                require(self.inspect() == state, "Replacement target receipt changed. Independent recovery required.")
         legacy_disarm = state.get("legacy_disarm")
         if legacy_disarm is not None:
             require(self.check_legacy_disarm() == legacy_disarm, "Legacy controller disarm changed.")
@@ -760,17 +823,10 @@ class Bootstrap:
                        ServingBootstrap="empty" if a.first_use else "ready")
         if state["registration"] != desired:
             changes = {"ServingBootstrap": "ready"} if state["registration"] else desired
-            if self.replacement:
-                require(state["registration"] == self.replacement["old_registration"],
-                        "Replacement source changed before registration.")
-                changes = desired
             if legacy_disarm is not None:
                 require(self.check_legacy_disarm() == legacy_disarm, "Legacy controller disarm changed.")
             if "publication" in state:
                 require(self.check_publication() == state["publication"], "Publication evidence changed before registration.")
-            if self.replacement:
-                require(self.retained(a.arn) == (state["registration"], state["history_sha256"], state["intent"]),
-                        "Replacement binding or version changed before registration.")
             self.confirm_lock()
             self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn, "--tags", tags(changes))
             state["registration"] = desired
@@ -786,7 +842,7 @@ class Bootstrap:
             state["intent"] = confirmed
             state.pop("intent_pending")
             state.pop("legacy_disarm", None)
-            if desired["ServingBootstrap"] == "ready" and not a.first_use_job and not self.replacement:
+            if desired["ServingBootstrap"] == "ready" and not a.first_use_job:
                 state.pop("publication", None)
             require(self.inspect() == state, "Confirmed bootstrap intent changed. Reconcile before enabling consumers.")
         return state
@@ -819,8 +875,9 @@ def main(argv=None):
     parser.add_argument("--server-runtime-manifest", type=Path, help="Exact raw manifest bytes if the runtime reports a config digest.")
     parser.add_argument("--retained-authorization", type=Path, help="Independently reviewed JSON authorizing this exact retained import.")
     parser.add_argument("--retained-authorization-sha256", help="Approved SHA-256 of the retained import authorization.")
-    parser.add_argument("--replace-registration", type=Path, help="Reviewed JSON pinning the old registration and replacement.")
-    parser.add_argument("--replace-registration-sha256", help="Approved SHA-256 of the replacement record.")
+    parser.add_argument("--end-registration", action="store_true",
+                        help="End the registration of a removed runtime. Pass its --generation and a --record path.")
+    parser.add_argument("--record", type=Path, help="New private file for the former registration, outside the repository.")
     parser.add_argument("--resume-intent", help="Exact pending BootstrapIntent after independent reconciliation.")
     parser.add_argument("--approve")
     args = parser.parse_args(argv)

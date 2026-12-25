@@ -228,6 +228,24 @@ enum HostedAuthoringUsage {
         }
     }
 
+    /// Settles every reservation that a restored database still holds as open, in the authoring and connection check
+    /// ledgers, and returns how many it settled. The process that held the settlement proofs belonged to the replaced
+    /// database and may have sent the requests, so each stays charged in full by the time of its reservation. Only the
+    /// schema owner may settle without a proof.
+    static func settleOpenReservations(on transaction: any Database) async throws -> Int {
+        guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
+        let instant = try InferenceConnectionCheckSchema.clock(on: sql)
+        var settled = 0
+        for (table, outcome) in [("hosted_authoring_attempts", "outcome"), ("inference_connection_check_attempts", "result")] {
+            settled += try await sql.raw("""
+                UPDATE \(ident: table) SET settled_at = \(instant), \(ident: outcome) = 'uncertain' WHERE settled_at IS NULL RETURNING audit_id
+                """)
+                .all()
+                .count
+        }
+        return settled
+    }
+
     private static func writeSettlement(
         _ reservation: Reservation,
         outcome: String,

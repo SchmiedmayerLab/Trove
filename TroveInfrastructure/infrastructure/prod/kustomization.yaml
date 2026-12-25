@@ -38,7 +38,7 @@ patches:
         value: platform-https
       - op: replace
         path: /spec/routes/1/match
-        value: "Host(`console.troveplatform.org`) && PathPrefix(`/api`)"
+        value: "Host(`console.troveplatform.org`) && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"
       - op: add
         path: /spec/routes/1/services/0/scheme
         value: https

@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,7 @@ ARCHIVE_HASH = base64.b64encode(hashlib.sha256(ARCHIVE_BYTES).digest()).decode()
 ACCOUNT = "111122223333"
 REGION = "us-west-2"
 POLICY = {"mode": "bounded", "window_days": 14}
+GENERATION = "20000000-0000-4000-8000-000000000002"
 PROVISIONING = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deployer"
 DESIRED_POLICY = {"mode": "disposable", "window_days": None}
 RUNTIME_OUTPUTS = {"hostname": "dev.trove.example.org", "hosted_zone_id": "Z0123456789EXAMPLE", "cluster_name": "trove-dev"}
@@ -57,8 +59,9 @@ def fenced_policy(name, bucket):
 
 
 def resource_values(plan, address):
-    return next(resource["values"] for resource in plan["planned_values"]["root_module"]["resources"]
-                if resource["address"] == address)
+    # A refresh-only plan has no planned resources and records those of the prior state.
+    values = plan["planned_values"] if plan["planned_values"]["root_module"] else plan["prior_state"]["values"]
+    return next(resource["values"] for resource in values["root_module"]["resources"] if resource["address"] == address)
 
 
 def set_flag(plan, name, value, previous):
@@ -70,8 +73,17 @@ def set_flag(plan, name, value, previous):
         plan["prior_state"]["values"]["outputs"][name]["value"] = value
 
 
+def set_policy(plan, policy):
+    """Plan another recovery policy, with the archive generation that only bounded recovery has."""
+    for name, value in (("recovery_policy", policy), ("archive_generation", GENERATION if policy["mode"] == "bounded" else None)):
+        plan["variables"][name]["value"] = value
+        plan["planned_values"]["outputs"][name]["value"] = value
+        plan["output_changes"][name]["after"] = value
+
+
 def removal_plan():
-    outputs = {"runtime_enabled": False, "runtime_access_fenced": True, "recovery_policy": POLICY}
+    outputs = {"runtime_enabled": False, "runtime_access_fenced": True, "recovery_policy": POLICY,
+               "archive_generation": GENERATION}
     resources = []
     changes = []
     for address in sorted(validator.PERSISTENT_INSTANCES):
@@ -86,7 +98,7 @@ def removal_plan():
             {"address": validator.BACKUP_BUCKET, "mode": "managed", "expressions": {"force_destroy": {"constant_value": False}}},
         ]}},
         "variables": {name: {"value": value} for name, value in outputs.items()} | {"environment": {"value": "dev"}, "api_access": {"value": "development"}, "region": {"value": REGION}},
-        "output_changes": {name: {"before": POLICY if name == "recovery_policy" else True, "after": value, "after_unknown": False} for name, value in outputs.items()},
+        "output_changes": {name: {"before": True if type(value) is bool else value, "after": value, "after_unknown": False} for name, value in outputs.items()},
         "planned_values": {"outputs": {name: {"value": value} for name, value in outputs.items()} | {"account_id": {"value": ACCOUNT}, "region": {"value": REGION}},
                            "root_module": {"resources": resources}},
         "resource_changes": changes,
@@ -155,7 +167,8 @@ def setup_plan():
     plan.pop("prior_state")
     open_backup_policy(plan)
     open_artifact_policy(plan)
-    plan["output_changes"]["recovery_policy"]["before"] = None
+    for name in ("recovery_policy", "archive_generation"):
+        plan["output_changes"][name]["before"] = None
     for name in RUNTIME_OUTPUTS:
         plan["output_changes"].pop(name)
     for resource in plan["resource_changes"]:
@@ -212,9 +225,65 @@ def existing_setup_plan():
     set_flag(plan, "runtime_enabled", True, True)
     set_flag(plan, "runtime_access_fenced", False, False)
     plan["output_changes"]["recovery_policy"]["before"] = POLICY
+    plan["output_changes"]["archive_generation"]["before"] = GENERATION
     for resource in plan["resource_changes"]:
         change = resource["change"]
         change.update(actions=["no-op"], before=change["after"])
+    return plan
+
+
+def spend_limit_plan(missing=None):
+    """An ordinary plan after the second budget stage, with the drift and creations that a provider plan recorded."""
+    recorded = json.loads((Path(__file__).parent / "fixtures/spend-limit-removals-plan.json").read_text())
+    plan = existing_setup_plan()
+    for section in ("prior_state", "planned_values"):
+        values = plan[section]["values"] if section == "prior_state" else plan[section]
+        for address in ("aws_vpc.this", "aws_eks_cluster.this", "aws_route_table.private"):
+            values["root_module"]["resources"].append({"address": address, "mode": "managed", "values": {"id": address}})
+    plan["resource_changes"].append({"address": "aws_vpc.this", "mode": "managed", "change": {
+        "actions": ["no-op"], "before": {"id": "aws_vpc.this"}, "after": {"id": "aws_vpc.this"}, "after_unknown": {}}})
+    plan["resource_changes"].append({"address": "aws_route_table.private", "mode": "managed", "change": {
+        "actions": ["update"], "before": {"id": "aws_route_table.private"}, "after": {"id": "aws_route_table.private"},
+        "after_unknown": {"route": True}}})
+    plan["resource_drift"] = [item for item in recorded["resource_drift"] if missing is None or item["address"] in missing]
+    for item in recorded["resource_changes"]:
+        if missing is not None and item["address"] not in missing:
+            continue
+        plan["resource_changes"].append(item)
+        plan["planned_values"]["root_module"]["resources"].append({
+            "address": item["address"], "mode": "managed", "values": item["change"]["after"]})
+    plan["output_changes"]["load_balancer_addresses"] = {"before": ["192.0.2.1", "192.0.2.2"], "after_unknown": True}
+    return plan
+
+
+def stopped_removal_plan():
+    """The outputs of a removal that stopped are those of a disabled runtime, while the state keeps what is left."""
+    plan = removal_plan()
+    plan["output_changes"]["runtime_enabled"]["before"] = False
+    for name in RUNTIME_OUTPUTS:
+        plan["output_changes"].pop(name)
+    for address in ("aws_vpc.this", "aws_subnet.private[1]", "aws_security_group.endpoints", 'aws_iam_role.workload["server"]'):
+        values = {"id": address}
+        plan["prior_state"]["values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+        plan["resource_changes"].append({"address": address, "mode": "managed", "change": {
+            "actions": ["delete"], "before": values, "after": None}})
+    return plan
+
+
+def add_remaining_publisher(plan):
+    """Add the publisher role that a stopped removal has left, whose applied outputs are already null."""
+    source = add_certificate_publisher_creation(restoration_plan())
+    for name in ("certificate_secret_arn", "certificate_publisher_generation"):
+        plan["variables"][name] = source["variables"][name]
+        value = source["variables"][name]["value"]
+        plan["planned_values"]["outputs"][name] = {"value": value}
+        plan["output_changes"][name] = {"before": value, "after": value, "after_unknown": False}
+    store = next(resource for resource in source["planned_values"]["root_module"]["resources"]
+                 if resource["address"] == "data.aws_secretsmanager_secret.certificate[0]")
+    values = {"name": "fixture-publisher", "unique_id": "AROA" + "1" * 17, "arn": f"arn:aws:iam::{ACCOUNT}:role/fixture-publisher"}
+    role = {"address": 'aws_iam_role.workload["certificate-publisher"]', "mode": "managed"}
+    plan["prior_state"]["values"]["root_module"]["resources"] += [store, role | {"values": values}]
+    plan["resource_changes"].append(role | {"change": {"actions": ["delete"], "before": values, "after": None}})
     return plan
 
 
@@ -278,11 +347,38 @@ def refresh_plan():
     plan = restoration_plan()
     set_flag(plan, "runtime_enabled", True, True)
     set_flag(plan, "runtime_access_fenced", False, False)
-    plan.pop("resource_changes")
     open_backup_policy(plan)
     open_artifact_policy(plan)
     plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    return as_refresh_only(plan)
+
+
+def as_refresh_only(plan):
+    """OpenTofu 1.13.9 writes the planned outputs, but neither planned resources nor resource changes."""
+    plan.pop("resource_changes", None)
+    plan["planned_values"]["root_module"] = {}
     return plan
+
+
+def certificate_refresh_plan():
+    """The refresh-only plan of an open runtime with its certificate publisher."""
+    plan = add_certificate_publisher_creation(existing_setup_plan())
+    generation = plan["variables"]["certificate_publisher_generation"]["value"]
+    issuer = f"oidc.eks.{REGION}.amazonaws.com/id/EXAMPLE"
+    name = validator.publisher_role_name("dev", generation, issuer)
+    role_id = "AROA" + "1" * 17
+    role = f"arn:aws:iam::{ACCOUNT}:role/{name}"
+    plan["planned_values"]["root_module"]["resources"].append(
+        {"address": "aws_eks_cluster.this", "mode": "managed", "values": {"identity": [{"oidc": [{"issuer": "https://" + issuer}]}]}})
+    resource_values(plan, 'aws_iam_role.workload["certificate-publisher"]').update(
+        name=name, arn=role, unique_id=role_id, permissions_boundary=f"arn:aws:iam::{ACCOUNT}:policy/trove-dev-boundary",
+        assume_role_policy=json.dumps(validator.publisher_trust(ACCOUNT, issuer)))
+    resource_values(plan, 'aws_iam_role_policy.workload["certificate-publisher"]').update(name="certificate-publisher", role=name)
+    for output, value in (("certificate_publisher_role_id", role_id), ("certificate_publisher_role_arn", role)):
+        plan["planned_values"]["outputs"][output] = {"value": value}
+        plan["output_changes"][output] = {"before": value, "after": value, "after_unknown": False}
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    return as_refresh_only(plan)
 
 
 def retention_plan():
@@ -469,6 +565,49 @@ class BackupEvidenceTests(unittest.TestCase):
                 patch.object(validator, "backup_retention_evidence", return_value={}), self.assertRaisesRegex(ValueError, "changed"):
             inspect()
 
+    def test_only_the_order_of_check_results_may_differ_between_state_reads(self):
+        binding = {"identity": self.identity, "backend": {"key": "aws/terraform.tfstate", "workspace": "default"}}
+        self.state["outputs"]["recovery_policy"] = {"value": POLICY}
+        self.state["check_results"] = [
+            {"object_kind": "resource", "config_addr": "aws_eks_cluster.this", "status": "pass",
+             "objects": [{"object_addr": "aws_eks_cluster.this", "status": "pass"}]},
+            {"object_kind": "resource", "config_addr": "aws_iam_role.workload", "status": "pass",
+             "objects": [{"object_addr": f'aws_iam_role.workload["{name}"]', "status": "pass"}
+                         for name in ("artifact-backup", "trove-db-backup")]},
+            {"object_kind": "var", "config_addr": "var.environment", "status": "unknown", "objects": None}]
+
+        def inspect(second):
+            with patch.object(validator, "command_json", side_effect=[self.state, second]), \
+                    patch.object(validator, "backup_retention_evidence", return_value={}):
+                return validator.runtime_backup_evidence(self.plan, ROOT / "terraform/aws", binding, "dev")
+
+        def reordered():
+            state = copy.deepcopy(self.state)
+            state["check_results"].reverse()
+            state["check_results"][1]["objects"].reverse()
+            return state
+
+        self.assertNotEqual(reordered(), self.state)
+        self.assertEqual(inspect(reordered()), inspect(self.state))
+        for change in (
+                lambda state: state.update(serial=state["serial"] + 1),
+                lambda state: state.update(lineage="other"),
+                lambda state: state["resources"][0]["instances"][0]["attributes"].update(arn="other"),
+                lambda state: state["resources"].reverse(),
+                lambda state: state["outputs"].update(added={"value": "other"}),
+                lambda state: state["outputs"]["backup_bucket"].update(value="other"),
+                lambda state: state["check_results"][0].update(status="fail"),
+                lambda state: state["check_results"][1]["objects"][0].update(status="fail"),
+                lambda state: state["check_results"][1]["objects"].pop(),
+                lambda state: state["check_results"].pop(),
+                lambda state: state["check_results"].append(state["check_results"][0]),
+                lambda state: state.pop("check_results")):
+            state = reordered()
+            change(state)
+            with self.subTest(change=change.__code__.co_firstlineno), \
+                    self.assertRaisesRegex(ValueError, "changed during backup inspection"):
+                inspect(state)
+
     def test_updated_bucket_policy_requires_the_replaced_policy_to_be_live(self):
         binding = {"identity": self.identity, "backend": {"key": "aws/terraform.tfstate", "workspace": "default"}}
         self.state["outputs"]["recovery_policy"] = {"value": POLICY}
@@ -535,7 +674,8 @@ class RuntimePlanTests(unittest.TestCase):
                     resource["change"].update(before=previous, after=planned)
             validator.verify_runtime_plan(plan, **options)
             for defect in ("configured", "missing-config", "changed", "missing-readback", "drift", "unknown", "inconsistent"):
-                if factory is refresh_plan and defect in ("unknown", "inconsistent"):
+                # A refresh-only plan has neither changes nor a second snapshot to compare with.
+                if factory is refresh_plan and defect in ("changed", "missing-readback", "unknown", "inconsistent"):
                     continue
                 candidate = copy.deepcopy(plan)
                 config = candidate["configuration"]["root_module"]["resources"][0]
@@ -576,6 +716,87 @@ class RuntimePlanTests(unittest.TestCase):
                     "lifecycle_rule": [{"expiration": True}]}
             with self.subTest(defect=defect), self.assertRaises(ValueError):
                 validator.verify_runtime_plan(candidate, setup=True)
+
+    def test_refresh_only_plans_check_the_refreshed_resources(self):
+        role = 'aws_iam_role.workload["certificate-publisher"]'
+        policy = 'aws_iam_role_policy.workload["certificate-publisher"]'
+        validator.verify_runtime_plan(certificate_refresh_plan(), setup=True)
+
+        def drift(plan, address, values):
+            """The refresh read other values, which OpenTofu writes to the prior state and reports as drift."""
+            current = resource_values(plan, address)
+            before = copy.deepcopy(current)
+            current.update(values)
+            plan["resource_drift"] = [{"address": address, "mode": "managed", "change": {
+                "actions": ["update"], "before": before, "after": copy.deepcopy(current)}}]
+
+        def missing(plan, address):
+            resources = plan["prior_state"]["values"]["root_module"]["resources"]
+            lost = next(resource for resource in resources if resource["address"] == address)
+            resources.remove(lost)
+            plan["resource_drift"] = [{"address": address, "mode": "managed", "change": {
+                "actions": ["delete"], "before": lost["values"], "after": None}}]
+
+        # The readback of a new role is harmless.
+        plan = certificate_refresh_plan()
+        drift(plan, role, {"inline_policy": [{"name": "certificate-publisher"}]})
+        validator.verify_runtime_plan(plan, setup=True)
+        empty = json.dumps({"Version": "2012-10-17", "Statement": []})
+        for change, message in (
+                (lambda plan: missing(plan, role), "complete expected runtime certificate publisher inventory"),
+                (lambda plan: missing(plan, policy), "complete expected runtime certificate publisher inventory"),
+                (lambda plan: missing(plan, "aws_eks_cluster.this"), None),
+                (lambda plan: missing(plan, "aws_lambda_function.deploy"), "missing managed resource"),
+                (lambda plan: missing(plan, validator.BACKUP_BUCKET), "persistent resource inventory"),
+                (lambda plan: missing(plan, "aws_s3_bucket_policy.artifacts"), "persistent resource inventory"),
+                (lambda plan: drift(plan, role, {"unique_id": "AROA" + "2" * 17}), "separate fenced reconciliation"),
+                (lambda plan: drift(plan, role, {"assume_role_policy": empty}), "does not match"),
+                (lambda plan: drift(plan, policy, {"policy": empty}), "differs from its exact generation"),
+                (lambda plan: drift(plan, validator.BACKUP_POLICY, {"policy": empty}), "free of drift"),
+                (lambda plan: drift(plan, validator.BACKUP_LIFECYCLE, {"rule": []}), "free of drift"),
+                (lambda plan: plan["prior_state"]["values"]["root_module"]["resources"].append(
+                    {"address": "aws_iam_role.other", "mode": "managed", "values": {}}), "known runtime resources")):
+            plan = certificate_refresh_plan()
+            change(plan)
+            with self.subTest(change=change.__code__.co_firstlineno), self.assertRaisesRegex((KeyError, ValueError), message or ""):
+                validator.verify_runtime_plan(plan)
+
+    def test_incomplete_plans_are_not_refresh_only(self):
+        for factory in (setup_plan, existing_setup_plan, initial_fence_plan, removal_plan, restoration_plan, reopening_plan):
+            for section in ("resource_changes", "root_module"):
+                plan = factory()
+                if section == "root_module":
+                    plan["planned_values"]["root_module"] = {}
+                else:
+                    plan.pop("resource_changes")
+                with (self.subTest(factory=factory.__name__, missing=section),
+                      self.assertRaisesRegex(ValueError, "neither a complete ordinary plan nor a refresh-only plan")):
+                    validator.verify_runtime_plan(plan, operator=True)
+        plan = refresh_plan()
+        plan.pop("prior_state")
+        with self.assertRaises(ValueError):
+            validator.verify_runtime_plan(plan)
+
+    def test_flags_from_the_command_line_are_exact_text(self):
+        # Every variable that the documented commands set on the command line is declared as a boolean.
+        documented = set(re.findall(r"-var=([a-z_]+)=", (ROOT / "AWS.md").read_text()))
+        declarations = (ROOT / "terraform/aws/variables.tf").read_text()
+        declared = set(re.findall(r'^variable "([a-z_]+)" \{\n(?:  .*\n)*?  type +=  *bool$', declarations, re.MULTILINE))
+        self.assertEqual(documented, {"runtime_enabled", "runtime_access_fenced"})
+        self.assertLessEqual(documented, declared)
+        for factory in (setup_plan, existing_setup_plan, refresh_plan, initial_fence_plan, removal_plan, restoration_plan, reopening_plan):
+            for name in sorted(documented):
+                plan = factory()
+                value = plan["variables"][name]["value"]
+                self.assertIs(type(value), bool)
+                plan["variables"][name]["value"] = "true" if value else "false"
+                with self.subTest(factory=factory.__name__, name=name):
+                    validator.verify_runtime_plan(plan, operator=True)
+                    self.assertIs(validator.runtime_flag(plan, name), value)
+                for other in ("false" if value else "true", "True", "TRUE", "1", "0", "", " true", "null", None, 0, 1, ["true"], {}):
+                    plan["variables"][name]["value"] = other
+                    with self.subTest(factory=factory.__name__, name=name, other=other), self.assertRaises(ValueError):
+                        validator.verify_runtime_plan(plan, operator=True)
 
     def test_retention_transition_is_offline_and_exact(self):
         validator.verify_runtime_plan(retention_plan(), retention_transition=True)
@@ -794,6 +1015,100 @@ class RuntimePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "enabled runtime with its access fence already open"):
             validator.verify_runtime_plan(removal_plan(), setup=True)
 
+    def test_ordinary_plan_restores_what_the_spend_limit_deleted(self):
+        nat, address = "aws_nat_gateway.this", "aws_eip.nat"
+        validator.verify_runtime_plan(spend_limit_plan())
+        for missing in ({nat, address}, {address, "aws_eip.load_balancer[1]"}, {'aws_vpc_endpoint.interface["sts"]'}):
+            with self.subTest(missing=missing):
+                validator.verify_runtime_plan(spend_limit_plan(missing))
+        # The address of the gateway stays when its release failed. The plan then knows it.
+        plan = spend_limit_plan({nat})
+        change = plan_change(plan, nat)
+        change["after_unknown"].pop("allocation_id")
+        change["after"]["allocation_id"] = plan["resource_drift"][0]["change"]["before"]["allocation_id"]
+        validator.verify_runtime_plan(plan)
+        change["after"]["allocation_id"] = "eipalloc-00000000000000fff"
+        with self.assertRaisesRegex(ValueError, "missing managed resource"):
+            validator.verify_runtime_plan(plan)
+
+    def test_ordinary_plan_refuses_every_other_missing_resource(self):
+        refused = self.assertRaisesRegex(ValueError, "missing managed resource")
+        lost = [item["address"] for item in spend_limit_plan()["resource_drift"]]
+        self.assertEqual(set(lost), set(validator.SPEND_LIMIT_REMOVALS))
+        for address in lost:
+            plan = spend_limit_plan()
+            plan["resource_changes"] = [item for item in plan["resource_changes"] if item["address"] != address]
+            with self.subTest(address=address, defect="not created"), refused:
+                validator.verify_runtime_plan(plan)
+            plan = spend_limit_plan()
+            plan["prior_state"]["values"]["root_module"]["resources"].append(
+                {"address": address, "mode": "managed", "values": {"id": "fixture"}})
+            with self.subTest(address=address, defect="present"), refused:
+                validator.verify_runtime_plan(plan)
+        with self.subTest(defect="gateway without its address"), refused:
+            validator.verify_runtime_plan(spend_limit_plan({"aws_nat_gateway.this"}))
+        others = validator.RUNTIME_INSTANCES - validator.SPEND_LIMIT_REMOVALS.keys() - validator.CERTIFICATE_RUNTIME
+        for address in sorted(others | {'aws_secretsmanager_secret.deployment["server-credentials"]'}):
+            plan = spend_limit_plan()
+            plan["resource_drift"].append({"address": address, "mode": "managed", "change": {
+                "actions": ["delete"], "before": {"id": address}, "after": None}})
+            # Creating it again does not admit it.
+            for resources in (plan["prior_state"]["values"]["root_module"]["resources"], plan["resource_changes"]):
+                resources[:] = [item for item in resources if item["address"] != address]
+            plan["resource_changes"].append({"address": address, "mode": "managed", "change": {
+                "actions": ["create"], "before": None, "after": {"id": address}, "after_unknown": {}}})
+            with self.subTest(address=address), refused:
+                validator.verify_runtime_plan(plan)
+        for options in ({"setup": True}, {"policy_change": True, "desired_policy": POLICY}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(spend_limit_plan(), **options)
+        for change in ({"actions": ["update"]}, {"before": {"id": "fixture"}}):
+            plan = spend_limit_plan()
+            plan_change(plan, "aws_eip.nat").update(change)
+            with self.subTest(change=change), refused:
+                validator.verify_runtime_plan(plan)
+        source = spend_limit_plan()
+        recorded = {item["address"]: item for item in source["resource_changes"] if item["address"] in lost}
+        for enabled in (True, False):
+            plan = restoration_plan()
+            set_flag(plan, "runtime_enabled", True, enabled)
+            plan["resource_changes"] = [recorded.get(item["address"], item) for item in plan["resource_changes"]]
+            validator.verify_runtime_plan(plan)
+            plan["resource_drift"] = source["resource_drift"]
+            with self.subTest(fenced=True, enabled=enabled), refused:
+                validator.verify_runtime_plan(plan)
+        plan = refresh_plan()
+        plan["resource_drift"] = source["resource_drift"]
+        with self.subTest(refresh=True), refused:
+            validator.verify_runtime_plan(plan)
+
+    def test_restored_resources_keep_the_applied_configuration(self):
+        endpoint = 'aws_vpc_endpoint.interface["s3"]'
+        for address, name, value in (
+                ("aws_nat_gateway.this", "subnet_id", "subnet-00000000000000fff"),
+                ("aws_nat_gateway.this", "connectivity_type", "private"),
+                ("aws_eip.nat", "domain", "standard"),
+                ("aws_eip.nat", "customer_owned_ipv4_pool", "ipv4pool-coip-example"),
+                ("aws_eip.load_balancer[0]", "tags_all", {"Environment": "dev", "Project": "Trove"}),
+                (endpoint, "security_group_ids", ["sg-00000000000000fff"]),
+                (endpoint, "subnet_ids", ["subnet-00000000000000fff"]),
+                (endpoint, "private_dns_enabled", False),
+                (endpoint, "service_name", "com.amazonaws.us-west-2.ec2"),
+                (endpoint, "policy", '{"Statement":[{"Action":"*","Effect":"Allow","Principal":"*","Resource":"*"}]}'),
+                (endpoint, "dns_options", [{"private_dns_only_for_inbound_resolver_endpoint": True}])):
+            plan = spend_limit_plan()
+            plan_change(plan, address)["after"][name] = value
+            with self.subTest(address=address, name=name), self.assertRaisesRegex(ValueError, "missing managed resource"):
+                validator.verify_runtime_plan(plan)
+        for address, names in validator.SPEND_LIMIT_REMOVALS.items():
+            for name in names:
+                plan = spend_limit_plan()
+                change = plan_change(plan, address)
+                change["after"].pop(name)
+                change["after_unknown"][name] = True
+                with self.subTest(address=address, unknown=name), self.assertRaisesRegex(ValueError, "missing managed resource"):
+                    validator.verify_runtime_plan(plan)
+
     def test_ordinary_plans_cannot_move_import_or_read_managed_resources(self):
         for factory, setup in ((existing_setup_plan, False), (existing_setup_plan, True), (setup_plan, True)):
             for address in ("aws_lambda_function.deploy", "aws_s3_bucket.artifacts"):
@@ -902,7 +1217,7 @@ class RuntimePlanTests(unittest.TestCase):
                     # The applied state and the configuration agree on the weak value.
                     plan = factory()
                     sections = [plan["planned_values"]] + ([plan["prior_state"]["values"]] if "prior_state" in plan else [])
-                    entries = [resource["values"] for section in sections for resource in section["root_module"]["resources"]
+                    entries = [resource["values"] for section in sections for resource in section["root_module"].get("resources", [])
                                if resource["address"] == f"{kind}.{name}"]
                     entries += [resource["change"][side] for resource in plan.get("resource_changes", []) for side in ("before", "after")
                                 if resource["address"] == f"{kind}.{name}" and resource["change"].get(side)]
@@ -914,7 +1229,7 @@ class RuntimePlanTests(unittest.TestCase):
             for status in ("Suspended", "Disabled"):
                 plan = factory()
                 for resources in (section["root_module"]["resources"] for section in (
-                        plan["planned_values"], plan.get("prior_state", plan).get("values", plan["planned_values"]))):
+                        plan["planned_values"], plan.get("prior_state", plan).get("values", plan["planned_values"])) if section["root_module"]):
                     next(resource["values"] for resource in resources if resource["address"] == validator.BACKUP_VERSIONING)[
                         "versioning_configuration"] = [{"status": status}]
                 with self.subTest(factory=factory.__name__, status=status), self.assertRaisesRegex(ValueError, "must retain versioning"):
@@ -1030,6 +1345,7 @@ class RuntimePlanTests(unittest.TestCase):
                 validator.verify_runtime_plan(plan, setup=True)
         plan = setup_plan()
         plan["output_changes"]["recovery_policy"]["before"] = POLICY
+        plan["output_changes"]["archive_generation"]["before"] = GENERATION
         with self.assertRaisesRegex(ValueError, "legacy reconciliation"):
             validator.verify_runtime_plan(plan, setup=True)
         plan = setup_plan()
@@ -1105,6 +1421,53 @@ class RuntimePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the persistent and runtime resource inventory"):
             validator.verify_runtime_plan(plan)
 
+    def test_stopped_removal_continues_with_only_the_remaining_runtime(self):
+        validator.verify_runtime_plan(stopped_removal_plan())
+        for defect, message in (("kept", "account for every existing"), ("updated", "only delete known"),
+                                ("recreated", "only delete known"), ("persistent", "protected or unknown"),
+                                ("persistent drift", "free of drift"), ("persistent update", "cannot add, remove or change"),
+                                ("unknown", "outside the persistent and runtime"), ("planned", "retain exactly")):
+            plan = stopped_removal_plan()
+            last = plan["resource_changes"][-1]
+            if defect == "kept":
+                plan["resource_changes"].pop()
+            elif defect == "updated":
+                last["change"]["actions"] = ["update"]
+            elif defect == "recreated":
+                last["change"]["actions"] = ["delete", "create"]
+            elif defect == "persistent":
+                plan_change(plan, "aws_s3_bucket.backups")["actions"] = ["delete"]
+            elif defect == "persistent drift":
+                plan["resource_drift"] = [{"address": "aws_s3_bucket.artifacts", "mode": "managed", "change": {"actions": ["delete"]}}]
+            elif defect == "persistent update":
+                plan_change(plan, 'aws_secretsmanager_secret.deployment["server-credentials"]')["actions"] = ["update"]
+            elif defect == "unknown":
+                plan["prior_state"]["values"]["root_module"]["resources"].append(
+                    {"address": "aws_iam_user.extra", "mode": "managed", "values": {}})
+            else:
+                plan["planned_values"]["root_module"]["resources"].append(
+                    {"address": "aws_vpc.this", "mode": "managed", "values": {"id": "aws_vpc.this"}})
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, message):
+                validator.verify_runtime_plan(plan)
+
+    def test_stopped_removal_deletes_a_remaining_publisher_role(self):
+        address = 'aws_iam_role.workload["certificate-publisher"]'
+        validator.verify_runtime_plan(add_remaining_publisher(stopped_removal_plan()))
+        for defect in ("open store", "recreated role", "kept", "first removal"):
+            plan = add_remaining_publisher(stopped_removal_plan())
+            if defect == "open store":
+                store = next(item for item in plan["prior_state"]["values"]["root_module"]["resources"]
+                             if item["address"] == "data.aws_secretsmanager_secret.certificate[0]")
+                store["values"]["policy"] = json.dumps(validator.retained_policy(store["values"]["arn"], "dev", "AROA" + "1" * 17))
+            elif defect == "recreated role":
+                plan["resource_drift"] = [{"address": address, "mode": "managed", "change": {"actions": ["update"]}}]
+            elif defect == "kept":
+                plan["resource_changes"].pop()
+            else:
+                plan["output_changes"]["runtime_enabled"]["before"] = True
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "fence"):
+                validator.verify_runtime_plan(plan)
+
     def test_fenced_restoration_preserves_exact_inventory(self):
         validator.verify_runtime_plan(restoration_plan())
         for defect in ("missing", "unexpected", "change", "changed-values", "move", "drift"):
@@ -1162,14 +1525,15 @@ class RuntimePlanTests(unittest.TestCase):
             validator.verify_runtime_plan(plan)
 
     def test_reopening_allows_only_exact_access_and_bucket_policy_changes(self):
-        with self.assertRaisesRegex(ValueError, "No recovery proof verifier is configured"):
+        with self.assertRaisesRegex(ValueError, "requires the saved-plan operator"):
             validator.verify_runtime_plan(reopening_plan())
+        validator.verify_runtime_plan(reopening_plan(), operator=True)
         for address in ("aws_s3_bucket_lifecycle_configuration.backups", "aws_secretsmanager_secret.inference_provider_key", "aws_eks_cluster.this"):
             plan = reopening_plan()
             change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
             change["actions"] = ["update"]
             with self.subTest(address=address), self.assertRaises(ValueError):
-                validator.verify_runtime_plan(plan)
+                validator.verify_runtime_plan(plan, operator=True)
         for name in ("artifacts", "backups"):
             for defect in ("empty", "broader", "wrong_prior", "replace", "missing"):
                 plan = reopening_plan()
@@ -1192,7 +1556,7 @@ class RuntimePlanTests(unittest.TestCase):
                     resources = plan["planned_values"]["root_module"]["resources"]
                     resources[:] = [resource for resource in resources if resource["address"] != address]
                 with self.subTest(bucket=name, defect=defect), self.assertRaises(ValueError):
-                    validator.verify_runtime_plan(plan)
+                    validator.verify_runtime_plan(plan, operator=True)
         for address, attribute, value in (("aws_route53_record.hostname", "records", ["192.0.2.3"]),
                                           ("aws_route53_record.hostname", "name", "wrong.example.org"),
                                           ("aws_eks_access_entry.deploy_function", "kubernetes_groups", ["system:masters"]),
@@ -1200,11 +1564,11 @@ class RuntimePlanTests(unittest.TestCase):
             plan = reopening_plan()
             resource_values(plan, address)[attribute] = value
             with self.subTest(address=address, attribute=attribute), self.assertRaisesRegex(ValueError, "Reopening may only restore"):
-                validator.verify_runtime_plan(plan)
+                validator.verify_runtime_plan(plan, operator=True)
         plan = reopening_plan()
         plan["resource_changes"] = [resource for resource in plan["resource_changes"] if resource["address"] != "aws_route53_record.hostname"]
         with self.assertRaisesRegex(ValueError, "both intended access resources"):
-            validator.verify_runtime_plan(plan)
+            validator.verify_runtime_plan(plan, operator=True)
 
     def test_open_runtime_and_initial_fence_reject_destructive_runtime_changes(self):
         for actions in (["delete"], ["delete", "create"], ["create", "delete"], ["forget"]):
@@ -1224,10 +1588,7 @@ class RuntimePlanTests(unittest.TestCase):
 
     def test_recovery_policy_changes_require_separate_open_policy_plan(self):
         def change_policy(plan):
-            policy = {"mode": "disposable", "window_days": None}
-            plan["variables"]["recovery_policy"]["value"] = policy
-            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = policy
-            plan["output_changes"]["recovery_policy"]["after"] = policy
+            set_policy(plan, {"mode": "disposable", "window_days": None})
 
         for factory in (refresh_plan, removal_plan, restoration_plan, initial_fence_plan, reopening_plan):
             plan = factory()
@@ -1396,6 +1757,7 @@ class RuntimePlanTests(unittest.TestCase):
         prior = {role_address: {"mode": "managed", "values": dict(identity)}}
         changes = {role_address: {"actions": ["delete"], "before": dict(identity)}}
         plan["output_changes"]["certificate_publisher_role_id"] = {"before": role_id, "after": None}
+        plan["output_changes"]["runtime_enabled"]["before"] = True
         validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=False)
         for changed_id in (None, "", "AROA" + "2" * 17):
             with self.subTest(changed_id=changed_id):
@@ -1428,7 +1790,16 @@ class RuntimePlanTests(unittest.TestCase):
         with patch.object(validator, "command_json") as read:
             with self.assertRaisesRegex(ValueError, "applied certificate publisher differs"):
                 validator.publisher_removal_identity(plan, outputs | {"certificate_publisher_role_id": None}, identity)
+            with self.assertRaisesRegex(ValueError, "applied certificate publisher differs"):
+                validator.publisher_removal_identity(plan, outputs | {"runtime_enabled": False}, identity)
             read.assert_not_called()
+        # After a removal that stopped, the state identifies the role and the live role must still be the same.
+        with patch.object(validator, "command_json", return_value={"Role": live}):
+            self.assertEqual(validator.publisher_removal_identity(plan, {"runtime_enabled": False}, identity),
+                             {"arn": arn, "role_id": role_id})
+        with patch.object(validator, "command_json", return_value={"Role": live | {"RoleId": "AROA" + "2" * 17}}):
+            with self.assertRaisesRegex(ValueError, "live certificate publisher differs"):
+                validator.publisher_removal_identity(plan, {"runtime_enabled": False}, identity)
 
     def test_publisher_creation_accepts_a_closed_store_with_a_pinned_previous_generation(self):
         plan = add_certificate_publisher_creation(restoration_plan())
@@ -1448,6 +1819,21 @@ class RuntimePlanTests(unittest.TestCase):
             with self.subTest(tags=tags), patch.object(validator, "command_json", return_value=metadata | {"Tags": tags}):
                 with self.assertRaisesRegex(ValueError, "live certificate store generation differs"):
                     validator.publisher_creation_evidence(plan, binding, "dev")
+
+    def test_rebuild_refuses_the_generation_of_the_removed_runtime(self):
+        """After the end of the registration, no tag of the store names that generation."""
+        plan = add_certificate_publisher_creation(restoration_plan())
+        generation = plan["variables"]["certificate_publisher_generation"]["value"]
+        self.assertNotIn("ActiveGeneration", resource_values(plan, "data.aws_secretsmanager_secret.certificate[0]")["tags"])
+        change = {"before": "former-generation", "after": generation, "after_unknown": False}
+        plan["output_changes"]["certificate_publisher_generation"] = change
+        validator.verify_runtime_plan(plan)
+        change["before"] = generation
+        with self.assertRaisesRegex(ValueError, "generation of the removed runtime"):
+            validator.verify_runtime_plan(plan)
+        # A creation that stopped has already recorded the enabled runtime and its new generation.
+        plan["output_changes"]["runtime_enabled"]["before"] = True
+        validator.verify_runtime_plan(plan)
 
     def test_runtime_fence_requires_the_closed_certificate_policy(self):
         arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
@@ -1680,6 +2066,12 @@ class RuntimePlanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 validator.archive_binding(setup_plan(), root)
             self.assertIsNone(validator.archive_binding(removal_plan(), root))
+            # A checkout with another function, or without a built one, can record what the refresh read.
+            self.assertIsNone(validator.archive_binding(refresh_plan(), root))
+            archive.write_bytes(b"another function")
+            self.assertIsNone(validator.archive_binding(refresh_plan(), root))
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                validator.archive_binding(setup_plan(), root)
 
     def test_variable_input_binding_covers_implicit_and_explicit_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1698,6 +2090,21 @@ class RuntimePlanTests(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertNotEqual(validator.variable_inputs(root, explicit), original)
                 path.write_text("synthetic")
+
+    def test_an_interrupted_write_leaves_no_ledger_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory)
+            # A partial record would stop every later plan.
+            for name, mode in (("interrupted.issued", 0o400), ("interrupted.trove-receipt", 0o600)):
+                with patch.object(validator.os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                with patch.object(validator.json, "dump", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                self.assertFalse([path for path in ledger.iterdir() if "interrupted" in path.name])
+                validator.write_ledger_entry(ledger / name, {"plan": "other"}, mode)
+                self.assertRaises(FileExistsError, validator.write_ledger_entry, ledger / name, {"plan": "another"}, mode)
+                self.assertEqual(((ledger / name).stat().st_mode & 0o777, json.loads((ledger / name).read_text())), (mode, {"plan": "other"}))
+                (ledger / name).unlink()
 
     def test_operator_verifies_before_apply(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -2081,6 +2488,37 @@ fi
             self.assertEqual(calls.read_text(), "")
             receipt.write_bytes(replacement)
             run(["apply", "fixture.tfplan"])
+            # A removal that stopped continues. The operator compares the remaining publisher role with the live one.
+            stopped = add_remaining_publisher(stopped_removal_plan())
+            certificate = {name: item["value"] for name, item in stopped["planned_values"]["outputs"].items()
+                           if name.startswith("certificate_")}
+            disabled = {name: value for name, value in applied_outputs.items() if name not in RUNTIME_OUTPUTS}
+            state_file.write_text(json.dumps(applied_state | {"outputs": {
+                name: {"value": value} for name, value in (disabled | certificate | {"runtime_enabled": False}).items()}}))
+            role = stopped["resource_changes"][-1]["change"]["before"]
+            observations = Path(directory) / "remaining-publisher.json"
+            stopped_env = env | {"PUBLISHER_OBSERVATIONS": str(observations), "CLOSED_CERTIFICATE_POLICY": json.dumps(
+                validator.retained_policy(certificate["certificate_secret_arn"], "dev"))}
+            live_role = {"RoleName": role["name"], "RoleId": role["unique_id"], "Arn": role["arn"]}
+            observations.write_text(json.dumps({"get-role": {"Role": live_role | {"RoleId": "AROA" + "2" * 17}}}))
+            generate(stopped, expected=1, environment=stopped_env)
+            observations.write_text(json.dumps({"get-role": {"Role": live_role}}))
+            # The cluster is left, so the deployment role must still have no access entry.
+            generate(stopped, expected=1, environment=stopped_env | {"LIVE_ENTRY": "yes"})
+            generate(stopped, environment=stopped_env)
+            fence = json.loads(receipt.read_text())["removal_fence"]["fence"]
+            self.assertEqual(fence["publisher"]["role_id"], role["unique_id"])
+            self.assertEqual(fence["access"], {
+                "cluster": "trove-dev", "principal": f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deploy"})
+            run(["apply", "fixture.tfplan"], expected=1, environment=stopped_env | {"LIVE_ENTRY": "yes"})
+            generate(stopped, environment=stopped_env)
+            run(["apply", "fixture.tfplan"], environment=stopped_env)
+            # Without the cluster there is no access entry to read.
+            for resources in (stopped["prior_state"]["values"]["root_module"]["resources"], stopped["resource_changes"]):
+                resources[:] = [item for item in resources if item["address"] != "aws_eks_cluster.this"]
+            generate(stopped, environment=stopped_env | {"LIVE_ENTRY": "yes"})
+            self.assertNotIn("access", json.loads(receipt.read_text())["removal_fence"]["fence"])
+            state_file.write_text(json.dumps(applied_state))
             # Setup validates detailed-exitcode and refresh plans in the same way.
             implicit = config / "terraform.tfvars"
             implicit.write_text("synthetic")
@@ -2134,11 +2572,23 @@ fi
                 run(["--setup", "apply", "fixture.tfplan"], expected=1)
                 self.assertNotIn("apply", calls.read_text().splitlines())
             backup_reads.write_text(json.dumps(reads))
-            plan.pop("resource_changes")
+            ordinary = copy.deepcopy(plan)
+            as_refresh_only(plan)
             generate(plan, setup=True, refresh=True)
             run(["--setup", "apply", "fixture.tfplan"])
             self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
-            generate(refresh_plan(), setup=True, expected=1)
+            generate(plan, setup=True, expected=1)
+            generate(ordinary, setup=True, refresh=True, expected=1)
+            self.assertFalse(receipt.exists())
+            # OpenTofu records the flags of the command line as text.
+            for name, value in (("runtime_enabled", "true"), ("runtime_access_fenced", "false")):
+                ordinary["variables"][name]["value"] = value
+            generate(ordinary, setup=True, extra=("-var=runtime_enabled=true", "-var=runtime_access_fenced=false"))
+            bound = json.loads(receipt.read_text())
+            self.assertEqual(bound["planned_variables_sha256"], validator.digest_json(ordinary["variables"]))
+            self.assertIsNotNone(bound["archive"])
+            run(["--setup", "apply", "fixture.tfplan"])
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
             plan = setup_plan()
             plan["variables"]["environment"]["value"] = "prod"
             generate(plan, setup=True, expected=1)
@@ -2160,9 +2610,7 @@ fi
             self.assertFalse(receipt.exists())
 
             plan = protected_fixture()[0]
-            plan["variables"]["recovery_policy"]["value"] = DESIRED_POLICY
-            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = DESIRED_POLICY
-            plan["output_changes"]["recovery_policy"]["after"] = DESIRED_POLICY
+            set_policy(plan, DESIRED_POLICY)
             plan_file.write_text(json.dumps(plan))
             omitted_policy = {"mode": "disposable"}
             desired = ["--policy-change", "--desired-policy", json.dumps(omitted_policy)]
@@ -2223,7 +2671,8 @@ fi
             cluster_env = env | {"INFRA_STATE": str(state_file), "BACKUP_READS": str(backup_reads)}
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
             receipt = cluster / "fixture.tfplan.trove-receipt"
-            outputs = applied_outputs | {key: item["value"] for key, item in protected["outputs"].items()}
+            outputs = applied_outputs | {key: item["value"] for key, item in protected["outputs"].items()} | {
+                "archive_generation": GENERATION}
 
             def state(serial, values, resources=None):
                 state_file.write_text(json.dumps({"version": 4, "lineage": "fixture-lineage", "serial": serial,
@@ -2236,7 +2685,8 @@ fi
                 managed = {"address": "helm_release.argocd", "mode": "managed", "values": {"id": "fixture"}}
                 return {"errored": False, "variables": {"region": {"value": REGION},
                             "state_bucket": {"value": backend_config["bucket"]},
-                            "infrastructure_state_key": {"value": backend_config["key"]}, "inference_provider": {"value": None}},
+                            "infrastructure_state_key": {"value": backend_config["key"]}, "inference_provider": {"value": None},
+                            "archive_generation": {"value": GENERATION}},
                         "planned_values": {"root_module": {"resources": [remote] if teardown else [remote, managed]}},
                         "prior_state": {"values": {"root_module": {"resources": [remote, managed] if teardown else [remote]}}},
                         "resource_changes": [remote | {"change": {"actions": ["no-op"]}},
@@ -2275,6 +2725,15 @@ fi
             self.assertEqual(calls.read_text().splitlines().count("apply"), 1)
 
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
+            # Closing is an option of cluster plans and applies only.
+            calls.write_text("")
+            run(["--close-public-access", "output"], expected=1, environment=cluster_env)
+            result = subprocess.run([*command[:-1], str(config), "--close-public-access", "plan", "-out=fixture.tfplan"],
+                                    env=cluster_env, capture_output=True, text=True)
+            self.assertEqual((result.returncode, calls.read_text()), (1, ""))
+            plan_file.write_text(json.dumps(cluster_plan(outputs)))
+            run(["--close-public-access", *plan_args], environment=cluster_env)
+            run(["--close-public-access", *apply], environment=cluster_env)
             helm = "-target=helm_release.argocd"
             revision = "-target=terraform_data.initial_revision"
             infrastructure_peer = ["--infrastructure-data-dir", infrastructure_data]

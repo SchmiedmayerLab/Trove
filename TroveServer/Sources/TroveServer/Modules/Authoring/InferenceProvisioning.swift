@@ -83,13 +83,13 @@ struct InferenceProvisioning: Sendable {
     enum Credential: Equatable, Sendable {
         /// The provider key from the source was written and activated in this run.
         case imported
-        /// A first write of an earlier run, whose response was lost, was located, verified and activated in this run.
+        /// An interrupted first write, such as one whose response was lost, was activated in this run.
         case recovered
         /// The key of the previous generation's active credential was written and activated in this run.
         case carried
-        /// The credential had an active or retired version before this run.
+        /// The credential had an active or retired version before this run, or another run activated one meanwhile.
         case kept
-        /// An administrator revoked the credential.
+        /// An administrator revoked the credential, or one that its key was carried from.
         case revoked
         /// An administrator revoked the previous generation's credential, so this generation gets none.
         case previousRevoked
@@ -99,6 +99,11 @@ struct InferenceProvisioning: Sendable {
         case refused(String)
         /// The deployment names no credential source.
         case noSource
+
+        /// Whether the credential has an active version that the route's teams can use.
+        var isUsable: Bool {
+            [.imported, .recovered, .carried, .kept].contains(self)
+        }
     }
 
     struct Report: Equatable, Sendable {
@@ -134,6 +139,9 @@ struct InferenceProvisioning: Sendable {
     let service: InferenceConnectionService
     let readCredential: ReadCredential?
     let access: PlatformAdministrationAccess
+    /// The time after which no other run can still be sending a write that it reserved: the 10 seconds that a provider write
+    /// may take, with a margin for the steps before it.
+    var longestWrite = Duration.seconds(30)
 
     static func credentialID(routeID: String, generation: Int64) -> UUID {
         .nameBased(namespace: credentialNamespace, name: "\(routeID):\(generation)")
@@ -157,7 +165,7 @@ struct InferenceProvisioning: Sendable {
             }
             let credential = try await provisionCredential(route, configured: configured, report: &report)
             report.credentials.append(credential)
-            if [.imported, .recovered, .carried, .kept].contains(credential) {
+            if credential.isUsable {
                 selectable.append((route, configured))
             }
         }
@@ -271,63 +279,24 @@ extension InferenceProvisioning {
 
 
 extension InferenceProvisioning {
-    private struct VersionRow: Decodable {
-        let id: UUID
-        let state: String
-    }
-
     private static func teamExists(_ groupID: UUID, on sql: any SQLDatabase) async throws -> Bool {
         let row = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: groupID)").first()
         return row != nil
     }
 
-    private func reviewed(_ route: RouteRegistration) -> InferenceConnectionService.ReviewedCredentialRoute {
+    func reviewed(_ route: RouteRegistration) -> InferenceConnectionService.ReviewedCredentialRoute {
         .init(id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256)
     }
 
     private func provisionCredential(
         _ route: RouteRegistration, configured: InferenceConnectionService.Route, report: inout Report
     ) async throws -> Credential {
-        guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
-        let reviewed = reviewed(route)
-        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
-        let registered = try await sql.raw("""
-            SELECT revocation_audit_id IS NOT NULL AS revoked FROM integration_credentials WHERE id = \(bind: credentialID)
-            """)
-            .first(decodingColumn: "revoked", as: Bool.self)
-        if registered == true {
-            return .revoked
+        let credential = try await settleCredential(route, configured: configured)
+        if credential.isUsable {
+            let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
+            try await assign(credentialID, route: reviewed(route), teams: configured.platformTeams, report: &report)
         }
-        let versions = try await sql.raw("""
-            SELECT id, state FROM integration_credential_versions WHERE credential_id = \(bind: credentialID)
-            """)
-            .all(decoding: VersionRow.self)
-        let outcome: Credential
-        if versions.contains(where: { ["active", "retired"].contains($0.state) }) {
-            outcome = .kept
-        } else if let pending = versions.first(where: { ["dispatching", "uncertain"].contains($0.state) }) {
-            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-                route: reviewed, credentialID: credentialID, versionID: pending.id, expectedVersionID: nil
-            )
-            guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
-                return .unconfirmed
-            }
-            outcome = .recovered
-        } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
-            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-                route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
-            )
-            try await service.activateConfirmedPlatformCredential(request, access: access)
-            outcome = .imported
-        } else {
-            let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
-            guard [.imported, .carried].contains(written) else {
-                return written
-            }
-            outcome = written
-        }
-        try await assign(credentialID, route: reviewed, teams: configured.platformTeams, report: &report)
-        return outcome
+        return credential
     }
 
     /// Assigns the credential to each route team that exists and never had an assignment of it.
@@ -395,16 +364,22 @@ extension InferenceProvisioning {
             && row.actorSubject?.utf8.elementsEqual(actor.subject.utf8) == true
     }
 
+    /// Selects the route and grants its teams the default, each only while the credential is unrevoked.
     private func selectDefault(
         _ route: RouteRegistration, configured: InferenceConnectionService.Route, report: inout Report
     ) async throws {
         guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
+        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
         var current = try await currentDefault(on: sql)
         let follows = try current.routeID?.utf8.elementsEqual(route.id.utf8) == true
             && (current.routeGeneration ?? route.generation) < route.generation && selectedByProvisioning(current)
         if current.routeID == nil || follows {
             _ = try await service.setPlatformDefault(.init(
-                expectedRevision: current.revision, routeID: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
+                expectedRevision: current.revision,
+                routeID: route.id,
+                generation: route.generation,
+                evidenceSHA256: route.evidenceSHA256,
+                credentialID: credentialID
             ), access: access)
             report.defaultSelected = true
             current = try await currentDefault(on: sql)
@@ -425,9 +400,9 @@ extension InferenceProvisioning {
             guard recorded == nil, try await !defaultWasRevoked(groupID, routeID: route.id, on: sql) else {
                 continue
             }
-            _ = try await service.setPlatformDefaultEligibility(
-                .init(groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true), access: access
-            )
+            _ = try await service.setPlatformDefaultEligibility(.init(
+                groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true, credentialID: credentialID
+            ), access: access)
             report.eligibilityGrants += 1
         }
     }

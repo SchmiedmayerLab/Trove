@@ -157,7 +157,7 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
         'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
         'integration_credential_versions', 'integration_credential_assignments',
-        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams'))
+        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams', 'database_generation'))
     AND EXISTS (
         SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
@@ -169,6 +169,10 @@ REVOKE ALL ON public.account_attribute_observations, public.account_attribute_di
     public.account_attribute_policy, public.expired_account_attribute_observations FROM PUBLIC;
 
 REVOKE ALL ON public.task_observation_sources, public.task_observation_derivations FROM PUBLIC;
+
+-- Every runtime login compares the database generation with its configuration. Only the schema owner writes it.
+REVOKE ALL ON public.database_generation FROM PUBLIC;
+GRANT SELECT ON public.database_generation TO :"runtime_name";
 
 REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
 REVOKE ALL ON public.team_memberships, public.team_invitations, public.researcher_identities, public.study_grants,

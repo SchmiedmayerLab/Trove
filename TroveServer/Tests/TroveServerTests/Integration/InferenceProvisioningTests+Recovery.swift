@@ -18,26 +18,45 @@ import Vapor
 /// attempt created, as AWS Secrets Manager can by the request token.
 extension InferenceProvisioningTests {
     /// A secret store with the semantics of AWS Secrets Manager: one secret per credential, versions named by the
-    /// attempt identifier.
+    /// attempt identifier. A first write creates the secret and is refused when its name exists.
     final class SecretStore: Sendable {
+        let names = Mutex<Set<String>>([])
         let versions = Mutex<[String: Data]>([:])
         /// The next writes that are stored but whose response is lost.
         let lostResponses = Mutex(0)
         let locates = Mutex(0)
+        /// Runs once when the next write is answered, after it was stored or refused.
+        let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next read is answered.
+        let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next lookup is answered, after the store looked.
+        let beforeNextLocateAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Whether the next write is refused without an effect.
+        let refusesNextWrite = Mutex(false)
 
         func vault(for credentialID: UUID, encryption: CredentialEncryption) throws -> ManagedCredentialVault {
             let name = "trove-test-inference-platform-\(credentialID.uuidString.lowercased())"
             let resource = try ManagedCredentialVault.Resource(awsRegion: "us-west-2", secretName: name)
             let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:\(name)-AbCdEf"
-            return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, _ in
+            return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, ownedSecretARN in
                 let version = attempt.uuidString.lowercased()
                 return {
+                    guard !self.takeRefusal() else {
+                        return .init(response: {
+                            try await self.runHook(self.beforeNextWriteAnswer)
+                            throw ManagedCredentialVault.Failure.rejected("ThrottlingException")
+                        }, cancel: {})
+                    }
+                    guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
+                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})
+                    }
                     self.versions.withLock { $0[version] = sealed }
                     let lost = self.lostResponses.withLock { remaining in
                         defer { remaining = max(0, remaining - 1) }
                         return remaining > 0
                     }
                     return .init(response: {
+                        try await self.runHook(self.beforeNextWriteAnswer)
                         guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
                         return .init(resource: resource.name, version: version, secretARN: arn)
                     }, cancel: {})
@@ -45,6 +64,7 @@ extension InferenceProvisioningTests {
             } prepareRead: { reference in
                 {
                     .init(response: {
+                        try await self.runHook(self.beforeNextReadAnswer)
                         guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
                             throw ManagedCredentialVault.Failure.unavailable
                         }
@@ -55,8 +75,10 @@ extension InferenceProvisioningTests {
                 {
                     self.locates.withLock { $0 += 1 }
                     let version = attempt.uuidString.lowercased()
+                    let found = self.versions.withLock { $0[version] != nil }
                     return .init(response: {
-                        guard self.versions.withLock({ $0[version] }) != nil else {
+                        try await self.runHook(self.beforeNextLocateAnswer)
+                        guard found else {
                             throw ManagedCredentialVault.Failure.rejected("ResourceNotFoundException")
                         }
                         return .init(resource: resource.name, version: version, secretARN: arn)
@@ -64,28 +86,60 @@ extension InferenceProvisioningTests {
                 }
             }
         }
+
+        private func takeRefusal() -> Bool {
+            refusesNextWrite.withLock { refuses in
+                defer { refuses = false }
+                return refuses
+            }
+        }
+
+        private func runHook(_ next: borrowing Mutex<(@Sendable () async throws -> Void)?>) async throws {
+            let hook = next.withLock { hook in
+                defer { hook = nil }
+                return hook
+            }
+            try await hook?()
+        }
+
+        func removeAll() {
+            names.withLock { $0.removeAll() }
+            versions.withLock { $0.removeAll() }
+        }
     }
 
-    private static func provisioning(_ store: SecretStore, provider: Provider, on app: Application) throws -> InferenceProvisioning {
-        let configuration = try configuration(routeJSON(teams: [lab]))
+    static func provisioning(
+        _ store: SecretStore, provider: Provider, on app: Application, generation: Int64 = 1
+    ) throws -> InferenceProvisioning {
+        try provisioning(generation: generation, on: app, vault: store.vault) {
+            provider.reads.withLock { $0 += 1 }
+            return Data(key.utf8)
+        }
+    }
+
+    static func provisioning(
+        generation: Int64,
+        on app: Application,
+        vault: @escaping @Sendable (UUID, CredentialEncryption) throws -> ManagedCredentialVault,
+        readCredential: @escaping InferenceProvisioning.ReadCredential
+    ) throws -> InferenceProvisioning {
+        let configuration = try configuration(routeJSON(teams: [lab], generation: generation))
         let registration = try InferenceProvisioning.RouteRegistration(try #require(configuration.routes.first))
         let encryption = configuration.encryption
         let route = InferenceConnectionService.Route(
-            generation: 1,
+            generation: generation,
             revision: registration.revision,
             evidenceSHA256: registration.evidenceSHA256,
             platformTeams: [lab],
-            platformCredentialVault: { credentialID in try store.vault(for: credentialID, encryption: encryption) }
+            platformCredentialVault: { credentialID in try vault(credentialID, encryption) }
         )
         return try InferenceProvisioning(
             allowances: [],
             routes: [registration],
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: [Data("gateway".utf8): route]),
-            readCredential: {
-                provider.reads.withLock { $0 += 1 }
-                return Data(key.utf8)
-            },
-            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment)
+            readCredential: readCredential,
+            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment),
+            longestWrite: .zero
         )
     }
 
@@ -119,10 +173,32 @@ extension InferenceProvisioningTests {
             let provider = Provider()
             store.lostResponses.withLock { $0 = 1 }
             _ = try await Self.provisioning(store, provider: provider, on: app).run()
-            store.versions.withLock { $0.removeAll() }
+            store.removeAll()
             let second = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(second.credentials == [.unconfirmed])
+            // Only the second lookup, after the longest write, is final.
+            #expect(store.locates.withLock { $0 } == 2)
+            #expect(store.versions.withLock { $0.isEmpty })
             #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    /// The name of a credential derives from its route, so a new database asks for the name that an earlier one created.
+    @Test
+    func aNewDatabaseIsRefusedUntilTheCredentialOfTheEarlierOneIsDeleted() async throws {
+        let store = SecretStore()
+        let provider = Provider()
+        try await Self.withApp { app in
+            let first = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(first.credentials == [.imported])
+        }
+        try await Self.withApp { app in
+            let refused = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(refused.credentials == [.refused("ResourceExistsException")])
+            #expect(store.versions.withLock { $0.count } == 1)
+            store.removeAll()
+            let repeated = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(repeated.credentials == [.imported])
         }
     }
 
@@ -149,8 +225,12 @@ extension InferenceProvisioningTests {
         )
         #expect(value == Data(Self.key.utf8))
         #expect(requests.withLock { $0 } == [#"secretsmanager.GetSecretValue {"SecretId":"inference-provider-key"}"#])
+        let foreignAccount = arn.replacingOccurrences(of: "123456789012", with: "123456789013")
+        let foreignRegion = arn.replacingOccurrences(of: "us-west-2", with: "us-east-1")
         for body in [
             #"{"ARN":"arn:aws:secretsmanager:us-west-2:123456789012:secret:other-AbCdEf","Name":"inference-provider-key","SecretString":"k"}"#,
+            #"{"ARN":"\#(foreignAccount)","Name":"inference-provider-key","SecretString":"k"}"#,
+            #"{"ARN":"\#(foreignRegion)","Name":"inference-provider-key","SecretString":"k"}"#,
             #"{"ARN":"\#(arn)","Name":"inference-provider-key","SecretBinary":"aw=="}"#,
             #"{"ARN":"\#(arn)","Name":"other","SecretString":"k"}"#
         ] {

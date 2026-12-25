@@ -14,6 +14,7 @@ path = [
     "docs/images/**/*.png",
     "documentation/requirements.txt",
     "TroveInfrastructure/tools/requirements.txt",
+    "TroveInfrastructure/tools/tests/fixtures/*.json",
     "TroveInfrastructure/validator/snapshot/**/SHA256SUMS",
     "TroveInfrastructure/validator/recovery-requirements.txt",
     "TroveInfrastructure/terraform/*/.terraform.lock.hcl",

@@ -82,22 +82,63 @@ extension StudyService {
                 return 0
             }
             // Recheck eligibility in the write so an overlapping apply or cancellation wins if it committed first.
-            try await expirableJobs(on: transaction, at: now)
-                .filter(\.$id ~~ jobIDs)
-                .set(\.$status, to: .expired)
-                .set(\.$source, to: nil)
-                .set(\.$passages, to: nil)
-                .set(\.$candidate, to: nil)
-                .set(\.$attempt, to: nil)
-                .set(\.$leaseUntil, to: nil)
-                .update()
+            try await erase(expirableJobs(on: transaction, at: now).filter(\.$id ~~ jobIDs), as: .expired)
             return jobIDs.count
         }
     }
 
+    /// Cancels up to `limit` jobs that are not applied, erases their documents and records one audit event for each.
+    /// Returns how many it erased. After a restore the replaced database may have dispatched any of them.
+    static func eraseUnappliedAuthoringJobs(
+        auditContext: AuditEvent.Context, on transaction: any Database, limit: Int = 256
+    ) async throws -> Int {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let jobs = try await unappliedJobs(on: transaction)
+            .field(\.$id)
+            .field(\.$studyID)
+            .field(\.$baseRevision)
+            .limit(limit)
+            .all()
+        guard !jobs.isEmpty else {
+            return 0
+        }
+        try await erase(unappliedJobs(on: transaction).filter(\.$id ~~ jobs.map { try $0.requireId() }), as: .cancelled)
+        let studies = try await Study.query(on: transaction)
+            .filter(\.$id ~~ Set(jobs.map(\.studyID)))
+            .field(\.$id)
+            .field(\.$group.$id)
+            .all()
+        let groups = try Dictionary(uniqueKeysWithValues: studies.map { try ($0.requireId(), $0.$group.id) })
+        for job in jobs {
+            let event = AuditEvent(
+                context: auditContext,
+                action: .authoringJobCancelled,
+                scope: .study(studyID: job.studyID, groupID: groups[job.studyID]),
+                target: .init(id: try job.requireId(), version: job.baseRevision.uuidString)
+            )
+            try await AuditRepository.recordMutation(event, on: transaction)
+        }
+        return jobs.count
+    }
+
+    /// The set-based form of `AuthoringJobRecord.erase(as:)`.
+    private static func erase(_ jobs: QueryBuilder<AuthoringJobRecord>, as state: Components.Schemas.AuthoringState) async throws {
+        try await jobs
+            .set(\.$status, to: state)
+            .set(\.$source, to: nil)
+            .set(\.$passages, to: nil)
+            .set(\.$candidate, to: nil)
+            .set(\.$attempt, to: nil)
+            .set(\.$leaseUntil, to: nil)
+            .update()
+    }
+
     private static func expirableJobs(on database: any Database, at instant: Date) -> QueryBuilder<AuthoringJobRecord> {
+        unappliedJobs(on: database).filter(\.$workUntil <= instant)
+    }
+
+    private static func unappliedJobs(on database: any Database) -> QueryBuilder<AuthoringJobRecord> {
         AuthoringJobRecord.query(on: database)
-            .filter(\.$workUntil <= instant)
             .filter(\.$status !~ [.cancelled, .expired])
             .filter(\.$appliedRevision == nil)
     }

@@ -76,7 +76,8 @@ extension InferenceProvisioningTests {
             let provider = Provider()
             provider.failingWrites.withLock { $0 = 1 }
             let first = try Self.provisioning(Self.routeJSON(teams: [Self.lab]), provider: provider, on: app)
-            #expect(try await first.run().credentials == [.unconfirmed])
+            let report = try await first.run()
+            #expect(report.credentials == [.unconfirmed])
             let administrator = try await Self.administrator(of: first)
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
             let versions = try await Self.strings("id", on: app, """
@@ -96,7 +97,7 @@ extension InferenceProvisioningTests {
     }
 
     @Test
-    func aRevocationDuringTheCarryRevokesTheNewCredential() async throws {
+    func aRevocationDuringTheCarryWritesNoCopyOfTheKey() async throws {
         try await Self.withApp { app in
             let provider = Provider()
             let first = try Self.provisioning(Self.routeJSON(teams: [Self.lab]), provider: provider, on: app)
@@ -115,9 +116,11 @@ extension InferenceProvisioningTests {
             let report = try await Self.provisioning(Self.routeJSON(teams: [Self.lab], generation: 2), provider: provider, on: app).run()
             #expect(report.credentials == [.previousRevoked])
             let next = InferenceProvisioning.credentialID(routeID: "gateway", generation: 2)
-            #expect(try await Self.strings("id", on: app, """
-                SELECT id FROM integration_credentials WHERE id = \(bind: next) AND revocation_audit_id IS NOT NULL
-                """).count == 1)
+            let identifiers = try await Self.strings("id", on: app, """
+                SELECT id FROM integration_credential_versions WHERE credential_id = \(bind: next)
+                """)
+            #expect(identifiers.isEmpty)
+            #expect(provider.writes.withLock { $0 } == 1)
         }
     }
 }

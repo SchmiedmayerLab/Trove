@@ -101,11 +101,14 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 5
             failureThreshold: 30
+          # Reads the database generation, so one slow answer keeps the pod in service. The ingress does not route it.
           readinessProbe:
             httpGet:
-              path: /api/v0/health
+              path: /api/v0/health/ready
               port: 8080
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /api/v0/health

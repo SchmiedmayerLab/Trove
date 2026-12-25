@@ -77,6 +77,26 @@ struct ProvisionInferenceCommand: AsyncCommand {
             """)
     }
 
+    /// Prints the report of a run and fails after it when the secret store refused a write.
+    static func conclude(_ report: InferenceProvisioning.Report, allowances: Int, teams: InitialTeams?, on console: any Console) throws {
+        console.print("Inference allowances: \(allowances) set.")
+        let registrations = report.registrations
+        console.print("""
+            Inference routes: \(registrations.count { $0 == .registered }) registered, \
+            \(registrations.count { $0 == .advanced }) advanced, \(registrations.count { $0 == .unchanged }) unchanged.
+            """)
+        printCredentials(report.credentials, on: console)
+        console.print("""
+            Inference assignments: \(report.assignments) created; default \(report.defaultSelected ? "selected" : "unchanged"); \
+            \(report.eligibilityGrants) teams granted the default.
+            """)
+        warnAboutMissingTeams(report.missingTeams, teams: teams, on: console)
+        // A refusal changed nothing; failing the Job lets the sync run it again instead of waiting for the next sync.
+        if report.credentials.contains(where: { if case .refused = $0 { true } else { false } }) {
+            throw Failure.refused
+        }
+    }
+
     func run(using context: CommandContext, signature: Signature) async throws {
         let application = context.application
         let environment = ProcessInfo.processInfo.environment
@@ -99,22 +119,7 @@ struct ProvisionInferenceCommand: AsyncCommand {
             access: .deploymentProvisioning(configuration: auditConfiguration, environment: application.environment)
         )
         let report = try await provisioning.run()
-        context.console.print("Inference allowances: \(provisioning.allowances.count) set.")
-        let registrations = report.registrations
-        context.console.print("""
-            Inference routes: \(registrations.count { $0 == .registered }) registered, \
-            \(registrations.count { $0 == .advanced }) advanced, \(registrations.count { $0 == .unchanged }) unchanged.
-            """)
-        Self.printCredentials(report.credentials, on: context.console)
-        context.console.print("""
-            Inference assignments: \(report.assignments) created; default \(report.defaultSelected ? "selected" : "unchanged"); \
-            \(report.eligibilityGrants) teams granted the default.
-            """)
-        Self.warnAboutMissingTeams(report.missingTeams, teams: teams, on: context.console)
-        // A refusal changed nothing; failing the Job lets the sync run it again instead of waiting for the next sync.
-        if report.credentials.contains(where: { if case .refused = $0 { true } else { false } }) {
-            throw Failure.refused
-        }
+        try Self.conclude(report, allowances: provisioning.allowances.count, teams: teams, on: context.console)
     }
 }
 

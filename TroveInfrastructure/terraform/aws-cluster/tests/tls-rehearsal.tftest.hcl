@@ -54,15 +54,17 @@ override_data {
       database_operator_role_arn        = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-database-operator"
       inference_provider_key_secret     = "inference-provider-key"
       inference_platform_namespace      = "trove-tlsrehearsal-inference-platform"
+      archive_generation                = "20000000-0000-4000-8000-000000000002"
       tags                              = { Project = "Trove", Environment = "tlsrehearsal" }
     }
   }
 }
 
 variables {
-  state_bucket     = "trove-tlsrehearsal-tofu-state-111122223333"
-  region           = "eu-central-1"
-  initial_revision = "1111111111111111111111111111111111111111"
+  state_bucket       = "trove-tlsrehearsal-tofu-state-111122223333"
+  region             = "eu-central-1"
+  initial_revision   = "1111111111111111111111111111111111111111"
+  archive_generation = "20000000-0000-4000-8000-000000000002"
 }
 
 run "rehearsal_patches_both_root_applications" {
@@ -84,7 +86,7 @@ run "rehearsal_patches_both_root_applications" {
   }
   assert {
     condition = (
-      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.public_access == "true" &&
       terraform_data.site_values.input.apps_overlay == "aws-dev" &&
       length(data.aws_secretsmanager_secret.certificate) == 0 &&
       length(data.kubernetes_resource.certificate_candidate) == 0

@@ -71,7 +71,8 @@ Two stages on actual spend run the function `trove-ENVIRONMENT-spend-limit` in t
 
 Neither stage deletes clusters, volumes, snapshots, buckets, secrets or hosted zones; data on the nodes themselves is lost.
 After stage 2, OpenTofu recreates the NAT gateways, endpoints and Elastic IPs with new addresses, and the AWS Load Balancer Controller recreates the load balancer once nodes run again.
-Apply both OpenTofu configurations to update the DNS record and site values to the new addresses.
+After `--resume`, plan and apply `terraform/aws` with `tofu-operator.sh` without `--setup`, then `terraform/aws-cluster`, to update the DNS record and site values to the new addresses.
+The plan is accepted while the runtime is open and when it creates each missing NAT gateway, endpoint and Elastic IP with the configuration last applied. A refresh-only plan is refused, because it would only drop them from the state.
 When a stage is reached early in a month, the remaining resources keep billing until the month ends; remove the deployment in that case.
 
 Each run sends a report to the alert address once the address has confirmed its subscription.
@@ -140,7 +141,7 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 Environment setup takes its explicit account, region and environment from the reviewed descriptor. It sets `TROVE_ENVIRONMENT` for the wrapper and verifies the session against the descriptor before accessing the deployment.
 For separate certificate bootstrap or verification, set `TROVE_ENVIRONMENT` explicitly and pass the independently reviewed environment as `--environment`, even for `dev`.
 
-The environment setup command invokes the same infrastructure plan verifier as `tofu-operator.sh DIRECTORY --setup` inside the provisioning session. The setup validator permits creation and in-place updates only, refuses a fenced or disabled runtime, and rejects removal, replacement, import or recreation of missing resources. Every plan is limited to the known resource inventory, and must result in blocked public access and the expected encryption for both persistent buckets and in versioning of the backup bucket. [Persistent Environment Resources](#persistent-environment-resources) lists the changes of persistent resources that a plan may contain. Existing infrastructure with missing lifecycle flags requires separate validated reconciliation. A refresh-only setup step also uses a reviewed saved plan, with `-refresh-only` on the planning command. Change an applied recovery policy separately, using `--policy-change --desired-policy '{"mode":"bounded","window_days":14}' plan -out=PLAN` and, after approval, the same desired policy with `apply PLAN`. The explicit policy must match the plan and its receipt. Refresh and runtime rebuild plans must preserve the applied policy.
+The environment setup command invokes the same infrastructure plan verifier as `tofu-operator.sh DIRECTORY --setup` inside the provisioning session. The setup validator permits creation and in-place updates only, refuses a fenced or disabled runtime, and rejects removal, replacement, import or recreation of missing resources. Outside setup, an ordinary plan recreates only what the second [budget stage](#budget-controls) deleted. Every plan is limited to the known resource inventory, and must result in blocked public access and the expected encryption for both persistent buckets and in versioning of the backup bucket. [Persistent Environment Resources](#persistent-environment-resources) lists the changes of persistent resources that a plan may contain. Existing infrastructure with missing lifecycle flags requires separate validated reconciliation. A refresh-only setup step also uses a reviewed saved plan, with `-refresh-only` on the planning command. Change an applied recovery policy separately, using `--policy-change --desired-policy '{"mode":"bounded","window_days":14}' plan -out=PLAN` and, after approval, the same desired policy with `apply PLAN`. The explicit policy must match the plan and its receipt. Refresh and runtime rebuild plans must preserve the applied policy.
 
 ### Limits
 
@@ -233,7 +234,8 @@ values with the reviewed site values).
   "site": {
     "overlay": "aws-dev",
     "staging_certificate": false,
-    "identity_provider": null
+    "identity_provider": null,
+    "archive_generation": "NEW_LOWERCASE_UUID"
   },
   "external_credentials": {
     "sources": {}
@@ -248,6 +250,7 @@ and platform digests, and the validator manifest identity against the candidate
 commit in the local Git checkout. Publication review and artifact acquisition
 take place before this command. Configure the nonsecret site settings in
 `site` as described under [Argo CD and Site Values](#argo-cd-and-site-values),
+[Archive Generations](#archive-generations),
 [Identity Provider](#identity-provider), [Inference Provider](#inference-provider)
 and [Directory Lookup](#directory-lookup). For environments other than `dev`,
 the descriptor requires institutional SSO and the `production` API access
@@ -263,12 +266,12 @@ reviewed recovery procedure permits the next operation.
 The certificate store is independently managed. Before planning infrastructure,
 obtain its exact ARN from the reviewed store registration. Only for an independently
 authorized first issuance, run the following from `TroveInfrastructure` with the
-reviewed environment, account, region and hostname. Review the plan and use its
+reviewed `ENVIRONMENT`, `ACCOUNT`, `REGION` and `TROVE_HOSTNAME`. Review the plan and use its
 `plan_sha256` as `APPROVAL` for the separately approved apply.
 
 ```bash
 store=(--environment "${ENVIRONMENT:?}" --account "${ACCOUNT:?}" --region "${REGION:?}"
-       --hostname "${HOSTNAME:?}" --create-store --first-use)
+       --hostname "${TROVE_HOSTNAME:?}" --create-store --first-use)
 TROVE_ENVIRONMENT="$ENVIRONMENT" ./aws/account/aws-operator.sh \
   python3 tools/bootstrap_aws_certificate.py plan "${store[@]}"
 # After approval of that exact plan
@@ -331,23 +334,35 @@ and before approving `credentials`. Each proof entry has `current: null` and
 updating the descriptor or its evidence.
 
 The [runtime observer](tools/check_aws_environment_runtime.py) checks the proof
-against live keyring history and the local ledger. With retained custody, consumer
+against live keyring history and the local ledger. Consumer
 activation and deployment require the reviewed activation record described below.
-In an initialized environment they are blocked, because the independent check that
-the live data and authorization are empty is unavailable.
 
 Before consumer activation add the descriptor's `activation_evidence` reference
 (path and SHA-256). The record has `schema_version: 1`, the same four site fields,
 `authorization: "activate-consumers"`, `candidate_sha256`,
-`custody_evidence_sha256`, and two objects:
+`custody_evidence_sha256`, the site's `archive_generation`, and two objects:
 
 - `certificate` has the exact `arn`, `generation`, `version`, `leaf_sha256`,
   `cluster_uid` and `serving_secret_uid`.
-- `data_authority` has `mode` (`fresh-empty` or `retained-restored`) and
-  `proof` (path and SHA-256 of the independently reviewed evidence).
+- `data_authority` has `mode` and `proof`, the path and SHA-256 of the record
+  `data-authority.json` that
+  [`recover_aws_environment.py verify`](tools/recover_aws_environment.py) writes.
 
-The `cluster` stage refuses to activate an environment with `fresh-empty`, because
-no live check confirms that its databases are empty.
+`verify` writes the mode `fresh-empty` before the first activation, when both
+databases and the artifact bucket are empty, and `retained-restored` after a
+[reset](#development-database-reset) or a [restore](#replacing-a-cluster).
+Retained custody accepts only `retained-restored`. The record names the site, the
+archive generation, the reconcile result and, for `trove-db` and `keycloak-db`,
+the UID of the Cluster, the PostgreSQL system identifier and the archive and
+[position](#end-of-a-recovery) that it was recovered to. The observer compares the generation, UIDs and system
+identifiers with the live databases, so a database that was lost and created
+again needs a new record. With disposable recovery the generation is `null`, the
+mode is `fresh-empty`, and the databases are compared only at the first activation.
+
+The optional `database_evidence` reference is required before the first `cluster`
+stage of a closed site without activation evidence. It names the record that
+`verify` wrote for the archive generation or, after a reset, the inventory record
+of the reset. A site with `recovery_bootstrap` needs none.
 
 All evidence paths are relative to the descriptor directory or absolute paths
 outside the repository. The original publication candidate, trust roots and
@@ -393,7 +408,8 @@ python3 tools/setup_aws_environment.py "$SITE" run
 The command plans each stage, displays the site, account, hostname and custody mode,
 and identifies its review record. For each mutation it displays the exact approval hash. Enter that hash to approve the mutation. Each plan and
 apply obtains a new provisioning-role session. A declined approval or missing
-prerequisite stops the sequence. After resolving the prerequisite, use
+prerequisite stops the sequence, and so does a `cluster` stage without
+activation evidence. After resolving the prerequisite, use
 `run --from-stage STAGE` to resume with a fresh plan. Individual commands remain
 available:
 
@@ -430,8 +446,56 @@ The ledger and checkout locks serialize operator commands on this machine
 across descriptor directories and checkouts. Keep that private ledger when
 moving the site files. Coordinate changes with any other operator or machine.
 Deletes, replacements, state moves, imports and unexpected Argo CD source
-changes are refused. The activation marker retains its indexed state and updates only its reviewed inputs. Replan after changed evidence or a failed or successful
-apply.
+changes are refused. The activation marker retains its indexed state and updates only its reviewed inputs. Replan after
+changed evidence or a completed stage, and after a failed apply of every stage except `certificate-registration`,
+`certificate-issuance` and `cluster`.
+
+After an apply, the command repeats its live check for up to 20 minutes until Argo CD, the rollouts, the load balancer
+and the certificate publisher have settled, and prints the current reason. The wait ends early when Argo CD has given up
+the sync of an Application. The command then names the Application, the failed resources and, for the operator Job and
+the realm import, the failed containers with the last lines of their logs. It shows no log of another container, only
+the error lines of the realm import. It leaves out YAML and JSON that name a credential, says so, and replaces other
+values that look like credentials and email addresses with `[redacted]`. This matches patterns, so review the output before sharing it. While Argo CD still retries, the failure is
+reported and the wait continues.
+
+If an apply of `argocd`, `cluster-closed`, `candidate-staging`, `certificate-issuance` or `cluster` ends without
+`apply-completed`, correct the reported cause and repeat the same `apply` command with its record and approval. When the
+output said that the change is applied, the command starts each sync that Argo CD gave up again, waits, and completes
+the stage without another OpenTofu run. It starts the sync of an Application only when its source, destination, project
+and sync policy are those that the applied root Application renders, which it checks with `kubectl kustomize`. It refuses if the descriptor, candidate, configuration revision, state, cluster,
+deployment credentials or root Application changed since the apply, and if a sync was given up while automated sync is
+off. With the private API setting, the repeated command needs an open `connect` session, as described below. After such
+a refusal and for every other stage, plan and apply the stage again. A new plan also refuses a sync that was given up,
+so start that sync first, for example with `argocd app sync NAME`. A submitted first-use Job
+is not repeated; continue with `certificate-ready`. The wait fits into the one-hour session that each plan and apply
+obtains. With the private API setting, an interactive `run` keeps its connection open in one further session for all
+stages; when a long run outlasts it, end the run and resume with `run --from-stage STAGE`.
+
+Repeat an interrupted `apply` of `certificate-registration` with its record and approval as well. It ends the
+[controller pause](#controller-pause) and completes the stage if the registration was confirmed. Otherwise it registers
+nothing and asks for a new plan. If the registration is confirmed but its lock remains, the command says so; remove the lock as
+under [Registration Lock](#registration-lock) and repeat it. It starts nothing if the site has reached a later stage or the
+state, cluster or root Application changed since the approval.
+
+OpenTofu applies the new site values before it changes the root Application. When an apply of `certificate-issuance` or
+`cluster` ends in between, the root still shows the earlier values. The repeated command then plans what is left, applies
+it only if every change belongs to the approved ones, and completes the stage. A killed OpenTofu process can also leave a
+state that shows neither change, although the cluster has accepted the root. The repeated command then continues only when
+the live root is exactly the approved one and the state shows recorded values. When nothing is left, it applies nothing. For this comparison the operator directory
+keeps the site values of the last applies in `earlier-site-values.json`. Without that file such a plan is refused. An
+approval is refused when another setup stage or the reset has applied the cluster since. This check does not see an apply
+that was made directly through [`tofu-operator.sh`](aws/account/tofu-operator.sh). Until the
+interrupted `cluster` stage that opens public access has completed, the opening can only be finished, and closing the site
+comes after it.
+
+A failed OpenTofu run reports its error without source excerpts. An interrupted one can leave its state lock, and the next
+run then names the identifier of the lock. Confirm that no other operation runs, and remove exactly that lock from
+`TroveInfrastructure/aws/account`, with `aws` or `aws-cluster` as `ROOT` and the operator directory as `OPERATOR_DIR`. No
+command removes a lock by itself.
+
+```sh
+TF_DATA_DIR="$OPERATOR_DIR/data-ROOT" ./aws-operator.sh tofu -chdir=../../terraform/ROOT force-unlock LOCK_ID
+```
 
 Generated credential plans bind exact container ARNs, account and environment
 tags, complete version history and the missing set. Initialization uses an
@@ -461,11 +525,11 @@ Completed keyrings are preserved or verified against retained custody.
 | `argocd` | Installs the Argo CD Helm release and establishes the reviewed initial revision in its immutable Terraform data resource. |
 | `cluster-closed` | Creates or reconciles the root with certificate generation and candidate unset and serving readiness false. Only the closed infrastructure and suspended publisher may synchronize. |
 | `candidate-staging` | Selects the reviewed immutable candidate for the closed root and verifies the candidate before the certificate steps. |
-| `certificate-registration` | Plans and applies the independent bootstrap helper, registering an explicitly empty first-use target or seeding the verified retained pair. |
+| `certificate-registration` | Plans and applies the independent bootstrap helper, registering an explicitly empty first-use target or seeding the verified retained pair. The apply [pauses the controllers](#controller-pause) for the registration and starts them again. |
 | `certificate-issuance` | Applies the exact registered generation and immutable candidate, with serving readiness false. |
 | `certificate-first-use` | For fresh certificate issuance only, prepares the verified suspended publisher's explicit first-use Job and submits that exact manifest after approval. Its UID is recorded. Complete typed live Job and Pod inventories are re-read just before submission; a continuation token or existing publication attempt stops the action. |
 | `certificate-ready` | For first use only, verifies the completed Job and publication image evidence, current version and fingerprint, then applies the independent ready registration transition. |
-| `cluster` | Requires verified TLS, completed custody and independent live activation checks before it can apply the same generation and candidate with serving readiness true. |
+| `cluster` | Requires verified TLS and completed custody and applies the same generation and candidate with serving readiness true. Without `activation_evidence` it starts Keycloak and the server configuration, holds the server at zero replicas and opens no public route. With the evidence, and after its live checks, it starts the server and opens public access. With bounded recovery the first run has no evidence, because the [databases are reconciled and verified](#archive-generations) between the two. |
 | `github` | Uses [GitHub environment setup](tools/configure_aws_github.py) to check role trust and existing protection, and separately approve reconciling the role secret and two site variables. |
 | `github-initial-setup` | Alternative to `github` when the descriptor includes `github_protection`. Plans creation of a protected environment or addition of missing approved deployment refs, together with its role secret and site variables. |
 | `deployment` | Reads the current root revision and records the exact candidate patch for separate promotion. This stage accepts only `plan`. |
@@ -531,9 +595,9 @@ live state and returns a single JSON object with `schema_version: 2`, the exact
 | `certificate` | The independent store `arn`, exact registration `tags`, complete `versions` map of version IDs to sorted stage labels, and `current` version or null. |
 
 For `credentials`, all closed cluster/certificate stages, `cluster` and
-`deployment`, also return `custody_evidence_sha256`. For `cluster` and
-`deployment`, also return `activation_evidence_sha256`. Every Kubernetes stage
-returns the live `cluster_uid` and `consumer_gate` (`closed` or `ready`),
+`deployment`, also return `custody_evidence_sha256`. For `deployment`, and for
+`cluster` with activation evidence, also return `activation_evidence_sha256`. Every Kubernetes stage
+returns the live `cluster_uid` and `consumer_gate` (`closed`, `internal` or `ready`),
 and every Kubernetes stage after `argocd` returns `root_uid` (null only before
 initial closed-root creation). The setup command compares these concrete
 observations with independent state, live UIDs and reviewed evidence. Prepare
@@ -547,7 +611,8 @@ source revision. The operator needs read access to Nodes and ReplicaSets through
 the existing cluster session.
 
 The observer checks every selected server, extractor, web and validator container
-and the completed trust initializer against the manifest or config for its Node.
+and the completed trust initializer against the pinned index, or the manifest or
+config for its Node.
 It checks the completed first-use publisher on Linux/amd64 against the same
 evidence and the independent platform record. A publisher reporting a config
 digest also requires the reviewed `server_runtime_manifest`. If a selected Pod,
@@ -570,7 +635,7 @@ before private issuance; neither requires serving TLS.
 | `certificate-issuance` | Verify the infrastructure certificate store ARN, generation and both target UIDs. First use requires confirmed empty registration and empty history; retained issuance requires confirmed ready registration and the exact verified current version. After apply verify private issuance and a suspended publisher with consumers closed. |
 | `certificate-first-use` | Verify the empty registration and exact suspended publisher with no other publication attempt; after submission identify the one authorized Job while consumers stay closed. |
 | `certificate-ready` | Verify the completed first-use Job identity, publication and runtime image evidence, current durable and serving pair; after apply verify confirmed ready registration with consumers closed. |
-| `cluster` | Verify ready TLS, exact confirmed registration, independent activation and data/authorization authority. Before apply the site is closed or already verified ready; after apply the consumer gate is ready. |
+| `cluster` | Verify ready TLS and the exact confirmed registration. Without activation evidence the site is closed or internal before apply and internal after it: no public route, the server at zero replicas and the artifact cleanup suspended. With evidence also verify the activation and data authority. The site is then internal or ready before apply, with disposable recovery also closed, and ready after it. |
 | `deployment` | Verify the ready runtime and exact immutable candidate evidence. The stage only records the deployment plan. |
 
 The setup command invokes the certificate bootstrap, first-use manifest
@@ -591,12 +656,12 @@ UID is still pending. Resume at `certificate-ready` after successful publication
 and the required evidence has been recorded.
 
 If registration or readiness confirmation was interrupted, independently reconcile
-the registration lock and verify the original authorization and exact pending
+the [registration lock](#registration-lock) and verify the original authorization and exact pending
 `BootstrapIntent`. Pass that intent using `--resume-intent INTENT` to both the new
 `plan` and its approved `apply`, or to `run --from-stage certificate-registration`
 or `run --from-stage certificate-ready` for a fresh interactive approval. The
 pending intent and independently prepared bootstrap plan are bound to the approval.
-Replacement registration remains blocked pending the separate publisher fencing procedure.
+A registration of a former runtime is ended during the [Runtime Rebuild](#runtime-rebuild), before the next one is created.
 
 The generated credential writer runs only inside the reviewed `credentials` stage.
 The first keyring write requires a consumed environment approval and verified custody. Every subsequent observation must match
@@ -785,14 +850,14 @@ The independent environment store `tls-certificate` contains one JSON value with
 
 Each trusted infrastructure deployment supplies an independently allocated `certificate_publisher_generation`. The publisher role's name includes a hash of this generation and the EKS OIDC issuer. The role trusts only that issuer and the publisher service account, and its five Secrets Manager permissions require the exact store ARN, environment, hostname, generation and a confirmed registration intent. The infrastructure outputs identify its role ARN and immutable IAM role ID.
 
-The retained store policy belongs to the provisioning identity outside the runtime state. A provisioning-only policy closes access during removal and before a new publisher is created. An active policy exempts only the provisioning role and sessions of the independently recorded publisher role ID from the store-wide deny. A role deleted and recreated under the same name has a different ID. Never reauthorize a retired role ID or reuse a prior generation. From `TroveInfrastructure`, render the policy JSON for review:
+The retained store policy belongs to the provisioning identity outside the runtime state. A provisioning-only policy closes access during removal and before a new publisher is created. An active policy exempts only the provisioning role and sessions of the independently recorded publisher role ID from the store-wide deny. A role deleted and recreated under the same name has a different ID. AWS evaluates this policy for every request, so the provisioning-only policy also stops sessions that were issued before. Never reauthorize a retired role ID or reuse a prior generation. From `TroveInfrastructure`, render the policy JSON for review:
 
 ```bash
 python3 tools/certificate_publisher_identity.py --arn "$CERTIFICATE_ARN" --environment "$EXPECTED_ENVIRONMENT" --closed
 python3 tools/certificate_publisher_identity.py --arn "$CERTIFICATE_ARN" --environment "$EXPECTED_ENVIRONMENT" --publisher-role-id "$CERTIFICATE_PUBLISHER_ROLE_ID"
 ```
 
-Changing this policy requires separate approval, exact readback and serialization with registration. Do not infer completed revocation or drained promotions from a successful policy read, a role deletion, the absence of Jobs, a quiet interval or the current version alone. Replacement registration requires independent evidence that the prior identity and its sessions are permanently fenced, that all promotions have drained and that the complete retained history has been reconciled. The bootstrap refuses replacement while that evidence is unavailable.
+Changing this policy requires separate approval, exact readback and serialization with registration. Do not infer completed revocation or drained promotions from a successful policy read, a role deletion, the absence of Jobs, a quiet interval or the current version alone. A registration is never replaced in place. After the runtime is removed, `bootstrap_aws_certificate.py --end-registration` ends it, as described in [Runtime Rebuild](#runtime-rebuild), step 4. The next runtime then imports the unchanged pair with a retained authorization.
 
 The operator owns registration in the store's tags. `Environment` and `Hostname` identify the intended deployment, and `managed-by` must equal `external-secrets`. `ActiveGeneration`, `ClusterUID` (the `kube-system` namespace UID), and `ServingSecretUID` (the `trove/trove-main-tls-secret` UID) identify the only active publishing target. `ServingBootstrap` is `empty` for an explicitly authorized first-use target or `ready` for a target seeded with a verified current pair. The provisioning identity owns all eight tags, including `BootstrapIntent`, which must exactly equal `registered:<generation>:<clusterUID>:<servingSecretUID>:<empty|ready>` for an active registration. The independent private deployment record pins the complete ARN, current version, public leaf fingerprint, registered generation and immutable publisher role ID. An ARN change, missing history or inconsistent tags require a reviewed recovery procedure.
 
@@ -812,16 +877,54 @@ The infrastructure input `certificate_secret_arn` is the exact ARN of the indepe
 The candidate object maps `revision` to `sourceRevision`, `server_digest` to `images.server.digest`, `web_digest` to `images.web.digest`, `fhir_validator_digest` to `images.validator.digest`, `document_extractor_digest` to `images.authoring.digest`, and `fhir_validator_identity` to `validatorIdentity` in the publication evidence. After applying the closed setup, the reviewed setup integration stages that candidate in the root and the suspended publisher before supplying the candidate object and registered generation to Terraform. Operator approval and independent checks of the serving record and data authority are required for activation.
 
 1. With the environment's provisioning role, verify the intended account, region, hostname, exact retained store ARN and current version against the private environment record. Check chain, validity, hostname, key match and recorded fingerprint in memory. Refuse deletion in progress, ambiguous metadata or versions, missing history, or an unexpected store. Create an empty store only for independently authorized first issuance. Record its ARN and set the `Environment`, `Hostname` and `managed-by=external-secrets` tags before planning `terraform/aws`.
-2. For a legacy migration, fence public access, consumers, outstanding publisher attempts and legacy transfers independently. Pause reconciliation and retain the legacy Certificate object and serving Secret for verification. The `cluster-closed` stage verifies the live pair and Certificate identity and saves the [pre-disarm receipt](#tls-registration-and-runtime-fencing) before applying the closed plan. Preserve the serving Secret UID. Before registering the retained pair, confirm the legacy writer is gone, reconciliation is paused for `root-aws`, `infrastructure`, `cert-manager` and `external-secrets-operator`, and the cert-manager and External Secrets deployments and pods are stopped. Restore reconciliation only after verifying the registration and the absence of competing writers. For a rebuild, close and verify the provisioning-only store policy. Record the old role ID and reconcile the version history. Pin both old and new role IDs in the replacement authorization and bind the independent fence receipt to that history. A different cluster requires independent proof that the previous publisher cannot stage or promote a version. Replacement registration remains blocked without that proof.
+2. For a legacy migration, fence public access, consumers, outstanding publisher attempts and legacy transfers independently. Pause reconciliation and retain the legacy Certificate object and serving Secret for verification. The `cluster-closed` stage verifies the live pair and Certificate identity and saves the [pre-disarm receipt](#tls-registration-and-runtime-fencing) before applying the closed plan. Preserve the serving Secret UID. Before registering the retained pair, confirm the legacy writer is gone. The `certificate-registration` stage pauses the reconciling controllers itself, as in [Controller Pause](#controller-pause), so end the earlier pause of reconciliation before planning it. For a rebuild, end the former registration first, as in [Runtime Rebuild](#runtime-rebuild), step 4.
 3. Apply the infrastructure with the exact `certificate_secret_arn` and independently allocated `certificate_publisher_generation`, after verifying the provisioning-only store policy. Pin the new role ID, verify its trust and permissions, and obtain separate approval to install the corresponding active store policy. The new role cannot publish until the store registration matches its generation. Bootstrap the cluster from a reviewed revision containing these gates. Leave `certificate_generation` and `certificate_candidate` unset and set `certificate_serving_ready=false`. Use `candidate-staging` to set the closed root to the approved published candidate. Wait for the closed root and infrastructure Applications to synchronize and confirm the suspended CronJob has the exact candidate server digest; all consumer exposure stays closed at this stage. The two TLS Secrets are operator-owned, outside Git and Argo CD.
 4. On the independently verified cluster, `certificate-registration` seeds absent `trove-main-tls-issued` and `trove-main-tls-secret` from the same verified current pair. Add the cert-manager Certificate name and issuer annotations to the issuance Secret only (`trove-main-tls-cert`, `letsencrypt-prod`, `ClusterIssuer`, `cert-manager.io`). For a seeded serving pair, set `trove.schmiedmayerlab.org/tls-generation` to the registered generation and `trove.schmiedmayerlab.org/tls-version` to the exact verified `AWSCURRENT` version ID. For first issuance, precreate the named targets with empty TLS fields only under explicit first-use authorization and verify the adapter's empty-target annotation contract. On retry preserve matching material and stop on conflicting or replaced targets. Read both back and record their identities without logging values.
 5. The provisioning identity registers `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and the matching `BootstrapIntent`. Use `ready` only for a previously verified seeded pair and `empty` only for an independently authorized empty history and target. Read all eight tags back, compare both live UIDs, the verified version or authorized empty state, and seeded pairs and annotations. The `certificate-issuance` stage supplies the registered generation and verified candidate using the mapping above. Keep `certificate_serving_ready=false`. Activation reads the actual root and infrastructure Applications, rendered publisher CronJob and publisher ServiceAccount. It requires their synchronized revision and images to agree with the immutable candidate and the service account role annotation to match the independently verified generation-specific role. The activation marker retains the reviewed inputs at its original indexed state address. A separate in-place refresh resource forces candidate evidence and certificate registration reads during every active apply, including saved plans and retries. The fresh store metadata must match all eight tags from the plan, including the exact generation, bootstrap state, both target UIDs and confirmed registration intent. Activation also verifies the exact retained policy and rereads the IAM role ID and OIDC trust during apply. Immediately before applying, recheck the actual cluster and serving Secret UIDs against the registration, verified store version and intended bootstrap state. Prevent concurrent deployment or registration writes throughout the sequence. The Certificate can now start issuance; automatic publication is still suspended.
 6. For an empty registration, wait for the intended Certificate to issue. The publisher CronJob stays suspended. Review the `certificate-first-use` plan and its `first-use-job.json`. The [preparation helper](tools/prepare_certificate_first_use.py) builds one deterministic manifest from the suspended publisher, its live ServiceAccount, the independently pinned generation-specific role ARN, complete Job and Pod inventories and the pinned candidate. Check the generation, target UIDs, root and infrastructure revisions, exact server digest, service account, environment and store ARN. A change to the ServiceAccount snapshot after review requires a new plan. The Job uses `command: ["./TroveServer", "publish-certificate"]` and `args: ["--first-use"]`. The scheduled CronJob has no first-use arguments. Only the approved apply submits this manifest. Reconcile its returned UID in `first-use-job-identity.json` with the completed Job. Verify the published pair, `AWSCURRENT`, both UIDs and serving annotations. Record the [publication evidence](#operator-environment-setup) before resuming at `certificate-ready`. Never repeat submission to recover a missing receipt.
-7. For first use, the provisioning identity alone confirms `ServingBootstrap=ready` and the matching state-bound `BootstrapIntent` in `certificate-ready` after verifying the authorized publication. For a ready seeded or newly published pair, review the activation evidence and plan `cluster` with the same verified candidate and `certificate_serving_ready=true`. Immediately before applying that plan, the operator reads all eight registration tags and both live UIDs again, verifies the serving generation and `AWSCURRENT` version annotations against the verified stored pair, and confirms no other publication attempt is active. The activation apply rechecks the registration snapshot before changing the root. This opens the consumer gate and unsuspends scheduled renewal. Reconcile and verify the resulting live gateway and consumers. An independently reviewed closure must unset `certificate_generation` and `certificate_candidate` and set `certificate_serving_ready=false`. Confirm the public Service, ingress, consumer workloads and outstanding Jobs are gone before changing registrations. The publisher cannot change registration metadata.
+7. For first use, the provisioning identity alone confirms `ServingBootstrap=ready` and the matching state-bound `BootstrapIntent` in `certificate-ready` after verifying the authorized publication. For a ready seeded or newly published pair, review the activation evidence and plan `cluster` with the same verified candidate and `certificate_serving_ready=true`. Immediately before applying that plan, the operator reads all eight registration tags and both live UIDs again, verifies the serving generation and `AWSCURRENT` version annotations against the verified stored pair, and confirms no other publication attempt is active. The activation apply rechecks the registration snapshot before changing the root. This unsuspends scheduled renewal and starts the consumers, without public access until `public_access` is true as well. Reconcile and verify the resulting live gateway and consumers. An independently reviewed closure must unset `certificate_generation` and `certificate_candidate`, set `certificate_serving_ready=false` and pass [`--close-public-access`](#archive-generations). Confirm the public Service, ingress, consumer workloads and outstanding Jobs are gone before changing registrations. The publisher cannot change registration metadata.
 
 The publisher mounts the issuance Secret read-only at `/var/run/trove/tls-issued/`, with an optional volume so recovery of an already promoted durable version can proceed without issuance files. New issuance still requires a valid pair. The command is `./TroveServer publish-certificate`. The site sets `TROVE_ENVIRONMENT`, `TROVE_TLS_HOSTNAME`, `TROVE_TLS_SECRET_ARN`, `TROVE_TLS_ACTIVE_GENERATION` and `AWS_REGION`; IRSA supplies `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. The Kubernetes service account may get `kube-system` and get/patch the named serving Secret.
 
 A failed check stops setup. Reconcile the live registration, outstanding Jobs and consumed approvals before [resuming](#tls-registration-and-runtime-fencing). Never promote an older stored version to retry setup.
+
+#### Controller Pause
+
+While `certificate-registration` seeds the TLS Secrets and registers them, no controller may write certificates or Secrets. The plan shows the pause with the present replicas and automated sync, and its approval covers it. The plan itself changes nothing and refuses controllers that are already stopped and automated sync that is off. After the approval, the `apply` does the following:
+
+1. It records the replicas and the automated sync in `registration-pause-CLUSTER_UID.json` in the operator directory.
+2. It sets `spec.syncPolicy.automated.enabled` to `false` for `root-aws`, `infrastructure`, `cert-manager` and `external-secrets-operator`, and waits until their running syncs have ended. The `automated` object stays, because without it a child differs from Git and the root is not `Synced`.
+3. It scales the reconciling controllers to zero and leaves the admission webhooks running. It waits until the controller pods are gone, the webhooks are available, and `root-aws` and `infrastructure` are `Synced`.
+4. It registers the certificate.
+5. It restores the recorded replicas and automated sync, the root last, waits until the controllers run, and deletes the record when two checks 15 seconds apart show the former state. This also happens after a failure or Ctrl-C. The last check then comes more than 30 seconds later, because an interrupted request can still arrive until then.
+6. It verifies the registration and the closed site.
+
+A wait that is not met after 5 minutes ends with its cause. The check that then runs is completed first and accepted if it succeeds. If the command is killed, or the controllers do not run again in time, the record stays. The next `plan` or `apply` of `certificate-registration` first ends the pause, and every other stage that uses the cluster is refused until then. If something else changes the replicas or the automated sync meanwhile, the command stops the restore and names what differs. Restore the values of the record, or delete the record if the present state is intended. The record belongs to the operator directory, so keep that directory with the descriptor when you move it.
+
+| Namespace | Scaled to zero | Keeps running |
+| --- | --- | --- |
+| `cert-manager` | `cert-manager`, `cert-manager-cainjector` | `cert-manager-webhook` |
+| `external-secrets` | `external-secrets-operator`, `external-secrets-operator-cert-controller` | `external-secrets-operator-webhook` |
+
+Argo CD compares `infrastructure` with a server-side dry run, which calls both webhooks. Both have the failure policy `Fail`, so without them the comparison fails and the Application becomes `Unknown`. The registration also refuses every other deployment, StatefulSet, DaemonSet, CronJob and unfinished Job in the two namespaces, and every ReplicaSet without one of these deployments as its owner. An active pod must belong to a webhook deployment through its ReplicaSet. The deployment and the pod must use the service account of the webhook, `cert-manager-webhook` or `external-secrets-webhook`.
+
+The webhooks answer admission requests and do not reconcile Certificates or ExternalSecrets. The service account of `cert-manager-webhook` can create Secrets in the namespace `cert-manager`, update its own `cert-manager-webhook-ca` there and create SubjectAccessReviews. Its mutating webhook applies only to new CertificateRequests. The service account `external-secrets-webhook` has no role binding. Neither has an AWS role or permission to write in the namespace `trove`.
+
+The Certificate does not exist before `certificate-issuance`, so the restart of cert-manager requests none. The stage refuses an existing platform Certificate before and after the registration.
+
+#### Registration Lock
+
+A registration that was killed can leave its lock in the state bucket, also after it was confirmed. No command removes it. Confirm on every operator machine that no registration runs, then read the lock from `TroveInfrastructure/aws/account`, with `BUCKET` as `trove-ENVIRONMENT-tofu-state-ACCOUNT`:
+
+```sh
+./aws-operator.sh aws s3api head-object --bucket "$BUCKET" --key operator-locks/tls-registration.lock
+```
+
+`LastModified` must be the time of the interrupted registration. After approval, delete exactly this lock with its `ETag`, including the quotation marks:
+
+```sh
+./aws-operator.sh aws s3api delete-object --bucket "$BUCKET" --key operator-locks/tls-registration.lock --if-match "$ETAG"
+```
 
 ### Certificate Verification
 
@@ -953,7 +1056,7 @@ An existing development deployment takes the CronJob in this order:
 
 1. With consumers closed, review the infrastructure and refresh stages for the cleanup role and `server-cleanup-db-credentials` container. Review the `credentials` plan and confirm that only this new value will be generated before approving it. The operator Job needs this secret; without it the Job fails and the `apps` Application does not update the server.
 2. Verify that the reviewed cluster plan passes the cleanup role to the CronJob’s service account before activating consumers.
-3. The cleanup schema change requires a compatible database schema before deployment. `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants and Deploy workflow schema check fail when the cleanup function is missing. For synthetic bounded `dev` data, one intentional new dataset generation requires separate approval and the [Archive Generations](#archive-generations) prerequisites. Keep the previous archives, environment credentials and TLS. Existing staging and production databases require a tested forward migration that preserves their data before deploying the change.
+3. The cleanup schema change requires a compatible database schema before deployment. `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants and Deploy workflow schema check fail when the cleanup function is missing. Bounded `dev` data takes a [reset](#development-database-reset). Existing staging and production databases require a tested forward migration that preserves their data before deploying the change.
 Check the last runs and run the job outside the schedule:
 
 ```bash
@@ -987,7 +1090,7 @@ In bounded mode the cluster and deployment checks read the ObjectStore, both dat
 **Existing environments.** Inventory legacy versions and markers separately. Earlier expiration or deletion may already have removed dependencies.
 The [plan verifier](tools/verify_aws_runtime_plan.py) accepts the legacy transition for offline review only. Ordinary plans reject it.
 Review an isolated in-place replacement of the two legacy rules with the upload rule at `aws_s3_bucket_lifecycle_configuration.backups`, the bucket policy update and the two database role policy updates. Keep runtime access open and unchanged.
-Transition apply is disabled. It requires verified prerequisites, a separate guarded execution path and explicit owner approval. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Re-inventory exact versions and verify a restore before relying on any point.
+Transition apply is disabled. It requires verified prerequisites, a separate guarded execution path and explicit owner approval. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Run a [restore check](#restore-check) afterwards.
 
 The [artifact evidence reader](tools/recovery_artifacts.py) collects required
 `stored_artifacts` rows and reconciles them in both directions with accepted
@@ -1046,10 +1149,10 @@ It adds a sidecar with the Barman Cloud tools to each database pod; the `infrast
 | Artifacts | Daily at 04:00 UTC | `artifacts/` | No automatic deletion |
 | Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | No automatic deletion |
 
-`SERVER` is the cluster name for a legacy installation. A separately approved bounded dev archive generation uses `trove-db-GENERATION` and `keycloak-db-GENERATION` as described under [Archive Generations](#archive-generations).
+`SERVER` is `trove-db-GENERATION` or `keycloak-db-GENERATION` with the generation described under [Archive Generations](#archive-generations).
 Each cluster's service account carries its own role, which can use only the prefixes that start with its cluster name and has no access to the artifact bucket.
 The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/` and `keyring-versions/`.
-It copies artifacts to the versioned backup bucket without deleting earlier copies. The scheduled copy and keyring version record provide inventory inputs for recovery. Recovery requires independently verified object versions and their relationship to the selected database state, as described under [Replacing a Cluster](#replacing-a-cluster).
+It copies artifacts to the versioned backup bucket without deleting earlier copies.
 S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
 The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints, and `allow-artifact-backup-to-secrets-manager` lets the job reach the Secrets Manager endpoint.
 
@@ -1074,6 +1177,7 @@ kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup
 ```
 
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
+The cluster and deployment checks require this condition and, in `pg_stat_archiver`, no failure that is newer than the last success. The age of the last archived WAL is not checked, because a database without writes archives none.
 Check both clusters after every change to them:
 
 ```bash
@@ -1086,8 +1190,8 @@ kubectl get cluster -n trove trove-db keycloak-db \
 A restore needs the version of the `source-identity-keyring` secret that holds the keys of the restored data.
 The keyring is not append-only: it holds one to eight keys, and `rewrap` seals an envelope again under the current key, after which an older key can be removed ([`SourceIdentityKeyring.swift`](../TroveServer/Sources/TroveServer/Modules/Source/SourceIdentityKeyring.swift), `init` and `rewrap`).
 The artifact copy job therefore records, daily before it copies, the secret's version IDs and their staging labels, never its value, from `secretsmanager:DescribeSecret` on that one secret.
-For a restore to a point in time, independently establish the exact keyring versions and required key identifiers from the recovered data. A timestamped version record is supporting evidence. Verify the required versions are retained and can decrypt the recovered envelopes.
-Secrets Manager can remove a version without a staging label. Preserve independently verified retention pins for every required version until all dependent recovery points have been retired.
+The record shows which version was current at a time. Before a restore, compare it with the current version, because a restored database can hold envelopes that a removed key sealed.
+Keep a key in the keyring as long as an archive that may be restored was written with it. Secrets Manager can remove a version without a staging label, so an earlier version is no substitute for the key.
 
 The keyring is not copied to the backup bucket.
 OpenTofu protects its secret container from destruction. Retained data also depends on preserving the required secret versions.
@@ -1098,7 +1202,7 @@ Production also needs an escrow copy of the keyring outside this deployment.
 
 A restore check starts fresh clusters from the backups, here `trove-db-restore` and `keycloak-db-restore` next to the running clusters.
 Each copies the specification of its source cluster, recovers from the source's base backup and WAL, and archives nothing itself.
-It uses the source cluster's service account, so it reads the backups with the source's role. This prefix-based check exercises the plugin. An exact recovery point additionally requires independently verified object versions and recovered state:
+It uses the source cluster's service account, so it reads the backups with the source's role. The check shows that the plugin can recover both archives:
 
 ```bash
 for cluster in trove-db keycloak-db; do
@@ -1127,11 +1231,45 @@ kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
 
 ### Archive Generations
 
-For bounded development recovery, the optional `site.archive_generation` descriptor field is one canonical lowercase UUID. The cluster configuration must agree with the persistent infrastructure `archive_generation` output. The site patches set the Barman plugin's `parameters.serverName` to `trove-db-GENERATION` and `keycloak-db-GENERATION`; an absent generation preserves the legacy implicit names. Existing database and root Application bindings must keep their archive names. Both names remain within their existing database backup role prefixes.
+Bounded recovery requires a named archive generation: one lowercase UUID in `site.archive_generation` of the descriptor and in the `archive_generation` output of `terraform/aws`. Disposable recovery has none. The generation names the archives `trove-db-GENERATION` and `keycloak-db-GENERATION`, and it is the value `TROVE_DATABASE_GENERATION` in `trove-server-config`. The server and the artifact cleanup start only when the row in the table `database_generation` of the Trove database equals that value.
 
-Before separately approving an intentional new database generation, retain the bounded policy, previous archives, external credentials and certificate. Establish the stopped runtime and persistent provisioning fence using the reviewed runtime removal procedure, including independent drain and exclusion of old workloads and sessions. The empty old cluster state and absent EKS cluster must be observed before checking the new archive prefixes.
+Three states of a site follow from the last cluster stage:
 
-With the canonical backends initialized, use the read-only [recovery inventory](tools/recovery_inventory.py) command from the repository root under environment-wide operator exclusion. Use retained credential custody and the retained certificate in the descriptor. The expected backup bucket and account come from the reviewed environment configuration. Supply `--cluster-data-dir` when the infrastructure uses a separate `TF_DATA_DIR`, as in [Runtime Rebuild](#runtime-rebuild).
+| State | What runs |
+| --- | --- |
+| Closed | The databases. No Keycloak, server configuration or public route. |
+| Internal | Also Keycloak, the web client and the server configuration. The server has zero replicas, the artifact cleanup is suspended, and Traefik and its load balancer are absent. |
+| Public | Everything. |
+
+The first setup, the end of a reset and the restore of a rebuilt runtime use the internal state for `reconcile` and `verify`. The plan verifier refuses to open public access from [`tofu-operator.sh`](aws/account/tofu-operator.sh); only the `cluster` stage of the setup command opens it, after it compared the live databases with the activation record. The variable file of a public site holds `certificate_serving_ready = true` and `public_access = true`. The verifier refuses a plan that stops the consumers of a running site, for example because one of them is missing in the variable file. To close a site on purpose, set them to `false` and pass `--close-public-access` before both `plan` and `apply`.
+
+An operator chooses the UUID, for example with `uuidgen | tr A-F a-f`. These steps put it into effect:
+
+| Step | Effect |
+| --- | --- |
+| Infrastructure stage | Records the generation as the `archive_generation` output. It changes no resource. |
+| Cluster stage | Renders the archive names and `TROVE_DATABASE_GENERATION` into the root Application. It refuses a generation that the infrastructure stage has not recorded, and a change while automated sync of the root is on. |
+| `recover_aws_environment.py reconcile` | Writes the generation into the Trove database with `TroveServer restore reconcile`. Nothing else writes it. |
+
+A [first setup](#planning-and-applying), a [reset](#development-database-reset) and a [restore](#replacing-a-cluster) each take a generation of their own, and no archive is ever written by two databases. The setup command does not change the infrastructure of an active runtime. For a reset or a restore, set the generation in the variable files of both roots and in the descriptor, and apply both stages with [`tofu-operator.sh`](aws/account/tofu-operator.sh).
+
+In a first setup, run `verify` in the closed state, after the last certificate stage. It proves that the databases are empty, which nothing can prove any more once Keycloak has started and created its tables. Set `database_evidence` in the descriptor to the path and SHA-256 that it prints; without it the setup command stops before the `cluster` stage of a closed site. Then run the `cluster` stage without activation evidence and `reconcile` in the internal state. Write the activation record and run the `cluster` stage again. `reconcile` stops the server and the artifact cleanup, holds automated sync for its duration and starts again what ran before. Give both commands the same records directory, and use another one for every generation. `reconcile` requires the record of the empty databases that `verify` wrote there:
+
+```bash
+recover() {
+  ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/recover_aws_environment.py \
+    --environment dev --records "$RECORDS" "$@"
+}
+install -d -m 700 "$RECORDS"
+recover verify
+recover reconcile
+```
+
+`reconcile` writes one `restore.reconciled` audit event per generation into the Trove database. The event names the role session that AWS reports for the operator's credentials, `arn:aws:sts::ACCOUNT:assumed-role/ROLE/SESSION`, and the SHA-256 digests of the records of the procedure: those of `close`, `restore` and the sign-in steps after a restore, the inventory record after a reset, or the record of the empty databases in a first setup. It keeps a copy of each as `audited-NAME-DIGEST.json` in the records directory, because a repeated step replaces the original. The records of the steps name the session that ran the step, `reset.json` names the one that recorded the deletion, and `data-authority.json` names none. The event names the operator identity of the environment, which every operator uses, and no person. The caller chooses the session name; [`aws-operator.sh`](aws/account/aws-operator.sh) uses the name of the environment's operator user. The `AssumeRole` record in CloudTrail is the evidence of which access key opened the session. Retain the records directory for as long as the audit history.
+
+The commands run from `TroveInfrastructure/aws/account` in the checkout whose `terraform/aws` is initialized. They require open runtime access and a Python environment with PyYAML. With disposable recovery a first setup needs only `verify`.
+
+The read-only [recovery inventory](tools/recovery_inventory.py) checks the archive names of a generation while the runtime is stopped and fenced. Run it from the repository root:
 
 ```sh
 TROVE_ENVIRONMENT=dev TroveInfrastructure/aws/account/aws-operator.sh \
@@ -1140,62 +1278,90 @@ TROVE_ENVIRONMENT=dev TroveInfrastructure/aws/account/aws-operator.sh \
   --fresh-archive-generation "$ARCHIVE_GENERATION"
 ```
 
-The command requires the stopped applied infrastructure and empty cluster state, verifies the live provisioning fence and backup retention settings, and checks both candidate prefixes including bare keys, all versions, delete markers and multipart uploads. It repeats the scoped listings and stopped-state observations and returns an aggregate digest on success. An existing object, pending upload, unconfirmed state, incomplete listing or policy change blocks evidence collection.
-
-Ordinary plans preserve the persistent archive generation output and refuse its creation, replacement or removal. The cluster plan verifier compares both the configured and observed root patches with the canonical prior and planned site values. The canonical pre-generation template is recognized for legacy implicit names. Unknown, customized or conflicting archive patches, including an earlier explicit replacement name, require separate reconciliation before ordinary setup. Setup also refuses a named generation while the root Application does not exist. An empty inventory establishes current prefix absence only.
-
-The activation validator binds `credential_mode=adopt` to `data_authority.mode=retained-restored`, and `credential_mode=initialize` to `fresh-empty`. A named generation requires `adopt` and the retained certificate. Its activation follows the same `cluster` and `deployment` stages as the legacy names: the activation record pins the candidate, custody evidence, certificate and data authority proof, and the applied infrastructure output, root patches and both database archive targets must carry the same generation.
+It fails when a prefix holds an object, version, delete marker or upload, when a listing is incomplete, or when the runtime state or the bucket policies differ from the fenced configuration. Supply `--cluster-data-dir` when the infrastructure uses a separate `TF_DATA_DIR`, as in [Runtime Rebuild](#runtime-rebuild).
 
 ### Replacing a Cluster
 
-When `trove-db` or `keycloak-db` loses its data, Argo CD creates the cluster again with `initdb`.
-The new cluster's archiver then finds the earlier archive under the same server name, refuses to archive into a non-empty archive, and the cluster runs without backups while its WAL fills the volume.
-Keep service access fenced during recovery. Before restoring either database or any artifacts, independently verify the selected base backup and WAL object versions, the exact artifact keys, version IDs, digests and metadata required by the selected database state, and the retained secret and keyring versions needed for decryption. A restored database lacks every change made after its recovery point, including revocations and deletions.
+A restore recovers a lost database to the end of its archive. When a volume is lost, the restored database lacks the last changes that were not archived yet. With working archiving this is up to about five minutes, because PostgreSQL closes a WAL segment at least that often while it writes. The loss of a node loses nothing, because the volume remains. The database that is not restored has no base backup under its new archive name until the restore has taken one, and losing its volume in that time requires a restore from its earlier archive.
 
-The following overlay illustrates the plugin configuration for a separate recovery bootstrap. It requires an independently verified version-aware restore, a stopped predecessor and an approved new archive binding. Apply it only as part of that bootstrap.
+[`recover_aws_environment.py`](tools/recover_aws_environment.py) performs the steps with the `recover` function from [Archive Generations](#archive-generations). Each step can be repeated after an interruption, and the tool deletes no archive and no backup. Automated sync stays off from `close` to `open`, and [`set_aws_revision.py`](tools/set_aws_revision.py) refuses a deployment in that time.
 
-1. Configure the new cluster with `bootstrap` containing `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and the separately bound `serverName` for the new archive. The archive patch must follow the base plugin patch. For `trove-db`:
+1. Set a new `archive_generation` and apply the infrastructure stage.
+2. Run `recover close --cluster trove-db`, `keycloak-db` or `both` with the lost databases. It holds automated sync, stops the server and the artifact cleanup, waits until none of their pods is left and configures the new generation, which no database holds. It refuses when a lost database has no completed base backup, and when the other database does not archive its WAL, which is also the state of an empty replacement of a lost database. For `keycloak-db` it records which accounts exist and which are disabled, then stops Keycloak. When Keycloak does not answer and no record exists, the step requires `--without-sign-in-record`. When either database came from an earlier restore, add `--previous-records` with the records directory of the generation that the databases archive under. When these records are lost, or that generation came from a reset, leave the option out and repeat the step with the printed `--confirm TOKEN`, which accepts that nothing proves the earlier recovery complete.
+3. Run `recover restore`. When a remnant of a lost database exists, the step prints the Cluster, its claims and volumes with their identifiers and stops. After review, repeat it with the printed `--confirm TOKEN`. The tool then deletes the Cluster and the claims, creates the database from the end of its earlier archive, checks the [end of the recovery](#end-of-a-recovery), moves the other database to its new archive name and starts a base backup of both. The volumes remain. Remove them individually after the restore is verified.
+4. Set `recovery_bootstrap` in the cluster variables and in the descriptor and apply the cluster stage. `clusters` names the restored databases, and `source_archive_generation` is the generation that they were restored from, absent for archives named after the cluster alone. The root Application then renders the databases as they are. Keep the value until a later reset or restore replaces these databases. While `close` holds sync, the root and `infrastructure` are out of sync. With an active certificate, the stage accepts this only when `recovery_bootstrap` is set and the last completed sync of both Applications deployed the candidate.
 
-   ```yaml
-   - patch: |
-       apiVersion: postgresql.cnpg.io/v1
-       kind: Cluster
-       metadata:
-         name: trove-db
-         namespace: trove
-       spec:
-         bootstrap:
-           initdb: null
-           recovery:
-             source: origin
-         externalClusters:
-           - name: origin
-             plugin:
-               name: barman-cloud.cloudnative-pg.io
-               parameters:
-                 barmanObjectName: trove-backup
-                 serverName: trove-db
-         plugins:
-           - name: barman-cloud.cloudnative-pg.io
-             isWALArchiver: true
-             parameters:
-               barmanObjectName: trove-backup
-               serverName: trove-db-2
+   ```json
+   {"clusters": ["trove-db"], "source_archive_generation": "EARLIER_GENERATION"}
    ```
 
-   The earlier `serverName` comes from the independently verified recovery point. For a named development generation, the new archive name follows [Archive Generations](#archive-generations). Preserve all earlier archive prefixes.
-2. Verify the newly bootstrapped cluster is Ready and matches the approved source target and new archive generation before proceeding with further recovery checks. Ordinary cluster setup and candidate deployment remain blocked while the runtime is fenced.
-3. Check the server name it archives under and its `ContinuousArchiving` condition. Preserve the lost cluster’s retained volume until recovery has been verified and its disposal approved:
+5. After a restore of `keycloak-db`, run `recover sign-in-reset`. It starts Keycloak, signs in to it inside its pod over HTTPS with the public hostname and its certificate, ends every session and token of both realms, deletes the accounts that are absent from the record and disables the recorded disabled ones. An account that was created after the record, or whose creation time is unknown, stays and is listed in the step's record. A disabled account that the restored database lacks is listed in the step's record; a later sign-in through the identity provider would create it enabled. A record that was taken from an empty replacement of the lost database is refused; the step then requires `--without-sign-in-record`. Without a record the accounts need a review by hand.
+6. Run `recover reconcile`. It erases the open authoring jobs, settles the open inference reservations and writes the generation.
+7. Run `recover verify`. It checks the generation, the sessions of a restored Keycloak, WAL archiving, a completed base backup of both databases, the rendered root and the [end of each recovery](#end-of-a-recovery), and writes the data authority record. Repeat it while a base backup still runs.
+8. Run `recover open`. After a sign-in reset it waits until every earlier access token has expired. It starts the server and the artifact cleanup and releases automated sync.
+9. Record the lost interval, and update the [activation record](#reviewed-authority-records) with the new generation and data authority record before the next setup stage.
+
+A restored database that is lost later does not come back from its old recovery point. Argo CD creates its Cluster again with the same recovery bootstrap, and the restore hook of the Barman Cloud plugin refuses that recovery because the archive of the generation is no longer empty, so Keycloak and the server find no database until the next restore. The annotation `cnpg.io/skipEmptyWalArchiveCheck` would turn this check off, and `verify` refuses a Cluster that has it.
+
+#### End of a Recovery
+
+PostgreSQL takes a WAL segment that it cannot fetch as the end of the archive. A missing segment or a failed download therefore ends a recovery early without an error. `restore` and `verify` read the timeline history of the restored database, which holds the position where the recovery ended, and compare it with the object names in the earlier archive:
+
+- The recovery must have followed the newest timeline of the archive and must not have stopped at a target. The tool also stops when the history cannot be read or the archive holds an unknown object name. No confirmation overrides these refusals.
+- When the archive holds complete segments beyond the position, the tool prints the position with the number of these files and the first and last one, and stops. They are changes that the database lacks. Find the cause, then [repeat the recovery](#repeating-a-refused-recovery). Only when the files cannot be recovered, give their changes up with the printed `--confirm TOKEN`; `restore` and `verify` each require it.
+
+The data authority record holds the position, the timeline, whether its archive ended there, the number, first and last name and digest of accepted later files, and the time of the last transaction when the log showed one.
+
+The check has these limits. It cannot detect WAL that was never archived. A gap directly before the end of the archive, with no later segment, and an invalid record in the newest segment look like a normal end. It does not see files that reach the archive after `verify`.
+
+#### Repeating a Restore
+
+| State | Next step |
+| --- | --- |
+| The recovery Job failed or `restore` was interrupted. | Repeat `restore`. The tool prints a failed attempt for another confirmation. |
+| `restore` or `verify` refused the end of the recovery, and `open` has not run. | Repeat the recovery as described below. |
+| `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. After `close` it runs the operator Job again itself. When it refuses because that Job has failed, before it stopped anything, start a sync of `apps` first, for example with `argocd app sync apps`, because Argo CD does not repeat a failed sync of the same source. |
+| A database was lost before `open`, after `restore` completed and accepted the end, and both databases have a completed base backup in the new generation. | Start a new restore of both databases with another new generation. |
+| A database was lost before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Repeat the recovery with `--cluster both` and the records of that generation. |
+| A database was lost after `open`. | Start a new restore with another new generation. |
+| A rebuilt runtime created the refused databases. | Rebuild it again with another new generation and the same source generation. |
+
+#### Repeating a Refused Recovery
+
+A refused database already archives under its generation, so its archive can be neither the source nor the target of another recovery. The repeat creates all databases of that restore again from their original archives. It deletes no archive.
+
+1. Correct the cause, set another new `archive_generation` and apply the infrastructure stage.
+2. Create a new records directory and run `close` with the directory of the refused generation. It prints the databases, their sources and the Keycloak changes that the repeat discards. After review, repeat it with the printed token:
 
    ```bash
-   kubectl get cluster -n trove trove-db -o jsonpath='{.spec.plugins[0].parameters.serverName}{"\n"}'
+   REFUSED="$RECORDS" RECORDS="${NEW_RECORDS:?}"
+   install -d -m 700 "$RECORDS"
+   recover close --cluster trove-db --repeat "$REFUSED"
+   recover close --cluster trove-db --repeat "$REFUSED" --confirm TOKEN
    ```
 
+   `--cluster` names at least the same databases as before. Name `both` when the other database was lost since then; the confirmation shows it as added. It is restored from the same generation as the others, because the site has one source generation, and loses the changes that it archived later. The step takes over the earlier sign-in record; without one, `keycloak-db` requires `--without-sign-in-record`.
+3. Continue with step 3 of [the restore](#replacing-a-cluster). `source_archive_generation` stays the generation of the original archives.
 
-Keep the reviewed archive generation and recovery source configuration with the recovery evidence.
-Restore only the verified artifact object versions with the provisioning role and reconcile their authorization and cleanup state before exposing the service.
+Artifacts keep their own bucket and are not part of this procedure. A restored database can lack the row of an artifact that was stored after its recovery point.
 
-The scheduled artifact copy and its keyring version record alone cannot establish those dependencies. The version-aware restore and reconciliation require a separately reviewed execution procedure and evidence of successful recovery.
+### Selective Repair
+
+To repair individual rows, a side cluster holds the Trove database at an earlier time. It archives nothing, no workload connects to it and the serving databases do not change. It reads the archives with the role `trove-db-side-restore`, which can read only the objects under `databases/trove-db`. It can also list the names, sizes and times of all objects in the backup bucket, but not their contents, because IAM authorizes the `HeadBucket` request that Barman sends first like a listing without a prefix.
+
+```bash
+recover side-restore --target 2026-12-01T10:00:00Z
+kubectl exec -it -n trove trove-db-side-1 -c postgres -- psql trove
+```
+
+Compare the rows, and run the reviewed SQL statements on `trove-db` by hand. Then remove the side cluster with its volume. The first command prints the exact targets and the confirmation token:
+
+```bash
+recover side-restore --remove
+recover side-restore --remove --confirm TOKEN
+```
+
+The cluster checks refuse an additional database, so remove the side cluster before the next setup stage.
 
 ## Argo CD and Site Values
 
@@ -1215,8 +1381,9 @@ The variable `staging_certificate` must match the environment, as described unde
 After [provisioning](#provisioning), use the `argocd` stage under [Operator Environment Setup](#operator-environment-setup)
 to establish the Helm release and persisted initial revision, then use
 `cluster-closed`, `candidate-staging`, certificate registration and private
-issuance stages. The `cluster` stage opens the verified consumer gate only
-after the independent serving and data authority checks. The setup descriptor
+issuance stages. The `cluster` stage starts the consumers without public access
+after the serving checks, and opens public access only after the data authority
+checks. The setup descriptor
 supplies the cluster backend and site variables and the isolated Kubernetes
 configuration.
 
@@ -1388,8 +1555,10 @@ A team creates its connection and approves its policy as for any route.
 Changing a value of `inference_provider` or the list of initial teams changes the route, so raise `generation` by one in the same apply; the operator Job stops on a changed route without its next generation.
 The next generation gets its own platform credential with the key of the previous generation's active credential, and a platform default that the Job selected follows it.
 The latest decision of an administrator stays: after an administrator revoked the credential that held the key, the next generation gets none and an administrator registers one, and a team whose latest assignment or default grant is revoked does not get it back, while one that an administrator restored keeps it.
+Revoking an earlier credential at any time also revokes every later one that still holds the key carried from it, so register the provider's new key on the current generation before revoking an old credential of a route in use.
+A key that a person enters counts as a new key in every route, so the revocation does not find a key that was entered again by hand. To withdraw a key itself, revoke it at the provider as well.
 A credential that never held a key, such as an unconfirmed one that was revoked, does not count as a revoked key.
-A write that the secret store refuses fails the Job, so the sync runs it again.
+A write or a lookup that the secret store refuses fails the Job, so the sync runs it again.
 Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.
 When the Job reports an unconfirmed credential, revoke it as a platform administrator and register one with the provider's key.
 
@@ -1544,8 +1713,49 @@ The next deployment from `main` replaces a feature-branch commit.
 ## Development Database Reset
 
 Development schemas target fresh databases, so a commit whose schema sources differ from the deployed commit stops the Deploy workflow.
-[`reset_aws_database.py`](tools/reset_aws_database.py) accepts `--backup-bucket` for inventory only. It refuses execution with managed backups. Reusing a server name with existing WAL is unsafe. Plan a separate replacement with a fresh archive name and preserve all previous prefixes.
-For isolated disposable dev, the command requires the initialized infrastructure state in the checkout to identify the same account, cluster and artifact bucket and specify the applied disposable recovery policy. It verifies the deployed disposable overlay and absence of scheduled or outstanding backup workloads. Verify the candidate and inspect the inventory from `TroveInfrastructure/aws/account`:
+[`reset_aws_database.py`](tools/reset_aws_database.py) deletes the Trove database with its volumes, all live artifacts and the platform inference credentials, and deploys the new commit on an empty database. The Keycloak database, the archives, the backup bucket and every other secret remain.
+
+The [platform inference credentials](#inference-provider) are the secrets `trove-dev-inference-platform-UUID`. Their names derive from the route, so the new database creates secrets with the same names, and Secrets Manager refuses a name that exists or is scheduled for deletion. The reset therefore deletes them without a recovery window. Keys that an administrator registered or rotated are lost; the operator Job imports the key from `inference-provider-key` again. A database that is later restored from an archive of an earlier generation refers to deleted secrets; an administrator then revokes its platform credential and registers another.
+
+Complete a restore up to `recover open` before a reset. [Repeat a refused recovery](#repeating-a-refused-recovery) of `keycloak-db` first, because the reset keeps that database.
+
+With bounded recovery, [`run_aws_procedure.py`](tools/run_aws_procedure.py) runs the whole reset under a new [archive generation](#archive-generations), from the preflight to the open site. Put the published `candidate.json` at the descriptor's `candidate` path, check out the candidate's commit in the dedicated checkout, and run from `TroveInfrastructure`:
+
+```sh
+python3 tools/run_aws_procedure.py "$SITE" reset
+```
+
+The command derives the generation, the digests, the certificate values and the activation record, and writes the [descriptor](#operator-environment-setup) and the variable files. With the private API setting, open a [`connect` session](#planning-and-applying) with the present descriptor before you replace the candidate, and keep it open until the command has finished. It asks for three approvals. At a terminal it waits for the hash of each. Without one it prints the review, the hash and the next command, and ends with status 3; continue with `--approve SHA256`.
+
+1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications, the runs of the certificate publisher and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb, and it names every other database cluster, workload or Service in the namespace that would not end with the site. The finished first publication Job of a newly provisioned site is among them and may be removed. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
+2. **Deletion** of what the inventory lists: the Trove database, its claims and volumes, the live artifacts and the platform credentials with their ARNs and version identifiers. The command repeats the checks of the preflight directly before it deletes anything. An inventory that has changed since its approval needs another one. The approval covers the exact candidate file, and of the storage only the listed objects, by their identifiers. Storage that appears later is kept, and the command stops and names it. Every listed EBS volume is deleted by its own identifier, also when its PersistentVolume is gone. One that stays attached is kept and named. Each credential is compared again directly before its own deletion. The site goes offline with the deletion. The command then closes the site for the new candidate, issues from the registered certificate, opens the site internally, starts the base backups, runs `reconcile` and `verify`, and confirms a run of the certificate publisher.
+3. **Public access**, the approval of the last `cluster` stage. The site stays offline until this approval, so a late one prolongs the outage. The command then checks that the site serves the candidate.
+
+Between the approvals a stage continues only when its plan holds exactly the changes of that stage. Except for the candidate and the paused sync, a change of the live root Application stops the command. Correct the root first. The site keeps its registered certificate. When cert-manager requests a certificate for it, the command stops.
+
+After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Five causes need more than that:
+
+- A failed run of the certificate publisher stops the preflight, the deletion, the internal stage and the public stage. Read its log, then delete that Job.
+- A changed tool needs its new commit as `configuration_revision` in the descriptor. An OpenTofu apply that ended early is finished with the unchanged tool first.
+- A state lock that an interrupted OpenTofu run left is removed by hand, as [Planning and Applying](#planning-and-applying) describes.
+- A request for the site's certificate stops every run until the request no longer exists.
+- A renewal that became due stops every stage that can create the Certificate, as [Renewal During a Reset](#renewal-during-a-reset) describes.
+
+When the inventory or the plan of the public stage changed, the command asks for that approval again.
+The daily backups run between 02:45 and 04:30 UTC. The command refuses the start and the deletion when this window or another scheduled backup falls into the next 90 minutes, the expected outage, and while a backup runs. The clock is checked again before the server stops and before the first deletion. After such a refusal, the database is intact, and a site that is already stopped can be brought back as under [Abandoning a Reset](#abandoning-a-reset). As long as the reviewed database is intact, a repeated command makes every check of the first one. Once the database is being deleted, the command continues inside the window with a warning, because the data is already incomplete and waiting only prolongs the outage. It still stops while a backup of `keycloak-db` or of the artifacts runs, and continues when it is repeated afterwards.
+
+Its records are in `trove-dev-operator/reset-GENERATION` next to the descriptor. The command runs only in `dev`. Every other environment keeps one approval per setup stage, and there the approval of public access and the confirmations of the [restore tool](#replacing-a-cluster) are entered at a terminal.
+
+For a diagnosis, `reset_aws_database.py` without `--yes` prints the inventory and changes nothing. Run it from `TroveInfrastructure/aws/account`:
+
+```bash
+./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
+  --environment dev --candidate candidate.json --new-generation "$ARCHIVE_GENERATION" \
+  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)" \
+  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)"
+```
+
+An isolated dev environment with disposable recovery has no generation. The command then takes `--no-backups` in place of `--new-generation` and `--backup-bucket`, and requires the applied disposable policy and the absence of every backup resource:
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
@@ -1553,8 +1763,48 @@ For isolated disposable dev, the command requires the initialized infrastructure
   --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)"
 ```
 
-Only after separate disposal approval, repeat with `--yes`. The command refuses a configured ObjectStore, archive plugin, backup schedule, copy CronJob or outstanding backup job. It pauses sync, rechecks the policy and backup workloads, deletes the Trove database, claims, associated volumes and live artifacts, then sets the candidate and restores sync. It preserves the backup bucket and its archive prefixes.
-Run the Deploy workflow again after the new commit is serving to verify it.
+Review the inventory and repeat the command with `--yes` after approval.
+
+### Renewal During a Reset
+
+The reset removes the Certificate `trove-main-tls-cert` and creates it again from the stored pair. Cert-manager requests a new certificate at once when the renewal time of that pair has passed, normally 30 days before it expires. The command records the renewal time before the deletion and checks it before each plan, apply and sync that can create the Certificate. Eight hours before that time it stops, and nothing of the stage is applied. A sync that a stage started can run for six hours after the command has ended.
+
+With an earlier deadline than the end of the reset, one renewal is the way to continue. It counts toward the [issuer's rate limit](#production-issuer-renewal) and needs its own approval. The Trove database is not involved, and the stored certificate stays valid meanwhile.
+
+1. If the command stopped before `certificate-issuance` completed, plan and apply that stage by itself:
+
+   ```sh
+   python3 tools/setup_aws_environment.py "$SITE" plan certificate-issuance --record "$RECORD"
+   python3 tools/setup_aws_environment.py "$SITE" apply certificate-issuance --record "$RECORD" --approve "$APPROVAL"
+   ```
+
+2. Wait until the Certificate is ready with a later `status.renewalTime`. Then delete the finished CertificateRequest, because the reset stops while an unknown one exists.
+3. Run the reset again. The internal stage starts the certificate publisher, which stores the new pair. The stage or the later check of the publisher then stops, because the descriptor names the earlier version.
+4. Read the new version from the publisher's log line `Confirmed TLS version`, and its fingerprint from [`verify_aws_certificate.py`](tools/verify_aws_certificate.py) with `--stored-only`. Write both into the descriptor as `current_version` and `leaf_sha256`, and run the reset again. It plans the stage with the new version.
+
+When the command had already asked for public access, only the steps 2 and 4 apply. The command then discards the activation record and the plan of the public stage, which name the earlier version, writes the record again and asks for another approval.
+
+Finish an interrupted opening of public access before the certificate is renewed, by repeating the command until eight hours before the renewal time. If the renewal came between, the command can neither complete nor plan the public stage, and the way out is to remove the runtime and build it again as under [Runtime Rebuild](#runtime-rebuild).
+
+### Abandoning a Reset
+
+A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, plan and apply `terraform/aws` with the earlier archive generation again through [`tofu-operator.sh`](aws/account/tofu-operator.sh), because the setup command refuses the infrastructure stage of a public site. The reset keeps the variables of the applied state:
+
+```bash
+PLAN="$OPERATOR_DIR/abandon.tfplan"
+TF_DATA_DIR="$OPERATOR_DIR/data-aws" ./tofu-operator.sh ../../terraform/aws --setup plan \
+  -var-file="$OPERATOR_DIR/reset-GENERATION/preflight-aws/site.tfvars.json" -out="$PLAN"
+TF_DATA_DIR="$OPERATOR_DIR/data-aws" ./tofu-operator.sh ../../terraform/aws --setup apply "$PLAN"
+```
+
+Then move the directory `reset-GENERATION` out of the operator directory, restore the earlier candidate and, from `previous-site.json` in that directory, the descriptor, and turn automated sync on:
+
+```bash
+./kubectl-operator.sh "$KUBECONFIG" kubectl patch application root-aws --namespace argocd --type merge \
+  --field-manager trove-deployment --patch '{"spec": {"syncPolicy": {"automated": {"prune": true, "selfHeal": true, "enabled": true}}}}'
+```
+
+The sync of the root turns the sync of `infrastructure` and `apps` on again, and the sync of `apps` starts the server. Argo CD does not repeat a sync that the reset ended. If one of the three shows a failed sync, start a new one, the root first, for example with `argocd app sync root-aws`.
 
 ## Development Sizing
 
@@ -1733,9 +1983,10 @@ kubectl exec -n trove trove-network-check-unlisted -- nslookup trove-db-rw.trove
 | `trove-server-service`, port 8080 | blocked | blocked | blocked |
 | Load balancer addresses, port 443 | not restricted | blocked | connected |
 | Storage endpoint addresses, port 443 | not restricted | blocked | connected |
-| `example.com`, port 443 | not restricted | blocked | blocked |
+| `example.com`, port 443 | not restricted | blocked | connected with an [inference provider](#inference-provider) on port 443 without `egress_cidrs`, otherwise blocked |
 
 `default` has no NetworkPolicies, so they do not restrict the egress of the `outside` pod.
+With an inference provider the server may connect to every public address on the port of `base_url`, 443 unless the URL names another. With `egress_cidrs` it reaches only those ranges; add an address of the provider and its port to `targets`, which `server-label` reaches and `unlisted` does not.
 The name lookup from `unlisted` succeeds: every pod in `trove` except the validator may query DNS.
 
 The validator has no egress and resolves names only through the loopback address.
@@ -1901,8 +2152,8 @@ Use both initialized directories for teardown and runtime removal. The default w
 
 For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_data" ./tofu-operator.sh ../../terraform/aws-cluster --infrastructure-data-dir "$infra_data"` before both `plan` and `apply`. The only partial plans allowed target `-target=helm_release.argocd` alone or followed by `-target=terraform_data.initial_revision`. Normal setup uses both. Teardown always requires a full destroy plan.
 
-1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop application writes, imports, cleanup and automated deployments, and verify a recovery point for both databases, their WAL, the retained artifacts and the required key versions. Verify the stored certificate and key privately, close the public consumers, suspend the publisher and establish independent old-publisher fencing before changing the registration or removing the cluster. Retain required log evidence and recovery copies before removing runtime resources.
-2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. Verify that the artifact and backup policies restrict writes to provisioning, public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop application writes, imports, cleanup and automated deployments, and verify a recovery point for both databases, their WAL, the retained artifacts and the required key versions. Then stop the public consumers while the archive generation is still the earlier one: set `public_access = false`, keep `certificate_serving_ready = true`, and apply a cluster plan with [`--close-public-access`](#archive-generations). Wait until the routes and the load balancer are gone. This has to come first, because `recover close` holds automated sync and a later cluster plan reaches no workload. The [internal state](#archive-generations) keeps Keycloak and the server configuration, which `close` needs; the closed state has neither. To record the accounts and stop the remaining writers, apply the new generation to the infrastructure and run `recover close --cluster both`, with `--previous-records` when a database came from an earlier restore. On a runtime whose own recovery was refused, leave `--previous-records` out and confirm the printed token; its archives do not become the source. Then run `SELECT pg_switch_wal()` in both databases and wait until that segment is archived, so that the restored data matches the closed environment. Verify the stored certificate and key privately, suspend the publisher and close the store with the provisioning-only policy before removing the cluster. Retain required log evidence and recovery copies before removing runtime resources.
+2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. It is refused while the state differs from AWS, for example because it lacks the readback of a new role's policy. An ordinary apply records the readback. Without one, first review and apply a `-refresh-only` plan with `runtime_access_fenced = false`. Verify that the artifact and backup policies restrict writes to provisioning, public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
 
    ```bash
    infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/fence.tfplan"
@@ -1926,7 +2177,7 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
    cluster_off apply "$OPERATOR_DIR/cluster-off.tfplan"
    ```
 
-4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
+4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. Keep `certificate_publisher_generation` unchanged, because the plan verifier compares the new generation of step 5 with the last applied one. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed.
 
    ```bash
    runtime_off plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=false -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-off.tfplan"
@@ -1938,7 +2189,24 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
    runtime_off apply "$OPERATOR_DIR/runtime-off.tfplan"
    ```
 
-5. Set `runtime_enabled = true` with the fence still applied. Review and apply the runtime creation plan through the operator, then refresh the infrastructure outputs for the new private API and endpoint addresses. Verify replacement role paths, trust, permissions and the new cluster issuer. Stop at the fenced runtime. Normal cluster installation and candidate deployment are unavailable in this recovery phase. The ordinary application overlays create database clusters, an internet-facing load balancer and scheduled workloads, and their WAL archival needs write access to the backup bucket. A separately reviewed recovery bootstrap must restore and qualify the retained data privately before application access can open.
+   Then end the registration of the stored certificate, which still names the former cluster and publisher generation. Set `ACCOUNT`, `REGION`, `TROVE_HOSTNAME`, `CERTIFICATE_ARN`, `CERTIFICATE_VERSION`, `CERTIFICATE_FINGERPRINT` and `FORMER_GENERATION` from the private environment record, `TRUST_ROOTS` to the reviewed roots and `RECORD` to a new absolute path in an existing directory outside the repository.
+
+   ```bash
+   end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "${ACCOUNT:?}" --region "${REGION:?}" --hostname "${TROVE_HOSTNAME:?}"
+        --arn "${CERTIFICATE_ARN:?}" --generation "${FORMER_GENERATION:?}" --version "${CERTIFICATE_VERSION:?}"
+        --fingerprint "${CERTIFICATE_FINGERPRINT:?}" --trust-roots "${TRUST_ROOTS:?}" --record "${RECORD:?}")
+   ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py plan "${end[@]}"
+   ```
+
+   After approval of the plan, set `APPROVAL` to its `plan_sha256` and run
+
+   ```bash
+   ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py apply "${end[@]}" --approve "${APPROVAL:?}"
+   ```
+
+   The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the registration lock and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
+
+5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a value that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The operator refuses the generation that the removed runtime had last applied. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the new private API addresses and the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
 
    ```bash
    infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-on.tfplan"
@@ -1948,9 +2216,40 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
 
    ```bash
    infra apply "$OPERATOR_DIR/runtime-on.tfplan"
+   infra plan -refresh-only -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/refresh.tfplan"
    ```
 
-6. Require verified restoration of both databases, current identities, artifact integrity and decryption, retained credential references, valid TLS, the candidate image digests, fresh sign-in and sign-out, and revocation before approving access. The operator blocks reopening until it can verify and consume independent recovery authorization bound to this environment, the restored runtime and the exact access-reopening plan. The normal installation procedure must not be used to bypass recovery.
+   After approval, run
+
+   ```bash
+   infra apply "$OPERATOR_DIR/refresh.tfplan"
+   ```
+
+6. Open the runtime. The plan may add only the DNS record, the deployment function's access entry and the open bucket policies. The operator refuses it unless the cluster state is empty, the load balancer addresses that the preceding fenced plan created have no association, no load balancer exists in the runtime's network and, with bounded recovery, no object, version, delete marker or upload exists under the archive names of the new generation. It repeats these checks immediately before apply. Afterwards approve the certificate store's policy for the new publisher role, as described under [TLS Registration and Runtime Fencing](#tls-registration-and-runtime-fencing).
+
+   ```bash
+   runtime_off plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=false -out="$OPERATOR_DIR/reopen.tfplan"
+   ```
+
+   After approval, run
+
+   ```bash
+   runtime_off apply "$OPERATOR_DIR/reopen.tfplan"
+   ```
+
+7. Restore both databases. Set `recovery_bootstrap` in the descriptor to both clusters and the source generation, and leave `activation_evidence` out. The source generation is the last one that the site served: the last for which `open` completed or, after a first setup or a reset, `reconcile`. A generation that was closed or restored but never opened is not one. After a refused recovery it is the generation of the original archives. The plan verifier refuses a new root with only one of them. Run the setup stages from `argocd` to `cluster`. For `certificate-registration`, record a new `retained_authorization` for the new cluster UID, generation and publisher role ID. The stage pauses the controllers itself. When a publisher wrote the current version, add `ended_registration` to it with the complete content of `RECORD`. The `cluster-closed` stage creates the databases from the end of their earlier archives, and the last stage leaves the site in the [internal state](#archive-generations). Then finish the restore with the `recover` function:
+
+   ```bash
+   recover close --cluster both
+   recover restore
+   recover sign-in-reset
+   recover reconcile
+   recover verify
+   recover open
+   ```
+
+   `close` adopts the restored databases and `restore` deletes nothing. The new Keycloak already runs on restored data, so it is no source for a sign-in record. Copy `sign-in-record.json` from the records directory of step 1 into the new, otherwise empty one, or pass `--without-sign-in-record` to `close`. When the source generation itself came from a restore, `close` also requires its records with `--previous-records`, or the printed `--confirm TOKEN` when they are lost. Here `open` waits for earlier access tokens and turns automated sync on, but starts no server.
+8. Write the activation record from the new data authority record, and run the `cluster` stage again. It starts the server and opens public access.
 
 Runtime teardown retains the existing storage and secret charges. Budgets and account-level spend stops remain in force. A stopped environment requires explicit recovery before any rebuild step that depends on its controllers or blocked permissions.
 

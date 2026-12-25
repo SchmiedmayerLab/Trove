@@ -1,0 +1,35 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Creates keycloak-db from the end of the WAL archive of an earlier archive generation
+# instead of an empty database. The site values name the source archive. The
+# cluster archives under the site's own generation, never into the source.
+# CloudNativePG reads the bootstrap only when it creates the cluster, so an
+# existing cluster is unchanged.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: Cluster
+      name: keycloak-db
+    patch: |
+      - op: remove
+        path: /spec/bootstrap/initdb
+      - op: add
+        path: /spec/bootstrap/recovery
+        value:
+          source: origin
+          database: keycloak
+          owner: keycloak
+          secret:
+            name: keycloak-postgres-credentials
+      - op: add
+        path: /spec/externalClusters
+        value:
+          - name: origin
+            plugin:
+              name: barman-cloud.cloudnative-pg.io
+              parameters:
+                barmanObjectName: trove-backup
+                serverName: REPLACE_SOURCE_SERVER

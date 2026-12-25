@@ -13,7 +13,7 @@ import VaporTesting
 
 extension AuthIntegrationTests {
     static func normalizedRoutes(from app: Application) -> Set<String> {
-        let healthRoute = "GET /\(apiBasePath)/health"
+        let healthRoutes = ["GET /\(apiBasePath)/health", "GET /\(apiBasePath)/health/ready"]
         return Set(
             app.routes.all.compactMap { route -> String? in
                 let path = route.path
@@ -29,7 +29,7 @@ extension AuthIntegrationTests {
                     }
                     .joined(separator: "/")
                 let normalized = "\(route.method.rawValue) /\(path)"
-                return normalized == healthRoute ? nil : normalized
+                return healthRoutes.contains(normalized) ? nil : normalized
             }
         )
     }

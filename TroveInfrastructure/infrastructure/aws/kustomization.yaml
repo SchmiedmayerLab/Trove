@@ -83,7 +83,7 @@ patches:
         value: "Host(`trove.example.org`)"
       - op: replace
         path: /spec/routes/1/match
-        value: "Host(`trove.example.org`) && PathPrefix(`/api`)"
+        value: "Host(`trove.example.org`) && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"
   - target:
       kind: IngressRoute
       name: auth-ingress

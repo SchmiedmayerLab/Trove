@@ -50,6 +50,11 @@ locals {
       service_account = "trove:trove-artifact-backup"
       managed         = []
     }
+    # The side cluster of a selective repair (AWS.md), which archives nothing.
+    trove-db-side-restore = {
+      service_account = "trove:trove-db-side"
+      managed         = []
+    }
     # The CronJob that runs TroveServer cleanup-artifacts.
     artifact-cleanup = {
       service_account = "trove:trove-artifact-cleanup"
@@ -106,9 +111,31 @@ locals {
     })
   }
 
+  # Reads the archives of the Trove database. Barman first calls HeadBucket,
+  # which IAM authorizes as s3:ListBucket without a prefix. IAM cannot tell it
+  # from a listing without a prefix, so the role can also list the names of
+  # every object in the bucket. A listing that names another prefix is denied.
+  side_restore_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = aws_s3_bucket.backups.arn
+        Condition = { StringLikeIfExists = { "s3:prefix" = ["databases/trove-db*"] } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.backups.arn}/databases/trove-db*"
+      },
+    ]
+  })
+
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
   workload_policies = var.runtime_enabled ? merge(local.database_backup_policies, {
     load-balancer-controller = local.load_balancer_controller_policy
+    trove-db-side-restore    = local.side_restore_policy
 
     # Exactly the bucket permissions from AWS.md. Changing versioning is not
     # granted here and is denied by the bucket policy.

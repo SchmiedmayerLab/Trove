@@ -37,6 +37,8 @@ extension InferenceConnectionService {
         let credentialID: UUID
         let versionID: UUID
         let expectedVersionID: UUID?
+        /// The credential whose key a new version carries.
+        var carriedFrom: UUID?
     }
 
     struct PlatformCredentialMetadata: Decodable, Sendable {
@@ -202,7 +204,9 @@ extension InferenceConnectionService {
         } prepareAuthority: {
             try await refreshPlatformCredentialAuthority(access)
         }
-        return (rotation, .init(credentialID: request.credentialID, versionID: request.versionID, target: target))
+        return (rotation, .init(
+            credentialID: request.credentialID, versionID: request.versionID, target: target, carriedFrom: request.carriedFrom
+        ))
     }
 
     func rotatePlatformCredential(
@@ -217,15 +221,16 @@ extension InferenceConnectionService {
     }
 
     /// Settles a first write whose outcome is unknown by locating the version that its attempt created, reading it and
-    /// verifying its binding. False when the vault cannot locate versions or the attempt created none.
+    /// verifying its binding. False when the vault cannot locate versions or the attempt created none. A lookup that the
+    /// secret store refuses is an error and leaves the attempt pending.
     func recoverPlatformCredentialFirstWrite(
         _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
     ) async throws -> Bool {
         let (rotation, binding) = try preparePlatformRotation(request, access: access)
         let located: ManagedCredentialVault.Reference?
         do {
-            located = try await rotation.vault.locateFirstWrite(binding.versionID) { submit in try submit() }
-        } catch ManagedCredentialVault.Failure.rejected {
+            located = try await rotation.locateFirstWrite(binding)
+        } catch ManagedCredentialVault.Failure.rejected("ResourceNotFoundException") {
             return false
         }
         guard let located else {

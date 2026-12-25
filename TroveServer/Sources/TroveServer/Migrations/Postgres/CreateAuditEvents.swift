@@ -124,7 +124,9 @@ struct CreateAuditEvents: AsyncMigration {
             AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL)
         OR (scope_kind = 'platform' AND outcome = 'succeeded' AND study_id IS NULL AND group_id IS NULL
             AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL
-            AND delegation_id IS NULL AND initiator_issuer IS NULL AND initiator_subject IS NULL)
+            AND delegation_id IS NULL AND ((initiator_issuer IS NULL AND initiator_subject IS NULL)
+                OR (action = '\(AuditEvent.Action.restoreReconciled.rawValue)'
+                    AND initiator_issuer IS NOT NULL AND initiator_subject IS NOT NULL)))
         OR (scope_kind = 'group' AND outcome = 'succeeded' AND study_id IS NULL AND group_id IS NOT NULL
             AND participant_id IS NULL AND source_binding_id IS NULL AND provider_registration_id IS NULL)
         OR (scope_kind = 'participant_source' AND study_id IS NULL AND group_id IS NULL
