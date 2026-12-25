@@ -364,14 +364,21 @@ def applied_root_spec(root):
 def redacted(text):
     """One line of cluster output for the operator, without what looks like a credential or an email address.
 
-    The generated passwords and keys are random words of at least 40 characters. Shorter words count when they are long and
-    contain a digit, so the line also loses identifiers and digests.
+    This covers values after a name such as password or token, also in quotes, Bearer and Basic credentials, and words of
+    credential characters that are long: at least 40 characters, as the generated passwords and keys have, or 20 with a
+    digit. The line therefore also loses identifiers and digests. Names of Java classes remain.
     """
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
+    if len(text) > 1000:
+        text = text[:1000].rpartition(" ")[0] or "[redacted]"
+    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+", r"\1 [redacted]", text)
+    text = re.sub(r"""(?i)((?:password|passwd|pwd|secret|token|key)[\w-]*\\?["']?\s*[:=]\s*)(?:\\?"[^"]*"?|\\?'[^']*'?|\S+)""",
+                  r"\1[redacted]", text)
     text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
     text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
-    text = re.sub(r"(?i)((?:password|secret|token|key)[\"']?\s*[:=]\s*)\S+", r"\1[redacted]", text)
-    text = re.sub(r"[A-Za-z0-9+/=_~-]{20,}", lambda word: "[redacted]" if len(word[0]) >= 40 or re.search(r"\d", word[0]) else word[0], text)
+    text = re.sub(r"[A-Za-z0-9+/=_~.-]{20,}", lambda word: "[redacted]" if re.search(r"\d", word[0]) or len(word[0]) >= 40 and
+                  not re.fullmatch(r"([a-z]+\.){2,}[A-Za-z]+\.?", word[0]) else word[0], text)
     return text[:300]
 
 

@@ -1822,7 +1822,15 @@ class RuntimeTests(unittest.TestCase):
                     self.assertNotIn(value, runtime.redacted(line))
         for line, shown in (
                 ("a" * 43 + " b", "[redacted] b"), ("password=short next", "password=[redacted] next"),
-                ('"secret" : "short",', '"secret" : [redacted]'), ("postgres://user:short@host/db", "[redacted]"),
+                ('"secret" : "short",', '"secret" : [redacted],'),
+                ('KEYCLOAK_CLIENT_SECRET="aaaa bbbb" next', "KEYCLOAK_CLIENT_SECRET=[redacted] next"),
+                ("password='aaaa bbbb", "password=[redacted]"), (r'{\"password\": \"aa bb\", \"x\": 1}', r'{\"password\": [redacted], \"x\": 1}'),
+                ("secret value Ab1.8Q~xYz-abcdefghi.JKLmnoPQRst", "secret value [redacted]"),
+                ("Authorization: Bearer abcDEFghiJKLmno", "Authorization: Bearer [redacted]"),
+                ("token: basic YWJjOmRlZg==, next", "token: [redacted] [redacted], next"),
+                ("de.adorsys.keycloak.config.exception.ImportProcessingException: x",
+                 "de.adorsys.keycloak.config.exception.ImportProcessingException: x"),
+                ("x " * 495 + "a" * 39 + "b" * 39, ("x " * 150)), ("a" * 1_000_000, "[redacted]"), ("postgres://user:short@host/db", "[redacted]"),
                 ("Key (email)=(someone@example.test) exists", "Key (email)=([redacted]) exists"),
                 ("\x1b[31m ResourceAlreadyExistsException\x00", "[31m ResourceAlreadyExistsException"), ("é" * 400, "é" * 300)):
             self.assertEqual(runtime.redacted(line), shown)
