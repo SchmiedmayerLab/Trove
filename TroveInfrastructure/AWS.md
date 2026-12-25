@@ -1666,34 +1666,30 @@ The [platform inference credentials](#inference-provider) are the secrets `trove
 
 Complete a restore up to `recover open` before a reset. [Repeat a refused recovery](#repeating-a-refused-recovery) of `keycloak-db` first, because the reset keeps that database.
 
-With bounded recovery the reset takes a new [archive generation](#archive-generations). Run it from `TroveInfrastructure/aws/account`:
+With bounded recovery, [`run_aws_procedure.py`](tools/run_aws_procedure.py) runs the whole reset under a new [archive generation](#archive-generations), from the preflight to the open site. Put the published `candidate.json` at the descriptor's `candidate` path, check out the candidate's commit in the dedicated checkout, and run from `TroveInfrastructure`:
 
-```bash
-reset() {
-  ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
-    --environment dev --candidate candidate.json --new-generation "$ARCHIVE_GENERATION" \
-    --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)" \
-    --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)" "$@"
-}
+```sh
+python3 tools/run_aws_procedure.py "$SITE" reset
 ```
 
-1. Run `reset --record reset.json` and review the inventory. It lists the platform credentials with their ARNs and version identifiers, never their values. It requires empty archive prefixes for the new generation, databases that still use their earlier names and working WAL archiving of `keycloak-db`. Volumes that a restore kept must be removed first.
-2. Apply the infrastructure stage with the new generation.
-3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, stops the server, checks the inventory again, deletes the database, the artifacts and the recorded platform credentials, waits until their names are gone, and sets the new revision. It refuses a credential that was added, rotated or removed since the inventory; record and review a new one. After a refusal or an interruption, automated sync stays off and the server stays stopped. Correct the cause and repeat the command; it deletes what is left. To [abandon the reset](#abandoning-a-reset), the database must still exist and must not be in deletion.
-4. Apply the cluster stage with the new generation. Remove `trove-db` from `recovery_bootstrap` when an earlier restore set it, because the database would otherwise be created from the earlier archive.
-5. Run `reset --inventory reset.json --yes` again. It turns automated sync on, waits for both databases under their new names and starts a base backup of each.
-6. Run `recover reconcile --reset-record reset.json` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.
-7. Run the Deploy workflow again to verify the new commit.
+The command derives the generation, the digests, the certificate values and the activation record, and writes the [descriptor](#operator-environment-setup) and the variable files. It asks for three approvals. At a terminal it waits for the hash of each. Without one it prints the review, the hash and the next command, and ends with status 3; continue with `--approve SHA256`.
 
-A site with an active certificate passes through the [closed state](#archive-generations) in step 4. An active certificate requires root and infrastructure Applications that have synchronized the candidate, and after step 3 they have not synchronized the new one. The inventory and step 3 say so. In step 4, before step 5:
+1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
+2. **Deletion** of what the inventory lists: the Trove database, the live artifacts and the platform credentials with their ARNs and version identifiers. An inventory that has changed since its approval needs another one. The site goes offline with the deletion. The command then closes the site for the new candidate, issues from the registered certificate, opens the site internally, starts the base backups, runs `reconcile` and `verify`, and confirms a run of the certificate publisher.
+3. **Public access**, the approval of the last `cluster` stage. The command then checks that the site serves the candidate.
 
-1. Leave `certificate_generation` and `certificate_candidate` unset, set `certificate_serving_ready = false` and `public_access = false`, and pass `--close-public-access` before both `plan` and `apply`. The new candidate then synchronizes with the empty database.
-2. In the descriptor, set the new candidate and archive generation, set `database_evidence` to `reset.json` and leave `activation_evidence` out. The registration of the certificate stays valid, because the cluster and its serving Secret remain. The certificate `source` is `retained`, with the current version and fingerprint.
-3. Run the [setup command](#planning-and-applying) from `certificate-issuance` to `cluster`. It leaves the site in the internal state, whose server configuration step 5, `reconcile` and `verify` need.
+Between the approvals a stage continues only when its plan holds exactly the changes of that stage. The site keeps its registered certificate. When cert-manager requests a certificate for it, the command stops.
 
-After step 6, write the activation record and run the `cluster` stage again. It starts the server and opens public access.
+After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Its records are in `trove-dev-operator/reset-GENERATION` next to the descriptor. The command runs only in `dev`. Every other environment keeps one approval per setup stage, and there the approval of public access and the confirmations of the [restore tool](#replacing-a-cluster) are entered at a terminal.
 
-When the cluster stage was applied before step 3, a database already archives into the new generation. The reset refuses it; start again with another generation.
+For a diagnosis, `reset_aws_database.py` without `--yes` prints the inventory and changes nothing. Run it from `TroveInfrastructure/aws/account`:
+
+```bash
+./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
+  --environment dev --candidate candidate.json --new-generation "$ARCHIVE_GENERATION" \
+  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)" \
+  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)"
+```
 
 An isolated dev environment with disposable recovery has no generation. The command then takes `--no-backups` in place of `--new-generation` and `--backup-bucket`, and requires the applied disposable policy and the absence of every backup resource:
 
@@ -1707,7 +1703,7 @@ Review the inventory and repeat the command with `--yes` after approval.
 
 ### Abandoning a Reset
 
-A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, apply the infrastructure stage with the earlier archive generation again if step 2 changed it, then turn automated sync on:
+A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, apply the infrastructure stage with the earlier archive generation again, move the directory `reset-GENERATION` out of the operator directory, restore the earlier candidate and, from `previous-site.json` in that directory, the descriptor, then turn automated sync on:
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" kubectl patch application root-aws --namespace argocd --type merge \

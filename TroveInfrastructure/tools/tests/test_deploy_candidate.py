@@ -160,7 +160,7 @@ class DeployCandidateTests(unittest.TestCase):
     def test_stops_on_a_schema_difference(self):
         for revision, deployed in ((self.schema, self.later), (self.operator, self.feature), (self.schema, self.operator)):
             with self.subTest(revision=revision, deployed=deployed):
-                with self.assertRaisesRegex(deploy_candidate.Stop, "reset_aws_database.py"):
+                with self.assertRaisesRegex(deploy_candidate.Stop, "run_aws_procedure.py"):
                     self.plan(revision, deployed)
 
     def test_stops_when_the_instance_does_not_report_its_revision(self):

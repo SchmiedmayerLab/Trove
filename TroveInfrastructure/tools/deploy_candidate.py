@@ -47,7 +47,7 @@ FIRST_DEPLOYMENT = ("The instance does not report its revision at {url}. "
 EARLIER_COMMIT = ("{revision} is an ancestor of the deployed commit {deployed}. Returning to an earlier commit is the "
                   "operator command under Revision and Image Digests in TroveInfrastructure/AWS.md.")
 SCHEMA_CHANGE = ("The database schema differs between the deployed commit {deployed} and {revision} in {paths}. "
-                 "Reset the development database with tools/reset_aws_database.py as described under "
+                 "Reset the development environment with tools/run_aws_procedure.py as described under "
                  "Development Database Reset in TroveInfrastructure/AWS.md, then run the deployment again.")
 
 
