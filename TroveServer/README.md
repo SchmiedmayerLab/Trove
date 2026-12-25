@@ -377,18 +377,20 @@ seconds after each answer. Each of these requests checks the session and the cur
 study, and the release authorizes the export completely. A ready download expires 90 seconds after
 it became ready, or 15 minutes after the last request to release it. The authorization of a release
 has to end within these 15 minutes, also when its access token expires meanwhile. If no request gets
-a connection for 90 seconds, a ready download ends and has to be started again. If the server
-process that sends a browser download stops, the web app shows the download as running until the
-researcher cancels it or closes the page.
+a connection for 90 seconds, a ready download ends and has to be started again. After a release, the
+web app follows the rest of the download for at most 120 seconds, and the download itself continues
+after that. If the server process that sends a browser download stops, the web app shows the
+download as running until the researcher cancels it or closes the page.
 
 A download needs a valid token when it starts. From then on each part asks Keycloak whether the
 session of that token is active and the researcher still has access to the study, so a download can
-take longer than the token lasts and ends at the next part after a logout. This applies to the web
-app and the command line. The progress and the release of a browser download follow the same rule. A
-token without a session authorizes parts only until it expires. While Keycloak does not answer, a
-part of a download with a session is asked for again up to five times, ten seconds apart, and then
-the download ends. If Keycloak does not answer while a download is created or started, the request
-is answered with 503, and the researcher starts the download again.
+take longer than the token lasts and ends at the next part after a logout. A session counts as
+active for at most 24 hours after its sign-in. This applies to the web app and the command line. The
+progress and the release of a browser download follow the same rule. A token without a session
+authorizes parts only until it expires. While Keycloak does not answer, a part of a download with a
+session is asked for again up to five times, ten seconds apart, and then the download ends. If
+Keycloak does not answer while a download is created or started, the request is answered with 503,
+and the researcher starts the download again.
 
 SQLite serves only tests and the iOS UI tests. It allows one writer, so a lease is not renewed while
 a publication writes, and a publication there has to finish within five minutes.

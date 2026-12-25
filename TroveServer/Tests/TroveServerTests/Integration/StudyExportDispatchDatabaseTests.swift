@@ -299,7 +299,8 @@ extension StudyExportDispatchDatabaseTests {
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
             let request = try await database.transaction { transaction in
                 let transactionSQL = try #require(transaction as? any SQLDatabase)
-                try #require(try await StudyExportExecution(sql: transactionSQL).release(lease))
+                // The failure ends its attempt in this transaction, which stays open until the request waits for it.
+                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: transaction)
                 let request = Task {
                     try await database.transaction { transaction in
                         let sql = try #require(transaction as? any SQLDatabase)

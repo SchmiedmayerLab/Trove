@@ -25,8 +25,10 @@ extension StudyExportBrowserDownloadTests.Transfer {
 
 
 extension StudyExportBrowserDownloadTests {
-    /// The researcher as authenticated with a token that has expired since.
-    private static func authenticated(sessionID: String?) -> AuthContext {
+    /// The researcher as authenticated with a token that has expired since, unless a test needs a valid one.
+    private static func authenticated(
+        sessionID: String?, clientID: String = KeycloakClientPolicy.defaultDashboardClientID, expiresAt: Date = Date(timeIntervalSince1970: 1)
+    ) -> AuthContext {
         AuthContext(
             issuer: TestApp.issuer,
             subject: "researcher-test-user",
@@ -35,8 +37,8 @@ extension StudyExportBrowserDownloadTests {
             groups: FrozenStudyExportTests.groups,
             researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
-            executingClientID: KeycloakClientPolicy.defaultDashboardClientID,
-            tokenExpiresAt: Date(timeIntervalSince1970: 1),
+            executingClientID: clientID,
+            tokenExpiresAt: expiresAt,
             sessionID: sessionID
         )
     }
@@ -145,25 +147,37 @@ extension StudyExportBrowserDownloadTests {
             validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
         ) { app, researcher in
             let owner = try await Self.token(session: UUID())
-            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let study = try await TaskCompletionFixture.assign(app: app, researcher: researcher).study
+            let path = try await FrozenTaskExportTests.create(study, app: app, bearer: owner)
+            let id = try #require(path.split(separator: "/").last.map(String.init)).requireId()
+            let tokenOnly = Self.authenticated(sessionID: nil, clientID: "trove-cli", expiresAt: .distantFuture)
+            let manifest = try await AuthContext.$current.withValue(tokenOnly) {
+                try await app.grove[StudyService.self].executeStudyExport(studyID: study, id: id, archiveSegmentSize: 512)
+            }
+            let byteCount = try #require(manifest.byteCount)
+            try #require(byteCount > 1024)
             let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
             let controller = Controller(grove: app.grove, browserDownloads: downloads)
-            let input = Operations.DownloadStudyExport.Input(
-                path: .init(studyId: export.manifest.studyId, exportId: export.manifest.id)
-            )
-            let (complete, stopped) = try await AuthContext.$current.withValue(Self.authenticated(sessionID: UUID().uuidString)) {
-                (try await controller.downloadStudyExport(input), try await controller.downloadStudyExport(input))
+            let download = { @Sendable (actor: AuthContext) async throws -> HTTPBody in
+                try await AuthContext.$current.withValue(actor) {
+                    try await controller.downloadStudyExport(.init(path: .init(studyId: study.uuidString, exportId: manifest.id))).ok.body.binary
+                }
             }
-            #expect(try await Data(collecting: complete.ok.body.binary, upTo: export.data.count) == export.data)
+            let archive = try await Data(collecting: download(tokenOnly), upTo: byteCount)
+            #expect(archive.count == byteCount)
+            let expired = Self.authenticated(sessionID: UUID().uuidString)
+            #expect(try await Data(collecting: download(expired), upTo: byteCount) == archive)
+
+            var parts = try await download(expired).makeAsyncIterator()
+            let first = try #require(try await parts.next())
+            #expect(first.count < byteCount)
             await sessions.revoke()
             await #expect {
-                _ = try await Data(collecting: stopped.ok.body.binary, upTo: export.data.count)
+                _ = try await parts.next()
             } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
 
             await #expect {
-                try await AuthContext.$current.withValue(Self.authenticated(sessionID: nil)) {
-                    _ = try await controller.downloadStudyExport(input)
-                }
+                _ = try await download(Self.authenticated(sessionID: nil, clientID: "trove-cli"))
             } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
         }
     }
@@ -226,7 +240,9 @@ extension StudyExportBrowserDownloadTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil))
     func aReadyTransferOutlastsItsAuthorizationForALimitedTime() async throws {
         let sessions = Sessions()
-        let configuration = try Self.configuration(sessions)
+        var settings = try Self.configuration(sessions)
+        settings.idleSeconds = 90
+        let configuration = settings
         try await PublicationWorkflowFixtures.withApp(
             validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
         ) { app, researcher in
@@ -239,11 +255,7 @@ extension StudyExportBrowserDownloadTests {
             await sessions.pauseVerification()
             async let pending = transfer.release(on: app)
             do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                try #require(await sessions.isWaiting)
+                try await sessions.waitUntilPaused()
                 let remaining = try await transfer.remainingSeconds(on: app)
                 #expect(remaining > configuration.releaseSeconds - 60 && remaining <= configuration.releaseSeconds)
             } catch {
