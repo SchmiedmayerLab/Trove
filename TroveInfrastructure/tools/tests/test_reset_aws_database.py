@@ -672,6 +672,21 @@ class ResetTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([item["spec"]["cluster"]["name"] for item in final["created"]], ["trove-db", "keycloak-db", "trove-db"])
 
+    def test_an_active_certificate_closes_the_site_before_the_cluster_stage(self):
+        for active in (True, False):
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as directory:
+                fake = generation_state()
+                fake["apps"]["root-aws"]["spec"]["source"]["kustomize"] = {"patches": [{"patch": (
+                    'value: ["../components/certificate-publication"' + (', "../components/certificate-issuance"]' if active else "]"))}]}
+                record = self.inventory_record(directory)
+                shown, _, _ = self.run_reset(*NEW_GENERATION, fake=copy.deepcopy(fake) | {
+                    "outputs": generation_state(applied=False)["outputs"]})
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+                self.assertEqual("Certificate: active. The cluster stage closes the site first" in shown.stdout, active)
+                deleted, _, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                self.assertEqual(deleted.returncode, 0, deleted.stderr)
+                self.assertEqual("The cluster stage closes the site first" in deleted.stdout.split("Apply the cluster stage")[1], active)
+
     def test_new_generation_rerun_after_a_failed_bucket_deletion_completes_before_finish(self):
         with tempfile.TemporaryDirectory() as directory:
             record = self.inventory_record(directory)

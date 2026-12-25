@@ -1670,7 +1670,13 @@ reset() {
 6. Run `recover reconcile --reset-record reset.json` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.
 7. Run the Deploy workflow again to verify the new commit.
 
-When step 4 leaves the site [closed](#archive-generations), for example because it also changes the certificate configuration, its plan needs `--close-public-access`. Then complete the certificate stages, set `database_evidence` in the descriptor to `reset.json` and run the `cluster` stage without activation evidence before step 5. The second part of the reset, `reconcile` and `verify` need the server configuration, which the closed site does not have. After step 6, run the `cluster` stage with the evidence.
+A site with an active certificate passes through the [closed state](#archive-generations) in step 4. An active certificate requires root and infrastructure Applications that have synchronized the candidate, and after step 3 they have not synchronized the new one. The inventory and step 3 say so. In step 4, before step 5:
+
+1. Leave `certificate_generation` and `certificate_candidate` unset, set `certificate_serving_ready = false` and `public_access = false`, and pass `--close-public-access` before both `plan` and `apply`. The new candidate then synchronizes with the empty database.
+2. In the descriptor, set the new candidate and archive generation, set `database_evidence` to `reset.json` and leave `activation_evidence` out. The registration of the certificate stays valid, because the cluster and its serving Secret remain. The certificate `source` is `retained`, with the current version and fingerprint.
+3. Run the [setup command](#planning-and-applying) from `certificate-issuance` to `cluster`. It leaves the site in the internal state, whose server configuration step 5, `reconcile` and `verify` need.
+
+After step 6, write the activation record and run the `cluster` stage again. It starts the server and opens public access.
 
 When the cluster stage was applied before step 3, a database already archives into the new generation. The reset refuses it; start again with another generation.
 

@@ -614,6 +614,8 @@ def main() -> None:
     if arguments.new_generation:
         print(f"  New archive generation: {arguments.new_generation}")
         print("  Kept: the backup bucket with every earlier archive, the keyrings and the Keycloak database")
+        if certificate_active():
+            print(f"  Certificate: active. {CLOSED_FIRST}")
     if not arguments.yes:
         if arguments.record is not None:
             write_record(arguments.record, policy_evidence)
@@ -638,6 +640,15 @@ def main() -> None:
     root.patch({"spec": {"syncPolicy": {"automated": policy}}})
     print(f"Set root-aws to {revision} and turned its automated sync on again.")
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
+
+
+CLOSED_FIRST = ("The cluster stage closes the site first, without certificate generation and candidate, because an active certificate "
+                "requires a synchronized candidate. Then run the setup stages from certificate-issuance.")
+
+
+def certificate_active() -> bool:
+    """Whether the cluster stage applied last rendered the platform certificate into the root Application."""
+    return "../components/certificate-issuance" in json.dumps(application("root-aws")["spec"]["source"])
 
 
 def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket, backup_bucket, found, candidate) -> None:
@@ -669,6 +680,8 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
         replace_record(Path(arguments.inventory), record)
         print(f"Set root-aws to {revision} with automated sync paused. Apply the cluster stage with the new "
               "archive generation, then run the reset again with --yes to finish.")
+        if certificate_active():
+            print(CLOSED_FIRST)
         return
     deleted = record["deleted"]
     if (found["cluster_uid"] == record["trove_db_uid"] or deleted.get("revision") != revision or
