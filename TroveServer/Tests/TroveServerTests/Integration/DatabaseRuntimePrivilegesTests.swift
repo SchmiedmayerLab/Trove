@@ -18,42 +18,6 @@ import Vapor
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires an isolated PostgreSQL test database"))
 struct DatabaseRuntimePrivilegesTests {
     @Test
-    func minimallyPrivilegedActualLoginIsAccepted() async throws {
-        try await Self.withRuntime { fixture in
-            let sql = try #require(fixture.database as? any SQLDatabase)
-            let result = try await sql.raw("SELECT current_user::text AS effective, session_user::text AS authenticated").first()
-            let row = try #require(result)
-            #expect(try row.decode(column: "effective", as: String.self) == fixture.role)
-            #expect(try row.decode(column: "authenticated", as: String.self) == fixture.role)
-            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
-            for table in [
-                "study_delegations", "study_publication_candidates", "source_installations", "source_identity_keys", "source_identity_key_envelopes"
-            ] {
-                let permissions = try #require(try await sql.raw("""
-                    SELECT has_table_privilege(current_user, \(bind: table), 'SELECT')
-                        AND has_table_privilege(current_user, \(bind: table), 'INSERT') AS allowed
-                    """)
-                    .first())
-                #expect(try permissions.decode(column: "allowed", as: Bool.self))
-            }
-            try await sql.raw("UPDATE study_delegations SET revoked_at = CURRENT_TIMESTAMP WHERE false").run()
-            let groups = try await Group.query(on: fixture.database).count()
-            #expect(groups == 0)
-            let event = AuditEvent(
-                context: .init(actor: .init(issuer: "https://identity.example/realm", subject: "runtime-participant")),
-                action: .sourceRegistered,
-                scope: .participantSource(participantID: UUID(), sourceBindingID: UUID()),
-                target: .init(id: UUID())
-            )
-            _ = try await fixture.database.transaction { transaction in
-                try await AuditRepository.recordMutation(event, on: transaction)
-            }
-            let retained = try #require(try await sql.raw("SELECT scope_kind FROM audit_events WHERE id = \(bind: event.id)").first())
-            #expect(try retained.decode(column: "scope_kind", as: String.self) == "participant_source")
-        }
-    }
-
-    @Test
     func databaseOwnerIsRejected() async throws {
         try await TestApp.withApp { app, _ in
             await Self.expectRejected(on: app.db)
@@ -88,7 +52,9 @@ struct DatabaseRuntimePrivilegesTests {
         "DELETE FROM clinical_questionnaire_contexts WHERE false", "TRUNCATE clinical_point_derivations",
         "UPDATE clinical_attribution_commands SET target_intent = target_intent WHERE false",
         "DELETE FROM clinical_attribution_commands WHERE false", "TRUNCATE clinical_attribution_commands",
-        "SELECT name FROM _fluent_migrations"
+        "UPDATE collection_omissions SET profile = profile WHERE false",
+        "DELETE FROM collection_omission_reasons WHERE false", "TRUNCATE collection_omission_targets",
+        "SELECT public.trove_check_omission_admission_order()", "SELECT name FROM _fluent_migrations"
     ])
     func actualRuntimeCannotMutateProtectedRecords(statement: String) async throws {
         try await Self.withRuntime { fixture in
@@ -125,6 +91,7 @@ struct DatabaseRuntimePrivilegesTests {
                 )
                 """)
                 .run()
+            try await Self.appendOmission(on: sql, sourceID: id, publication: publication, consent: consent, enrollment: enrollment)
             try await sql.raw("UPDATE source_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = \(bind: id)").run()
             let row = try #require(try await sql.raw("SELECT participant_id, revoked_at FROM source_bindings WHERE id = \(bind: id)").first())
             #expect(try row.decode(column: "participant_id", as: UUID.self) == participant.requireId())
@@ -188,7 +155,8 @@ struct DatabaseRuntimePrivilegesTests {
         "UPDATE (identifier_value) ON public.clinical_source_records", "DELETE ON public.clinical_record_events",
         "UPDATE ON public.clinical_attribution_commands", "DELETE ON public.clinical_retraction_reversals",
         "TRUNCATE ON public.clinical_output_bindings", "UPDATE ON public.clinical_record_retractions",
-        "UPDATE ON public.clinical_questionnaire_contexts", "DELETE ON public.clinical_point_derivations"
+        "UPDATE ON public.clinical_questionnaire_contexts", "DELETE ON public.clinical_point_derivations",
+        "EXECUTE ON FUNCTION public.trove_check_omission_admission_order()"
     ])
     func excessiveDirectPrivilegesAreRejected(grant: String) async throws {
         try await Self.withRuntime { fixture in
@@ -310,16 +278,19 @@ extension DatabaseRuntimePrivilegesTests {
 
 extension DatabaseRuntimePrivilegesTests {
     struct RuntimeFixture: Sendable {
-        let database: any Database
-        let operatorDatabase: any Database
+        let runtimeApp: Application
+        let operatorApp: Application
         let admin: any SQLDatabase
         let role: String
         let databaseName: String
+
+        var database: any Database { runtimeApp.db }
+        var operatorDatabase: any Database { operatorApp.db }
     }
 
-    static func expectRejected(on database: any Database) async {
+    static func expectRejected(on database: any Database, mode: DatabaseRuntimePrivileges.Mode = .serving) async {
         await #expect {
-            try await DatabaseRuntimePrivileges.validate(on: database)
+            try await DatabaseRuntimePrivileges.validate(on: database, mode: mode)
         } throws: { error in
             guard let abort = error as? Abort else {
                 return false
@@ -328,7 +299,10 @@ extension DatabaseRuntimePrivilegesTests {
         }
     }
 
-    static func withRuntime(_ body: @escaping @Sendable (RuntimeFixture) async throws -> Void) async throws {
+    static func withRuntime(
+        mode: DatabaseRuntimePrivileges.Mode = .serving,
+        _ body: @escaping @Sendable (RuntimeFixture) async throws -> Void
+    ) async throws {
         try await TestApp.withApp { app, _ in
             let admin = try #require(app.db as? any SQLDatabase)
             let result = try await admin.raw("SELECT current_database() AS name").first()
@@ -337,9 +311,9 @@ extension DatabaseRuntimePrivilegesTests {
             let password = UUID().uuidString
             try await Self.createLogin(role: role, password: password, on: admin)
             do {
-                try await Self.grantRuntime(role: role, databaseName: databaseName, on: admin)
-                try await Self.withLogin(role: role, password: password, databaseName: databaseName) { database in
-                    try await body(.init(database: database, operatorDatabase: app.db, admin: admin, role: role, databaseName: databaseName))
+                try await Self.grantRuntime(role: role, databaseName: databaseName, on: admin, mode: mode)
+                try await Self.withLogin(role: role, password: password, databaseName: databaseName) { runtimeApp in
+                    try await body(.init(runtimeApp: runtimeApp, operatorApp: app, admin: admin, role: role, databaseName: databaseName))
                 }
             } catch {
                 try await Self.removeRole(role, databaseName: databaseName, on: admin)
@@ -358,20 +332,28 @@ extension DatabaseRuntimePrivilegesTests {
         }
     }
 
-    private static func grantRuntime(role: String, databaseName: String, on sql: any SQLDatabase) async throws {
+    private static func grantRuntime(
+        role: String, databaseName: String, on sql: any SQLDatabase, mode: DatabaseRuntimePrivileges.Mode
+    ) async throws {
         try await sql.raw("REVOKE TEMPORARY ON DATABASE \(ident: databaseName) FROM PUBLIC").run()
         try await sql.raw("GRANT CONNECT ON DATABASE \(ident: databaseName) TO \(ident: role)").run()
         try await sql.raw("GRANT USAGE ON SCHEMA public TO \(ident: role)").run()
+        if mode == .cleanup {
+            try await StudyExportPrivilegesTests.grantCleanup(role: role, on: sql)
+            return
+        }
+        try await grantExportRuntime(role, on: sql)
         try await sql.raw("""
             GRANT SELECT, INSERT, UPDATE, DELETE ON public.groups, public.studies, public.components,
                 public.component_schedules, public.participants, public.invitation_codes,
-                public.enrollments, public.stored_artifacts TO \(ident: role)
+                public.stored_artifacts, public.notification_devices TO \(ident: role)
             """)
             .run()
         try await sql.raw("""
             GRANT SELECT, INSERT ON public.audit_events, public.published_studies, public.study_delegations, public.study_publication_candidates,
                 public.enrollment_consents, public.source_bindings, public.source_installations,
                 public.source_identity_keys, public.source_identity_key_envelopes,
+                public.task_sessions, public.task_completions, public.task_failures, public.task_excusals,
                 public.clinical_events, public.clinical_event_representations,
                 public.clinical_event_nodes, public.clinical_point_facts, public.study_data_grants,
                 public.clinical_source_records, public.clinical_record_events, public.clinical_output_bindings,
@@ -383,9 +365,19 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("GRANT UPDATE (revoked_at) ON public.source_bindings TO \(ident: role)").run()
         try await sql.raw("GRANT UPDATE (revoked_at) ON public.source_installations TO \(ident: role)").run()
         try await sql.raw("GRANT UPDATE (revoked_at) ON public.study_delegations TO \(ident: role)").run()
+        try await grantEnrollments(role: role, on: sql)
+        try await sql.raw("GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO \(ident: role)").run()
+        try await sql.raw("GRANT SELECT, INSERT ON public.study_lifecycle_transitions TO \(ident: role)").run()
         try await grantLanguageApprovals(role: role, on: sql)
         try await grantTaskOccurrences(role: role, on: sql)
-        try await grantStudyExecution(role: role, on: sql)
+        try await sql.raw("""
+            GRANT SELECT, INSERT ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets
+                TO \(ident: role)
+            """)
+            .run()
+        try await sql.raw("REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, \(ident: role)").run()
+        try await AccountAttributeTests.grantRuntime(role: role, on: sql)
+        try await grantAuthoringRuntime(role: role, on: sql)
         try await grantInferenceRuntime(role: role, on: sql)
         try await grantIntegrationRuntime(role: role, on: sql)
         try await ProviderCollectionPrivilegesTests.grantRuntime(role: role, on: sql)
@@ -465,18 +457,18 @@ extension DatabaseRuntimePrivilegesTests {
         role: String,
         password: String,
         databaseName: String,
-        _ body: @Sendable (any Database) async throws -> Void
+        _ body: @Sendable (Application) async throws -> Void
     ) async throws {
         let rawPort = try #require(Environment.get("TROVE_TEST_POSTGRES_PORT"))
         let port = try #require(Int(rawPort))
         try #require((1024...65535).contains(port))
-        let app = try await Application.make(.testing)
+        let app = try await TestApp.makeApplication()
         do {
             let configuration = SQLPostgresConfiguration(
                 hostname: "127.0.0.1", port: port, username: role, password: password, database: databaseName, tls: .disable
             )
-            app.databases.use(.postgres(configuration: configuration), as: .psql, isDefault: true)
-            try await body(app.db)
+            DatabaseConfiguration.configurePostgres(for: app, configuration: configuration, maxConnectionsPerEventLoop: 2)
+            try await body(app)
             try await app.asyncShutdown()
         } catch {
             try? await app.asyncShutdown()

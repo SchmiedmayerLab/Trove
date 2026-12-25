@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import FluentPostgresDriver
 import SQLKit
+import Testing
+@testable import TroveServer
 
 
 extension DatabaseRuntimePrivilegesTests {
@@ -89,6 +92,112 @@ extension DatabaseRuntimePrivilegesTests {
         ]
         for statement in grants {
             try await sql.raw(statement).run()
+        }
+    }
+
+    @Test(arguments: [
+        "GRANT UPDATE (label) ON public.integration_credentials TO",
+        "REVOKE SELECT ON public.integration_credential_assignments FROM",
+        "REVOKE UPDATE (retirement_audit_id) ON public.integration_credential_versions FROM"
+    ])
+    func incorrectIntegrationCredentialPrivilegesAreRejected(change: String) async throws {
+        try await Self.withRuntime { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
+            try await fixture.admin.raw("\(unsafeRaw: change) \(ident: fixture.role)").run()
+            await Self.expectRejected(on: fixture.database)
+        }
+    }
+
+    @Test(arguments: [
+        ("inference_connections", "inference_connection_identity"),
+        ("integration_credential_assignments", "integration_credential_transition"),
+        ("integration_credential_versions", "integration_credential_rotation")
+    ])
+    func disabledInferenceCredentialGuardIsRejected(table: String, trigger: String) async throws {
+        try await Self.withRuntime { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
+            try await fixture.admin.raw("""
+                ALTER TABLE public.\(ident: table) DISABLE TRIGGER \(ident: trigger)
+                """)
+                .run()
+            await Self.expectRejected(on: fixture.database)
+        }
+    }
+
+    @Test(arguments: ["platform_assignment_id", "platform_version_id", "credential_selection_audit_id"])
+    func missingInferenceSelectionColumnIsRejected(column: String) async throws {
+        try await Self.withRuntime { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
+            try await fixture.admin.raw("""
+                ALTER TABLE public.inference_connections RENAME COLUMN \(ident: column) TO displaced_selection_column
+                """)
+                .run()
+            // Match the expected permissions for an unrelated column, so only the missing name rejects startup.
+            try await fixture.admin.raw("""
+                REVOKE UPDATE (displaced_selection_column) ON public.inference_connections FROM \(ident: fixture.role)
+                """)
+                .run()
+            await Self.expectRejected(on: fixture.database)
+        }
+    }
+
+    @Test(arguments: [
+        "REVOKE UPDATE (platform_assignment_id) ON public.inference_connections FROM",
+        "GRANT INSERT (platform_version_id) ON public.inference_connections TO",
+        "REVOKE INSERT (aws_secret_arn) ON public.inference_credential_versions FROM",
+        "REVOKE UPDATE (aws_secret_version) ON public.inference_credential_versions FROM",
+        "GRANT INSERT (aws_secret_version) ON public.inference_credential_versions TO",
+        "REVOKE INSERT (platform_assignment_id) ON public.hosted_authoring_attempts FROM",
+        "REVOKE INSERT (platform_version_id) ON public.hosted_authoring_attempts FROM",
+        "REVOKE INSERT (credential_selection_audit_id) ON public.hosted_authoring_attempts FROM",
+        "GRANT UPDATE (credential_selection_audit_id) ON public.hosted_authoring_attempts TO"
+    ])
+    func incorrectInferencePrivilegesAreRejected(change: String) async throws {
+        try await Self.withRuntime { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
+            try await fixture.admin.raw("\(unsafeRaw: change) \(ident: fixture.role)").run()
+            await Self.expectRejected(on: fixture.database)
+        }
+    }
+
+    @Test
+    func runtimeCannotAcquireInferenceCredentialHistoryWrites() async throws {
+        try await Self.withRuntime { fixture in
+            let sql = try #require(fixture.database as? any SQLDatabase)
+            try await sql.raw("UPDATE inference_connections SET disabled_at = CURRENT_TIMESTAMP WHERE false").run()
+            try await sql.raw("UPDATE inference_credential_versions SET state = 'uncertain' WHERE false").run()
+            try await sql.raw("UPDATE inference_credential_commands SET receipt = 'synthetic' WHERE false").run()
+            await #expect {
+                try await sql.raw("UPDATE inference_credential_commands SET credential_mac = credential_mac WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            await #expect {
+                try await sql.raw("UPDATE inference_credential_versions SET secret_resource = 'synthetic' WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            await #expect {
+                try await sql.raw("UPDATE inference_route_registrations SET upstream_allowance_id = 'forged' WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            await #expect {
+                try await sql.raw("UPDATE inference_connection_check_attempts SET upstream_allowance_id = 'forged' WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            await #expect {
+                try await sql.raw("DELETE FROM inference_credential_versions WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            for denied: SQLQueryString in [
+                "UPDATE hosted_authoring_allowance_limits SET daily_input = 1 WHERE false",
+                "UPDATE hosted_authoring_attempts SET reserved_input = 1 WHERE false",
+                "UPDATE inference_connection_check_attempts SET reserved_at = 1 WHERE false",
+                "DELETE FROM hosted_authoring_attempts WHERE false",
+                "UPDATE inference_connections SET default_revision = default_revision WHERE false",
+                "UPDATE inference_platform_default SET singleton = singleton WHERE false",
+                "UPDATE inference_platform_default_eligibility SET eligible = eligible WHERE false"
+            ] {
+                await #expect { try await sql.raw(denied).run() } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            }
+            try await fixture.admin.raw("""
+                GRANT INSERT (secret_version) ON public.inference_credential_versions TO \(ident: fixture.role)
+                """)
+                .run()
+            await Self.expectRejected(on: fixture.database)
         }
     }
 }

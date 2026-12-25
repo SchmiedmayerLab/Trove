@@ -3,6 +3,12 @@
 -- SPDX-License-Identifier: MIT
 
 \getenv runtime_name DATABASE_USERNAME
+\getenv cleanup_mode DATABASE_RUNTIME_CLEANUP
+\if :{?cleanup_mode}
+    SELECT :'cleanup_mode'::boolean AS cleanup_mode \gset
+\else
+    \set cleanup_mode false
+\endif
 BEGIN;
 SELECT pg_advisory_xact_lock(hashtext('trove-runtime-provisioning'));
 SELECT to_regclass('public.audit_events') IS NULL
@@ -39,13 +45,13 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
 -- A table-level revoke leaves column grants untouched. Reset this login's explicit column ACLs
--- on protected export, account and authoring relations.
+-- on protected export, account and authoring relations, or throughout public for a dedicated cleanup login.
 SELECT format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I', a.attname, n.nspname, c.relname, :'runtime_name')
 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
-    AND c.relname IN (
+    AND (:'cleanup_mode'::boolean OR c.relname IN (
         'study_export_jobs', 'study_export_files', 'study_export_file_members', 'study_export_index_builds',
         'study_export_capture_builds', 'study_export_capture_members', 'study_export_executions', 'study_export_attempts',
         'study_export_dispatch', 'browser_export_transfers', 'browser_export_session_fences',
@@ -55,7 +61,7 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'inference_credential_versions', 'inference_credential_commands', 'inference_route_registrations',
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
         'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
-        'integration_credential_versions', 'integration_credential_assignments')
+        'integration_credential_versions', 'integration_credential_assignments'))
     AND EXISTS (
         SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
@@ -63,7 +69,8 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
 \gexec
 REVOKE ALL ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
     public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid),
-    public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
+    public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_guard_study_export_file(),
+    public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
     public.trove_guard_browser_export_expiry()
 FROM PUBLIC, :"runtime_name";
 
@@ -101,6 +108,18 @@ REVOKE ALL ON public.hosted_authoring_attempts, public.hosted_authoring_allowanc
 REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.trove_lock_hosted_authoring_allowance(), public.trove_guard_inference_ledger()
     FROM PUBLIC, :"runtime_name";
 
+\if :cleanup_mode
+-- Cleanup gets only sweep metadata, reference probes and the fenced cleanup transition.
+GRANT SELECT ON public.stored_artifacts TO :"runtime_name";
+GRANT UPDATE (state, cleanup_after, last_deleted_at) ON public.stored_artifacts TO :"runtime_name";
+GRANT SELECT (artifact_id) ON public.enrollment_consents, public.published_studies, public.clinical_recording_attachments TO :"runtime_name";
+GRANT SELECT (response_artifact_id) ON public.task_completions TO :"runtime_name";
+GRANT INSERT ON public.audit_events TO :"runtime_name";
+GRANT SELECT (job_id, attempt_id, cleanup_after) ON public.study_export_attempts TO :"runtime_name";
+GRANT SELECT (id, attempt_id, lease_expires_at) ON public.study_export_executions TO :"runtime_name";
+GRANT SELECT (id, attempt_id) ON public.study_export_files TO :"runtime_name";
+GRANT EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid) TO :"runtime_name";
+\else
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.groups, public.studies, public.components, public.component_schedules,
     public.participants, public.invitation_codes, public.stored_artifacts,
@@ -212,6 +231,8 @@ GRANT SELECT, INSERT ON public.provider_staged_records, public.provider_query_co
     public.provider_global_scopes TO :"runtime_name";
 GRANT UPDATE (event_id) ON public.provider_staged_records TO :"runtime_name";
 GRANT SELECT, UPDATE ON public.provider_dispatch_budgets TO :"runtime_name";
+
+\endif
 
 -- This status function reveals only whether TimescaleDB is preloaded.
 CREATE OR REPLACE FUNCTION public.trove_timescale_preloaded() RETURNS boolean

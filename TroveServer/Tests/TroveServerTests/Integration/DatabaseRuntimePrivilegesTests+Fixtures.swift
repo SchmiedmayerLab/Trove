@@ -8,6 +8,7 @@
 
 import Foundation
 import SQLKit
+import Testing
 @testable import TroveServer
 
 
@@ -24,18 +25,29 @@ extension DatabaseRuntimePrivilegesTests {
         try await removeRole(group, databaseName: fixture.databaseName, on: fixture.admin)
     }
 
-    /// The grants of `grant-runtime.sql` for study lifecycles, task receipts, omissions, reminders and account attributes.
-    static func grantStudyExecution(role: String, on sql: any SQLDatabase) async throws {
-        try await sql.raw("GRANT SELECT, INSERT, UPDATE, DELETE ON public.notification_devices TO \(ident: role)").run()
-        try await sql.raw("GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO \(ident: role)").run()
+    static func grantExportRuntime(_ role: String, on sql: any SQLDatabase) async throws {
+        try await StudyExportPrivilegesTests.grantRuntime(role: role, on: sql)
         try await sql.raw("""
-            GRANT SELECT, INSERT ON public.study_lifecycle_transitions,
-                public.task_sessions, public.task_completions, public.task_failures, public.task_excusals,
-                public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets
-                TO \(ident: role)
+            GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO \(ident: role)
             """)
             .run()
-        try await sql.raw("REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, \(ident: role)").run()
-        try await AccountAttributeTests.grantRuntime(role: role, on: sql)
+        try await sql.raw("GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO \(ident: role)").run()
+        try await sql.raw("GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO \(ident: role)").run()
+    }
+}
+
+
+extension DatabaseRuntimePrivilegesTests {
+    @Test(arguments: [
+        "INSERT ON public.audit_events", "SELECT ON public.enrollment_consents", "INSERT ON public.task_completions",
+        "INSERT ON public.study_lifecycle_transitions", "INSERT ON public.clinical_events", "SELECT ON public.recording_transfers",
+        "INSERT ON public.provider_global_scopes", "UPDATE (withdrawn_at) ON public.enrollments",
+        "UPDATE (revoked_at) ON public.source_installations", "UPDATE (invalidated_at) ON public.task_occurrences"
+    ])
+    func missingRequiredPrivilegesAreRejected(grant: String) async throws {
+        try await Self.withRuntime { fixture in
+            try await fixture.admin.raw("REVOKE \(unsafeRaw: grant) FROM \(ident: fixture.role)").run()
+            await Self.expectRejected(on: fixture.database)
+        }
     }
 }
