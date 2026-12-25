@@ -8,6 +8,7 @@
 
 import Foundation
 @_spi(APISupport) import GroveStudyDefinition
+import TroveAPIServer
 
 
 /// One published Questionnaire, its administration languages and the approval that admitted each of them.
@@ -55,4 +56,6 @@ struct PublicationEvidence: Codable, Sendable, Hashable {
     let executionCapability: String
     let instruments: [PublishedInstrument]
     let readinessFacts: StudyReadinessFacts
+    /// The main language of the study details, which selects the consent when no better match exists.
+    let sourceLanguage: LanguageTag
 }

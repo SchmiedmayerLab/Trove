@@ -31,6 +31,7 @@ struct CreatePublishedStudies: AsyncMigration {
                 .field("bundle_key", .string, .required, .sql(unsafeRaw: "CHECK (length(bundle_key) BETWEEN 1 AND 1024)"))
                 .field("bundle_digest", .string, .required, .sql(unsafeRaw: digestConstraint))
                 .field("consent_snapshot", .json, .required)
+                .field("source_language", .string, .required)
                 .field("collection_policy", .json, .required)
                 .field("artifact_id", .uuid, .required, .references(StoredArtifact.schema, "id", onDelete: .restrict))
                 // Publication evidence records the definition schema, the IG contract and the instruments apart from the revision.

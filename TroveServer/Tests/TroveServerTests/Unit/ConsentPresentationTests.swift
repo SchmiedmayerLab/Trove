@@ -19,7 +19,7 @@ import TroveAPIServer
 struct ConsentPresentationTests {
     struct Selection: Sendable {
         let requested: String
-        var source: String?
+        var source = "en"
         let published: [String]
         let shown: String?
     }
@@ -47,7 +47,7 @@ struct ConsentPresentationTests {
             ]),
             collectionPolicy: try .compile(studyID: studyID, revision: 3, requirements: []),
             taskPlan: .init(schedules: []),
-            evidence: PublishedStudyFixtures.evidence(),
+            evidence: try PublishedStudyFixtures.evidence(),
             id: UUID()
         )
     }
@@ -85,18 +85,20 @@ struct ConsentPresentationTests {
         Selection(requested: "de", published: ["de-AT", "de-DE"], shown: "de-DE"),
         Selection(requested: "es-MX", published: ["en-US", "es-419"], shown: "es-419"),
         Selection(requested: "zh-Hant", published: ["en-US", "zh-CN", "zh-HK"], shown: "zh-HK"),
+        Selection(requested: "zh-Hant", published: ["en-US", "zh-CN"], shown: "zh-CN"),
+        Selection(requested: "sr-RS", published: ["sr-Latn-RS", "sr-RS"], shown: "sr-RS"),
+        Selection(requested: "sr-Latn-RS", published: ["sr-Latn-RS", "sr-RS"], shown: "sr-Latn-RS"),
         Selection(requested: "fr-FR", source: "de", published: ["de-DE", "en-AU"], shown: "en-AU"),
         Selection(requested: "fr-CH", source: "de", published: ["de-CH", "en-US"], shown: "en-US"),
         Selection(requested: "", source: "de", published: ["de-DE", "en-US"], shown: "en-US"),
         Selection(requested: "en-GB", source: "fr", published: ["de-DE", "fr-FR"], shown: "fr-FR"),
         Selection(requested: "en-GB", source: "fr", published: ["de-DE", "fr-CA"], shown: "fr-CA"),
         Selection(requested: "en-GB", source: "it", published: ["fr-FR", "de-DE"], shown: "de-DE"),
-        Selection(requested: "en-GB", published: ["fr-FR", "de-DE"], shown: "de-DE"),
-        Selection(requested: "en-US", source: "en", published: [], shown: nil)
+        Selection(requested: "en-US", published: [], shown: nil)
     ])
     func theShownLocaleFollowsTheLanguageOrder(selection: Selection) throws {
         let snapshot = LocalizationsDictionary<String>(try selection.published.map { (try #require(LocalizationKey($0)), "Text") })
-        let source = try selection.source.map { try #require(LanguageTag(rawValue: $0)) }
+        let source = try #require(LanguageTag(rawValue: selection.source))
         let shown = ConsentPresentation.locale(for: selection.requested, sourceLanguage: source, in: snapshot)
         #expect(shown?.description == selection.shown)
     }

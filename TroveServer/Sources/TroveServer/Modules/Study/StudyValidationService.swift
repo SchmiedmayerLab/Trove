@@ -172,6 +172,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
                 questionnaires: evidence,
                 instruments: instruments,
                 readinessFacts: study.readinessFacts,
+                sourceLanguage: study.details.sourceLanguage,
                 definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion,
                 contractVersion: FHIRValidationClient.contractVersion
             ),

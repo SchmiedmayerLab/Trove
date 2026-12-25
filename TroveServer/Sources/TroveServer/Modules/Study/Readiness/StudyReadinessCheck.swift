@@ -50,12 +50,13 @@ enum StudyReadinessCheck {
         return diagnostics
     }
 
-    /// Details languages without a consent text, as publication blockers. The consent of any region with the same
-    /// language and script is accepted.
-    /// A details language that the participant bundle cannot key has its own finding.
+    /// Details languages without a consent text, as publication blockers, and every other blank consent text, as a warning.
+    ///
+    /// The consent of any region with the same language and script is accepted. A details language that the participant
+    /// bundle cannot key has its own finding. A blank text is not published.
     static func consentDiagnostics(details: StudyDetailData, consent: LocalizationsDictionary<ConsentContent>) -> [ValidationDiagnostic] {
         let locales = consent.filter { present($0.value.content) }.map(\.key)
-        return details.content.keys.sorted().compactMap { language in
+        let missing = details.content.keys.sorted().compactMap { language -> ValidationDiagnostic? in
             guard let locale = StudyBundleService.bundleLocalization(for: language) else {
                 return nil
             }
@@ -68,6 +69,16 @@ enum StudyReadinessCheck {
                 path: "consent.\(locale)",
                 message: "The study details are available in \(language), but the consent has no text in \(locale).",
                 nextAction: "Add the document locale \(locale) to the study if it is missing, and write the consent in it\(removal)."
+            )
+        }
+        let blank = consent.filter { !present($0.value.content) }.map(\.key.description).sorted()
+        return missing + blank.filter { locale in !missing.contains { $0.path == "consent.\(locale)" } }.map { locale in
+            .trove(
+                "readiness-consent-blank",
+                path: "consent.\(locale)",
+                message: "The consent text in \(locale) is empty, so this locale is not published.",
+                severity: .warning,
+                nextAction: "Write the consent in \(locale), or remove this document locale from the study."
             )
         }
     }

@@ -115,6 +115,7 @@ extension PublicationApprovalRaceTests {
             questionnaires: [],
             instruments: [],
             readinessFacts: StudyFixtures.completeReadinessFacts(),
+            sourceLanguage: try #require(LanguageTag(rawValue: "en")),
             definitionSchemaVersion: definitionSchemaVersion,
             contractVersion: contractVersion
         )

@@ -60,6 +60,7 @@ enum PublishedStudyFixtures {
         receivesDeviceUnitIdentifiers: Bool = false,
         instruments: [PublishedInstrument] = [],
         taskSchedules: [PublishedTaskSchedule] = [],
+        sourceLanguage: String = "en",
         save: Bool = true
     ) async throws -> PublishedStudy {
         let metadata = StudyDefinition.Metadata(
@@ -94,7 +95,7 @@ enum PublishedStudyFixtures {
                 enrollmentPeriod: enrollmentPeriod
             ),
             taskPlan: .init(schedules: taskSchedules),
-            evidence: evidence(instruments: instruments)
+            evidence: try evidence(instruments: instruments, sourceLanguage: sourceLanguage)
         )
         if save {
             try await database.transaction { transaction in
@@ -106,7 +107,7 @@ enum PublishedStudyFixtures {
     }
 
     /// Evidence of the current schema and contract, as a publication accepted by this release records it.
-    static func evidence(instruments: [PublishedInstrument] = []) -> PublicationEvidence {
+    static func evidence(instruments: [PublishedInstrument] = [], sourceLanguage: String = "en") throws -> PublicationEvidence {
         .init(
             definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion,
             contractVersion: FHIRValidationClient.contractVersion,
@@ -114,7 +115,8 @@ enum PublishedStudyFixtures {
             validatorIdentity: QuestionnaireWorkerReply.identity,
             executionCapability: QuestionnaireValidationService.executionCapability,
             instruments: instruments,
-            readinessFacts: StudyFixtures.completeReadinessFacts()
+            readinessFacts: StudyFixtures.completeReadinessFacts(),
+            sourceLanguage: try #require(LanguageTag(rawValue: sourceLanguage))
         )
     }
 }

@@ -41,6 +41,9 @@ final class PublishedStudy: Model, @unchecked Sendable {
     /// Exact localized Markdown included in the archive, never regenerated from an editable draft.
     @Field(key: "consent_snapshot") var consentSnapshot: LocalizationsDictionary<String>
 
+    /// The main language of the study details at publication, independent of later drafts.
+    @Field(key: "source_language") var sourceLanguage: LanguageTag
+
     @Field(key: "collection_policy") var collectionPolicy: PublishedCollectionPolicy
 
     @Field(key: "definition_schema_version") var definitionSchemaVersion: String
@@ -102,5 +105,6 @@ final class PublishedStudy: Model, @unchecked Sendable {
         self.executionCapability = evidence.executionCapability
         self.instrumentDocument = .init(instruments: evidence.instruments)
         self.readinessFacts = evidence.readinessFacts
+        self.sourceLanguage = evidence.sourceLanguage
     }
 }

@@ -6,7 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+import CryptoKit
 import Foundation
+import GroveConsent
 import Testing
 @testable import Trove
 import TroveAPIClient
@@ -16,11 +18,15 @@ extension ConsentModelTests {
     @Test(arguments: [("en-GB", "en-US"), ("en-US", "de-DE")])
     func theConsentIsReviewedInTheLanguageTheServerSelected(profile: String, shown: String) async throws {
         let fixture = Fixture()
+        let markdown = "---\ntitle: Consent \(shown)\n---\nText \(shown)"
+        fixture.value.markdown = markdown
         fixture.value.presentation.locale = shown
+        fixture.value.presentation.digest = SHA256.hash(data: Data(markdown.utf8)).map { String(format: "%02x", $0) }.joined()
         let model = fixture.model()
         await model.open(study: fixture.study, revision: 1, locale: profile)
         #expect(model.phase == .reviewing)
         #expect(model.reviewContext?.locale == shown)
+        #expect(model.document?.metadata.title == "Consent \(shown)")
         await model.open(study: fixture.study, revision: 1, locale: profile)
         #expect(fixture.presentationLoads == 1)
 

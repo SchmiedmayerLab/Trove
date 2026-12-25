@@ -138,6 +138,15 @@ struct StudyReadinessCheckTests {
     }
 
     @Test
+    func aBlankConsentTextThatNoLanguageNeedsIsNamed() throws {
+        let diagnostics = StudyReadinessCheck.consentDiagnostics(
+            details: try Self.details(["en"]), consent: try Self.consent(["en-US": "Text", "en-GB": "", "fr-FR": " \n "])
+        )
+        #expect(diagnostics.map(\.path) == ["consent.en-GB", "consent.fr-FR"])
+        #expect(diagnostics.allSatisfy { $0.rule == "readiness-consent-blank" && $0.severity == .warning && $0.nextAction != nil })
+    }
+
+    @Test
     func onlyATranslationCanBeRemovedInsteadOfWritingItsConsent() throws {
         let diagnostics = StudyReadinessCheck.consentDiagnostics(details: try Self.details(["en", "de"]), consent: .init())
         #expect(diagnostics.map(\.nextAction) == [

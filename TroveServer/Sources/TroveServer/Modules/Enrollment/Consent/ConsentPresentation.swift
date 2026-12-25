@@ -64,10 +64,10 @@ extension ConsentPresentation {
     /// The order is the requested locale, the requested language in another region, English in any region and the study's
     /// main language. A study without any of them shows its first locale, so that every published consent can be read.
     static func locale(
-        for requested: String, sourceLanguage: LanguageTag?, in snapshot: LocalizationsDictionary<String>
+        for requested: String, sourceLanguage: LanguageTag, in snapshot: LocalizationsDictionary<String>
     ) -> LocalizationKey? {
         let locales = snapshot.map(\.key).sorted { $0.description < $1.description }
-        let languages = [requested, "en", sourceLanguage?.rawValue].compactMap(\.self).map { Locale.Language(identifier: $0) }
+        let languages = [requested, "en", sourceLanguage.rawValue].map { Locale.Language(identifier: $0) }
         return languages.lazy.compactMap { bestMatch(for: $0, in: locales) }.first ?? locales.first
     }
 
@@ -76,8 +76,10 @@ extension ConsentPresentation {
         let anyRegion = Locale.Language(languageCode: language.languageCode)
         // A language without a region prefers its likely one, such as `en-US` for `en`.
         let likely = Locale.Language(identifier: language.maximalIdentifier)
-        return locales.first { $0.score(against: likely, using: .requirePerfectMatch) == 1 }
-            ?? locales.first { $0.hasLanguageAndScript(of: language) }
+        // Grove's score ignores the script, so `sr-RS` would also match `sr-Latn-RS`.
+        let sameScript = locales.filter { $0.hasLanguageAndScript(of: language) }
+        return sameScript.first { $0.score(against: likely, using: .requirePerfectMatch) == 1 }
+            ?? sameScript.first
             ?? locales.first { $0.score(against: anyRegion, using: .requirePerfectMatch) > 0 }
     }
 

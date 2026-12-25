@@ -340,6 +340,7 @@ extension StudyPublicationCandidateTests {
             questionnaires: [.init(componentID: instrument.componentID, validation: evidence)],
             instruments: [publishedInstrument],
             readinessFacts: draft.readinessFacts,
+            sourceLanguage: draft.details.sourceLanguage,
             definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion,
             contractVersion: FHIRValidationClient.contractVersion
         )

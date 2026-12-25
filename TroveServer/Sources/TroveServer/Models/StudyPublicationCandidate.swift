@@ -31,6 +31,7 @@ final class StudyPublicationCandidate: Model, @unchecked Sendable {
         let questionnaires: [QuestionnaireEvidence]
         let instruments: [PublishedInstrument]
         let readinessFacts: StudyReadinessFacts
+        let sourceLanguage: LanguageTag
         let definitionSchemaVersion: String
         let contractVersion: String
     }
@@ -71,7 +72,8 @@ final class StudyPublicationCandidate: Model, @unchecked Sendable {
             validatorIdentity: validatorIdentity,
             executionCapability: executionCapability,
             instruments: snapshot.instruments,
-            readinessFacts: snapshot.readinessFacts
+            readinessFacts: snapshot.readinessFacts,
+            sourceLanguage: snapshot.sourceLanguage
         )
     }
 
