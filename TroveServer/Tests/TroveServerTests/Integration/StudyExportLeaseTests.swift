@@ -87,7 +87,7 @@ struct StudyExportLeaseTests {
                     .run()
             }
             await #expect(throws: (any Error).self) {
-                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, of: lease)
+                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: app.db)
             }
             // A released attempt without its wait would be due again at once.
             #expect(try await StudyExportExecution(sql: sql).holds(lease))
@@ -114,7 +114,7 @@ struct StudyExportLeaseTests {
                         return
                     }
                 default:
-                    try await StudyExportDispatch.recordFailure(selected, denied: true, on: app.db)
+                    try await StudyExportDispatch.recordFailure(toStart: selected, denied: true, on: app.db)
                 }
                 #expect(try await Self.failures(of: job, on: sql) == .init(count: count, denied: false, version: count + 1))
                 #expect(try await StudyExportExecution(sql: sql).release(lease) == false)
@@ -143,8 +143,8 @@ struct StudyExportLeaseTests {
             for holds in [true, false] {
                 #expect(try await execution.renew(late) == false)
                 #expect(try await execution.release(late) == false)
-                try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db, of: late)
-                try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db)
+                try await StudyExportDispatch.recordFailure(of: late, denied: true, on: app.db)
+                try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: app.db)
                 #expect(try await execution.holds(successor) == holds)
                 #expect(try await Self.failures(of: job, on: sql) == taken)
                 try await execution.release(successor)
@@ -252,6 +252,50 @@ struct StudyExportLeaseTests {
                 }
                 #expect(try await service.exportLeaseHeartbeat.renew(otherLease))
             }
+        }
+    }
+}
+
+
+extension StudyExportLeaseTests {
+    /// A researcher can prepare an export at once although it is queued. The worker then waits like after its own failure.
+    @Test
+    func aFailedRequestCountsForItsQueuedExport() async throws {
+        try await TestApp.withApp(grantorAuthority: FrozenStudyExportTests.live) { app, _ in
+            let (study, id) = try await Self.captured(on: app)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await StudyExportDispatchDatabaseTests.insert(id, on: sql, scheduled: .now)
+            let service = app.grove[StudyService.self]
+            await #expect(throws: ServerError.self) {
+                try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
+                    try await StudyService.$renderTransactionEnds.withValue({ throw ServerError.forbidden }) {
+                        try await service.executeStudyExport(studyID: study, id: id)
+                    }
+                }
+            }
+            // The refusal of another researcher does not block the request of its requester.
+            #expect(try await Self.failures(of: id, on: sql) == .init(count: 1, denied: false, version: 2))
+            let dispatch = StudyExportDispatch(sql: sql)
+            #expect(try await dispatch.next(now: .now.addingTimeInterval(20)) == nil)
+            #expect(try await dispatch.next(now: .now.addingTimeInterval(40)) != nil)
+        }
+    }
+
+    @Test
+    func aGateOpensWhenOneOfItsCallersFails() async throws {
+        let gate = ExportGate()
+        await gate.arm(2)
+        let failing: @Sendable () async throws -> Void = { throw ServerError.forbidden }
+        await #expect(throws: ServerError.self) {
+            _ = try await gate.hold({
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await gate.openingOnFailure { await gate.pass() } }
+                    group.addTask { try await gate.openingOnFailure(failing) }
+                    try await group.waitForAll()
+                }
+            }, while: {
+                Issue.record("The gate was not reached")
+            })
         }
     }
 }

@@ -419,7 +419,7 @@ extension StudyExportPrivilegesTests {
             let dispatch = StudyExportDispatch(sql: sql)
             let candidate = try #require(try await dispatch.next())
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(candidate.jobID))
-            try await StudyExportDispatch.recordFailure(candidate, denied: true, on: fixture.database, of: lease)
+            try await StudyExportDispatch.recordFailure(of: lease, denied: true, on: fixture.database)
             #expect(try await dispatch.preparation(for: candidate.jobID) == .blocked)
             await #expect {
                 try await StudyExportDispatchDatabaseTests.insert(UUID(), on: sql)

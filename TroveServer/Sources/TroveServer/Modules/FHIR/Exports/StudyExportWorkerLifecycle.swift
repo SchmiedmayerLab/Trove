@@ -105,7 +105,7 @@ actor StudyExportWorkerLoop {
             try Task.checkCancellation()
             let denied = StudyExportDispatch.isDenial(error)
             // An attempt that had started recorded its failure and changed the request, so this applies only to one that had not.
-            try await StudyExportDispatch.recordFailure(candidate, denied: denied, on: studies.repository.database)
+            try await StudyExportDispatch.recordFailure(toStart: candidate, denied: denied, on: studies.repository.database)
             if !denied {
                 throw error
             }

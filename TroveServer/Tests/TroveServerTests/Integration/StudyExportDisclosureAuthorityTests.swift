@@ -93,6 +93,9 @@ struct StudyExportDisclosureAuthorityTests {
                 #expect(denied.status == loss.status, "GET \(route) after live authority loss")
                 #expect(await storage.reads == 0)
             }
+            for export in [pending, absent] {
+                #expect(try await app.sendRequest(.POST, export + "/execution") { $0.bearerAuth(token) }.status == loss.status)
+            }
             for requestID in [request, UUID()] {
                 let denied = try await FrozenStudyExportTests.create(study: study, request: requestID, app: app, bearer: token)
                 #expect(denied.status == loss.status)

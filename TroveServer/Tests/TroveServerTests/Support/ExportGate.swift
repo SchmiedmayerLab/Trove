@@ -9,8 +9,11 @@ import Testing
 /// Holds the next callers of `pass` after `arm`. Armed at the end of rendering, it holds publication at its authority check, when it
 /// has its locks and has written the index.
 actor ExportGate {
+    /// The operation ended without an error before all armed callers had reached the gate.
+    struct EndedEarly: Error {}
+
     private var expected = 0
-    private var held: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var held: [CheckedContinuation<Void, Never>] = []
     private let reached = AsyncStream<Void>.makeStream()
 
     private var isReached: Bool { expected == 0 && !held.isEmpty }
@@ -25,29 +28,24 @@ actor ExportGate {
         }
         expected -= 1
         if expected == 0 { reached.continuation.finish() }
-        let id = UUID()
-        // If one of several callers fails, the others are cancelled and must end too.
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume()
-                } else {
-                    held[id] = continuation
-                }
-            }
-        } onCancel: {
-            Task { await self.release(id) }
-        }
-    }
-
-    private func release(_ id: UUID) {
-        held.removeValue(forKey: id)?.resume()
+        await withCheckedContinuation { held.append($0) }
     }
 
     private func open() {
         expected = 0
-        held.values.forEach { $0.resume() }
-        held = [:]
+        held.forEach { $0.resume() }
+        held = []
+    }
+
+    /// Runs one of several callers. If it fails, the gate opens, because the others would wait for it and the operation for them.
+    /// Their cancellation does not reach the body of a Fluent transaction, which runs in its own task.
+    nonisolated func openingOnFailure<Value: Sendable>(_ caller: () async throws -> Value) async throws -> Value {
+        do {
+            return try await caller()
+        } catch {
+            await open()
+            throw error
+        }
     }
 
     /// Runs the body while the armed callers of the operation are held. The gate opens and the operation ends in every case.
@@ -60,7 +58,10 @@ actor ExportGate {
         }
         for await _ in reached.stream {}
         do {
-            try #require(await isReached, "The operation ended before it reached the gate")
+            guard await isReached else {
+                _ = try await task.value
+                throw EndedEarly()
+            }
             try await body()
         } catch {
             await open()

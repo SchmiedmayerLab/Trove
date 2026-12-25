@@ -37,7 +37,7 @@ struct AuthContext: Sendable {
     let executingClientID: String?
     let clientAccess: KeycloakClientPolicy.Access
     let delegationID: UUID?
-    let tokenExpiresAt: Date?
+    private(set) var tokenExpiresAt: Date?
     let sessionID: String?
     /// Capture once at the trusted boundary and carry explicitly across database callbacks.
     let auditContext: AuditEvent.Context
@@ -162,6 +162,13 @@ struct AuthContext: Sendable {
             throw ServerError.missingToken
         }
         return context
+    }
+
+    /// The same actor with the expiry of a token that was verified later in its session.
+    func renewed(until expiry: Date) -> AuthContext {
+        var renewed = self
+        renewed.tokenExpiresAt = expiry
+        return renewed
     }
 
     func hasExactGroupRole(_ role: GroupRole, groupName: String) -> Bool {

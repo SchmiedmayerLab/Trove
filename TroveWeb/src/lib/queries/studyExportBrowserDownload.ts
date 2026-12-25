@@ -48,11 +48,11 @@ const submitAttachment = (url: string, id: string, capability: string) => {
 };
 
 /**
- * A release is refused with 503 while the server cannot authorize it, for example because another
- * export of the study is published. Repeating it for about 15 minutes covers a long publication.
+ * A request is refused with 503 while the server cannot authorize it, for example because another
+ * export of the study is published. Repeating a release for about 15 minutes covers a long publication.
  */
-const releasePause = 10_000;
-const maximumBusyReleases = 60;
+const busyPause = 10_000;
+const maximumBusyAnswers = 60;
 
 const pollInterval = (signal: AbortSignal, pause = 750) =>
   new Promise<void>((resolve, reject) => {
@@ -99,28 +99,22 @@ const removeCompletedAttachment = async (
 };
 
 /** The server authorizes every attempt completely and keeps the transfer between them. */
-const release = async (
-  path: { studyId: string; exportId: string; downloadId: string },
+const repeatWhileBusy = async <Result>(
+  request: () => Promise<Result>,
   signal: AbortSignal,
-) => {
+): Promise<Result> => {
   for (let refusals = 0; ;) {
     try {
-      await releaseStudyExportBrowserDownload({
-        path,
-        signal,
-        cache: "no-store",
-        throwOnError: true,
-      });
-      return;
+      return await request();
     } catch (problem) {
       refusals += 1;
       if (
         !(problem instanceof ApiError && problem.status === 503) ||
-        refusals > maximumBusyReleases
+        refusals > maximumBusyAnswers
       )
         throw problem;
     }
-    await pollInterval(signal, releasePause);
+    await pollInterval(signal, busyPause);
   }
 };
 
@@ -174,10 +168,11 @@ export const requestBrowserArchive = async (
     );
     for (;;) {
       await pollInterval(signal);
-      const progress = zStudyExportBrowserProgress.parse(
-        (await getStudyExportBrowserDownload({ ...options, path: controlPath }))
-          .data,
+      const { data } = await repeatWhileBusy(
+        () => getStudyExportBrowserDownload({ ...options, path: controlPath }),
+        signal,
       );
+      const progress = zStudyExportBrowserProgress.parse(data);
       signal.throwIfAborted();
       const sent = BigInt(progress.bytesSent);
       if (
@@ -192,7 +187,11 @@ export const requestBrowserArchive = async (
     finalizing();
     signal.throwIfAborted();
     releaseStarted = true;
-    await release(controlPath, signal);
+    await repeatWhileBusy(
+      () =>
+        releaseStudyExportBrowserDownload({ ...options, path: controlPath }),
+      signal,
+    );
     // Cleanup only uses the initiating API session and never cancels the transfer.
     finished = true;
     void removeCompletedAttachment(

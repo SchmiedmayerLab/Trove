@@ -178,7 +178,7 @@ struct StudyExportDispatchTests {
                 Issue.record("A changed request must not start the attempt of an earlier one")
                 return
             }
-            try await StudyExportDispatch.recordFailure(previous, denied: true, on: app.db)
+            try await StudyExportDispatch.recordFailure(toStart: previous, denied: true, on: app.db)
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
             try await worker.tick()
             #expect(try await Self.status(job.path, app: app, token: token).status == .ready)
@@ -286,7 +286,7 @@ extension StudyExportDispatchTests {
             if blocked {
                 try await StudyExportDispatchDatabaseTests.insert(job.id, on: sql, scheduled: .now)
                 let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
-                try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db)
+                try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: app.db)
                 #expect(try await Self.status(job.path, app: app, token: token).preparation == initial)
             }
 
@@ -405,18 +405,18 @@ extension StudyExportDispatchTests {
             for wait in [30.0, 60, 120, 240, 480, 900, 900] {
                 let candidate = try #require(try await dispatch.next(now: due))
                 let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, of: lease, now: due)
+                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: app.db, now: { [due] in due })
                 #expect(try await dispatch.next(now: due.addingTimeInterval(wait - 1)) == nil)
                 due = due.addingTimeInterval(wait + 1)
 
                 let unstarted = try #require(try await dispatch.next(now: due))
-                try await StudyExportDispatch.recordFailure(unstarted, denied: false, on: app.db, now: due)
+                try await StudyExportDispatch.recordFailure(toStart: unstarted, denied: false, on: app.db, now: { [due] in due })
                 #expect(try await dispatch.next(now: due.addingTimeInterval(29)) == nil)
                 due = due.addingTimeInterval(31)
             }
             let candidate = try #require(try await dispatch.next(now: due))
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-            try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db, of: lease, now: due)
+            try await StudyExportDispatch.recordFailure(of: lease, denied: true, on: app.db, now: { [due] in due })
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
             let retried = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch").first())
             #expect(try retried.decode(column: "failures", as: Int64.self) == 0)

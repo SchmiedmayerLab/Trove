@@ -79,7 +79,9 @@ extension Controller {
             let actor = try await browserActor(redemption)
             let descriptor = redemption.descriptor
             let download = try await AuthContext.$current.withValue(actor) {
-                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor)
+                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor) {
+                    try await browserDownloads.tokenExpiry(redemption.id)
+                }
             }
             try await browserDownloads.checkStreaming(redemption.id)
             let archive = StudyExportBrowserBody(
@@ -104,6 +106,9 @@ extension Controller {
     ) async throws -> Operations.GetStudyExportBrowserDownload.Output {
         let actor = try AuthContext.checkIsResearcher()
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
+        // The attachment continues with the token of this request, so the session and the access have to be current.
+        try await browserDownloads.verifySession(.init(actor))
+        try await studyService.checkExportAccess(studyID: target.study)
         let progress = try await browserDownloads.progress(target: target, id: input.path.downloadId.requireId(), actor: actor)
         let visible = progress.state == .cancelled ? "failed" : progress.state.rawValue
         guard let state = Components.Schemas.StudyExportBrowserProgress.StatePayload(rawValue: visible) else {

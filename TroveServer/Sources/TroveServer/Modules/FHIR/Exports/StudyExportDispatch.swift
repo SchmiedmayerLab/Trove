@@ -33,26 +33,39 @@ struct StudyExportDispatch: Sendable {
         (error as? ServerError)?.status == .forbidden
     }
 
-    /// Records why a preparation did not finish. A failed attempt gives up its lease in the same transaction and counts. Without an
-    /// attempt, nothing had started, and the next one follows after the shortest wait. Changes nothing if the attempt has ended,
-    /// another one has the execution, or the request changed.
+    /// Records that an attempt failed, whether a worker or a researcher's own request started it. It gives up its lease in the same
+    /// transaction. Changes nothing if the attempt has ended.
     static func recordFailure(
-        _ candidate: Candidate, denied: Bool, on database: any Database, of attempt: StudyExportExecution.Lease? = nil, now: Date = .now
+        of attempt: StudyExportExecution.Lease, denied: Bool, on database: any Database, now: @escaping @Sendable () -> Date = { .now }
+    ) async throws {
+        try await transaction(on: database) { dispatch, execution in
+            if try await execution.release(attempt) {
+                try await dispatch.fail(attempt.jobID, isAttempt: true, denied: denied, now: now)
+            }
+        }
+    }
+
+    /// Records that a worker could not start its attempt, so the next one follows after the shortest wait. An attempt whose worker
+    /// stopped counts as a failure instead. Changes nothing if an attempt has the execution or the request changed.
+    static func recordFailure(
+        toStart candidate: Candidate, denied: Bool, on database: any Database, now: @escaping @Sendable () -> Date = { .now }
+    ) async throws {
+        try await transaction(on: database) { dispatch, execution in
+            if try await execution.expire(candidate.jobID) {
+                try await dispatch.fail(candidate.jobID, isAttempt: true, denied: false, now: now)
+            } else if try await execution.isFree(candidate.jobID), try await dispatch.isEligible(candidate, now: now()) {
+                try await dispatch.fail(candidate.jobID, isAttempt: false, denied: denied, now: now)
+            }
+        }
+    }
+
+    private static func transaction(
+        on database: any Database, _ change: @escaping @Sendable (Self, StudyExportExecution) async throws -> Void
     ) async throws {
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await StudyExportExecution.readCommitted(on: sql)
-            let dispatch = Self(sql: sql)
-            let execution = StudyExportExecution(sql: sql)
-            if let attempt {
-                if try await execution.release(attempt) {
-                    try await dispatch.fail(candidate.jobID, isAttempt: true, denied: denied, now: now)
-                }
-            } else if try await execution.expire(candidate.jobID) {
-                try await dispatch.fail(candidate.jobID, isAttempt: true, denied: false, now: now)
-            } else if try await execution.isFree(candidate.jobID), try await dispatch.isEligible(candidate, now: now) {
-                try await dispatch.fail(candidate.jobID, isAttempt: false, denied: denied, now: now)
-            }
+            try await change(Self(sql: sql), StudyExportExecution(sql: sql))
         }
     }
 
@@ -104,12 +117,12 @@ struct StudyExportDispatch: Sendable {
     /// Starts an attempt, or says why not. Every decision reads the execution under its lock, which this transaction then keeps.
     /// An attempt whose worker stopped counts as a failure, whoever finds it. A researcher's own request then starts the next one
     /// at once, and the worker waits. The transaction has to commit in every case.
-    func claim(_ jobID: UUID, for candidate: Candidate?, now: Date = .now) async throws -> Claim {
+    func claim(_ jobID: UUID, for candidate: Candidate?, now: @Sendable () -> Date = { .now }) async throws -> Claim {
         let execution = StudyExportExecution(sql: sql)
         if try await execution.expire(jobID) {
             try await fail(jobID, isAttempt: true, denied: false, now: now)
         }
-        if let candidate, try await !isEligible(candidate, now: now) {
+        if let candidate, try await !isEligible(candidate, now: now()) {
             return .refused("Export preparation request changed")
         }
         guard let lease = try await execution.claim(jobID) else {
@@ -130,15 +143,18 @@ struct StudyExportDispatch: Sendable {
     }
 
     /// The caller holds the lock of the execution. An export that was only prepared within its request has no row here.
-    private func fail(_ jobID: UUID, isAttempt: Bool, denied: Bool, now: Date) async throws {
-        guard let row = try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: jobID)").first() else {
+    /// The wait starts once this has the lock of the request too, because a requester who asks again does not take the other one.
+    private func fail(_ jobID: UUID, isAttempt: Bool, denied: Bool, now: @Sendable () -> Date) async throws {
+        let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
+        let row = try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: jobID) \(lock)").first()
+        guard let row else {
             return
         }
         let failures = try row.decode(column: "failures", as: Int64.self) + (isAttempt ? 1 : 0)
         // An export that keeps failing reads and locks its participants less and less often.
         let delay = isAttempt ? min(30 * pow(2, Double(min(failures, 6) - 1)), 900) : 30
         try await sql.raw("""
-            UPDATE study_export_dispatch SET not_before = \(bind: now.addingTimeInterval(delay)), denied = denied OR \(bind: denied),
+            UPDATE study_export_dispatch SET not_before = \(bind: now().addingTimeInterval(delay)), denied = denied OR \(bind: denied),
                 failures = \(bind: failures), dispatch_version = dispatch_version + 1
             WHERE job_id = \(bind: jobID)
             """)

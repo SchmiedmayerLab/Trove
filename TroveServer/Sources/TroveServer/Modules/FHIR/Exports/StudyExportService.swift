@@ -30,7 +30,7 @@ extension StudyService {
     /// Runs last in the render transaction; tests use it to act or to cancel while it is open.
     @TaskLocal static var renderTransactionEnds: @Sendable () async throws -> Void = {}
 
-    private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
+    static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
         guard let group = try await Group.find(study.$group.id, on: database),
               actor.isExactPrincipalInvestigator(groupName: group.name) else { throw ServerError.forbidden }
         try actor.checkExactDataAccess(groupName: group.name)
@@ -232,7 +232,7 @@ extension StudyService {
     }
 
     func queueStudyExport(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
-        try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+        try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let live = try await self.liveExportActor(job.study, actor: actor, on: database)
             if try await job.manifest().status == .queued, try await StudyExportDispatch(sql: sql).enqueue(id, by: live) {
@@ -287,12 +287,12 @@ extension StudyService {
         } catch {
             // Both workers have stopped. The locator survives cancellation, ambiguous commits and late PUTs.
             // If neither statement succeeds, the lease expires and the next claim counts the attempt.
-            if let dispatch, !Task.isCancelled {
-                try? await StudyExportDispatch.recordFailure(
-                    dispatch, denied: StudyExportDispatch.isDenial(error), on: repository.database, of: render.lease
-                )
-            } else {
+            if Task.isCancelled {
                 _ = try? await exportLeaseHeartbeat.release(render.lease)
+            } else {
+                // Only the worker acts for the requester, so only its refusal blocks the request.
+                let denied = dispatch != nil && StudyExportDispatch.isDenial(error)
+                try? await StudyExportDispatch.recordFailure(of: render.lease, denied: denied, on: repository.database)
             }
             // The worker can observe a committed file on its next iteration without disclosing it.
             guard discloseManifest, let recovered = try await recoverStudyExport(studyID: studyID, lease: render.lease) else { throw error }

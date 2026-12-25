@@ -51,6 +51,7 @@ struct FrozenArchiveRegenerationTests {
                 try await file.renderOmissions(jobID: job, on: sql)
                 try await file.writeArchive(to: sink)
                 let descriptor = try await sink.finish()
+                try await file.insertIndex(under: lease, on: sql)
                 try await file.insert(content: descriptor, on: transaction)
                 // Roll back the lease, ready row and index while retaining the first sink's bytes.
                 let members = try await index(job: job, on: sql)

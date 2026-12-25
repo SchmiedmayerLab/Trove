@@ -77,7 +77,9 @@ struct ExportConnectionTests {
                 let holders = try await gate.hold({
                     try await withThrowingTaskGroup(of: Void.self) { group in
                         for _ in 0..<DatabaseConfiguration.ConnectionLimit.exports {
-                            group.addTask { try await preparation.transaction { _ in await gate.pass() } }
+                            group.addTask {
+                                try await gate.openingOnFailure { try await preparation.transaction { _ in await gate.pass() } }
+                            }
                         }
                         try await group.waitForAll()
                     }
@@ -277,11 +279,13 @@ extension ExportConnectionTests {
             try await withThrowingTaskGroup(of: Int.self) { group in
                 for _ in 0..<limit {
                     group.addTask {
-                        try await database.transaction { transaction in
-                            let sql = try #require(transaction as? any SQLDatabase)
-                            let row = try #require(try await sql.raw("SELECT pg_backend_pid() AS pid").first())
-                            await gate.pass()
-                            return try row.decode(column: "pid", as: Int.self)
+                        try await gate.openingOnFailure {
+                            try await database.transaction { transaction in
+                                let sql = try #require(transaction as? any SQLDatabase)
+                                let row = try #require(try await sql.raw("SELECT pg_backend_pid() AS pid").first())
+                                await gate.pass()
+                                return try row.decode(column: "pid", as: Int.self)
+                            }
                         }
                     }
                 }

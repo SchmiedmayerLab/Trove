@@ -38,6 +38,14 @@ extension StudyService {
         }
     }
 
+    /// Confirms the researcher's current access to the exports of a study without reading one.
+    func checkExportAccess(studyID: UUID) async throws {
+        let actor = try AuthContext.checkIsResearcher()
+        let study = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
+        try await Self.exportAuthority(study, actor: actor, on: repository.database)
+        _ = try await liveExportActor(study, actor: actor, on: repository.database)
+    }
+
     func studyExportManifest(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
         try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let store = StudyExportCaptureStore(sql: sql)
@@ -93,20 +101,27 @@ extension StudyService {
         try await openArchiveDownload(studyID: studyID, id: id).body
     }
 
+    /// A download ends with the token that started it, unless `tokenExpiry` reads the one its session has presented since.
     func openArchiveDownload(
-        studyID: UUID, id: UUID, expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil
+        studyID: UUID,
+        id: UUID,
+        expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil,
+        tokenExpiry: (@Sendable () async throws -> Date)? = nil
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
         // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
         return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
-            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
+            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor, tokenExpiry: tokenExpiry)
         }
     }
 
     private func authorizedArchiveDownload(
-        _ descriptor: StudyExportArchiveStorage.Descriptor, job: AuthorizedExport, actor: AuthContext
+        _ descriptor: StudyExportArchiveStorage.Descriptor,
+        job: AuthorizedExport,
+        actor: AuthContext,
+        tokenExpiry: (@Sendable () async throws -> Date)?
     ) throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let studyID = job.snapshot.studyID
         let id = job.snapshot.id
@@ -114,7 +129,8 @@ extension StudyService {
             var waits = 0
             while true {
                 do {
-                    try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor)
+                    let current = if let tokenExpiry { try await actor.renewed(until: tokenExpiry()) } else { actor }
+                    try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: current)
                     return
                 } catch is ConnectionPoolTimeoutError where waits < 5 {
                     // The response has started, so the client cannot repeat only this part. Each wait takes ten seconds.

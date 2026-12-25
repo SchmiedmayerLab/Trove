@@ -114,6 +114,12 @@ struct StudyExportBrowserDownloads: Sendable {
             : "EXTRACT(EPOCH FROM clock_timestamp())::double precision"
     }
 
+    /// The later of the stored token expiry and this one. Requests of one session can arrive out of order.
+    private static func later(_ expiry: Date) -> SQLQueryString {
+        let epoch = expiry.timeIntervalSince1970
+        return "CASE WHEN token_expires_at < \(bind: epoch) THEN \(bind: epoch) ELSE token_expires_at END"
+    }
+
     /// One write locks the session on either database. PostgreSQL releases this row
     /// lock at commit. SQLite serializes the write with the fixture's other transactions.
     private static func lock(_ session: Session, close: Bool, on sql: any SQLDatabase) async throws -> Bool {
@@ -241,12 +247,15 @@ struct StudyExportBrowserDownloads: Sendable {
         }
     }
 
+    /// The caller has verified the session and its access. The attachment then continues with the later expiry of its tokens.
     func progress(target: Target, id: UUID, actor: AuthContext) async throws -> Progress {
         let sql = try sql
         let now = Self.now(on: sql)
         let key = try Session(actor).key
+        guard let expiry = actor.tokenExpiresAt else { throw ServerError.forbidden }
         try await sql.raw("""
-            UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: configuration.idleSeconds)
+            UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: configuration.idleSeconds),
+                token_expires_at = \(Self.later(expiry))
             WHERE id = \(bind: id) AND session_key = \(bind: RedactedSQLBind(value: key)) AND study_id = \(bind: target.study)
                 AND export_id = \(bind: target.export) AND state = 'streaming' AND expires_at > \(now)
             """)
@@ -278,13 +287,14 @@ extension StudyExportBrowserDownloads {
         guard try await !Self.lock(session, close: false, on: sql) else {
             throw ServerError.conflict("Browser download session is closed")
         }
-        guard let expiry = actor.tokenExpiresAt?.timeIntervalSince1970 else { throw ServerError.forbidden }
+        guard let tokenExpiry = actor.tokenExpiresAt else { throw ServerError.forbidden }
         let now = Self.now(on: sql)
         try Task.checkCancellation()
         let row = try await sql.raw("""
-            UPDATE browser_export_transfers SET state = 'released', expires_at = \(now) + \(bind: configuration.idleSeconds)
+            UPDATE browser_export_transfers SET state = 'released', expires_at = \(now) + \(bind: configuration.idleSeconds),
+                token_expires_at = \(Self.later(tokenExpiry))
             WHERE id = \(bind: id) AND session_key = \(bind: RedactedSQLBind(value: session.key)) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND state = 'ready' AND expires_at > \(now) AND \(bind: expiry) > \(now)
+                AND export_id = \(bind: target.export) AND state = 'ready' AND expires_at > \(now) AND \(bind: tokenExpiry.timeIntervalSince1970) > \(now)
             RETURNING id
             """)
                 .first()

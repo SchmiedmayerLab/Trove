@@ -79,6 +79,10 @@ struct StudyExportDispatchDatabaseTests {
         }
     }
 
+    private static func setLease(of job: UUID, to time: SQLQueryString, on sql: any SQLDatabase) async throws {
+        try await sql.raw("UPDATE study_export_executions SET lease_expires_at = \(time) WHERE id = \(bind: job)").run()
+    }
+
     static func waitForBlockedSession(on sql: any SQLDatabase) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
@@ -113,7 +117,7 @@ struct StudyExportDispatchDatabaseTests {
                 }
                 // Start with a statement snapshot that cannot see the uncommitted lease.
                 let failure = Task {
-                    try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
+                    try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: database)
                 }
                 try await Self.waitForBlockedSession(on: sql)
                 return (lease, failure)
@@ -141,23 +145,18 @@ struct StudyExportDispatchDatabaseTests {
             let candidate = try #require(try await dispatch.next())
             let execution = StudyExportExecution(sql: sql)
             let lease = try #require(try await execution.claim(job))
-            try await sql.raw("""
-                UPDATE study_export_executions SET lease_expires_at = clock_timestamp() + interval '2 seconds'
-                WHERE id = \(bind: job)
-                """)
-                .run()
+            try await Self.setLease(of: job, to: "clock_timestamp() - interval '1 second'", on: sql)
 
             let failure = try await database.transaction { transaction in
                 let transactionSQL = try #require(transaction as? any SQLDatabase)
-                try #require(try await StudyExportExecution(sql: transactionSQL).renew(lease))
-                // Wait past the old committed deadline while keeping the renewal private.
-                try await transactionSQL.raw("SELECT pg_sleep(2)").run()
+                // The lease as after a renewal just before its deadline that has not committed yet.
+                try await Self.setLease(of: job, to: "clock_timestamp() + interval '5 minutes'", on: transactionSQL)
                 try #require(try await dispatch.next()?.jobID == job)
                 let failure = Task {
                     if claims {
                         try await Self.expectRefused(candidate, on: database)
                     } else {
-                        try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
+                        try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: database)
                     }
                 }
                 try await Self.waitForBlockedSession(on: transactionSQL)
@@ -168,6 +167,32 @@ struct StudyExportDispatchDatabaseTests {
             try await execution.release(lease)
             let unchanged = try #require(try await dispatch.next())
             #expect(unchanged.jobID == job && unchanged.version == candidate.version)
+        }
+    }
+
+    /// Otherwise a claim that waited for another worker could set a wait that has already passed.
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
+    func theWaitStartsOnceTheFailureHasItsLocks() async throws {
+        try await TestApp.withApp { app, _ in
+            let database = app.db
+            let sql = try #require(database as? any SQLDatabase)
+            let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
+            try await Self.insert(job, on: sql, scheduled: .now)
+            let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
+            try #require(try await StudyExportExecution(sql: sql).claim(job) != nil)
+            try await Self.setLease(of: job, to: "clock_timestamp() - interval '1 second'", on: sql)
+
+            let (blocked, claim) = try await database.transaction { transaction in
+                let transactionSQL = try #require(transaction as? any SQLDatabase)
+                try await transactionSQL.raw("SELECT id FROM study_export_executions WHERE id = \(bind: job) FOR UPDATE").run()
+                let claim = Task { try await Self.expectRefused(candidate, on: database) }
+                try await Self.waitForBlockedSession(on: transactionSQL)
+                return (Date(), claim)
+            }
+            try await claim.value
+            let row = try #require(try await sql.raw("SELECT not_before FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
+            // The database keeps microseconds.
+            #expect(try row.decode(column: "not_before", as: Date.self) >= blocked.addingTimeInterval(29.999))
         }
     }
 

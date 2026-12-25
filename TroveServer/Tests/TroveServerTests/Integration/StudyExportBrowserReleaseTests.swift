@@ -3,6 +3,7 @@
 
 import Foundation
 import SQLKit
+import Synchronization
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -19,10 +20,90 @@ extension StudyExportBrowserDownloadTests.Transfer {
             .first()
         return try #require(row).decode(column: "remaining", as: Double.self)
     }
+
+    /// Lets the token end that authorizes the attachment.
+    fileprivate func expireToken(on app: Application) async throws {
+        let sql = try #require(app.db as? any SQLDatabase)
+        try await sql.raw("UPDATE browser_export_transfers SET token_expires_at = 1 WHERE id = \(bind: download)").run()
+    }
+
+    fileprivate func hasCurrentToken(on app: Application) async throws -> Bool {
+        let sql = try #require(app.db as? any SQLDatabase)
+        let row = try await sql.raw("""
+            SELECT id FROM browser_export_transfers
+            WHERE id = \(bind: download) AND token_expires_at > \(StudyExportBrowserDownloads.now(on: sql))
+            """)
+            .first()
+        return row != nil
+    }
 }
 
 
 extension StudyExportBrowserDownloadTests {
+    /// A large archive takes longer than an access token lasts. The attachment continues while its session presents newer ones.
+    @Test(arguments: [true, false])
+    func anAttachmentContinuesWithTheLatestTokenOfItsSession(isRenewed: Bool) async throws {
+        let configuration = try Self.configuration(Sessions())
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
+        ) { app, researcher in
+            let owner = try await Self.token(session: UUID())
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let transfer = try await Self.transfer(on: app, export: export, owner: owner)
+            let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
+            let response = try await Controller(grove: app.grove, browserDownloads: downloads).redeemStudyExportBrowserDownload(.init(
+                path: .init(studyId: export.manifest.studyId, exportId: export.manifest.id), body: .urlEncodedForm(transfer.form)
+            ))
+            var chunks = try response.ok.body.binary.makeAsyncIterator()
+            let prefix = try #require(try await chunks.next())
+            try await transfer.expireToken(on: app)
+            #expect(try await transfer.progress(on: app).state == .streaming)
+            #expect(try await transfer.hasCurrentToken(on: app))
+
+            try await StudyExportBrowserDownloads.$waitForReleasePoll.withValue({
+                try await transfer.expireToken(on: app)
+                try #require(try await transfer.release(on: app).status == .noContent)
+                try #require(try await transfer.hasCurrentToken(on: app))
+                if !isRenewed {
+                    try await transfer.expireToken(on: app)
+                }
+            }) {
+                if isRenewed {
+                    let tail = try #require(try await chunks.next())
+                    #expect(Data(prefix) + Data(tail) == export.data)
+                } else {
+                    await #expect {
+                        _ = try await chunks.next()
+                    } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+                }
+            }
+        }
+    }
+
+    /// The token still names the groups. Only the current access tells that the researcher lost them.
+    @Test
+    func progressRequiresCurrentAccessToTheStudy() async throws {
+        let hasAccess = Mutex(true)
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(),
+            grantorAuthority: .init { actor in
+                let groups = hasAccess.withLock { $0 } ? FrozenStudyExportTests.groups : ["/Test Group/researcher"]
+                return .init(
+                    issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups
+                )
+            },
+            browserDownloads: Self.configuration(Sessions())
+        ) { app, researcher in
+            let owner = try await Self.token(session: UUID())
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let transfer = try await Self.transfer(on: app, export: export, owner: owner)
+            #expect(try await transfer.progress(on: app).state == .awaiting)
+            hasAccess.withLock { $0 = false }
+            let refused = try await app.sendRequest(.GET, transfer.control) { $0.bearerAuth(owner) }
+            #expect(refused.status == .forbidden)
+        }
+    }
+
     /// A release that was refused with 503 decided nothing. The browser repeats it, and the repetition is authorized again.
     @Test(arguments: [false, true])
     func aReleaseRefusedAsUnavailableCanBeRepeated(isRevoked: Bool) async throws {

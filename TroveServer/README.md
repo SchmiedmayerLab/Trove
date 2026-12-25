@@ -340,17 +340,18 @@ so does a changed accepted result wherever every member is rechecked under locks
 Execution writes one tar archive with NDJSON files to object storage once; later downloads
 return the same bytes. The archive stays stored with its export job and has no size limit.
 
-Export transactions use their own database connections: three for preparation and three
-for disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends
-no statement for five minutes or runs one statement for 15 minutes. Rendering locks no
-participant. These steps lock the study and the participants of the export while they recheck
-every member and ask Keycloak for the current access: creation, publication, the request to
-prepare the export, its index pages, the start and the release of its download, and its manifest
-unless the export is being prepared or published. Creation, publication and an execution with
-`background=false` wait up to ten minutes for each of these locks. The other export requests, uploads of these participants,
-new enrollments, and the status, data and draft requests of the study wait for five seconds. They
-are then answered with 503 and can be repeated. An export request that finds no free connection
-within ten seconds is also answered with 503.
+Export transactions use their own database connections: three for preparation and three for
+disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends no statement
+for five minutes or runs one statement for 15 minutes. Rendering locks no participant. These steps
+lock the study and the participants of the export while they recheck every member and ask Keycloak
+for the current access: creation, publication, the request to prepare the export, its index pages,
+the start and the release of its download, and its manifest unless the export is being prepared or
+published. Creation, publication and an execution with `background=false` wait up to ten minutes for
+each of these locks. The other export requests, uploads of these participants, new enrollments, and
+the status, data and draft requests of the study wait for five seconds. They are then answered with
+503 and can be repeated. An export request that finds no free connection within ten seconds is also
+answered with 503. A statement that waits for several locks and reaches its limit of 15 minutes is
+answered with 500.
 
 The manifest of an export that is being prepared or published, and each further part of a download,
 are checked without locks: the participants first, then clinical retractions, then the researcher's
@@ -359,21 +360,31 @@ next part, so a change during the check of the last part does not stop a direct 
 waits up to a minute for a free connection, and then the download ends.
 
 An attempt to prepare an export renews its lease of five minutes every minute until its file is
-published. A failed attempt is repeated after 30 seconds, and after each further failure the wait
-doubles up to 15 minutes. An attempt whose process stopped is counted as failed by the first worker
-or request that finds its expired lease. A worker then waits, and an execution with
-`background=false` starts the next attempt at once. An attempt that could not start, for example
-because Keycloak or a connection was unavailable, is repeated after 30 seconds and does not count. A
-preparation that was denied because its requester lost access is not repeated until the requester
-asks for it again.
+published. After a failed attempt, the worker repeats a requested preparation after 30 seconds, and
+after each further failure the wait doubles up to 15 minutes. A failed execution with
+`background=false` counts too, but an export that was only prepared this way is not repeated
+automatically. An attempt whose process stopped is counted as failed by the first worker or request
+that finds its expired lease. A worker then waits, and an execution with `background=false` starts
+the next attempt at once. An attempt that could not start, for example because Keycloak or a
+connection was unavailable, is repeated after 30 seconds and does not count. A preparation that was
+denied because its requester lost access is not repeated until the requester asks for it again.
 
-While they follow a preparation, the web app and the CLI repeat a status request that is answered with
-503. The web app repeats it up to 90 times in a row and stops at the next such answer. The CLI counts
-every request toward its limit, also those that succeeded. When the release of a browser download is
-answered with 503, the download stays ready and the web app repeats the release up to 60 times, ten
-seconds after each answer. Each release is authorized completely. A ready download expires 90 seconds
-after it became ready, or 15 minutes after the last request to release it. The authorization of a
-release has to end within these 15 minutes.
+While they follow a preparation, the web app and the CLI repeat a status request that is answered
+with 503. The web app repeats it up to 90 times in a row and stops at the next such answer. The CLI
+counts every request toward its limit, also those that succeeded. When the progress or the release
+of a browser download is answered with 503, the web app repeats the request up to 60 times, ten
+seconds after each answer. Each of these requests checks the session and the current access to the
+study, and the release authorizes the export completely. A ready download expires 90 seconds after
+it became ready, or 15 minutes after the last request to release it. The authorization of a release
+has to end within these 15 minutes. If no request gets a connection for 90 seconds, a ready download
+ends and has to be started again.
+
+The next part of a download is refused once its access token has expired. A browser download
+continues with the later tokens that the same session presents when it asks for progress or for the
+release.
+
+SQLite serves only tests and the iOS UI tests. It allows one writer, so a lease is not renewed while
+a publication writes, and a publication there has to finish within five minutes.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On

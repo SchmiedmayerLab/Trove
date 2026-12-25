@@ -27,6 +27,18 @@ extension StudyExportBrowserDownloads {
                 .run()
     }
 
+    /// The latest expiry of the tokens with which this session was authorized for the transfer.
+    func tokenExpiry(_ id: UUID) async throws -> Date {
+        let sql = try sql
+        let row = try await sql.raw("""
+            SELECT token_expires_at FROM browser_export_transfers
+            WHERE id = \(bind: id) AND state IN ('streaming', 'released') AND expires_at > \(Self.now(on: sql))
+            """)
+                .first()
+        guard let row else { throw CancellationError() }
+        return try Date(timeIntervalSince1970: row.decode(column: "token_expires_at", as: Double.self))
+    }
+
     func checkStreaming(_ id: UUID) async throws {
         try Task.checkCancellation()
         guard try await streamState(id) == .streaming else { throw CancellationError() }

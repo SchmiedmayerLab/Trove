@@ -33,6 +33,7 @@ const fixture = (
   release = () => Promise.resolve(new Response(null, { status: 204 })),
   byteCount = String(job.byteCount),
   bytesSent = "65000000",
+  progress = () => Promise.resolve<Response | undefined>(undefined),
 ) => {
   vi.useFakeTimers();
   vi.stubGlobal("window", {});
@@ -97,10 +98,13 @@ const fixture = (
         return Response.json({ downloadId: grantId, capability });
       }
       if (request.url === `${base}/${grantId}` && request.method === "GET")
-        return Response.json({
-          state: accepted ? "released" : state,
-          bytesSent: accepted && completed ? byteCount : bytesSent,
-        });
+        return (
+          (await progress()) ??
+          Response.json({
+            state: accepted ? "released" : state,
+            bytesSent: accepted && completed ? byteCount : bytesSent,
+          })
+        );
       if (
         request.url === `${base}/${grantId}/release` &&
         request.method === "POST"
@@ -240,6 +244,31 @@ it("repeats a release that the server refused as busy and keeps the transfer", a
     expect.anything(),
   );
   expect(frame.remove).not.toHaveBeenCalled();
+});
+
+it("keeps the transfer while its progress is refused as busy", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(unavailable);
+  const { fetchMock } = fixture(
+    "ready",
+    undefined,
+    undefined,
+    undefined,
+    progress,
+  );
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).resolves.toBe("requested");
+  await vi.advanceTimersByTimeAsync(750 + 9_999);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(fetchMock).not.toHaveBeenCalledWith(
+    base + "/cancel",
+    expect.anything(),
+  );
 });
 
 it("cancels while it waits to repeat a release", async () => {
