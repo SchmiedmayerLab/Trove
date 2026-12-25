@@ -146,7 +146,7 @@ def reader_token(http):
         "username": username, "email": username, "enabled": True, "emailVerified": True,
         "firstName": "Synthetic", "lastName": "Reader",
         "credentials": [{"type": "password", "value": password, "temporary": False}],
-        "groups": [f"/{GROUP}/{role}" for role in ("admin", "researcher", "principal-investigator", "audit-reader", "data-reader")],
+        "groups": [f"/{GROUP}/{role}" for role in ("admin", "principal-investigator", "audit-reader", "data-reader")],
     })
     user = realm + "/users/" + str(UUID(urlsplit(headers["Location"]).path.rsplit("/", 1)[-1]))
     try:
@@ -253,8 +253,8 @@ def publish_bilingual_study(cli, group, directory):
     study = draft["id"]
     path = Path(directory) / "bilingual-study.json"
     # The FHIR Validator refuses a response that answers an example.org canonical.
-    questionnaire = BILINGUAL.read_text().replace("https://example.org/", "https://questionnaires.trove.test/")
-    path.write_text(questionnaire)
+    questionnaire = BILINGUAL.read_text(encoding="utf-8").replace("https://example.org/", "https://questionnaires.trove.test/")
+    path.write_text(questionnaire, encoding="utf-8")
     component = json.loads(cli("questionnaire", "import", "--study", study, "--revision", draft["draftRevision"], "--file", str(path),
                                "--name", "Wellbeing", "--administration-language", "en-US", "--administration-language", "de"))
     for language in component["administrationLanguages"]:
@@ -358,7 +358,7 @@ def check_export(cli, api, reader, publication, questionnaire, answers):
     api(f"/studies/{study}/exports/{export}/execution?background=false", credential=reader, method="POST")
     archive = cli("export", "download", export, "--study", study, credential=reader)
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-        members = {member.name: files.extractfile(member).read() for member in files}
+        members = {member.name: files.extractfile(member).read() for member in files if member.isfile()}
     [instrument] = publication["instruments"]
     name = f"/questionnaire-{publication['revision']}-{instrument['componentId'].lower()}.json"
     if [data for path, data in members.items() if path.endswith(name)] != [questionnaire]:

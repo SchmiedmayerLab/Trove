@@ -1158,6 +1158,12 @@ test.describe("study authoring", () => {
     await page
       .getByRole("textbox", { name: "drink Text in de" })
       .fill("Was haben Sie heute getrunken?");
+    // The schedule form sends the revision that it read last.
+    const schedules = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "GET" &&
+        /\/components\/[^/]+\/schedules$/.test(candidate.url()),
+    );
     const edited = zQuestionnaireComponentResponse.parse(
       await (await save("PUT")).json(),
     );
@@ -1175,6 +1181,7 @@ test.describe("study authoring", () => {
     expect(edited.administrationLanguages).toEqual(["en-US", "de"]);
 
     // The default schedule assigns the questionnaire once at enrollment.
+    expect((await schedules).ok()).toBe(true);
     await page.getByRole("button", { name: "Add schedule" }).click();
     await page
       .getByRole("dialog", { name: "Schedule" })
@@ -1208,7 +1215,8 @@ test.describe("study authoring", () => {
       { componentId: edited.id, sha256: edited.sha256 },
     ]);
 
-    // scripts/check-cli.py compares these values and answers the questionnaire after the server has restarted.
+    // After the server restart, scripts/check-cli.py compares these values
+    // and answers the questionnaire.
     const directory = process.env.TROVE_E2E_PUBLICATIONS;
     if (!directory) return;
     await mkdir(directory, { recursive: true });
