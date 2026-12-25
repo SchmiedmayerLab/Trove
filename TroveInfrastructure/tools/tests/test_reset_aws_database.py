@@ -8,6 +8,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -94,8 +95,8 @@ FAKE_KUBECTL = textwrap.dedent("""\
                 app["operation"] = {{"sync": {{"source": copy.deepcopy(app["spec"]["source"])}}}}
                 generation = state.get("generation_after_sync")
                 if generation and "syncPolicy" in body.get("spec", {{}}):
-                    ready = {{"conditions": [{{"type": "Ready", "status": "True"}}]}}
-                    state["cluster"] = {{"metadata": {{"name": "trove-db", "uid": "uid-new"}}, "status": ready,
+                    ready = {{"conditions": [{{"type": kind, "status": "True"}} for kind in ("Ready", "ContinuousArchiving")]}}
+                    state["cluster"] = {{"metadata": {{"name": "trove-db", "uid": "uid-" + generation}}, "status": ready,
                         "spec": {{"plugins": [{{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
                         "parameters": {{"barmanObjectName": "trove-backup", "serverName": "trove-db-" + generation}}}}]}}}}
                     keycloak = state["keycloak_cluster"]
@@ -891,6 +892,82 @@ class ResetTests(unittest.TestCase):
                             reset_aws_database.stop_credential_writers(0)
                     else:
                         reset_aws_database.stop_credential_writers(0)
+
+    @staticmethod
+    def provision(secrets, attempt):
+        """What provision-inference of a new database does in Secrets Manager: a name that exists refuses the first write."""
+        if FIRST in secrets:
+            return "InvalidRequestException" if "scheduled" in secrets[FIRST] else "ResourceExistsException"
+        secrets.update(secret(FIRST, suffix=f"AbC{attempt:03d}"))
+        return None
+
+    def test_each_generation_provisions_its_credential_in_the_same_secret_store(self):
+        generations = [f"{index}2345678-1234-4234-8234-123456789abc" for index in (2, 3)]
+        fake = generation_state(applied=False)
+        self.assertIsNone(self.provision(fake["secrets"], 1))
+        with tempfile.TemporaryDirectory() as directory:
+            for attempt, generation in enumerate(generations, 2):
+                record = Path(directory) / f"{generation}.json"
+                options = ("--new-generation", generation, "--generation-wait-seconds", "0")
+                before, fake["generation_after_sync"] = copy.deepcopy(fake["secrets"]), generation
+                result, _, fake = self.run_reset(*options, "--record", str(record), fake=fake)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fake["outputs"]["archive_generation"] = generation
+                # The first run ends after a part of the deletion and is repeated.
+                result, _, fake = self.run_reset("--yes", *options, "--inventory", str(record), fake=fake | {"secret_deletion_fails": True})
+                self.assertIn("run the reset again", result.stderr)
+                result, _, fake = self.run_reset("--yes", *options, "--inventory", str(record), fake=fake)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(fake["secrets"], OTHER_SECRETS)
+                # The cluster stage creates the database, and its operator Job provisions the credential. Left over or only
+                # scheduled for deletion, the credential of the earlier generation refuses it.
+                self.assertEqual(self.provision(before, attempt), "ResourceExistsException")
+                before[FIRST]["scheduled"] = "window"
+                self.assertEqual(self.provision(before, attempt), "InvalidRequestException")
+                self.assertIsNone(self.provision(fake["secrets"], attempt))
+                fake["apps"]["root-aws"]["spec"]["source"]["kustomize"] = {"patches": [{"patch": (
+                    f'value: "trove-db-{generation}"\nvalue: "keycloak-db-{generation}"\n')}]}
+                created = copy.deepcopy(fake["secrets"])
+                result, _, fake = self.run_reset("--yes", *options, "--inventory", str(record), fake=fake)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((fake["secrets"], fake["cluster"]["metadata"]["uid"]), (created, f"uid-{generation}"))
+                # The next generation finds the volume of this database and its completed backups.
+                handle = "vol-" + str(attempt) * 17
+                fake["claims"] = [{"metadata": {"name": "trove-db-1", "uid": "uid-trove-db-1"}}]
+                fake["volumes"].append(volume(f"pvc-{generation}", "trove-db-1", handle))
+                fake["volume_claims"] = {handle: "trove-db-1"}
+                for backup in fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"]:
+                    backup["status"] = {"phase": "completed"}
+
+    def test_the_reset_accounts_for_everything_that_a_workload_may_create(self):
+        text = (ROOT / "terraform/aws/identities.tf").read_text()
+        statements = {}
+        policies = dict(re.findall(r"(?ms)^    ([a-z-]+) += jsonencode\(\{\n(.*?)^    \}\)$", text))
+        local = dict(re.findall(r"(?ms)^  (\w+) += jsonencode\(\{\n(.*?)^  \}\)$", text))
+        policies |= {name: local.pop(value) for name, value in re.findall(r"(?m)^    ([a-z-]+) += local\.(\w+)$", text)}
+        self.assertEqual(local, {})
+        clusters, database = re.search(
+            r'(?ms)^    for cluster in (\[.*?\]) : "\$\{cluster\}-backup" => jsonencode\(\{\n(.*?)^    \}\)$', text).groups()
+        policies |= {f"{cluster}-backup": database for cluster in json.loads(clusters)}
+        # A policy in another form would not be compared.
+        counted = [policy for name, policy in policies.items() if name != "keycloak-db-backup"]
+        self.assertEqual(sum(policy.count("Effect ") for policy in counted), text.count("Effect "))
+        reads = re.compile(r"(\w+:(Get|List|Describe|Delete|Abort|Deregister|Remove|Revoke|Validate)\w*\*?|iam:CreateServiceLinkedRole)")
+        for name, policy in policies.items():
+            for statement in policy.split("Effect ")[1:]:
+                actions = re.search(r"(?s)Action += (\[.*?\]|\".*?\")", statement)[1]
+                resource = re.search(r"(?m)^ *Resource += (\[$(?s:.*?)^ *\]|.*)", statement)[1]
+                if all(reads.fullmatch(action) for action in re.findall(r'"([^"]+)"', actions)):
+                    continue
+                places = re.findall(r"(?:data\.)?aws_\w+\.\w+|local\.\w+", resource) or [
+                    "security-group" if ":security-group/" in resource else resource.strip('"')]
+                statements.setdefault(name, set()).update(places)
+        for name, managed in re.findall(r"(?ms)^    ([a-z-]+) = \{(?:(?!^    \}).)*?managed += (\[.*?\])", text):
+            for policy in json.loads(managed):
+                statements.setdefault(name, set()).add(policy)
+        self.assertEqual(statements, {name: set(places) for name, places in reset_aws_database.WORKLOAD_WRITES.items()})
+        self.assertLessEqual({outcome for places in reset_aws_database.WORKLOAD_WRITES.values() for outcome in places.values()},
+                             {"deleted", "kept"})
 
     def test_uses_the_namespace_of_the_infrastructure(self):
         self.assertIn('inference_platform_namespace = "${local.name}-inference-platform"', (ROOT / "terraform/aws/secrets.tf").read_text())

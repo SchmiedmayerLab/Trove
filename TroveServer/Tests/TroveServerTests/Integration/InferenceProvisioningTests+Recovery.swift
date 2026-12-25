@@ -18,8 +18,9 @@ import Vapor
 /// attempt created, as AWS Secrets Manager can by the request token.
 extension InferenceProvisioningTests {
     /// A secret store with the semantics of AWS Secrets Manager: one secret per credential, versions named by the
-    /// attempt identifier.
+    /// attempt identifier. A first write creates the secret and is refused when its name exists.
     final class SecretStore: Sendable {
+        let names = Mutex<Set<String>>([])
         let versions = Mutex<[String: Data]>([:])
         /// The next writes that are stored but whose response is lost.
         let lostResponses = Mutex(0)
@@ -29,9 +30,12 @@ extension InferenceProvisioningTests {
             let name = "trove-test-inference-platform-\(credentialID.uuidString.lowercased())"
             let resource = try ManagedCredentialVault.Resource(awsRegion: "us-west-2", secretName: name)
             let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:\(name)-AbCdEf"
-            return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, _ in
+            return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, ownedSecretARN in
                 let version = attempt.uuidString.lowercased()
                 return {
+                    guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
+                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})
+                    }
                     self.versions.withLock { $0[version] = sealed }
                     let lost = self.lostResponses.withLock { remaining in
                         defer { remaining = max(0, remaining - 1) }
@@ -63,6 +67,11 @@ extension InferenceProvisioningTests {
                     }, cancel: {})
                 }
             }
+        }
+
+        func removeAll() {
+            names.withLock { $0.removeAll() }
+            versions.withLock { $0.removeAll() }
         }
     }
 
@@ -119,10 +128,27 @@ extension InferenceProvisioningTests {
             let provider = Provider()
             store.lostResponses.withLock { $0 = 1 }
             _ = try await Self.provisioning(store, provider: provider, on: app).run()
-            store.versions.withLock { $0.removeAll() }
+            store.removeAll()
             let second = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(second.credentials == [.unconfirmed])
             #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    /// The name of a credential derives from its route, so a new database asks for the name that an earlier one created.
+    @Test
+    func aNewDatabaseIsRefusedUntilTheCredentialOfTheEarlierOneIsDeleted() async throws {
+        let store = SecretStore()
+        let provider = Provider()
+        try await Self.withApp { app in
+            #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.imported])
+        }
+        try await Self.withApp { app in
+            let refused = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(refused.credentials == [.refused("ResourceExistsException")])
+            #expect(store.versions.withLock { $0.count } == 1)
+            store.removeAll()
+            #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.imported])
         }
     }
 

@@ -21,6 +21,7 @@ import urllib.parse
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bootstrap_aws_certificate  # noqa: E402
 import recover_aws_environment  # noqa: E402
 
 
@@ -1900,6 +1901,30 @@ class DeploymentContractTests(unittest.TestCase):
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
         image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
+                         "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
+    def test_the_controller_pause_stops_no_webhook_that_infrastructure_needs(self):
+        # Argo CD compares and applies infrastructure while the controllers are stopped. Without the server of a webhook with
+        # the policy Fail, the API server refuses the kinds that the webhook covers.
+        groups = {item["apiVersion"].rpartition("/")[0] for item in self.rendered["infrastructure", "aws"]}
+        for chart, namespace in (("cert-manager", "cert-manager"), ("external-secrets-operator", "external-secrets")):
+            controllers, kept, _ = bootstrap_aws_certificate.LEGACY_OPERATORS[namespace]
+            documents = [item for item in yaml.safe_load_all(
+                (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / f"{chart}.yaml").read_text()) if item]
+            deployments = [item for item in documents if item["kind"] == "Deployment"]
+            self.assertEqual({item["metadata"]["name"] for item in deployments}, {*controllers, kept})
+            serving = set()
+            for webhook in [webhook for item in documents if item["kind"].endswith("WebhookConfiguration") for webhook in item["webhooks"]]:
+                if webhook.get("failurePolicy") == "Ignore" or not any(
+                        group in groups or group == "*" for rule in webhook["rules"] for group in rule["apiGroups"]):
+                    continue
+                selector = named(documents, "Service", webhook["clientConfig"]["service"]["name"])["spec"]["selector"]
+                servers = {item["metadata"]["name"] for item in deployments
+                           if selects({"matchLabels": selector}, item["spec"]["template"]["metadata"]["labels"])}
+                self.assertTrue(servers, webhook["name"])
+                serving |= servers
+            self.assertEqual(serving, {kept}, chart)
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
