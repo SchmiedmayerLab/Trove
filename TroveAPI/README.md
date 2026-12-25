@@ -625,6 +625,8 @@ the same configuration for both. `COLLECTION_MAX_RECORD_BYTES`,
 `COLLECTION_MAX_BATCH_RECORDS` control admission and transport. A Bundle must leave
 at least 1 KiB above the configured record budget; its envelope must accommodate
 base64 expansion and framing. Exact encoded envelopes are checked when packing.
+The largest accepted values are 16 MiB for a record, 16 MiB and 1 KiB for a Bundle,
+24 MiB for an envelope and 16 records for a batch.
 Only whole records move between Bundles. A record that cannot fit the local
 operating budget stays pending and reports capacity backpressure; raising the
 budget permits retry without changing its bytes or identity.
@@ -665,6 +667,16 @@ Peak resident memory was 259,932,160 bytes. Filling took 68 s, recovery 6 s
 and draining 230 s. The workload uses a synthetic peer and measures the
 client journal, transport packing and retry behavior. Physical acquisition
 and full implementation-guide validation require separate measurements.
+
+The `record-maximum` and `batch-maximum` workloads of the same harness send one request at
+the largest values. They were run three times on the same host and toolchain with a debug build:
+
+| Request | Envelope | Staging | Submission | Recovery | Peak resident memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One record of 16 MiB | 22,370,372 bytes | 13.5 to 13.7 s | 40.3 to 41.5 s | 13.3 to 13.9 s | up to 521,650,176 bytes |
+| Sixteen records of 1 MiB | 22,315,167 bytes | 13.7 to 14.3 s | 41.0 to 41.9 s | 13.6 to 13.9 s | up to 460,963,840 bytes |
+
+The memory includes the synthetic peer and the construction of the records, so it is an upper bound for the client.
 
 ## Delivery Journal
 
