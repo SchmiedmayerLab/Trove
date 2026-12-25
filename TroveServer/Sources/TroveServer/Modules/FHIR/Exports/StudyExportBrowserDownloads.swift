@@ -65,7 +65,8 @@ struct StudyExportBrowserDownloads: Sendable {
 
     struct Configuration: Sendable {
         var idleSeconds: Double = 90
-        /// How long a ready transfer waits for the authorization of its release. An abandoned one expires after this time.
+        /// How long a ready transfer lasts after each request to release it. The authorization has to end within this time, and an
+        /// abandoned transfer expires after it.
         var releaseSeconds: Double = 15 * 60
         var identity: StudyExportWorkerLoop.Identity?
         var authorizeSession: @Sendable (Session) async throws -> Void = { _ in throw ServerError.forbidden }
@@ -260,26 +261,15 @@ extension StudyExportBrowserDownloads {
     /// Keeps the transfer for the authorization that follows, which can take longer than a transfer may stand still.
     func pendingRelease(target: Target, id: UUID, actor: AuthContext) async throws -> StudyExportArchiveStorage.Descriptor {
         let row = try await owned(target, id: id, sessionKey: Session(actor).key)
-        guard try state(row) == .ready, try await keepReady(id, for: configuration.releaseSeconds) else {
-            throw ServerError.conflict("Browser archive is not ready for release")
-        }
-        return try descriptor(row)
-    }
-
-    /// Lets the browser repeat a release that the server could not decide. The transfer expires if it does not.
-    func awaitNextRelease(_ id: UUID) async {
-        _ = try? await keepReady(id, for: configuration.idleSeconds)
-    }
-
-    private func keepReady(_ id: UUID, for seconds: Double) async throws -> Bool {
         let sql = try sql
         let now = Self.now(on: sql)
-        let row = try await sql.raw("""
-            UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: seconds)
+        let ready = try await sql.raw("""
+            UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: configuration.releaseSeconds)
             WHERE id = \(bind: id) AND state = 'ready' AND expires_at > \(now) RETURNING id
             """)
                 .first()
-        return row != nil
+        guard ready != nil else { throw ServerError.conflict("Browser archive is not ready for release") }
+        return try descriptor(row)
     }
 
     /// Called inside the export authorization and disclosure audit transaction.

@@ -41,7 +41,10 @@ extension StudyExportBrowserDownloadTests {
             if isRevoked {
                 await sessions.revoke()
                 #expect(try await transfer.release(on: app).status == .forbidden)
-                await #expect(throws: CancellationError.self) { _ = try await attachment }
+                do {
+                    _ = try await attachment
+                    Issue.record("A revoked session must end the waiting download")
+                } catch is CancellationError {}
                 #expect(try await transfer.persisted(on: app) == ("failed", 0))
             } else {
                 #expect(try await transfer.release(on: app).status == .noContent)
@@ -82,7 +85,34 @@ extension StudyExportBrowserDownloadTests {
             await sessions.resumeVerification()
             let refused = try await pending
             #expect(refused.status == .serviceUnavailable)
-            #expect(try await transfer.remainingSeconds(on: app) <= configuration.idleSeconds)
+            // Another release can still be running, so this one leaves the time of the transfer.
+            #expect(try await transfer.remainingSeconds(on: app) > configuration.releaseSeconds - 60)
+            #expect(try await transfer.release(on: app).status == .noContent)
+            try await transfer.checkDelivered(attachment, on: app)
+        }
+    }
+
+    /// Only the waiting response has the rest of the archive, so a refused query must not end it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil))
+    func aWaitingDownloadOutlastsABusyDatabase() async throws {
+        var settings = try Self.configuration(Sessions())
+        settings.idleSeconds = 90
+        let configuration = settings
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
+        ) { app, researcher in
+            let owner = try await Self.token(session: UUID())
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let transfer = try await Self.transfer(on: app, export: export, owner: owner)
+            async let attachment = transfer.redeem(on: app)
+            try await transfer.checkBeforeRelease(on: app)
+            try await app.db.transaction { transaction in
+                let sql = try #require(transaction as? any SQLDatabase)
+                try await sql.raw("LOCK TABLE browser_export_transfers IN ACCESS EXCLUSIVE MODE").run()
+                try await StudyExportDispatchDatabaseTests.waitForBlockedSession(on: sql)
+                // Longer than the lock timeout of the waiting query.
+                try await sql.raw("SELECT pg_sleep(6)").run()
+            }
             #expect(try await transfer.release(on: app).status == .noContent)
             try await transfer.checkDelivered(attachment, on: app)
         }

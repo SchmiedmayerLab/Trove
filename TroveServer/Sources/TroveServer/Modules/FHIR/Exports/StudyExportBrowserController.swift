@@ -133,8 +133,8 @@ extension Controller {
             }
             return .noContent(.init())
         } catch where ServerError.isTemporary(error) {
-            // Nothing was decided. The browser repeats the release, and each repetition is authorized completely.
-            await browserDownloads.awaitNextRelease(id)
+            // Nothing was decided. The browser repeats the release, and each repetition is authorized completely. The transfer
+            // keeps its time, because another release of it can still be running.
             throw error
         } catch {
             await browserDownloads.fail(id)
