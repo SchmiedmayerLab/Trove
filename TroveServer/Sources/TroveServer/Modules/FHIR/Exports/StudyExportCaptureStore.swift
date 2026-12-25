@@ -312,8 +312,8 @@ extension StudyExportCaptureStore {
         guard extra.isEmpty else { throw ServerError.unexpectedError }
     }
 
-    /// The caller holds the owner locks. A tombstone suppresses the source record across all versions.
-    /// Read only the sealed event rows and use the same active-tombstone rule as live eligibility.
+    /// A tombstone suppresses the source record across all versions. Reads only the sealed event rows and uses the same
+    /// active-tombstone rule as live eligibility. A retraction that commits during the search can be missed.
     nonisolated(nonsending) func requireNoClinicalRetractions(_ receipt: Receipt) async throws {
         let decoder = JSONDecoder()
         try await read(receipt, kind: .event) { rows in

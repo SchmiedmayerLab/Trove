@@ -219,7 +219,12 @@ extension AuthoringClient {
                 if read > 0 {
                     try await wait()
                     try Task.checkCancellation()
-                    manifest = try await getStudyExport(study, export: export)
+                    do {
+                        manifest = try await getStudyExport(study, export: export)
+                    } catch CLIError.httpStatus(503) {
+                        // The server refuses the read while another export has the records locked.
+                        continue
+                    }
                 }
                 try Task.checkCancellation()
                 // Only a ready export has no preparation state, and a submitted one is no longer awaiting preparation.

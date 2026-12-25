@@ -50,6 +50,38 @@ struct FrozenStreamRetractionTests {
         return id
     }
 
+    private static func queuedExport(study: UUID, app: Application, bearer: String?) async throws -> UUID {
+        let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer)
+        let id = try FrozenStudyExportTests.manifest(created).id.requireId()
+        _ = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+            try await app.grove[StudyService.self].queueStudyExport(studyID: study, id: id)
+        }
+        return id
+    }
+
+    /// Returns once the writer holds the participant and the enrollment. It commits when the stream ends.
+    private static func openWriter(
+        _ fixture: ClinicalEventStoreTests.Fixture, withdraws: Bool, until release: AsyncStream<Void>, on app: Application
+    ) async -> Task<Void, any Error> {
+        let locked = AsyncStream<Void>.makeStream()
+        let writer = Task {
+            defer { locked.continuation.finish() }
+            try await app.db.transaction { database in
+                let repository = ConsentRepository(database: database)
+                _ = try await repository.lockParticipant(id: fixture.source.participantID, on: database)
+                let enrollment = try await repository.lockEnrollment(id: fixture.enrollmentIDs[0], on: database)
+                if withdraws {
+                    enrollment.withdrawnAt = Date()
+                    try await enrollment.save(on: database)
+                }
+                locked.continuation.finish()
+                for await _ in release {}
+            }
+        }
+        for await _ in locked.stream {}
+        return writer
+    }
+
     private static func waitForLockChain(on sql: any SQLDatabase, depth: Int = 1) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while ContinuousClock.now < deadline {
@@ -162,36 +194,46 @@ struct FrozenStreamRetractionTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil, "Requires a disposable PostgreSQL database"))
-    func segmentWaitsForTheParticipantWriterUnderReadCommitted() async throws {
+    /// The writer has changed the participant's records but not committed. A part and the status of a waiting export do not
+    /// wait for it. The next part sees the committed change, also when the database defaults to repeatable reads.
+    @Test(
+        .enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil, "Requires a disposable PostgreSQL database"),
+        arguments: [true, false]
+    )
+    func segmentIgnoresAnOpenWriterAndStopsAfterItsCommit(withdraws: Bool) async throws {
         try await TestApp.withApp(
             token: .researcher(groups: FrozenStudyExportTests.groups),
             grantorAuthority: FrozenStudyExportTests.live,
             repeatableReadDefault: true
         ) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            try await StudyDataFixture.accept(fixture, on: app)
-            let download = try await Self.download(study: fixture.studyIDs[0], app: app, bearer: bearer)
+            let captured = try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let download = try await Self.download(study: study, app: app, bearer: bearer)
+            let waiting = try await Self.queuedExport(study: study, app: app, bearer: bearer)
+            // A retraction outside the capture makes the first part search the captured records.
             let outside = try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "concurrent-outside-capture")
             try await StudyDataFixture.retract(outside, fixture: fixture, on: app, sequence: 52)
 
-            let segment = try await app.db.transaction { database in
-                let sql = try #require(database as? any SQLDatabase)
-                // Hold the same owner write lock as clinical acceptance until the segment has read its receipt and is waiting.
-                _ = try await ConsentRepository(database: database).lockParticipant(id: fixture.source.participantID, on: database)
-                let pull = Task {
-                    var chunks = download.body.makeAsyncIterator()
-                    return try await chunks.next()?.count
-                }
-                do {
-                    try await Self.waitForLockChain(on: sql)
-                    return pull
-                } catch {
-                    pull.cancel()
-                    throw error
-                }
+            let release = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            let writer = await Self.openWriter(fixture, withdraws: withdraws, until: release.stream, on: app)
+
+            var segments = download.body.makeAsyncIterator()
+            #expect(try await segments.next()?.count == 512)
+            let status = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+                try await app.grove[StudyService.self].studyExportManifest(studyID: study, id: waiting)
             }
-            #expect(try await segment.value == 512)
+            #expect(status.preparation == .queued)
+
+            release.continuation.finish()
+            try await writer.value
+            if !withdraws {
+                try await StudyDataFixture.retract(captured, fixture: fixture, on: app, sequence: 53)
+            }
+            await #expect {
+                _ = try await segments.next()
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
         }
     }
 

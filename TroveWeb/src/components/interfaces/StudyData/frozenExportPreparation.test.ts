@@ -127,6 +127,39 @@ describe("following frozen export preparation", () => {
     expect(manifest).toHaveBeenCalledExactlyOnceWith(blocked);
   });
 
+  it("repeats a status request that is refused as busy, but not without end", async () => {
+    const busy = () => Response.json({ status: 503 }, { status: 503 });
+    const fetch = serve(queued);
+    fetch
+      .mockResolvedValueOnce(busy())
+      .mockResolvedValueOnce(busy())
+      .mockResolvedValueOnce(Response.json(queued))
+      .mockImplementation(() => Promise.resolve(busy()));
+    const manifest = vi.fn<(job: ExportManifest) => void>();
+    const refused = expect(
+      followExportPreparation(captured, true, apiSessionSignal(), manifest),
+    ).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(manifest).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await refused;
+    expect(fetch).toHaveBeenCalledTimes(4 + 91);
+  });
+
+  it.each([401, 500])(
+    "ends after a status request with HTTP %s",
+    async (status) => {
+      const fetch = serve(queued);
+      fetch.mockResolvedValueOnce(Response.json({ status }, { status }));
+      const refused = expect(
+        followExportPreparation(captured, true, apiSessionSignal(), vi.fn()),
+      ).rejects.toMatchObject({ status });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await refused;
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("stops immediately when submission returns blocked", async () => {
     const blocked = { ...queued, preparation: "blocked" } as const;
     const fetch = serve(blocked);

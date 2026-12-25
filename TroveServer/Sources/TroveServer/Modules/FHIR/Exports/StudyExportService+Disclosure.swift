@@ -29,6 +29,11 @@ extension StudyService {
         return try row.decode(column: "count", as: Int64.self)
     }
 
+    private static func checkOwners(_ receipt: StudyExportCaptureStore.Receipt, on database: any Database) async throws {
+        let header = receipt.header
+        try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: false)
+    }
+
     // swiftlint:disable:next function_parameter_count
     static func exportAudit(
         _ action: AuditEvent.Action,
@@ -62,8 +67,10 @@ extension StudyService {
             let study: Study
             let manifest: Components.Schemas.FrozenExport
             if awaitingPublication {
-                // A dispatched capture already sealed its count. Polling discloses its status and capture metadata.
-                study = try await self.lockExportOwners(receipt.header, on: database)
+                // A dispatched capture already sealed its count. Polling discloses only its status and capture metadata,
+                // so it takes no locks and stays possible while another export has them.
+                study = try await self.exportStudy(studyID, on: database)
+                try await Self.checkOwners(receipt, on: database)
                 var pending = receipt.header.manifest(outputCount: receipt.outputCount)
                 pending.preparation = preparation
                 manifest = pending
@@ -76,13 +83,6 @@ extension StudyService {
             try await Self.exportAudit(.exportDisclosure, snapshot: receipt.header, actor: live, study: study, part: "manifest", on: database)
             return manifest
         }
-    }
-
-    private func lockExportOwners(_ header: ExportMembership.Header, on database: any Database) async throws -> Study {
-        try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: true)
-        // A publication holds the study row until it has checked every record. The status stays readable meanwhile:
-        // the study keeps its group, and a study with an export is never deleted.
-        return try await exportStudy(header.studyID, on: database)
     }
 
     func withStudyExport<Value: Sendable>(
@@ -161,20 +161,18 @@ extension StudyService {
             let receipt = try await store.receipt(studyID: studyID, id: id)
             let study = try await self.exportStudy(studyID, on: database)
             _ = try await self.liveExportActor(study, actor: actor, on: database)
-            // This transaction ends before the part is sent, so locks would not keep a withdrawal or a retraction from
-            // committing in between. Without them, a download does not wait for another export of the study.
-            // The records are read after the Keycloak request, so that their state is the most recent one.
-            try await StudyDataQuery(database: database).checkFrozenOwners(
-                receipt.header, scope: ExportScope(receipt.header.scope), locking: false
-            )
-            guard receipt.hasClinicalEvents else {
-                return previous ?? 0
+            // The transaction ends before the part is sent, so locks could not keep a change from committing in between.
+            // Without them, a download does not wait for another export. A change during the checks applies from the next
+            // part. The participants come last, because the search for retractions can take the longest.
+            var count = previous ?? 0
+            if receipt.hasClinicalEvents {
+                count = try await Self.tombstoneCount(on: sql)
+                guard count >= (previous ?? 0) else { throw ServerError.unexpectedError }
+                if count > (previous ?? 0) {
+                    try await store.requireNoClinicalRetractions(receipt)
+                }
             }
-            let count = try await Self.tombstoneCount(on: sql)
-            guard count >= (previous ?? 0) else { throw ServerError.unexpectedError }
-            if count > (previous ?? 0) {
-                try await store.requireNoClinicalRetractions(receipt)
-            }
+            try await Self.checkOwners(receipt, on: database)
             return count
         }
     }

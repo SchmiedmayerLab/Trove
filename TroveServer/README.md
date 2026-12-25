@@ -344,17 +344,20 @@ limit, stays stored with its export job.
 Export transactions use their own database connections: three for preparation and three
 for disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends
 no statement for five minutes or runs one statement for 15 minutes. Rendering locks no
-participant. Creation, publication, manifests, index pages and the start of a download lock
-the study and the participants of the export while they check its records and ask Keycloak
-for the current access. Uploads of these participants, new enrollments, and the status, data
-and draft requests of the study can wait for these locks, and so can the manifest, the index
-pages and the start of a download of another export of the study. After five seconds they are
-answered with 503 and can be repeated. An export request that finds no free connection within
-ten seconds is also answered with 503. The status of an export stays readable while it is
-prepared and published. Each further part of a download checks the participants, clinical
-retractions and access again without locks. It waits up to a minute for a free connection,
-and then the download ends. A failed preparation is repeated after 30 seconds, and after each
-further failure the wait doubles up to 15 minutes.
+participant. Creating and publishing an export, requesting its preparation, and, once it is
+finished, reading its manifest or an index page and starting its download lock the study and the
+participants of the export while they check its records and ask Keycloak for the current access.
+Creation and publication wait for these locks. The other export requests, uploads of
+these participants, new enrollments, and the status, data and draft requests of the study wait
+for five seconds. They are then answered with 503 and can be repeated. An export request that
+finds no free connection within ten seconds is also answered with 503.
+
+The status of an export that is being prepared or published is read without locks. Each further
+part of a download checks access, clinical retractions and the participants again without locks. A
+change during this check takes effect from the next part. A part waits up to a minute for a free
+connection, and then the download ends. A failed preparation is repeated after 30 seconds, and
+after each further failure the wait doubles up to 15 minutes. While they follow a preparation, the
+web app and the CLI repeat a status request that is answered with 503.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On

@@ -11,6 +11,9 @@ import { confirmExportCapture } from "./frozenExportScope";
 
 const pollInterval = 10_000;
 
+/** The server refuses a status request while another export has its records locked, at most for minutes. */
+const maximumBusyPolls = 90;
+
 const waitForPoll = (signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
@@ -131,9 +134,23 @@ export const followExportPreparation = async (
       ).data,
     );
   }
+  let busyPolls = 0;
   while (isPreparingExport(next)) {
     await waitForPoll(signal);
     signal.throwIfAborted();
-    next = accept((await getStudyExport(options)).data);
+    let data: unknown;
+    try {
+      ({ data } = await getStudyExport(options));
+    } catch (problem) {
+      busyPolls += 1;
+      if (
+        !(problem instanceof ApiError && problem.status === 503) ||
+        busyPolls > maximumBusyPolls
+      )
+        throw problem;
+      continue;
+    }
+    busyPolls = 0;
+    next = accept(data);
   }
 };
