@@ -1201,7 +1201,7 @@ recover verify
 recover reconcile
 ```
 
-`reconcile` writes one `restore.reconciled` audit event per generation into the Trove database. The event names the role session that AWS reports for the operator's credentials, `arn:aws:sts::ACCOUNT:assumed-role/ROLE/SESSION`, and the SHA-256 digests of the records of the procedure: those of `close`, `restore` and the sign-in steps after a restore, the inventory record after a reset, or the record of the empty databases in a first setup. It keeps a copy of each as `audited-NAME-DIGEST.json` in the records directory, because a repeated step replaces the original. Every record also names the session that ran its step. `aws-operator.sh` names a session after the IAM user whose access key is stored, so the event identifies that user; it identifies a person only when each person has an own IAM user. Retain the records directory for as long as the audit history.
+`reconcile` writes one `restore.reconciled` audit event per generation into the Trove database. The event names the role session that AWS reports for the operator's credentials, `arn:aws:sts::ACCOUNT:assumed-role/ROLE/SESSION`, and the SHA-256 digests of the records of the procedure: those of `close`, `restore` and the sign-in steps after a restore, the inventory record after a reset, or the record of the empty databases in a first setup. It keeps a copy of each as `audited-NAME-DIGEST.json` in the records directory, because a repeated step replaces the original. The records of the steps name the session that ran the step, `reset.json` names the one that recorded the deletion, and `data-authority.json` names none. The event names the operator identity of the environment, which every operator uses, and no person. The caller chooses the session name; [`aws-operator.sh`](aws/account/aws-operator.sh) uses the name of the environment's operator user. The `AssumeRole` record in CloudTrail is the evidence of which access key opened the session. Retain the records directory for as long as the audit history.
 
 The commands run from `TroveInfrastructure/aws/account` in the checkout whose `terraform/aws` is initialized. They require open runtime access and a Python environment with PyYAML. With disposable recovery a first setup needs only `verify`.
 
@@ -1256,7 +1256,7 @@ The check has these limits. It cannot detect WAL that was never archived. A gap 
 | --- | --- |
 | The recovery Job failed or `restore` was interrupted. | Repeat `restore`. The tool prints a failed attempt for another confirmation. |
 | `restore` or `verify` refused the end of the recovery, and `open` has not run. | Repeat the recovery as described below. |
-| `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. It runs the operator Job again itself. |
+| `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. After `close` it runs the operator Job again itself. |
 | A database was lost before `open`, after `restore` completed and accepted the end, and both databases have a completed base backup in the new generation. | Start a new restore of both databases with another new generation. |
 | A database was lost before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Repeat the recovery with `--cluster both` and the records of that generation. |
 | A database was lost after `open`. | Start a new restore with another new generation. |
@@ -1867,10 +1867,10 @@ kubectl exec -n trove trove-network-check-unlisted -- nslookup trove-db-rw.trove
 | `trove-server-service`, port 8080 | blocked | blocked | blocked |
 | Load balancer addresses, port 443 | not restricted | blocked | connected |
 | Storage endpoint addresses, port 443 | not restricted | blocked | connected |
-| `example.com`, port 443 | not restricted | blocked | connected with an [inference provider](#inference-provider), otherwise blocked |
+| `example.com`, port 443 | not restricted | blocked | connected with an [inference provider](#inference-provider) on port 443 without `egress_cidrs`, otherwise blocked |
 
 `default` has no NetworkPolicies, so they do not restrict the egress of the `outside` pod.
-With an inference provider the server may connect to every public address on the port of `base_url`, 443 unless the URL names another. With `egress_cidrs` it reaches only those ranges, so `example.com` stays blocked; add an address of the provider and its port to `targets`, which `server-label` reaches and `unlisted` does not.
+With an inference provider the server may connect to every public address on the port of `base_url`, 443 unless the URL names another. With `egress_cidrs` it reaches only those ranges; add an address of the provider and its port to `targets`, which `server-label` reaches and `unlisted` does not.
 The name lookup from `unlisted` succeeds: every pod in `trove` except the validator may query DNS.
 
 The validator has no egress and resolves names only through the loopback address.
