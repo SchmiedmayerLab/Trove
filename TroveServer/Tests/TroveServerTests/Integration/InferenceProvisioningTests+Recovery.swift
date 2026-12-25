@@ -141,14 +141,16 @@ extension InferenceProvisioningTests {
         let store = SecretStore()
         let provider = Provider()
         try await Self.withApp { app in
-            #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.imported])
+            let first = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(first.credentials == [.imported])
         }
         try await Self.withApp { app in
             let refused = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(refused.credentials == [.refused("ResourceExistsException")])
             #expect(store.versions.withLock { $0.count } == 1)
             store.removeAll()
-            #expect(try await Self.provisioning(store, provider: provider, on: app).run().credentials == [.imported])
+            let repeated = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(repeated.credentials == [.imported])
         }
     }
 
