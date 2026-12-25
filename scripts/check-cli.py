@@ -37,6 +37,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER = "http://127.0.0.1:8080/api/v0"
 KEYCLOAK = "http://127.0.0.1:8180"
 GROUP = "Schmiedmayer Lab"
+BILINGUAL = ROOT / "TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json"
+CONSENT = '<toggle id="agree" expected-value="true">I agree.</toggle>'
 PROFILE = "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate"
 
 
@@ -177,17 +179,14 @@ def check_audit(cli, api, study, token, author):
         raise SystemExit("Study creation audit did not retain the verified author")
 
 
-def validate_publishable_study(cli, group, directory):
-    path = Path(directory) / "consent-study.json"
-    path.write_text(json.dumps({"title": "CLI collection parity", "sourceLanguage": "en", "icon": "heart"}))
+def create_ready_study(cli, group, directory, title, requirements=()):
+    """Create a study with a consent and the facts a publication needs, and return its draft."""
+    path = Path(directory) / "ready-study.json"
+    path.write_text(json.dumps({"title": title, "sourceLanguage": "en", "icon": "heart"}))
     draft = json.loads(cli("study", "create", "--group", group, "--file", str(path)))
-    study = draft["id"]
     path.write_text(json.dumps({
-        "collectionRequirements": [{
-            "profile": PROFILE, "sourceKind": "participant-app", "sourceTypeIdentifier": "HKQuantityTypeIdentifierHeartRate",
-        }],
-        "consent": {"en-US": {"title": "Synthetic Consent",
-                              "content": '<toggle id="agree" expected-value="true">I agree.</toggle>'}},
+        "collectionRequirements": requirements,
+        "consent": {"en-US": {"title": "Synthetic Consent", "content": CONSENT}},
         "readinessFacts": {
             "content": {"en": {
                 "aims": "Verify study collection.",
@@ -203,8 +202,14 @@ def validate_publishable_study(cli, group, directory):
             "contacts": [{"name": "Study Coordinator", "role": "Coordinator", "email": "study@example.org"}],
         },
     }))
-    edited = json.loads(cli("study", "edit", study, "--revision", draft["draftRevision"], "--file", str(path)))
-    revision = edited["draftRevision"]
+    return json.loads(cli("study", "edit", draft["id"], "--revision", draft["draftRevision"], "--file", str(path)))
+
+
+def validate_publishable_study(cli, group, directory):
+    draft = create_ready_study(cli, group, directory, "CLI collection parity", [{
+        "profile": PROFILE, "sourceKind": "participant-app", "sourceTypeIdentifier": "HKQuantityTypeIdentifierHeartRate",
+    }])
+    study, revision = draft["id"], draft["draftRevision"]
     report = json.loads(cli("study", "validate", study, "--revision", revision))
     manifest = ROOT / "TroveInfrastructure/validator/manifest.json"
     validator = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -242,9 +247,33 @@ def accept_consent(api, path, participant, review):
     })
 
 
-def check_publication(cli, api, http, participant, reader, path):
-    """Compare a publication the browser recorded with what the restarted server returns, collects and exports."""
-    recorded = json.loads(path.read_bytes())
+def publish_bilingual_study(cli, group, directory):
+    """Publish a study with a questionnaire in two languages and return what check_publication compares."""
+    draft = create_ready_study(cli, group, directory, "CLI bilingual publication")
+    study = draft["id"]
+    path = Path(directory) / "bilingual-study.json"
+    # The FHIR Validator refuses a response that answers an example.org canonical.
+    questionnaire = BILINGUAL.read_text().replace("https://example.org/", "https://questionnaires.trove.test/")
+    path.write_text(questionnaire)
+    component = json.loads(cli("questionnaire", "import", "--study", study, "--revision", draft["draftRevision"], "--file", str(path),
+                               "--name", "Wellbeing", "--administration-language", "en-US", "--administration-language", "de"))
+    for language in component["administrationLanguages"]:
+        cli("study", "approve-language", study, "--component", component["id"], "--sha256", component["sha256"], "--language", language)
+    path.write_text(json.dumps({
+        "scheduleDefinition": {"type": "once", "pattern": {"type": "event", "event": {"type": "enrollment"}}},
+        "completionPolicy": "anytime", "notification": False,
+    }))
+    revision = json.loads(cli("study", "get", study))["draftRevision"]
+    cli("study", "schedule", "add", study, "--component", component["id"], "--revision", revision, "--file", str(path))
+    revision = json.loads(cli("study", "get", study))["draftRevision"]
+    candidate = json.loads(cli("study", "validate", study, "--revision", revision))["candidate"]
+    publication = json.loads(cli("study", "publish", study, "--revision", revision, "--validation", candidate["id"]))
+    return {"publication": publication, "draftRevision": revision, "bundleSha256": candidate["bundleSha256"],
+            "questionnaire": questionnaire, "consent": CONSENT}
+
+
+def check_publication(cli, api, http, participant, reader, recorded):
+    """Compare a recorded publication with what the server returns, collects and exports."""
     publication = recorded["publication"]
     study = publication["studyId"]
     [instrument] = publication["instruments"]
@@ -252,10 +281,10 @@ def check_publication(cli, api, http, participant, reader, path):
     draft = json.loads(cli("study", "get", study))
     if (draft["draftRevision"] != recorded["draftRevision"]
             or [value["content"] for value in draft["consent"].values()] != [recorded["consent"]]):
-        raise SystemExit("The draft revision or consent changed over the restart")
+        raise SystemExit("The draft revision or consent changed after the publication")
     if (cli("questionnaire", "export", "--study", study, "--component", instrument["componentId"]) != questionnaire
             or hashlib.sha256(questionnaire).hexdigest() != instrument["sha256"]):
-        raise SystemExit("The questionnaire edited in the browser changed over the restart")
+        raise SystemExit("The stored questionnaire changed after the publication")
     # The candidate ID identifies the request, so a retry must not publish again.
     retry = json.loads(cli("study", "publish", study, "--revision", recorded["draftRevision"],
                            "--validation", publication["id"]))
@@ -268,7 +297,7 @@ def check_publication(cli, api, http, participant, reader, path):
     # The study collects no measurements and has no enrollment period, so the server adds only the front matter.
     front_matter = f"---\ntitle: {draft['consent'][locale]['title']}\nversion: 1.0.0\n---\n"
     if presentation["markdown"] != front_matter + recorded["consent"]:
-        raise SystemExit("The published consent differs from the text written in the browser")
+        raise SystemExit("The published consent differs from the authored text")
     _, archive = request(http, f"{SERVER}/participant/studies/{study}/{publication['revision']}/bundle", token=participant)
     if hashlib.sha256(archive).hexdigest() != recorded["bundleSha256"]:
         raise SystemExit("The published archive differs from the reviewed candidate")
@@ -276,7 +305,7 @@ def check_publication(cli, api, http, participant, reader, path):
         prefix = f"/questionnaire/{instrument['componentId'].lower()}+"
         published = {bundle.read(name) for name in bundle.namelist() if prefix in name}
     if published != {questionnaire}:
-        raise SystemExit("The published archive does not hold the questionnaire edited in the browser")
+        raise SystemExit("The published archive does not hold the authored questionnaire")
 
     accept_consent(api, enrollment, participant, presentation)
     answers = answer_in_german(api, enrollment, participant, instrument["sha256"])
@@ -287,7 +316,7 @@ def answer_in_german(api, enrollment, participant, digest):
     """Complete the assigned questionnaire in German and return what the export must hold of the response."""
     [task] = api(enrollment + "/tasks", credential=participant)["items"]
     if task["sha256"] != digest or task["administrationLanguages"] != ["en-US", "de"]:
-        raise SystemExit("The assigned task does not name the questionnaire edited in the browser")
+        raise SystemExit("The assigned task does not name the published questionnaire")
     # The assignment time comes from the server, so a clock difference to this host cannot refuse the session.
     started = task["assignedAt"]
     path = f"/participant/tasks/{task['id']}"
@@ -316,7 +345,7 @@ def answer_in_german(api, enrollment, participant, digest):
     })
     if (receipt["language"], receipt["questionnaireSHA256"], receipt["responseSHA256"]) != (
             "de", digest, hashlib.sha256(response).hexdigest()):
-        raise SystemExit("The receipt does not identify the German response to the questionnaire edited in the browser")
+        raise SystemExit("The receipt does not identify the German response to the published questionnaire")
     return answers
 
 
@@ -333,7 +362,7 @@ def check_export(cli, api, reader, publication, questionnaire, answers):
     [instrument] = publication["instruments"]
     name = f"/questionnaire-{publication['revision']}-{instrument['componentId'].lower()}.json"
     if [data for path, data in members.items() if path.endswith(name)] != [questionnaire]:
-        raise SystemExit("The export does not hold the questionnaire edited in the browser unchanged")
+        raise SystemExit("The export does not hold the published questionnaire unchanged")
     responses = [json.loads(line) for path, data in members.items() if path.startswith("data/QuestionnaireResponse/")
                  for line in data.splitlines()]
     if [{key: response[key] for key in answers} for response in responses] != [answers]:
@@ -420,7 +449,7 @@ def check_data(cli, study, token, measurements):
 
 
 def check_delegation(cli, study, group, delegated, directory):
-    """A delegated client reads one draft while its grant is active and performs nothing else."""
+    """A delegated client performs only what its grant allows, and only while the grant is active."""
     forbidden = {"expected": 11, "error": {"code": "forbidden", "httpStatus": 403}}
     grant = json.loads(cli("delegation", "create", "--study", study, "--client", "trove-draft-editor",
                            "--preset", "inspectStudy", "--expires-in-minutes", "10"))
@@ -454,6 +483,15 @@ def check_delegation(cli, study, group, delegated, directory):
     cli("study", "get", study, "--delegation", grant["id"], credential=delegated, **forbidden)
     if json.loads(cli("study", "get", study)) != draft:
         raise SystemExit("A refused delegated command changed the draft")
+
+    grant = json.loads(cli("delegation", "create", "--study", study, "--client", "trove-draft-editor",
+                           "--preset", "editStudyDraft", "--expires-in-minutes", "10"))
+    edit = ["study", "edit", study, "--delegation", grant["id"], "--file", str(patch), "--revision"]
+    edited = json.loads(cli(*edit, draft["draftRevision"], credential=delegated))
+    if edited["icon"] != "star" or edited["draftRevision"] == draft["draftRevision"] or json.loads(cli("study", "get", study)) != edited:
+        raise SystemExit("The allowed delegated edit did not change the draft")
+    cli("delegation", "revoke", grant["id"], "--study", study)
+    cli(*edit, edited["draftRevision"], credential=delegated, **forbidden)
 
 
 def check_language_approval(cli, study, component, digest):
@@ -574,7 +612,7 @@ def main():
             raise SystemExit("The browser tests recorded no publication")
         with reader_token(http) as reader:
             for path in recorded:
-                check_publication(cli, api, http, fixture_token("alice@example.com"), reader, path)
+                check_publication(cli, api, http, fixture_token("alice@example.com"), reader, json.loads(path.read_bytes()))
         print(f"ok: {len(recorded)} browser publications match, collect and export after the restart")
         return
 
@@ -588,21 +626,20 @@ def main():
         dashboard_draft = api(f"/studies/{study}")
         if json.loads(cli("study", "get", study)) != draft or dashboard_draft != draft:
             raise SystemExit("Created and retrieved drafts differ")
-        fixture = ROOT / "TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json"
         operation = ["questionnaire", "import", "--study", study, "--revision", revision,
-                     "--file", str(fixture), "--name", "Wellbeing",
+                     "--file", str(BILINGUAL), "--name", "Wellbeing",
                      "--administration-language", "en-US", "--administration-language", "de"]
         imported = json.loads(cli(*operation))
         component = imported["id"]
         if imported["administrationLanguages"] != ["en-US", "de"]:
             raise SystemExit("Questionnaire import did not admit the requested languages")
         cli(*operation, expected=12, error={"code": "conflict", "httpStatus": 412})
-        if cli("questionnaire", "export", "--study", study, "--component", component) != fixture.read_bytes():
+        if cli("questionnaire", "export", "--study", study, "--component", component) != BILINGUAL.read_bytes():
             raise SystemExit("The multilingual questionnaire changed during round-trip")
-        check_language_approval(cli, study, component, hashlib.sha256(fixture.read_bytes()).hexdigest())
+        check_language_approval(cli, study, component, hashlib.sha256(BILINGUAL.read_bytes()).hexdigest())
         current = json.loads(cli("study", "get", study))["draftRevision"]
         edited = Path(directory) / "edited.json"
-        original = fixture.read_bytes()
+        original = BILINGUAL.read_bytes()
         wording = "Waren Sie diese Woche in einem Café?".encode()
         if original.count(wording) != 1:
             raise SystemExit("Expected a unique German question in the shared fixture")
@@ -665,6 +702,8 @@ def main():
                 check_data(cli, collection_study, reader, measurements)
                 check_study_reads(cli, collection_study, reader, 1, directory)
                 check_lifecycle(cli, collection_study)
+                check_publication(cli, api, http, fixture_token("alice@example.com"), reader,
+                                  publish_bilingual_study(cli, group, directory))
             else:
                 check_study_reads(cli, collection_study, reader, 0, directory)
                 print("SKIP: positive study data pagination requires a full-validator stack and --validator-assets")
