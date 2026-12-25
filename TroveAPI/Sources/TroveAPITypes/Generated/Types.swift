@@ -605,9 +605,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/revision-offers`.
     /// - Remark: Generated from `#/paths//participant/enrollments/{enrollmentId}/revision-offers/get(getParticipantRevisionOffer)`.
     func getParticipantRevisionOffer(_ input: Operations.GetParticipantRevisionOffer.Input) async throws -> Operations.GetParticipantRevisionOffer.Output
-    /// Read the exact consent presentation for an active enrollment
+    /// Read the consent presentation for an active enrollment
     ///
-    /// Returns retained Markdown for the exact locale and explicitly selected current or forward revision. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
+    /// Returns retained Markdown for the explicitly selected current or forward revision in the best published locale: the requested locale, the same language in another region, English in any region, the study's main language, and otherwise the first published locale. The presentation names the locale of the returned text, and a consent must be submitted with exactly that locale. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/consent-presentation`.
@@ -2228,9 +2228,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Read the exact consent presentation for an active enrollment
+    /// Read the consent presentation for an active enrollment
     ///
-    /// Returns retained Markdown for the exact locale and explicitly selected current or forward revision. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
+    /// Returns retained Markdown for the explicitly selected current or forward revision in the best published locale: the requested locale, the same language in another region, English in any region, the study's main language, and otherwise the first published locale. The presentation names the locale of the returned text, and a consent must be submitted with exactly that locale. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/consent-presentation`.

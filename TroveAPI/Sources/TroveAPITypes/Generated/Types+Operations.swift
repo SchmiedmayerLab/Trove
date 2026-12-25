@@ -21542,9 +21542,9 @@ public enum Operations {
             }
         }
     }
-    /// Read the exact consent presentation for an active enrollment
+    /// Read the consent presentation for an active enrollment
     ///
-    /// Returns retained Markdown for the exact locale and explicitly selected current or forward revision. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
+    /// Returns retained Markdown for the explicitly selected current or forward revision in the best published locale: the requested locale, the same language in another region, English in any region, the study's main language, and otherwise the first published locale. The presentation names the locale of the returned text, and a consent must be submitted with exactly that locale. Omitting revision selects the enrollment's current revision, never the latest publication. Every forward adoption requires fresh consent, even when its text is unchanged. Historical publications without a retained presentation cannot accept new consent.
     ///
     ///
     /// - Remark: HTTP `GET /participant/enrollments/{enrollmentId}/consent-presentation`.
@@ -21567,7 +21567,7 @@ public enum Operations {
             public var path: Operations.GetParticipantEnrollmentsEnrollmentIdConsentPresentation.Input.Path
             /// - Remark: Generated from `#/paths/participant/enrollments/{enrollmentId}/consent-presentation/GET/query`.
             public struct Query: Sendable, Hashable {
-                /// Exact published locale identifier; no language fallback is applied.
+                /// Preferred locale identifier, such as the language of the participant's profile.
                 ///
                 /// - Remark: Generated from `#/paths/participant/enrollments/{enrollmentId}/consent-presentation/GET/query/locale`.
                 public var locale: Swift.String
@@ -21578,7 +21578,7 @@ public enum Operations {
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
-                ///   - locale: Exact published locale identifier; no language fallback is applied.
+                ///   - locale: Preferred locale identifier, such as the language of the participant's profile.
                 ///   - revision: Exact published current or forward revision to review; omitted means the enrollment's current revision.
                 public init(
                     locale: Swift.String,

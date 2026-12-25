@@ -170,7 +170,8 @@ extension StudyBundleIntegrationTests {
 
         // Consent
         study.consent = LocalizationsDictionary([
-            .enUS: ConsentContent(title: "Informed Consent", content: "# Informed Consent\n\nPlease read carefully.")
+            .enUS: ConsentContent(title: "Informed Consent", content: "# Informed Consent\n\nPlease read carefully."),
+            try #require(LocalizationKey("de-DE")): ConsentContent(title: "Einwilligung", content: "# Einwilligung\n\nBitte sorgfältig lesen.")
         ])
         try await study.save(on: database)
 

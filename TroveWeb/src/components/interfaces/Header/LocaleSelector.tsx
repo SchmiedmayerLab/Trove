@@ -44,13 +44,13 @@ import {
   HeaderSelectorMenuLabel,
 } from "./HeaderSelector";
 
-const LOCALE_PATTERN = /^[a-z]{2}-[A-Z]{2}$/;
+const LOCALE_PATTERN = /^[a-z]{2,3}-(?:[A-Z]{2}|\d{3})$/;
 
 const addLocaleSchema = z.object({
   locale: z
     .string()
     .min(1, "Enter a locale code")
-    .regex(LOCALE_PATTERN, "Use format: en-US"),
+    .regex(LOCALE_PATTERN, "Use a language and region such as en-US or es-419"),
 });
 
 interface AddLocaleDialogContentProps {

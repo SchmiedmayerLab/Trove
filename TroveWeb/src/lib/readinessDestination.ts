@@ -4,6 +4,10 @@
 import { isLanguageTag } from "./languageTags";
 import { isReadinessFactKey, readinessFactLabels } from "./readinessFacts";
 
+/** The locale of a consent that the readiness checks report as missing. */
+export const consentDestination = (path: string) =>
+  /^consent\.([a-z]{2,3}-(?:[A-Z]{2}|\d{3}))$/.exec(path)?.[1];
+
 /** Map only paths emitted by the readiness checks to editable controls. */
 export const readinessDestination = (path: string) => {
   const fact = /^readinessFacts\.content\.([^.]+)(?:\.([A-Za-z]+))?$/.exec(

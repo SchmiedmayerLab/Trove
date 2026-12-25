@@ -151,6 +151,12 @@ struct CollectionMeasurementWindowTests {
         #expect(try CollectionScopePresentation.markdown(requirements: [requirement], locale: "de-DE").contains("6 Monate"))
         #expect(try CollectionScopePresentation.markdown(requirements: [requirement], locale: "en-US").contains("HealthKit sample identifier (UUID)"))
         #expect(try CollectionScopePresentation.markdown(requirements: [requirement], locale: "de-DE").contains("HealthKit-Kennung (UUID)"))
+        for (region, base) in [("en-AU", "en-US"), ("de-AT", "de-DE")] {
+            #expect(
+                try CollectionScopePresentation.markdown(requirements: [requirement], locale: region)
+                    == CollectionScopePresentation.markdown(requirements: [requirement], locale: base)
+            )
+        }
         #expect(throws: ServerError.self) { try CollectionScopePresentation.markdown(requirements: [requirement], locale: "fr-FR") }
     }
 }

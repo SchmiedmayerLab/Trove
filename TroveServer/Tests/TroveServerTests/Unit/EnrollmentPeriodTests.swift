@@ -58,7 +58,8 @@ struct EnrollmentPeriodTests {
         let english = try EnrollmentPeriodPresentation.markdown(period, locale: "en-US")
         #expect(english.contains("6 months") && english.contains("2027-01-01T00:00:00.123456Z"))
         #expect(english.contains("earlier end") && english.contains("does not extend"))
-        #expect(try EnrollmentPeriodPresentation.markdown(period, locale: "de-DE").contains("6 Monate"))
+        #expect(try EnrollmentPeriodPresentation.markdown(period, locale: "en-AU") == english)
+        #expect(try EnrollmentPeriodPresentation.markdown(period, locale: "de-AT").contains("6 Monate"))
         #expect(throws: ServerError.self) { try EnrollmentPeriodPresentation.markdown(period, locale: "fr-FR") }
     }
 }

@@ -107,7 +107,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
         guard isOwned, let review, review.revision > 0 else {
             return nil
         }
-        return .init(enrollmentID: review.enrollmentID, revision: review.revision, locale: review.locale)
+        return .init(enrollmentID: review.enrollmentID, revision: review.revision, locale: shownLocale ?? review.locale)
     }
 
     var session: KeycloakSessionSnapshot? {
@@ -201,7 +201,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
         // Receipt reads remain authorized after withdrawal, unlike admission of a new
         // presentation. This restores a historical acknowledgement, never active enrollment.
         guard record.enrollmentId.lowercased() == requested.enrollmentID.lowercased(), record.revision == requested.revision,
-              let proof = record.presentation, proof.locale == requested.locale,
+              let proof = record.presentation, !proof.locale.isEmpty,
               UUID(uuidString: proof.presentationId) != nil,
               proof.digest.count == 64, proof.digest.allSatisfy({ "0123456789abcdef".contains($0) }),
               (record.acceptedEnrollmentVersion ?? 0) > 0, UUID(uuidString: record.id) != nil else {
@@ -296,6 +296,11 @@ final class ConsentModel: Module, EnvironmentAccessible {
 
 
 extension ConsentModel {
+    /// The locale of the consent on screen. The server can select another one than requested, and an accepted consent keeps its own.
+    private var shownLocale: String? {
+        (storedPresentation?.presentation ?? storedReceipt?.presentation)?.locale
+    }
+
     /// Sends one retained submission at a time per enrollment and shows the result while its study is open.
     private func deliver(_ command: PendingConsentCommand, for owner: KeycloakSessionSnapshot) async {
         let enrollment = command.evidence.enrollmentID
@@ -413,8 +418,7 @@ extension ConsentModel {
 
     private func validate(_ value: Components.Schemas.ConsentPresentationResponse, requested: Review) throws {
         let digest = SHA256.hash(data: Data(value.markdown.utf8)).map { String(format: "%02x", $0) }.joined()
-        guard value.revision == requested.revision, value.revision > 0,
-              value.presentation.locale == requested.locale, !requested.locale.isEmpty,
+        guard value.revision == requested.revision, value.revision > 0, !value.presentation.locale.isEmpty,
               UUID(uuidString: value.presentation.presentationId) != nil, value.presentation.digest == digest,
               value.enrollmentStateVersion > 0, value.enrollmentStateVersion < Int64.max,
               !value.enrollmentETag.isEmpty else {
