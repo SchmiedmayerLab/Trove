@@ -110,7 +110,7 @@ extension StudyDataQuery {
         case "postgresql":
             lock = locking ? "FOR SHARE" : ""
         case "sqlite":
-            // Take the writer lock even when there is no audit in this transaction, as in a segment guard.
+            // SQLite has no row locks. Take its writer lock before the checks.
             if locking {
                 try await sql.raw("UPDATE participants SET id = id WHERE FALSE").run()
             }

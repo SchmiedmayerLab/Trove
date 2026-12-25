@@ -145,7 +145,7 @@ enum TestDatabase {
         }
     }
 
-    /// Observe the disposable database when both of its application connections are in use.
+    /// Observe the disposable database over a connection that does not belong to the application.
     static func postgresObserver(for app: Application) throws -> (sql: any SQLDatabase, databaseName: String) {
         guard let databaseName = app.storage[CreatedDatabases.self]?.first,
               let sql = app.db(adminID) as? any SQLDatabase else {

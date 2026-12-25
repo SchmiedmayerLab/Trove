@@ -185,7 +185,7 @@ extension StudyService {
         return try await authorizeExport(receipt, actor: actor, on: database, sql: sql, lease: lease)
     }
 
-    /// Without owner locks, the result only allows staging private bytes. Every disclosure and publication needs the locks.
+    /// Without owner locks, the result only allows staging private bytes. Publication and the start of every disclosure need the locks.
     nonisolated(nonsending) func authorizeExport(
         _ receipt: StudyExportCaptureStore.Receipt,
         actor: AuthContext,
@@ -236,7 +236,7 @@ extension StudyService {
         )
     }
 
-    private func exportStudy(_ id: UUID, on database: any Database) async throws -> Study {
+    func exportStudy(_ id: UUID, on database: any Database) async throws -> Study {
         guard let study = try await Study.find(id, on: database) else {
             throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
         }

@@ -85,9 +85,16 @@ public enum DatabaseConfiguration: Sendable {
         exports.coreConfiguration.options.additionalStartupParameters += [
             ("idle_in_transaction_session_timeout", "5min"), ("statement_timeout", "15min")
         ]
-        for (id, limit) in [(exportsID, ConnectionLimit.exports), (exportDisclosuresID, ConnectionLimit.exportDisclosures)] {
-            app.databases.use(.postgres(configuration: exports, maxConnectionsPerEventLoop: limit), as: id, isDefault: false)
-        }
+        app.databases.use(
+            .postgres(configuration: exports, maxConnectionsPerEventLoop: ConnectionLimit.exports), as: exportsID, isDefault: false
+        )
+        // Preparation can wait for locks. A reader must not hold a disclosure connection while another export has them.
+        exports.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "5s"))
+        app.databases.use(
+            .postgres(configuration: exports, maxConnectionsPerEventLoop: ConnectionLimit.exportDisclosures),
+            as: exportDisclosuresID,
+            isDefault: false
+        )
         app.databases.use(
             .postgres(configuration: configuration, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
         )

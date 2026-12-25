@@ -61,7 +61,7 @@ struct ExportConnectionTests {
             for (database, limit, timeouts) in [
                 (app.db, DatabaseConfiguration.ConnectionLimit.requests, ["5s", "0", "0"]),
                 (exports.preparation, DatabaseConfiguration.ConnectionLimit.exports, ["0", "15min", "5min"]),
-                (exports.disclosure, DatabaseConfiguration.ConnectionLimit.exportDisclosures, ["0", "15min", "5min"])
+                (exports.disclosure, DatabaseConfiguration.ConnectionLimit.exportDisclosures, ["5s", "15min", "5min"])
             ] {
                 let sql = try #require(database as? any SQLDatabase)
                 let used = try await Self.sessions(starting: 2 * limit, on: sql)
@@ -167,6 +167,45 @@ struct ExportConnectionTests {
         }
     }
 
+    /// While an export of a study is published, its status stays readable and a started download of another one continues.
+    /// Requests that need the study row are refused without keeping the disclosure connections.
+    @Test
+    func publicationDoesNotHoldTheDisclosuresOfItsStudy() async throws {
+        let gate = ExportGate()
+        try await TestApp.withApp(grantorAuthority: gate.authority()) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let service = app.grove[StudyService.self]
+            let actor = FrozenTaskExportTests.exportActor()
+            let (ready, size) = try await AuthContext.$current.withValue(actor) {
+                let id = try await service.createStudyExport(studyID: study, input: Self.request()).id.requireId()
+                let manifest = try await service.executeStudyExport(studyID: study, id: id, archiveSegmentSize: 512)
+                return (id, try #require(manifest.byteCount))
+            }
+            let download = try await AuthContext.$current.withValue(actor) {
+                try await service.downloadStudyExport(studyID: study, id: ready)
+            }
+            var parts = download.makeAsyncIterator()
+            var received = try await parts.next()?.count ?? 0
+            #expect(received == 512)
+
+            try await Self.duringPublication(gate, fixture: fixture, on: app) { published in
+                let limit = DatabaseConfiguration.ConnectionLimit.exportDisclosures
+                let refusals = await Self.manifestRefusals(limit, study: study, id: ready, actor: actor, from: service)
+                #expect(refusals == Array(repeating: true, count: limit))
+                let status = try await AuthContext.$current.withValue(actor) {
+                    try await service.studyExportManifest(studyID: study, id: published)
+                }
+                #expect(status.preparation == .preparing)
+                while let part = try await parts.next() {
+                    received += part.count
+                }
+            }
+            #expect(Int64(received) == Int64(size))
+        }
+    }
+
     @Test
     func eventsRefusedDuringPublicationAreDeliveredAfterwards() async throws {
         let gate = ExportGate()
@@ -181,7 +220,7 @@ struct ExportConnectionTests {
                 let (id, bytes) = try await Self.stageEvent(journal, fixture: fixture)
                 let transport = ReceiverClientTransport(application: app, token: token)
 
-                try await Self.duringPublication(gate, fixture: fixture, on: app) {
+                try await Self.duringPublication(gate, fixture: fixture, on: app) { _ in
                     let outcomes = try await ClientDeliveryRecoveryTests.drainer(journal: journal, transport: transport).drain()
                     #expect(outcomes.map(\.deliveryID) == [id])
                     guard case .waiting = outcomes.first?.status else {
@@ -229,12 +268,13 @@ struct ExportConnectionTests {
                 let drainer = try ClientRecordingTransferTests.drainer(
                     journal: journal, transport: ReceiverClientTransport(application: app, token: token)
                 )
-                try await Self.duringPublication(gate, fixture: fixture, on: app) {
+                try await Self.duringPublication(gate, fixture: fixture, on: app) { _ in
                     await #expect(throws: RecordingTransferDrainer.Failure.rejected(statusCode: 503)) {
                         try await drainer.transfer(transfer.transferID)
                     }
-                    let pending = try await journal.recordingTransfer(for: transfer.transferID)
-                    #expect(pending?.receipt == nil)
+                    let recorded = try await journal.recordingTransfer(for: transfer.transferID)
+                    let pending = try #require(recorded)
+                    #expect(pending.receipt == nil)
                 }
                 let receipt = try await drainer.transfer(transfer.transferID)
                 try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: transfer.transferID)
@@ -255,6 +295,25 @@ extension ExportConnectionTests {
                 }
             }
             return try await group.reduce(into: Set<Int>()) { $0.insert($1) }
+        }
+    }
+
+    /// Reads the manifest several times at once and returns for each read whether it was refused as busy.
+    private static func manifestRefusals(
+        _ count: Int, study: UUID, id: UUID, actor: AuthContext, from service: StudyService
+    ) async -> [Bool] {
+        await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<count {
+                group.addTask {
+                    do {
+                        _ = try await AuthContext.$current.withValue(actor) { try await service.studyExportManifest(studyID: study, id: id) }
+                        return false
+                    } catch {
+                        return ServerError.busy(for: error) != nil
+                    }
+                }
+            }
+            return await group.reduce(into: []) { $0.append($1) }
         }
     }
 
@@ -304,7 +363,7 @@ extension ExportConnectionTests {
 
     /// Runs the body while the publication of an export of the participant holds its locks, and requires that it then completes.
     private static func duringPublication(
-        _ gate: ExportGate, fixture: ClinicalEventStoreTests.Fixture, on app: Application, _ body: () async throws -> Void
+        _ gate: ExportGate, fixture: ClinicalEventStoreTests.Fixture, on app: Application, _ body: (UUID) async throws -> Void
     ) async throws {
         let study = fixture.studyIDs[0]
         let service = app.grove[StudyService.self]
@@ -321,7 +380,7 @@ extension ExportConnectionTests {
         let sql = try #require(app.db as? any SQLDatabase)
         #expect(try await StudyExportDispatch(sql: sql).next() == nil)
         do {
-            try await body()
+            try await body(id)
         } catch {
             await gate.open()
             _ = try? await export.value

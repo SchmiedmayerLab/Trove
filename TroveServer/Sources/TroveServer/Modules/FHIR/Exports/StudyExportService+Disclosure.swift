@@ -80,7 +80,9 @@ extension StudyService {
 
     private func lockExportOwners(_ header: ExportMembership.Header, on database: any Database) async throws -> Study {
         try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: true)
-        return try await repository.studyForDisclosure(id: header.studyID, on: database)
+        // A publication holds the study row until it has checked every record. The status stays readable meanwhile:
+        // the study keeps its group, and a study with an export is never deleted.
+        return try await exportStudy(header.studyID, on: database)
     }
 
     func withStudyExport<Value: Sendable>(
@@ -152,14 +154,19 @@ extension StudyService {
         try await exportDatabases.disclosure.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             if sql.dialect.name == "postgresql" {
-                // The receipt read precedes the owner locks. If a writer wins that race,
-                // check its committed state after waiting for the lock.
+                // Each statement reads the state that is committed when it starts.
                 try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
             }
             let store = StudyExportCaptureStore(sql: sql)
             let receipt = try await store.receipt(studyID: studyID, id: id)
-            let study = try await self.lockExportOwners(receipt.header, on: database)
+            let study = try await self.exportStudy(studyID, on: database)
             _ = try await self.liveExportActor(study, actor: actor, on: database)
+            // This transaction ends before the part is sent, so locks would not keep a withdrawal or a retraction from
+            // committing in between. Without them, a download does not wait for another export of the study.
+            // The records are read after the Keycloak request, so that their state is the most recent one.
+            try await StudyDataQuery(database: database).checkFrozenOwners(
+                receipt.header, scope: ExportScope(receipt.header.scope), locking: false
+            )
             guard receipt.hasClinicalEvents else {
                 return previous ?? 0
             }
