@@ -72,7 +72,8 @@ staging requires a known byte count and SHA-256 digest within the purpose's limi
 before upload. The stored object is read back and checked incrementally for exact
 length and digest before becoming ready; domain acceptance retains it in the same
 transaction as its referencing record. Interrupted or inconsistent transfers remain
-unaccepted and eligible for cleanup.
+unaccepted and eligible for cleanup. If the storage does not keep a consent, a task response or a
+publication, the request is answered with 503 and can be repeated unchanged.
 
 Raw storage streams contain unverified bytes. Authorization, audit and integrity
 checks belong to the domain service before disclosure. The small-artifact `Data`

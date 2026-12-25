@@ -14,7 +14,7 @@ import Testing
 import VaporTesting
 
 
-/// How the storage fails the first upload. Later ones succeed.
+/// How the storage fails one upload. Later ones succeed.
 enum StorageFault: CaseIterable {
     case otherBytes, uploadError, readbackError
 }
@@ -25,13 +25,20 @@ actor ConsentEvidenceStorage: BufferedTestObjectStorageProvider {
 
     private var objects: [String: Data] = [:]
     private var fault: StorageFault?
+    private var uploadedKey: String?
     private(set) var downloads: [String] = []
 
     init(fault: StorageFault? = nil) {
         self.fault = fault
     }
 
+    func failNextUpload(_ fault: StorageFault) {
+        self.fault = fault
+        uploadedKey = nil
+    }
+
     func uploadBuffered(data: Data, key: String, contentType: String) throws {
+        uploadedKey = key
         switch fault {
         case .uploadError:
             fault = nil
@@ -46,7 +53,7 @@ actor ConsentEvidenceStorage: BufferedTestObjectStorageProvider {
 
     func downloadBuffered(key: String, maximumBytes: Int = 50 * 1024 * 1024) throws -> Data {
         downloads.append(key)
-        if fault == .readbackError {
+        if fault == .readbackError, key == uploadedKey {
             fault = nil
             throw Failure.unavailable
         }
