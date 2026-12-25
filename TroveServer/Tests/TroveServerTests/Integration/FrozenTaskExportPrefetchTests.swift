@@ -72,7 +72,7 @@ struct FrozenTaskExportPrefetchTests {
         }
     }
 
-    private static func addOpenOccurrences(copying template: TaskOccurrenceStore.Item, count: Int, on app: Application) async throws {
+    static func addOpenOccurrences(copying template: TaskOccurrenceStore.Item, count: Int, on app: Application) async throws {
         let enrollment = try template.enrollmentId.requireId()
         let publication = try template.publicationId.requireId()
         let schedule = try template.scheduleId.requireId()

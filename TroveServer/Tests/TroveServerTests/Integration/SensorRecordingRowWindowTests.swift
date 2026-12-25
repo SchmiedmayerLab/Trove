@@ -17,6 +17,22 @@ import VaporTesting
 
 /// A query-created batch is granted to a study only when the study's window selects every row.
 struct SensorRecordingRowWindowTests {
+    enum ConsentChange: Sendable, CaseIterable {
+        case laterConsent, laterConsentBeforeLastRow, capturedConsentAhead, capturedConsentFarAhead
+
+        var isCaptured: Bool {
+            self == .capturedConsentAhead || self == .capturedConsentFarAhead
+        }
+
+        var status: HTTPStatus {
+            switch self {
+            case .laterConsent: .ok
+            case .capturedConsentAhead: .serviceUnavailable
+            case .laterConsentBeforeLastRow, .capturedConsentFarAhead: .forbidden
+            }
+        }
+    }
+
     fileprivate struct Submitted {
         let payload: SensorRecordingAttachmentFixture
         let receipt: Components.Schemas.RecordingTransferReceipt
@@ -34,7 +50,7 @@ struct SensorRecordingRowWindowTests {
         let app: Application
         let token: String?
         let source: ClinicalEventStoreTests.Fixture
-        let firstRow: Date
+        var firstRow: Date
     }
 
     @Test
@@ -121,6 +137,69 @@ struct SensorRecordingRowWindowTests {
             // The first study's complete grants are unaffected.
             try await app.test(.GET, "\(apiBasePath)/studies/\(source.studyIDs[0])/data", beforeRequest: { $0.bearerAuth(reader) }) {
                 #expect($0.status == .ok)
+            }
+        }
+    }
+
+    /// A consent window that ends before a captured row refuses a prepared export, and so does a consent ahead of the server's clock.
+    @Test(arguments: ConsentChange.allCases)
+    func aConsentWindowThatNoLongerSelectsEveryRowRefusesAPreparedExport(change: ConsentChange) async throws {
+        try await TestApp.withApp(
+            token: .participant(subject: "test-participant"),
+            validator: ClinicalEventBatchTests.validator(),
+            grantorAuthority: FrozenStudyExportTests.live
+        ) { app, token in
+            var scenario = try await Scenario(app: app, token: token)
+            let source = scenario.source
+            if change == .laterConsentBeforeLastRow {
+                // Both rows follow the first consent. Admission refuses rows before their time.
+                scenario.firstRow = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) + 1)
+                try await _Concurrency.Task.sleep(for: .seconds(scenario.firstRow.timeIntervalSinceNow + 1.5))
+            }
+            _ = try await scenario.submit(rowCount: 2, studies: [0]).eventID
+            let bearer = try await FrozenTaskExportTests.exporter()
+            let path = try await FrozenTaskExportTests.create(source.studyIDs[0], app: app, bearer: bearer)
+            _ = try await FrozenTaskExportTests.execute(path, app: app, bearer: bearer)
+            if !change.isCaptured {
+                _ = try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: source.studyIDs[0])
+                _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    try await ClinicalEventStoreTests.acceptConsent(enrollmentID: source.enrollmentIDs[0], on: app, revision: 2)
+                }
+            }
+            let time: Date? = switch change {
+            case .laterConsent: nil
+            case .laterConsentBeforeLastRow: scenario.firstRow.addingTimeInterval(0.5)
+            case .capturedConsentAhead: Date().addingTimeInterval(200)
+            case .capturedConsentFarAhead: Date().addingTimeInterval(600)
+            }
+            if let time {
+                try await TaskHistoryFixture.backdateLatestConsent(of: source.enrollmentIDs[0], to: time, on: app.db)
+            }
+            for part in ["", "/records", "/download"] {
+                let read = try await app.sendRequest(.GET, path + part) { $0.bearerAuth(bearer) }
+                #expect(read.status == change.status)
+            }
+        }
+    }
+
+    /// The server never discards a retained recording. The altered row shows that each request still looks at it.
+    @Test
+    func anUnavailableRecordingRefusesAPreparedExport() async throws {
+        try await TestApp.withApp(
+            token: .participant(subject: "test-participant"),
+            validator: ClinicalEventBatchTests.validator(),
+            grantorAuthority: FrozenStudyExportTests.live
+        ) { app, token in
+            let scenario = try await Scenario(app: app, token: token)
+            _ = try await scenario.submit(rowCount: 2, studies: [0]).eventID
+            let bearer = try await FrozenTaskExportTests.exporter()
+            let path = try await FrozenTaskExportTests.create(scenario.source.studyIDs[0], app: app, bearer: bearer)
+            _ = try await FrozenTaskExportTests.execute(path, app: app, bearer: bearer)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("UPDATE stored_artifacts SET state = 'discarding' WHERE purpose = 'recording'").run()
+            for part in ["", "/records", "/download"] {
+                let read = try await app.sendRequest(.GET, path + part) { $0.bearerAuth(bearer) }
+                #expect(read.status == .internalServerError)
             }
         }
     }

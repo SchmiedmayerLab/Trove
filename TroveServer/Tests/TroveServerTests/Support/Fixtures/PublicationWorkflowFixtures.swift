@@ -16,6 +16,16 @@ import VaporTesting
 
 /// Explicit authority and validator configuration for publication workflow tests.
 enum PublicationWorkflowFixtures {
+    static let authority = GrantorAuthorityProvider { actor in
+        .init(
+            issuer: actor.issuer,
+            subject: actor.subject,
+            enabled: true,
+            roles: [TestApp.researcherRole],
+            groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+        )
+    }
+
     static func withApp(
         token: TestApp.Token = .researcher(),
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
@@ -25,15 +35,6 @@ enum PublicationWorkflowFixtures {
         browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
-        let authority = GrantorAuthorityProvider { actor in
-            .init(
-                issuer: actor.issuer,
-                subject: actor.subject,
-                enabled: true,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
-            )
-        }
         let effectiveValidator = validator ?? FHIRValidationClient(
             expectedIdentity: "sha256:" + String(repeating: "a", count: 64),
             sendForPurpose: { _, _ in

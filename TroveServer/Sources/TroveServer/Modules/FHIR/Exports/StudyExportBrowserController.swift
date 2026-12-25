@@ -59,7 +59,7 @@ extension Controller {
         let grant = try await inLiveSession { session in
             try await browserDownloads.verifySession(session)
             let descriptor = try await studyService.withStudyExport(
-                studyID: target.study, id: target.export, part: nil, readCommitted: true
+                studyID: target.study, id: target.export, part: nil
             ) { job in
                 let descriptor = try await job.archiveDescriptor()
                 guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {

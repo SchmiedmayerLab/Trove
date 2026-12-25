@@ -29,6 +29,22 @@ enum TaskLanguageEvidence {
         startedAt: Date,
         on database: any Database
     ) async throws -> UUID {
+        let ids = publication.instruments
+            .filter { $0.componentID == instrument.componentID }
+            .flatMap(\.administrationLanguages)
+            .filter { $0.language == language.rawValue }
+            .map(\.approvalID)
+        let stored = try await QuestionnaireLanguageApproval.query(on: database).filter(\.$id ~~ ids).all()
+        return try approval(publication: publication, instrument: instrument, language: language, startedAt: startedAt, stored: stored)
+    }
+
+    static func approval(
+        publication: PublishedStudy,
+        instrument: PublishedStudyService.TaskInstrument,
+        language: LanguageTag,
+        startedAt: Date,
+        stored: [QuestionnaireLanguageApproval]
+    ) throws -> UUID {
         let matches = publication.instruments.filter { $0.componentID == instrument.componentID }
         guard matches.count == 1, let published = matches.first,
               published.sha256 == instrument.sha256, published.language == instrument.baseLanguage else {
@@ -37,7 +53,7 @@ enum TaskLanguageEvidence {
         let approvals = published.administrationLanguages.filter { $0.language == language.rawValue }
         guard approvals.count == 1, let approval = approvals.first,
               language.rawValue == instrument.baseLanguage || published.translationLanguages.contains(language.rawValue),
-              let stored = try await QuestionnaireLanguageApproval.find(approval.approvalID, on: database),
+              let stored = stored.first(where: { $0.id == approval.approvalID }),
               stored.studyID == instrument.studyID, stored.componentID == instrument.componentID,
               stored.sha256 == instrument.sha256, stored.language == language.rawValue,
               stored.approvedAt == approval.approvedAt,

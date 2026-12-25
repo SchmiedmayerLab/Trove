@@ -13,9 +13,24 @@ import Vapor
 
 struct TaskHistoryFixture: Sendable {
     private enum ProtectedHistory: Sendable {
-        case session, assignment
+        case session, assignment, consent
 
-        var sqliteTrigger: String { self == .session ? "task_session_no_update" : "task_assignment_no_update" }
+        var sqliteTrigger: String {
+            switch self {
+            case .session: "task_session_no_update"
+            case .assignment: "task_assignment_no_update"
+            case .consent: "enrollment_consents_no_update"
+            }
+        }
+
+        /// The runtime trigger to disable. An assignment has none.
+        var postgresTrigger: (table: String, name: String)? {
+            switch self {
+            case .session: ("task_sessions", "task_session_no_mutation")
+            case .assignment: nil
+            case .consent: ("enrollment_consents", "enrollment_consents_no_mutation")
+            }
+        }
     }
 
     enum Outcome: CaseIterable, Sendable {
@@ -234,6 +249,14 @@ extension TaskHistoryFixture {
         try await corrupt(.session, on: database, update: update)
     }
 
+    /// Moves the latest consent, as if the server that accepted it had a clock that is behind.
+    static func backdateLatestConsent(of enrollment: UUID, to time: Date, on database: any Database) async throws {
+        try await corrupt(.consent, on: database, update: """
+            UPDATE enrollment_consents SET created_at = \(bind: time) WHERE enrollment_id = \(bind: enrollment)
+                AND revision = (SELECT MAX(revision) FROM enrollment_consents WHERE enrollment_id = \(bind: enrollment))
+            """)
+    }
+
     /// Injects corrupt assignment data in a disposable test database.
     static func corruptAssignment(on database: any Database, update: SQLQueryString) async throws {
         try await corrupt(.assignment, on: database, update: update)
@@ -243,12 +266,12 @@ extension TaskHistoryFixture {
         try await database.transaction { transaction in
             let sql = try #require(transaction as? any SQLDatabase)
             if transaction is any PostgresDatabase {
-                if history == .session {
-                    try await sql.raw("ALTER TABLE public.task_sessions DISABLE TRIGGER task_session_no_mutation").run()
+                if let trigger = history.postgresTrigger {
+                    try await sql.raw("ALTER TABLE public.\(ident: trigger.table) DISABLE TRIGGER \(ident: trigger.name)").run()
                 }
                 try await sql.raw(update).run()
-                if history == .session {
-                    try await sql.raw("ALTER TABLE public.task_sessions ENABLE TRIGGER task_session_no_mutation").run()
+                if let trigger = history.postgresTrigger {
+                    try await sql.raw("ALTER TABLE public.\(ident: trigger.table) ENABLE TRIGGER \(ident: trigger.name)").run()
                 }
             } else {
                 try #require(transaction is any SQLiteDatabase)

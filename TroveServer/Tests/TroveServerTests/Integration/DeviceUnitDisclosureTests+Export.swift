@@ -110,4 +110,32 @@ extension DeviceUnitDisclosureTests {
             }
         }
     }
+
+    /// The sealed export contains the unit facts, so a later grant that withholds them refuses it.
+    @Test
+    func aLaterRevisionThatWithholdsRefusesAPreparedExport() async throws {
+        try await TestApp.withApp(
+            token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: FrozenStudyExportTests.live
+        ) { app, token in
+            let fixture = try await ClinicalEventStoreTests.prepare(
+                on: app,
+                measurementWindow: .init(calendar: .gregorian, timeZone: "UTC", start: .oldestSample(.init(_type: .oldestSample))),
+                deviceUnitStudies: [0]
+            )
+            let event = try FHIRPointProjection.project(validatedBytes: Self.record(source: fixture.source), validatorIdentity: "test-only")
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                _ = try await ClinicalEventStore(database: app.db).accept(
+                    event, sourceID: fixture.source.id, targets: fixture.targets(for: event, studies: [0]), installation: fixture.installation
+                )
+            }
+            let bearer = try #require(token)
+            let path = try await FrozenTaskExportTests.create(fixture.studyIDs[0], app: app, bearer: bearer)
+            _ = try await FrozenTaskExportTests.execute(path, app: app, bearer: bearer)
+            try await Self.grantUnderAWithholdingRevision(study: fixture.studyIDs[0], source: fixture, app: app)
+            for part in ["", "/records", "/download"] {
+                let read = try await app.sendRequest(.GET, path + part) { $0.bearerAuth(bearer) }
+                #expect(read.status == .forbidden)
+            }
+        }
+    }
 }

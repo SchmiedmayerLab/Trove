@@ -16,6 +16,8 @@ struct StudyExportCaptureStore: Sendable {
         let outputs: [StudyDataQuery.Output]
         var grants: [ExportMembership.Grant]
         let enrollmentEnd: Date?
+        /// The state version of the enrollment at capture. Each later consent has a higher one.
+        let enrollmentVersion: Int64
         let receivesDeviceUnits: Bool
         var additionalGrantCount: Int?
     }
@@ -130,7 +132,10 @@ struct StudyExportCaptureStore: Sendable {
             }), StudyExportCaptureStore.descending(outputs) else { throw ServerError.unexpectedError }
             let owner = Owner(participant: first.participantID, enrollment: enrollment.id)
             let encoder = JSONEncoder()
-            var event = Event(outputs: outputs, grants: [], enrollmentEnd: enrollment.endsAt, receivesDeviceUnits: receiving)
+            guard let version = enrollment.stateVersion else { throw ServerError.unexpectedError }
+            var event = Event(
+                outputs: outputs, grants: [], enrollmentEnd: enrollment.endsAt, enrollmentVersion: version, receivesDeviceUnits: receiving
+            )
             var remaining = Set(outputs.map(\.nodeID))
             let nodes = remaining
             var cursor: UUID?
@@ -209,6 +214,7 @@ struct StudyExportCaptureStore: Sendable {
     }
 
     static let grantsPerPage = 128
+    static let checkedTasksPerPage = 512
 
     let sql: any SQLDatabase
 
@@ -411,7 +417,8 @@ extension StudyExportCaptureStore {
         case .task: receipt.taskCount
         case .omissionEvidence: receipt.omissionEvidenceRows
         }
-        let limit = kind == .event ? 16 : 64
+        // Rendering reads the tasks of one revision at a time with their responses. The check of all tasks reads fewer, larger pages.
+        let limit = kind == .event ? 16 : (kind == .task && revision == nil ? Self.checkedTasksPerPage : 64)
         let filter: SQLQueryString = revision.map { "AND task_revision = \(bind: $0)" } ?? ""
         var cursor: Int64 = 0
         while cursor < count {

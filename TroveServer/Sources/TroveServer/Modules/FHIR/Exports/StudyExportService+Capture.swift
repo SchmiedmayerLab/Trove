@@ -170,8 +170,7 @@ extension StudyService {
                 study: writer.header.studyID, scope: scope, after: after, pauses: pauses, on: database
             )
             let enrollments = try await owners.snapshots(for: page.members.map { ($0.enrollment, $0.participant) })
-            var cache = TaskExportMember.AuthorizationCache()
-            for task in page.members { try await task.authorize(group: study.$group.id, cache: &cache, on: database) }
+            try await TaskExportMember.authorize(page.members, group: study.$group.id, on: database)
             // Locked membership determines which archives enter the export. A withdrawal can leave
             // unused archives in the spool. Each archive still required here must have been prefetched.
             try await checkTaskPublications(page.members, group: study.$group.id, objects: objects, on: database)

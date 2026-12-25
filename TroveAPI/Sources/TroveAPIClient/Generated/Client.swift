@@ -1772,7 +1772,7 @@ public struct Client: APIProtocol {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -1901,7 +1901,7 @@ public struct Client: APIProtocol {
     }
     /// Read the manifest of a study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. A withdrawn enrollment, a retracted record or a revoked role denies the whole export. For an export whose preparation was requested and has not finished, these are the only checks, and they take no locks. Making its archive available, and reading any other export, rechecks every member under the participant and enrollment locks, and then a changed accepted result also denies the whole export.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. A withdrawn enrollment, a retracted record, a value derived from a questionnaire response that no longer gives the study access to it, or a revoked role denies the whole export. For an export whose preparation was requested and has not finished, these are the only checks, and they take no locks. Making its archive available, and reading any other export, checks the export under the participant and enrollment locks, and then a changed accepted result also denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
@@ -2022,7 +2022,7 @@ public struct Client: APIProtocol {
     }
     /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -2150,7 +2150,7 @@ public struct Client: APIProtocol {
     }
     /// Page the line index of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
@@ -2285,7 +2285,7 @@ public struct Client: APIProtocol {
     }
     /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.

@@ -335,29 +335,41 @@ each had at capture. Every request requires a researcher in the study group's
 intent before it returns anything. The development
 realm templates include an empty `principal-investigator` subgroup; existing realms
 need the same explicit identity-administrator setup, and no user is assigned to it
-automatically. A withdrawn enrollment or a retracted record denies the whole export, and
-so does a changed accepted result wherever every member is rechecked under locks.
+automatically. A withdrawn enrollment or a retracted record denies the whole export.
 Execution writes one tar archive with NDJSON files to object storage once; later downloads
 return the same bytes. The archive stays stored with its export job and has no size limit.
 
 Export transactions use their own database connections: three for preparation and three for
 disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends no statement
 for five minutes or runs one statement for 15 minutes. Rendering locks no participant. These steps
-lock the study and the participants of the export while they recheck every member and ask Keycloak
+lock the study and the participants of the export while they check its members and ask Keycloak
 for the current access: creation, publication, the request to prepare the export, its index pages,
-the start and the release of its download, and its manifest unless the export is being prepared or
-published. Creation, publication and an execution with `background=false` wait up to ten minutes for
+the start and the release of its download, and its manifest except between the request to prepare the
+export and its publication. Creation, publication and an execution with `background=false` wait up to ten minutes for
 each of these locks. The other export requests, uploads of these participants, new enrollments, and
 the status, data and draft requests of the study wait for five seconds. They are then answered with
 503 and can be repeated. An export request that finds no free connection within ten seconds is also
 answered with 503. A statement that waits for several locks and reaches its limit of 15 minutes is
 answered with 500.
 
-The manifest of an export that is being prepared or published, and each further part of a download,
-are checked without locks: the participants first, then clinical retractions, then the researcher's
-access. They do not check accepted results again. A change during this check takes effect from the
-next part, so a change during the check of the last part does not stop a direct download. A part
-waits up to a minute for a free connection, and then the download ends.
+Creation compares every task with its accepted result, but it does not decode the clinical records.
+Preparation decodes every record and compares every member with the stored data before the archive is
+published. A record that it refuses is reported by the preparation. The later steps that hold locks
+compare every task again. They refuse the export if a participant withdrew, a captured record was
+retracted, or a captured value was derived from a questionnaire response that no longer gives the
+study access to it. They compare every clinical record again if a change could refuse one: a consent
+of a participant with captured recording batches that was accepted after the capture or is ahead of
+the server's clock, a grant that withholds device units from a captured record, or a stored recording
+that is no longer available. Such a comparison can also find that the captured records are
+unaffected. All other data of a record is in tables to which the server only adds rows, so the
+export does not promise to detect a change that a database owner made there after the preparation.
+The archive was rendered before such a change, and its digest covers its content.
+
+The manifest between the request to prepare an export and its publication, and each further part of a
+download, are checked without locks: the participants first, then retractions and derived values, then
+the researcher's access. They do not compare the tasks or look for the other changes. A change during
+this check takes effect from the next part, so a change during the check of the last part does not stop
+a direct download. A part waits up to a minute for a free connection, and then the download ends.
 
 An attempt to prepare an export renews its lease of five minutes every minute until its file is
 published. After a failed attempt, the worker repeats a requested preparation after 30 seconds, and
@@ -366,8 +378,9 @@ after each further failure the wait doubles up to 15 minutes. A failed execution
 automatically. An attempt whose process stopped is counted as failed by the first worker or request
 that finds its expired lease. A worker then waits, and an execution with `background=false` starts
 the next attempt at once. An attempt that could not start, for example because Keycloak or a
-connection was unavailable, is repeated after 30 seconds and does not count. A preparation that was
-denied because its requester lost access is not repeated until the requester asks for it again.
+connection was unavailable, is repeated after 30 seconds and does not count. If a worker's attempt is
+refused because the requester lost access, or because a member is not allowed in the export, the
+preparation is not repeated until the requester asks for it again.
 
 While they follow a preparation, the web app and the CLI repeat a status request that is answered
 with 503. The web app repeats it up to 90 times in a row and stops at the next such answer. The CLI

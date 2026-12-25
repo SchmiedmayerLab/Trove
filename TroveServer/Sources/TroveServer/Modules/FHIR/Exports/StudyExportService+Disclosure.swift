@@ -51,6 +51,13 @@ extension StudyService {
         _ = try await liveExportActor(study, actor: actor, on: repository.database)
     }
 
+    func exportStudy(_ id: UUID, on database: any Database) async throws -> Study {
+        guard let study = try await Study.find(id, on: database) else {
+            throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
+        }
+        return study
+    }
+
     func studyExportManifest(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
         try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let store = StudyExportCaptureStore(sql: sql)
@@ -62,7 +69,7 @@ extension StudyService {
             let manifest: Components.Schemas.FrozenExport
             if awaitingPublication {
                 // A dispatched capture already sealed its count. Polling discloses only its status and capture metadata,
-                // so it takes no locks and stays possible while another export has them. Publication checks every member again.
+                // so it takes no locks and stays possible while another export has them. Publication looks for changes under locks.
                 study = try await self.exportStudy(studyID, on: database)
                 try await Self.checkOwners(receipt, on: database)
                 try await store.requireNoClinicalRetractions(receipt)
@@ -70,7 +77,7 @@ extension StudyService {
                 pending.preparation = preparation
                 manifest = pending
             } else {
-                let job = try await self.authorizeExport(receipt, actor: actor, on: database, sql: sql)
+                let job = try await self.authorizeExport(receipt, actor: actor, on: database, sql: sql, sealed: true)
                 study = job.study
                 manifest = try await job.manifest()
             }
@@ -84,13 +91,10 @@ extension StudyService {
         studyID: UUID,
         id: UUID,
         part: String?,
-        readCommitted: Bool = false,
         commit: (@Sendable (AuthorizedExport) async throws -> Void)? = nil,
         read: @escaping @Sendable (AuthorizedExport) async throws -> Value
     ) async throws -> Value {
-        try await exportTransaction(
-            studyID: studyID, checkLiveBeforeRead: true, readCommitted: readCommitted || commit != nil
-        ) { actor, database, sql, _ in
+        try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let value = try await read(job)
             let live = try await self.liveExportActor(job.study, actor: actor, on: database)
@@ -112,7 +116,7 @@ extension StudyService {
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
         // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
-        return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
+        return try await withStudyExport(studyID: studyID, id: id, part: "download") { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
             return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor, verifySession: verifySession)

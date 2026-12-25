@@ -67,9 +67,7 @@ struct FrozenCaptureIntegrityTests {
                 changed["grants"] = grants
                 return [changed]
             }
-            let path = "\(apiBasePath)/studies/\(study)/exports/\(cloned)"
-            let rejected = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(bearer) })
-            #expect(rejected.status == .forbidden)
+            #expect(try await Self.refusal(study: study, job: cloned, app: app) == .forbidden)
         }
     }
 
@@ -92,9 +90,7 @@ struct FrozenCaptureIntegrityTests {
                 changed[count - 1]["enrollmentEnd"] = mismatch == "date-first" ? nil : 900_000_001
                 return changed
             }
-            let path = "\(apiBasePath)/studies/\(study)/exports/\(cloned)"
-            let rejected = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(bearer) })
-            #expect(rejected.status == .internalServerError)
+            #expect(try await Self.refusal(study: study, job: cloned, app: app) == .internalServerError)
         }
     }
 
@@ -253,6 +249,7 @@ struct FrozenCaptureIntegrityTests {
             #expect(rejected.status == .forbidden)
 
             // A different consent identifier must also be refused at initial capture.
+            evidence["language"] = "en-US"
             evidence["consentID"] = UUID().uuidString
             let unbound = String(decoding: try JSONSerialization.data(withJSONObject: evidence), as: UTF8.self)
             try await TaskHistoryFixture.corruptSession(on: app.db, update: "UPDATE task_sessions SET evidence = \(bind: unbound) WHERE task_id = \(bind: task)")
@@ -268,6 +265,23 @@ extension FrozenCaptureIntegrityTests {
         let participant: UUID
         let enrollment: UUID
         let body: [[String: Any]]
+    }
+
+    /// Runs the check of every member as preparation does.
+    static func refusal(study: UUID, job: UUID, app: Application) async throws -> HTTPResponseStatus? {
+        let service = app.grove[StudyService.self]
+        do {
+            try await app.db.transaction { database in
+                let sql = try #require(database as? any SQLDatabase)
+                let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: study, id: job)
+                _ = try await service.authorizeExport(
+                    receipt, actor: StudyExportOmissionCountTests.downloadResearcher, on: database, sql: sql
+                )
+            }
+            return nil
+        } catch let error as TroveServer.ServerError {
+            return HTTPResponseStatus(statusCode: error.status.code)
+        }
     }
 
     /// Creates a malformed but fully sealed copy in the test database, without bypassing the immutability guards.
@@ -468,8 +482,7 @@ extension FrozenCaptureIntegrityTests {
             let base = "\(apiBasePath)/studies/\(assignment.study)/exports/"
             let valid = try await app.sendRequest(.GET, base + id.uuidString) { $0.bearerAuth(bearer) }
             try #require(valid.status == .ok)
-            let rejected = try await app.sendRequest(.GET, base + cloned.uuidString) { $0.bearerAuth(bearer) }
-            #expect(rejected.status == .internalServerError)
+            #expect(try await Self.refusal(study: assignment.study, job: cloned, app: app) == .internalServerError)
         }
     }
 }
