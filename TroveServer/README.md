@@ -347,7 +347,7 @@ participant. These steps lock the study and the participants of the export while
 every member and ask Keycloak for the current access: creation, publication, the request to
 prepare the export, its index pages, the start and the release of its download, and its manifest
 unless the export is being prepared or published. Creation, publication and an execution with
-`background=false` wait for these locks. The other export requests, uploads of these participants,
+`background=false` wait up to ten minutes for each of these locks. The other export requests, uploads of these participants,
 new enrollments, and the status, data and draft requests of the study wait for five seconds. They
 are then answered with 503 and can be repeated. An export request that finds no free connection
 within ten seconds is also answered with 503.
@@ -358,18 +358,22 @@ access. They do not check accepted results again. A change during this check tak
 next part, so a change during the check of the last part does not stop a direct download. A part
 waits up to a minute for a free connection, and then the download ends.
 
-An attempt to prepare an export renews its lease every minute until its file is published. A failed
-attempt is repeated after 30 seconds, and after each further failure the wait doubles up to 15 minutes.
-An attempt whose process stopped counts as failed once its lease of five minutes has expired. An
-attempt that could not start, for example because Keycloak or a connection was unavailable, is repeated
-after 30 seconds and does not count.
+An attempt to prepare an export renews its lease of five minutes every minute until its file is
+published. A failed attempt is repeated after 30 seconds, and after each further failure the wait
+doubles up to 15 minutes. An attempt whose process stopped is counted as failed by the first worker
+or request that finds its expired lease. A worker then waits, and an execution with
+`background=false` starts the next attempt at once. An attempt that could not start, for example
+because Keycloak or a connection was unavailable, is repeated after 30 seconds and does not count. A
+preparation that was denied because its requester lost access is not repeated until the requester
+asks for it again.
 
 While they follow a preparation, the web app and the CLI repeat a status request that is answered with
-503. The web app stops after 90 such answers in a row. The CLI counts every request toward its limit,
-also those that succeeded. When the release of a browser download is answered with 503, the
-download stays ready and the web app repeats the release for about 15 minutes. Each release is
-authorized completely. A download without a new release expires after 90 seconds, or after
-15 minutes if the server stops while it authorizes one.
+503. The web app repeats it up to 90 times in a row and stops at the next such answer. The CLI counts
+every request toward its limit, also those that succeeded. When the release of a browser download is
+answered with 503, the download stays ready and the web app repeats the release up to 60 times, ten
+seconds after each answer. Each release is authorized completely. A ready download expires 90 seconds
+after it became ready, or 15 minutes after the last request to release it. The authorization of a
+release has to end within these 15 minutes.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On
