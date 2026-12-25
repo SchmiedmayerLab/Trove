@@ -89,7 +89,7 @@ extension InferenceConnectionServiceTests {
             try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
                 let connection = try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
                 _ = try await service.rotate(groupID: group, connectionID: connection, credential: Data("synthetic-fixture".utf8))
-                let instant = TaskClock.now()
+                let instant = Date().flooredToMicrosecond
                 let approval = try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
                     try await service.approvePolicy(
                         groupID: group, connectionID: connection, request: Self.approval(validUntil: Date().addingTimeInterval(300))
