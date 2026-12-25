@@ -222,7 +222,8 @@ extension AuthoringClient {
                     do {
                         manifest = try await getStudyExport(study, export: export)
                     } catch CLIError.httpStatus(503) {
-                        // The server refuses the read while another export has the records locked.
+                        // The server has no free connection, cannot reach the identity provider, or cannot lock the records of an
+                        // export that has just finished.
                         continue
                     }
                 }

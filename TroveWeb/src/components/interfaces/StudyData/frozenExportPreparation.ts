@@ -11,7 +11,10 @@ import { confirmExportCapture } from "./frozenExportScope";
 
 const pollInterval = 10_000;
 
-/** The server refuses a status request while another export has its records locked, at most for minutes. */
+/**
+ * A status request is refused with 503 when the server has no free connection, cannot reach the
+ * identity provider, or cannot lock the records of an export that has just finished.
+ */
 const maximumBusyPolls = 90;
 
 const waitForPoll = (signal: AbortSignal) =>
