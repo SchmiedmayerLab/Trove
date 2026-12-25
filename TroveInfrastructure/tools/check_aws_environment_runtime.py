@@ -353,6 +353,24 @@ def image(e, name="server"):
     return f"{set_aws_revision.CANDIDATE[name][1]}@{e.digests[name]}"
 
 
+def require_applied_root(operator, root, saved):
+    """The live root is the one that OpenTofu applied, with the reviewed candidate if it selects one. Returns whether it does."""
+    source, e = root["spec"]["source"], operator.e
+    # The provider removes the UID and every other server-side field from the object it stores, so the state can only
+    # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
+    require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
+            and isinstance(source["kustomize"]["patches"], list) and source["kustomize"]["patches"]
+            and applied_root_spec(root) == applied_root_spec(saved["object"]),
+            "Live root identity or applied specification differs.")
+    staged = bool(source["kustomize"].get("commonAnnotations"))
+    expected = setup.configured_root_source(e.revision)
+    if staged:
+        operator.candidate_matches(root)
+        expected["kustomize"].update(set_aws_revision.patch(e.revision, e.digests, e.validator)["spec"]["source"]["kustomize"])
+    require(setup.root_source(root) == expected, "Unexpected root source or revision.")
+    return staged
+
+
 def applied_root_spec(root):
     """The spec that OpenTofu applied. A deployment sets the revision and the candidate, and a pause the automated sync."""
     source = {key: value for key, value in root["spec"]["source"].items() if key != "targetRevision"}
@@ -366,21 +384,29 @@ QUOTED = r"""(?:\\"(?:\\\\(?:\\.)?|\\[^"\\]|[^\\])*(?:\\")?|"(?:\\.|[^"\\])*"?|'
 # Only these endings belong to the name of a credential. Others make another word, such as keycloak or secretsmanager.
 CREDENTIAL_NAME = (r"(?:password|passwd|pwd|passphrase|secret|token|key|credential)"
                    r"(?:s|\d|v(?=\d)|id|ring|base|string|value|data|hash|json|file)*(?:[_.-][\w.-]*)?")
+# An entry of a list of environment variables names the credential in one field and holds its value in another, in any order.
+QUOTE = r"""(?:\\*["'])?"""
+VALUE = rf"""(?:{QUOTED}|\\\\+"[^"]*"?|[^\s}}]+)"""
+ENTRY_NAME = rf"""\bname{QUOTE}\s*[:=]\s*{QUOTE}[\w.-]*{CREDENTIAL_NAME}(?![\w.-])"""
+ENTRY_VALUE = rf"""\bvalue{QUOTE}\s*[:=]\s*"""
 
 
 def redacted(text):
     """One line of cluster output for the operator, without what looks like a credential or an email address.
 
     This covers values after a name such as password or token, also in quotes, with a list or object up to the end of the
-    line, Bearer and Basic credentials, and words of credential characters that are long: at least 40 characters, as the
-    generated passwords and keys have, or 20 with a digit. The line therefore also loses identifiers and digests. Names of
-    Java classes remain.
+    line, after an option such as --password and in an entry that holds the name and the value in two fields, Bearer and
+    Basic credentials, and words of credential characters that are long: at least 40 characters, as the generated passwords
+    and keys have, or 20 with a digit. The line therefore also loses identifiers and digests. Names of Java classes remain.
     """
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
     if len(text) > 1000:
         text = text[:1000].rpartition(" ")[0] or "[redacted]"
     text = re.sub(rf"""(?i)\b(bearer|basic)\s+(?:{QUOTED}|[^\s"',;\\]+)""", r"\1 [redacted]", text)
+    text = re.sub(rf"(?i)({ENTRY_NAME}[^{{}}]*?{ENTRY_VALUE}){VALUE}", r"\1[redacted]", text)
+    text = re.sub(rf"(?i)({ENTRY_VALUE}){VALUE}(?=[^{{}}]*?{ENTRY_NAME})", r"\1[redacted]", text)
+    text = re.sub(rf"""(?i)((?<![\w-])--?[\w.-]*{CREDENTIAL_NAME}(?![\w.-])(?:\s+|{QUOTE}\s*,\s*))(?!--)(?:{VALUE}|\S+)""", r"\1[redacted]", text)
     text = re.sub(rf"""(?i)({CREDENTIAL_NAME}\\?["']?\s*[:=]\s*)(?:{QUOTED}|[\[{{].*|\S+)""", r"\1[redacted]", text)
     text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
     text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
@@ -501,23 +527,9 @@ def applications(operator, path, state, apps, stage, phase):
     require(issuing == expected,
             "Unexpected applied issuance stage.")
 
-    spec = root["spec"]
-    source = spec["source"]
-    patches = source["kustomize"]["patches"]
-    # The provider removes the UID and every other server-side field from the object it stores, so the state can only
-    # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
-    require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
-            and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
-            "Live root identity or applied specification differs.")
-    staged = bool(source["kustomize"].get("commonAnnotations"))
-    expected_source = setup.configured_root_source(e.revision)
-    if staged:
-        operator.candidate_matches(root)
-        expected_source["kustomize"].update(set_aws_revision.patch(e.revision, e.digests, e.validator)["spec"]["source"]["kustomize"])
-    else:
-        require(stage in ("argocd", "cluster-closed") or stage == "candidate-staging" and phase == "prepare",
-                "Closed root has no immutable candidate.")
-    require(setup.root_source(root) == expected_source, "Unexpected root source or revision.")
+    staged = require_applied_root(operator, root, saved)
+    require(staged or stage in ("argocd", "cluster-closed") or stage == "candidate-staging" and phase == "prepare",
+            "Closed root has no immutable candidate.")
     if staged or phase == "verify":
         require_no_failed_sync(operator, path, apps)
     settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
@@ -743,7 +755,11 @@ def require_closable(apps, objects):
         require(not unexpected_database(name), unexpected_database(name))
     found = [f"{kind} {name}" for kind, items in objects.items() if kind != "Cluster" for name, item in items.items() if not (
         (kind, name) in managed or (database_service(name, item) if kind == "Service" else controlled(item)) or kind == "Job" and retained_job(name, item, objects["CronJob"]))]
-    require(not found, "The closed site would refuse what no Application manages: " + ", ".join(sorted(found)) + ". Inspect and remove it first.")
+    first = [name for name, job in objects["Job"].items() if f"Job {name}" in found and job.get("status", {}).get("succeeded") and
+             job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER]
+    require(not found, "The closed site would refuse what no Application manages: " + ", ".join(sorted(found)) + ". Inspect and remove it first." +
+            "".join(f" The Job {name} is the finished first publication of the certificate. The certificate is stored, so this Job may be removed."
+                    for name in first))
 
 
 def consumers(e, get, routes, jobs, pods, crons, gate):

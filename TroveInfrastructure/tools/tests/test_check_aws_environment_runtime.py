@@ -843,6 +843,13 @@ class RuntimeTests(unittest.TestCase):
                       item("other", status=apps[0]["status"])):
             with self.assertRaisesRegex(setup.Stop, "CronJob trove-artifact-backup, .*Service keycloak"):
                 runtime.require_closable([other, apps[1]], healthy)
+        # The Job of a first use has no controller. Its certificate is stored when it has succeeded.
+        publisher = {"template": {"spec": {"serviceAccountName": runtime.PUBLISHER}}}
+        for status, removable in (({"succeeded": 1}, True), ({"active": 1}, False)):
+            with self.assertRaises(setup.Stop) as raised:
+                runtime.require_closable(apps, healthy | {"Job": healthy["Job"] | {"first": item("first", spec=publisher, status=status)}})
+            self.assertIn("Job first", str(raised.exception))
+            self.assertEqual("this Job may be removed" in str(raised.exception), removable)
         # A controller of a kind that is not examined, another database cluster, and a database Service that is not internal.
         exposed = owned("trove-db-rw", "Cluster", "trove-db") | {"spec": {"type": "LoadBalancer"}}
         for kind, extra in (("Pod", owned("solver", "Challenge", "site")), ("Pod", owned("side-1", "Cluster", "trove-db-side")),
@@ -2034,6 +2041,24 @@ class RuntimeTests(unittest.TestCase):
         for line in ("tokens=aa", "passwords: aa", "secrets=[aa, bb]", "password1=aa", "PGPASSWORD2: aa", "tokenId: aa", "keyId=aa",
                      "apiKeyV2=aa", 'keyring: {"primary": "aa", "x": "bb"}', "secretKeyBase=aa", "credentialsJson=aa", "clientSecretV1Ids: aa"):
             self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
+        # An entry holds the name and the value in two fields, and an argument follows its option.
+        for entry, shown in (
+                ('{"name":"DB_PASSWORD","value":"aa bb"}', '{"name":"DB_PASSWORD","value":[redacted]}'),
+                ('{"value":"aa bb","name":"DB_PASSWORD"}', '{"value":[redacted],"name":"DB_PASSWORD"}'),
+                ('{"name": "API_TOKEN", "optional": true, "value": "aa"}', '{"name": "API_TOKEN", "optional": true, "value": [redacted]}'),
+                ("- name: KC_DB_PASSWORD value: aa", "- name: KC_DB_PASSWORD value: [redacted]"),
+                ("{Name:DB_PASSWORD Value:aa,bb ValueFrom:nil}", "{Name:DB_PASSWORD Value:[redacted] ValueFrom:nil}"),
+                ("--password aa next", "--password [redacted] next"), ("--db-password 'aa bb' next", "--db-password [redacted] next"),
+                ('["--client-secret", "aa bb"]', '["--client-secret", [redacted]]'), ("-token aa", "-token [redacted]")):
+            self.assertEqual(runtime.redacted("ERROR " + entry), "ERROR " + shown)
+            for escaped in (runtime.json.dumps(entry), runtime.json.dumps(runtime.json.dumps(entry))):
+                escaped = runtime.redacted(escaped)
+                self.assertNotRegex(escaped, r"\b(aa|bb)\b")
+                self.assertIn("[redacted]", escaped)
+        for line in ('{"name":"DB_PASSWORD","valueFrom":{"x":"y"}},{"name":"LOG_LEVEL","value":"debug"}', '{"name":"keycloak","value":"on"}',
+                     "unknown option --verbose given", "the --password option is missing", "--realm trove --token"):
+            shown = runtime.redacted(line)
+            self.assertEqual(shown, line.replace("--password option", "--password [redacted]"))
         # The cause of a failure stays readable.
         prefix = "2026-12-25T10:00:00.000Z ERROR 1 --- [           main] d.a.k.config.KeycloakConfigRunner        : "
         for cause in ("HTTP 400 Bad Request", "de.adorsys.keycloak.config.exception.ImportProcessingException: Cannot create client",
@@ -2201,6 +2226,10 @@ class CompletionTests(unittest.TestCase):
         fixture.commands.verified_tofu = lambda root, action, path, *args, **options: (
             fixtures.FakeCommands.verified_tofu(self, root, action, path, *args, **options))
         self.verified_calls, self.marker, self.applies = [], ["update"], []
+        # What the approved root renders. `test_the_root_renders_the_sources_of_its_children` covers the rendering itself.
+        root, *children = fixture.objects["applications"]
+        rendered = {app["metadata"]["name"]: setup.normalize_source(setup.sources(deepcopy(app["spec"]))) for app in children}
+        self.operator.rendered_sources = Mock(return_value=rendered)
 
     def manifest(self):
         return fixtures.root_document(self.e.revision)
@@ -2213,6 +2242,9 @@ class CompletionTests(unittest.TestCase):
                 self.fake.state_versions["aws-cluster"] = "applied"
                 self.on_apply()
             return b""
+        if args == ("state", "pull"):
+            self.assertEqual(root, "aws-cluster")
+            return setup.encode({"resources": self.fixture.resources})
         answer = self.fake.tofu(root, *args)
         if args[0] == "plan":
             marker = self.fake.current_plan["resource_changes"][-1]
@@ -2355,6 +2387,49 @@ class CompletionTests(unittest.TestCase):
             path.write_bytes(data)
         self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
 
+    def test_a_repeated_apply_restarts_only_the_sources_of_the_applied_root(self):
+        apps = self.fixture.objects["applications"][1]
+        self.on_apply = self.fixture.failed_operator_job
+        record, _, _ = self.stage("first")
+        # Someone changed the failed Application, whose operation then used the changed source as well.
+        source = apps["spec"]["source"]
+        for change in ({"targetRevision": "b" * 40}, {"path": "TroveInfrastructure/apps/other"}):
+            with self.subTest(change=change), patch.dict(apps["spec"], source={**source, **change}), \
+                 patch.object(setup, "synchronizes_spec", return_value=True):
+                self.assertRegex(self.repeat(record)[1], "live source differs from the one that the applied root.*names: apps")
+        with patch.dict(self.fixture.objects["clusters"][0]["status"], systemID="9" * 19):
+            self.assertRegex(self.repeat(record)[1], "is not the database")
+        self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
+
+    def test_an_apply_whose_record_was_lost_is_not_repeated(self):
+        def refresh(actions):
+            return {"address": setup.ACTIVATION_REFRESH, "change": {"actions": actions, "before": {}, "after": {}}}
+
+        for name, left in (("empty", []), ("refresh", [refresh(["update"])])):
+            with self.subTest(left=name):
+                self.on_apply, self.marker = lambda: None, ["update"]
+                changes = self.fake.current_plan["resource_changes"]
+                approved = deepcopy(changes)
+                changes.append(refresh(["update"]))
+                self.applies.clear()
+                with patch.object(self.operator, "record_applied", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    self.stage(name)
+                record = self.e.work / name
+                self.assertEqual((len(self.applies), (record / "apply-completed").exists()), (1, False))
+                self.marker = ["no-op"]
+                for change in changes:
+                    change["change"]["actions"] = ["no-op"]
+                changes[:] = [change for change in changes if change["address"] != setup.ACTIVATION_REFRESH] + left
+                # The live root is not the applied one.
+                with patch.dict(self.fixture.objects["applications"][0]["spec"], project="default"):
+                    self.assertRegex(self.repeat(record)[1], "applied specification differs")
+                output, refusal = self.repeat(record)
+                self.assertIsNone(refusal, output)
+                self.assertIn("Everything approved is applied", output)
+                self.assertEqual(len(self.applies), 1)
+                self.assertTrue((record / "apply-completed").exists())
+                changes[:] = approved
+
     def interrupted(self):
         """A cluster stage whose apply ends after OpenTofu has changed the state, but not the root."""
         lost = [True]
@@ -2407,6 +2482,7 @@ class CompletionTests(unittest.TestCase):
         traefik["status"] = {"operationState": {"phase": "Failed"}}
         for source in traefik["spec"]["sources"]:
             source.setdefault("targetRevision", "1.0.0")
+        self.operator.rendered_sources.return_value["traefik"] = setup.normalize_source(traefik["spec"]["sources"])
         run, lost = self.fixture.commands.run.side_effect, [True]
 
         def conflict(*args, **kwargs):

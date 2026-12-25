@@ -23,6 +23,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -202,10 +203,21 @@ def outside(path):
 
 
 def exclusive_file(path, data):
-    with path.open("xb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
+    """Create the file with its complete content or not at all."""
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    try:
+        with temporary.open("xb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 @contextmanager
@@ -773,6 +785,8 @@ ROOT_COMPUTED_FIELDS = {
     "spec.source.kustomize.commonAnnotations",
 }
 INITIAL_REVISION = "terraform_data.initial_revision"
+# Terraform records the time of every apply here, so each plan of an active site changes it.
+ACTIVATION_REFRESH = "terraform_data.certificate_activation_refresh"
 
 
 def normalize_source(value):
@@ -983,6 +997,20 @@ def verify_root_change(change, initial, live):
             root_source(before.get("manifest")) == configured and root_source(before.get("object")) == expected and
             provider_root_source(after.get("object"), unknown.get("object", {}), expected) == expected,
             "The cluster plan would change deployment-owned root source, revision or annotations.")
+
+
+def root_changes(plan):
+    """The fields of the configured root Application that the plan changes. Its patches follow from the site values."""
+    def fields(before, after, path=()):
+        if path == ("spec", "source", "kustomize", "patches") or before == after:
+            return []
+        if isinstance(before, dict) and isinstance(after, dict):
+            return [name for key in sorted(before.keys() | after.keys()) for name in fields(before.get(key), after.get(key), (*path, key))]
+        return [".".join(path)]
+
+    return [name for item in plan.get("resource_changes", []) if item["address"] == "kubernetes_manifest.root" and
+            item["change"]["actions"] == ["update"]
+            for name in fields(*(normalize_source(item["change"][key]["manifest"]) for key in ("before", "after")))]
 
 
 def tofu_reasons(diagnostic):
@@ -2278,6 +2306,7 @@ class Setup:
                 self.runtime_plan(raw, stage)
             else:
                 metadata["site_values"] = site_value_changes(document)
+                metadata["root_changes"] = root_changes(document)
             if stage == "infrastructure":
                 metadata["archive_sha256"] = self.reviewed_archive(document, record)
             metadata["plan_sha256"] = sha(plan.read_bytes())
@@ -2392,8 +2421,34 @@ class Setup:
             return
         print("The change is applied. If the stage does not settle, correct the cause and repeat this apply command to complete it.", flush=True)
 
+    def require_applied_root(self, root):
+        """The live root is the applied one."""
+        import check_aws_environment_runtime as observer
+        saved = observer.resource(read_object(self.c.tofu("aws-cluster", "state", "pull")), "kubernetes_manifest", "root")
+        require(root is not None and saved is not None, "The root Application is not applied.")
+        observer.require_applied_root(self, root, saved)
+
+    def rendered_sources(self, root):
+        """The source of each Application that the root renders. Argo CD adds the patches and annotations of the root to its overlay."""
+        try:
+            import yaml
+        except ImportError:
+            raise Stop("The Python environment has no PyYAML, which a restart of a failed sync needs.") from None
+        source = root["spec"]["source"]
+        with tempfile.TemporaryDirectory() as directory:
+            archive = self.c.run("git", "archive", "--format=tar", f"{source['targetRevision']}:TroveInfrastructure/argocd-apps")
+            with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+                files.extractall(directory, filter="data")
+            overlay = Path(directory) / Path(source["path"]).name
+            configuration = yaml.safe_load((overlay / "kustomization.yaml").read_text())
+            configuration["patches"] = [*configuration.get("patches", []), *source["kustomize"]["patches"]]
+            configuration["commonAnnotations"] = {**configuration.get("commonAnnotations", {}), **source["kustomize"].get("commonAnnotations", {})}
+            (overlay / "kustomization.yaml").write_bytes(encode(configuration))
+            rendered = yaml.safe_load_all(self.c.run("kubectl", "kustomize", str(overlay)))
+            return {item["metadata"]["name"]: normalize_source(sources(item["spec"])) for item in rendered if item and item["kind"] == "Application"}
+
     def restart_given_up_syncs(self, kubeconfig):
-        """Sync the unchanged source of each Application again whose sync Argo CD gave up."""
+        """Sync the source of each Application again whose sync Argo CD gave up, if it is the one that the applied root names."""
         kubectl = ("kubectl", "--kubeconfig", str(kubeconfig))
         for _ in range(3):
             found = read_object(self.c.run(*kubectl, "get", "--raw", "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"))
@@ -2401,6 +2456,12 @@ class Setup:
             failed = given_up_syncs(apps)
             if not failed:
                 return
+            root = apps.get("root-aws")
+            self.require_applied_root(root)
+            expected = self.rendered_sources(root) | {"root-aws": normalize_source(sources(root["spec"]))}
+            changed = [name for name, app in failed.items() if name not in expected or normalize_source(sources(app["spec"])) != expected[name]]
+            require(not changed, "The live source differs from the one that the applied root Application names: " + ", ".join(changed) +
+                    ". No sync was started. Correct the Application first.")
             for name in apps.keys() & {"root-aws", *failed}:
                 automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
                 require(automated is not None and automated.get("enabled") is not False,
@@ -2428,6 +2489,8 @@ class Setup:
         require(encode(state) == encode(read_object(self.applied_path(metadata).read_bytes())["state"]) and
                 all(encode(state[key]) == encode(approved[key]) for key in ("cluster_uid", "credentials") if key in approved),
                 "The state, cluster, credentials or root Application changed after the apply; plan again.")
+        if self.opens(stage):
+            self.require_reviewed_databases(kubeconfig)
         print(f"The change of {stage} is already applied. Completing the stage without another change.", flush=True)
         self.restart_given_up_syncs(kubeconfig)
         self.runtime_check(stage, kubeconfig, phase="verify")
@@ -2480,11 +2543,17 @@ class Setup:
         # safe_plan compares the drift of the root with the live Application.
         known = metadata["changes"] + [{"section": "resource_drift", "address": "kubernetes_manifest.root", "actions": ["update"]}]
         require(all(change in known for change in changes) and
-                all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()),
+                all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()) and
+                set(root_changes(document)) <= set(metadata["root_changes"]),
                 "What is left differs from the approved changes; plan again.")
-        self.e.begin_cluster_apply(document, metadata["record_id"])
-        self.c.verified_tofu("aws-cluster", "apply", plan, receipt_sha256=sha(plan.with_suffix(".tfplan.trove-receipt").read_bytes()),
-                             open_public_access=self.opens(stage))
+        if all(change["address"] == ACTIVATION_REFRESH or change["actions"] == ["read"] for change in changes):
+            # Only the record of the apply is missing. The refresh stores a time in every apply and changes nothing else.
+            self.require_applied_root(live)
+            print("Everything approved is applied. Completing the stage without another change.", flush=True)
+        else:
+            self.e.begin_cluster_apply(document, metadata["record_id"])
+            self.c.verified_tofu("aws-cluster", "apply", plan, receipt_sha256=sha(plan.with_suffix(".tfplan.trove-receipt").read_bytes()),
+                                 open_public_access=self.opens(stage))
         self.record_applied(metadata, sha((record / "approval.json").read_bytes()), kubeconfig)
         self.restart_given_up_syncs(kubeconfig)
         self.runtime_check(stage, kubeconfig, phase="verify")
