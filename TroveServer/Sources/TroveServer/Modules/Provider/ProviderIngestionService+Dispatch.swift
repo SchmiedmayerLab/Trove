@@ -32,7 +32,7 @@ extension ProviderIngestionService {
             let store = try ProviderCheckpointStore(connectionID: connectionID, sql: ProviderSQL.sql(transaction))
             let checkpoint = try await store.checkpoint(checkpointID)
             guard approved.configuration.provider == self.client.provider, connection.status != .disconnected,
-                  checkpoint.nextAttempt <= now, checkpoint.leaseUntil.map({ $0 <= now }) ?? true else { return nil }
+                  try await store.isDue(checkpointID, now: now) else { return nil }
             let demands = try await ProviderDemandStore.load(
                 participantID: connection.participantID, registration: approved.configuration, now: now, on: transaction
             )

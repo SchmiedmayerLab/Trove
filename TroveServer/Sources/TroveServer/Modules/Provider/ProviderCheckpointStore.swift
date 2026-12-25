@@ -67,6 +67,14 @@ struct ProviderCheckpointStore {
         return try .init(row: row)
     }
 
+    func isDue(_ id: UUID, now: Date) async throws -> Bool {
+        let due = try await sql.raw("""
+            SELECT p.id FROM provider_checkpoints p WHERE p.id = \(bind: id) AND \(ProviderWorkerStore.isDue(now))
+            """)
+            .all()
+        return !due.isEmpty
+    }
+
     /// Creates the feed before its first use, so that even a failure before the first request has a row to live on.
     func ensureFeed(now: Date) async throws -> UUID {
         if let feed = try await feed() {

@@ -44,6 +44,12 @@ struct ProviderWorkerStore: Sendable {
     let registrationIDs: Set<UUID>
     let minimumDispatchInterval: TimeInterval
 
+    /// Whether the checkpoint `p` is due. The database compares, because it stores times less precisely than `Date`:
+    /// a stored time can read back later than the time that was written.
+    static func isDue(_ now: Date) -> SQLQueryString {
+        "(p.next_attempt <= \(bind: now) AND (p.lease_until IS NULL OR p.lease_until <= \(bind: now)))"
+    }
+
     /// Reads due checkpoints without a lock. The given continuing passes go first, because their offsets expire. A pass that
     /// has to start again waits its turn. Then the feed that has waited longest follows,
     /// so under load the interval grows equally for every connection. History alternates between connections, newest first.
@@ -60,7 +66,7 @@ struct ProviderWorkerStore: Sendable {
             r.approved = \(bind: true) AND c.status <> 'disconnected' AND s.repository_kind = \(bind: provider.repositoryKind.rawValue)
             AND c.registration_id IN (\(binds: registrationIDs.sorted { $0.uuidString < $1.uuidString }))
             """
-        let isDue: SQLQueryString = "p.next_attempt <= \(bind: now) AND (p.lease_until IS NULL OR p.lease_until <= \(bind: now))"
+        let isDue = Self.isDue(now)
         let goesFirst: SQLQueryString = switch first {
         case .all: "p.continue_until > \(bind: now)"
         case .expiring: """
@@ -72,7 +78,7 @@ struct ProviderWorkerStore: Sendable {
         case .changes: """
             SELECT c.id AS connection_id, p.id AS checkpoint_id FROM \(connections)
             LEFT JOIN provider_checkpoints p ON p.connection_id = c.id AND p.purpose = 'changes'
-            WHERE \(selected) AND (p.id IS NULL OR (\(isDue)))
+            WHERE \(selected) AND (p.id IS NULL OR \(isDue))
             ORDER BY CASE WHEN \(goesFirst) THEN 0 ELSE 1 END, COALESCE(p.next_attempt, c.created_at), c.id LIMIT 32
             """
         case .history: """
