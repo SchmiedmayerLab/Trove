@@ -519,7 +519,7 @@ class Reset:
     # Approvals
 
     def next_command(self, *arguments):
-        return shlex.join(["python3", str(SCRIPT), str(self.p.site), "reset", *arguments])
+        return shlex.join([sys.executable, str(SCRIPT), str(self.p.site), "reset", *arguments])
 
     def approve(self, name, review, digest):
         """Continue once someone has approved the hash of this review."""

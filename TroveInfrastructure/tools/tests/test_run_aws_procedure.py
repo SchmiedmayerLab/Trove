@@ -613,11 +613,11 @@ class ProcedureTests(unittest.TestCase):
         status, output = main()
         self.assertEqual(status, procedure.AWAITING_APPROVAL)
         command = output.splitlines()[-1].split()
-        self.assertEqual(command[:4], ["python3", str(procedure.SCRIPT), str(self.site), "reset"])
+        self.assertEqual(command[:4], [sys.executable, str(procedure.SCRIPT), str(self.site), "reset"])
         main(*command[4:])
         self.world.extra_change = ("aws-cluster", "helm_release.argocd")
         deletion = procedure.Procedure(self.site).deletion()
-        with self.assertRaisesRegex(operator.Stop, f"(?s)helm_release.argocd.*continue with\n  python3 {procedure.SCRIPT} {self.site} reset$"):
+        with self.assertRaisesRegex(operator.Stop, f"(?s)helm_release.argocd.*continue with\n  {sys.executable} {procedure.SCRIPT} {self.site} reset$"):
             main("--approve", deletion)
 
     def test_a_restored_keycloak_database_keeps_its_source(self):
