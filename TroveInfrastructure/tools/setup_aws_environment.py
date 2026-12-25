@@ -2455,7 +2455,7 @@ class Setup:
         """
         last = self.e.last_cluster_apply
         require(last.is_file() and read_object(last.read_bytes())["record_id"] == metadata["record_id"],
-                "Another apply of the cluster followed this approval; plan again.")
+                "This approval is not the last recorded apply of the cluster; plan again.")
         kubeconfig = self.kubeconfig(self.outputs())
         self.stage_requirements(stage, kubeconfig)
         binding, approved = self.stage_binding(stage, kubeconfig), metadata["prerequisites"]

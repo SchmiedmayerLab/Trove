@@ -720,22 +720,29 @@ def unexpected_database(name):
 
 # What `require_closable` examines, by its kubectl name.
 CLOSABLE = {"clusters.postgresql.cnpg.io": "Cluster", "services": "Service", "deployments": "Deployment", "statefulsets": "StatefulSet",
-            "daemonsets": "DaemonSet", "cronjobs": "CronJob", "jobs": "Job", "pods": "Pod"}
+            "daemonsets": "DaemonSet", "replicasets": "ReplicaSet", "ingressroutes.traefik.io": "IngressRoute",
+            "ingresses.networking.k8s.io": "Ingress", "cronjobs": "CronJob", "jobs": "Job", "pods": "Pod"}
 
 
 def require_closable(apps, objects):
     """Refuse what would neither end when the site closes nor be accepted in the closed site by `consumers`.
 
-    `objects` holds the objects of the namespace trove by kind and name. Argo CD prunes what an Application lists as its
-    resource. An object with a controller ends with that controller, which is examined itself.
+    `objects` holds the objects of the namespace trove by kind and name. Argo CD prunes what an Application of the site lists
+    as its resource. An object with a controller ends with that controller, whose kind is examined itself. The controller
+    need not be found, because a schedule can start a Job while the objects are read.
     """
-    managed = {(item["kind"], item["name"]) for app in apps for item in app.get("status", {}).get("resources") or []
-               if item.get("namespace") == "trove"}
+    managed = {(item["kind"], item["name"]) for app in apps if app["metadata"]["name"] in ("root-aws", "infrastructure", "apps", "traefik")
+               for item in app.get("status", {}).get("resources") or [] if item.get("namespace") == "trove"}
+
+    def controlled(item):
+        return any(ref.get("controller") is True and ref["kind"] in objects and
+                   (ref["kind"] != "Cluster" or ref["name"] in setup.archive_generation.DATABASES)
+                   for ref in item["metadata"].get("ownerReferences", []))
+
     for name in objects["Cluster"]:
         require(not unexpected_database(name), unexpected_database(name))
     found = [f"{kind} {name}" for kind, items in objects.items() if kind != "Cluster" for name, item in items.items() if not (
-        (kind, name) in managed or any(ref.get("controller") is True for ref in item["metadata"].get("ownerReferences", []))
-        or kind == "Service" and database_service(name, item) or kind == "Job" and retained_job(name, item, objects["CronJob"]))]
+        (kind, name) in managed or (database_service(name, item) if kind == "Service" else controlled(item)) or kind == "Job" and retained_job(name, item, objects["CronJob"]))]
     require(not found, "The closed site would refuse what no Application manages: " + ", ".join(sorted(found)) + ". Inspect and remove it first.")
 
 
@@ -743,7 +750,7 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
     deployments = get("apps/v1", "Deployment", "deployments")
     services = get("v1", "Service", "services")
     ingress = get("networking.k8s.io/v1", "Ingress", "ingresses")
-    require(not ingress, "Unexpected Kubernetes ingress.")
+    require(not ingress, "Unexpected Kubernetes ingress: " + ", ".join(sorted(ingress)) + ".")
     if gate == "internal":
         require(not routes and "traefik" not in deployments and
                 all(service["spec"]["type"] == "ClusterIP" and not service["spec"].get("externalIPs") for service in services.values()),
@@ -805,9 +812,10 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
         return workloads, controllers
 
     # The gateway is an Application of its own, whose resources can remain for a while after the others have synchronized.
-    settled(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
-            and not get("apps/v1", "DaemonSet", "daemonsets") and not get("apps/v1", "ReplicaSet", "replicasets"),
-            "Consumer controller or route remains.")
+    remaining = {"IngressRoute": routes, "Deployment": deployments} | {
+        kind: get("apps/v1", kind, kind.lower() + "s") for kind in ("StatefulSet", "DaemonSet", "ReplicaSet")}
+    names = ", ".join(f"{kind} {name}" for kind, items in remaining.items() for name in sorted(items))
+    settled(not names, f"Consumer controller or route remains: {names}.")
     for name, service in services.items():
         settled(database_service(name, service), f"Consumer Service remains: {name}.")
     backup = "trove-artifact-backup"

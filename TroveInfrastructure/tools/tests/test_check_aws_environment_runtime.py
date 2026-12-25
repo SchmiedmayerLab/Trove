@@ -784,7 +784,8 @@ class RuntimeTests(unittest.TestCase):
             lambda: self.objects["jobs"].remove(initializing))
         self.assertIsNone(refusal, output)
         self.assertEqual([line.partition(" s: ")[2] for line in output.splitlines()], [
-            "A certificate publication is running.", "Consumer controller or route remains.", "Consumer Service remains: traefik.",
+            "A certificate publication is running.", "Consumer controller or route remains: IngressRoute auth-ingress, Deployment traefik.",
+            "Consumer Service remains: traefik.",
             "Unexpected scheduled consumer.", "Unexpected Job remains: trove-certificate-publisher-1.",
             "Unexpected Job remains: trove-db-1-initdb."])
 
@@ -814,17 +815,22 @@ class RuntimeTests(unittest.TestCase):
             "CronJob": named(cron, item("trove-artifact-backup"), item("trove-artifact-cleanup")),
             "Job": named(*self.objects["jobs"], hook, restore, owned("trove-artifact-backup-1", "CronJob", "trove-artifact-backup"),
                          owned("trove-artifact-cleanup-1", "CronJob", "trove-artifact-cleanup")),
+            "ReplicaSet": named(owned("trove-server-5d", "Deployment", "trove-server")), "Ingress": {},
+            "IngressRoute": named(item("auth-ingress")),
             "Pod": named(*self.objects["pods"], owned("trove-server-1", "ReplicaSet", "trove-server"), owned("trove-db-1", "Cluster", "trove-db"))}
-        managed = [("Service", "keycloak"), ("Deployment", "trove-server"), ("CronJob", runtime.PUBLISHER), ("CronJob", "trove-artifact-backup"),
+        self.assertEqual(healthy.keys(), set(runtime.CLOSABLE.values()))
+        managed = [("Service", "keycloak"), ("IngressRoute", "auth-ingress"), ("Deployment", "trove-server"), ("CronJob", runtime.PUBLISHER), ("CronJob", "trove-artifact-backup"),
                    ("CronJob", "trove-artifact-cleanup")]
-        apps = [{"status": {"resources": [{"kind": kind, "name": name, "namespace": "trove"} for kind, name in pairs]}}
-                for pairs in (managed, [("Service", "traefik"), ("Deployment", "traefik")])] + [{}]
+        apps = [item(app, "argocd", status={"resources": [{"kind": kind, "name": name, "namespace": "trove"} for kind, name in pairs]})
+                for app, pairs in (("apps", managed), ("traefik", [("Service", "traefik"), ("Deployment", "traefik")]))] + [item("other", "argocd")]
         runtime.require_closable(apps, healthy)
         self.objects["customresourcedefinitions"].append(item("clusters.postgresql.cnpg.io", None))
         finished = {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}
         for kind, plural, extra in (
                 ("Cluster", "clusters", item("trove-db-side", spec={})), ("Service", "services", item("mine", spec={"type": "ClusterIP"})),
                 ("Job", "jobs", item("manual-check", spec={"template": {"spec": {"containers": []}}}, status=finished)),
+                ("ReplicaSet", "replicasets", item("side", spec={})), ("Ingress", "ingresses", item("side", spec={})),
+                ("IngressRoute", "ingressroutes", item("side-route", spec={"routes": []})),
                 ("Pod", "pods", item("debug", spec={"containers": []}, status={"phase": "Succeeded"}))):
             name = extra["metadata"]["name"]
             with self.subTest(kind=kind), patch.dict(self.objects, {plural: [*self.objects.get(plural, []), extra]}):
@@ -832,10 +838,18 @@ class RuntimeTests(unittest.TestCase):
                     self.observe("candidate-staging", "verify")
                 with self.assertRaisesRegex(setup.Stop, name):
                     runtime.require_closable(apps, healthy | {kind: healthy[kind] | {name: extra}})
-        # The same name in another namespace manages nothing here.
-        other = [{"status": {"resources": [dict(value, namespace="other") for value in apps[0]["status"]["resources"]]}}, apps[1]]
-        with self.assertRaisesRegex(setup.Stop, "CronJob trove-artifact-backup, .*Service keycloak"):
-            runtime.require_closable(other, healthy)
+        # The same name in another namespace manages nothing here, and neither does another Application.
+        for other in (item("apps", status={"resources": [dict(value, namespace="other") for value in apps[0]["status"]["resources"]]}),
+                      item("other", status=apps[0]["status"])):
+            with self.assertRaisesRegex(setup.Stop, "CronJob trove-artifact-backup, .*Service keycloak"):
+                runtime.require_closable([other, apps[1]], healthy)
+        # A controller of a kind that is not examined, another database cluster, and a database Service that is not internal.
+        exposed = owned("trove-db-rw", "Cluster", "trove-db") | {"spec": {"type": "LoadBalancer"}}
+        for kind, extra in (("Pod", owned("solver", "Challenge", "site")), ("Pod", owned("side-1", "Cluster", "trove-db-side")),
+                            ("Service", exposed)):
+            name = extra["metadata"]["name"]
+            with self.subTest(name), self.assertRaisesRegex(setup.Stop, f"{kind} {name}"):
+                runtime.require_closable(apps, healthy | {kind: healthy[kind] | {name: extra}})
 
     def test_an_internal_site_waits_for_the_first_publication_of_the_candidate(self):
         self.internal_runtime()
@@ -2383,7 +2397,7 @@ class CompletionTests(unittest.TestCase):
         # Another apply of the cluster replaces an unfinished approval.
         own = self.e.last_cluster_apply.read_bytes()
         self.e.begin_cluster_apply({}, "d" * 32)
-        self.assertRegex(self.repeat(record)[1], "Another apply of the cluster followed this approval; plan again")
+        self.assertRegex(self.repeat(record)[1], "not the last recorded apply of the cluster; plan again")
         self.e.last_cluster_apply.write_bytes(own)
         self.assertIsNone(self.repeat(record)[1])
 

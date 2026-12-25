@@ -363,7 +363,8 @@ class Commands(setups.FakeCommands):
                     item for item in (state["cluster"], state["keycloak_cluster"], *state.get("side_clusters", [])) if item]}),
                 ("get cronjobs", {"items": [state["cronjob"] | {"metadata": {"name": "trove-artifact-backup"}}, {"metadata": {
                     "name": procedure.PUBLISHER, "uid": runtimes.POD_UID}}]}),
-                *((f"get {kind} ", {"items": state.get(kind, [])}) for kind in ("services", "deployments", "statefulsets", "daemonsets")),
+                *((f"get {kind} ", {"items": state.get(kind, [])}) for kind in (
+                    "services", "deployments", "statefulsets", "daemonsets", "replicasets", "ingressroutes.traefik.io", "ingresses.networking.k8s.io")),
                 ("get cronjob", state["cronjob"]), ("get clusters.postgresql.cnpg.io/trove-db", state["cluster"] or {}),
                 ("get applications", {"items": list(state["apps"].values())}), ("application root-aws", state["apps"]["root-aws"])):
             if pattern in joined:
