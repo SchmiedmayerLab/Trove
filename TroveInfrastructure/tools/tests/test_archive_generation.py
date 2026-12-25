@@ -385,6 +385,50 @@ class GenerationGuardTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError, "while automated sync .* is off"):
             verify([old])
 
+    def test_a_root_that_the_api_already_changed_is_finished(self):
+        """OpenTofu was killed after the API had accepted the root and before it stored it: `manifest` is old, `object` is new."""
+        address, site = "kubernetes_manifest.root", "terraform_data.site_values"
+        outputs = {"recovery_policy": POLICY, "archive_generation": OTHER}
+        third = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        old, new, foreign = self.snapshot(NEW), self.snapshot(OTHER), self.snapshot(third)
+        recorded = [old[site]["values"]["input"], foreign[site]["values"]["input"]]
+
+        def verify(manifest, observed, known=recorded, site_values=new, drift=True, change=lambda values: values):
+            values = copy.deepcopy(manifest[address]["values"])
+            values["object"] = copy.deepcopy(observed[address]["values"]["object"])
+            # The new root synchronizes again. Its generation no longer changes.
+            values["object"]["spec"]["syncPolicy"] = {"automated": {"prune": True}}
+            values = change(values)
+            prior = {site: copy.deepcopy(site_values[site]), address: {"values": values}}
+            plan = self.plan(OTHER, OTHER)
+            plan["resource_changes"] = [{"address": address, "change": {
+                "actions": ["update"], "before": values, "after": new[address]["values"], "after_unknown": {}}}]
+            if drift:
+                plan["resource_drift"] = [{"address": address, "change": {
+                    "actions": ["update"], "before": manifest[address]["values"], "after": values}}]
+            snapshots = [new, prior]
+            rendered = runtime.rendered_site_values(snapshots, outputs, known)
+            runtime.verify_cluster_archive_generation(plan, snapshots, outputs, rendered)
+            return rendered
+
+        self.assertEqual(verify(old, new), recorded[0])
+        self.assertEqual(verify(old, new, drift=False), recorded[0])
+
+        def edited(values):
+            values["object"]["spec"]["source"]["kustomize"]["patches"][0]["patch"] += "\n# edited"
+            return values
+
+        for name, arguments in {
+                "unrecorded manifest": {"manifest": old, "observed": new, "known": recorded[1:]},
+                "nothing recorded": {"manifest": old, "observed": new, "known": []},
+                "object of another recorded rendering": {"manifest": old, "observed": foreign},
+                "new manifest with an old object": {"manifest": new, "observed": old},
+                "new manifest with a foreign object": {"manifest": new, "observed": foreign},
+                "edited object": {"manifest": old, "observed": new, "change": edited},
+                "site values not applied": {"manifest": old, "observed": new, "site_values": old}}.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "differ from the canonical applied"):
+                verify(**arguments)
+
     def test_an_interrupted_change_of_public_access_still_needs_its_option(self):
         def snapshot(public):
             return {"terraform_data.site_values": {"values": {"input": {"public_access": public, "apps_overlay": "aws-dev"}}},

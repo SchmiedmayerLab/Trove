@@ -926,7 +926,9 @@ def _root_archive_unknown(mask):
              any(has_unknown(value) for key, value in kustomize.items() if key != "commonAnnotations")))
 
 
-def _verify_root_archive(values, expected, *, mask=None, creating=False):
+def _verify_root_archive(values, expected, *, observed=None, mask=None, creating=False):
+    """`observed` are the patches of the live root, when an interrupted apply has changed it but not the state."""
+    live = observed or expected
     if type(values) is not dict or type(values.get("computed_fields")) is not list or (
             len(values["computed_fields"]) != len(ROOT_ARCHIVE_COMPUTED_FIELDS) or
             set(values["computed_fields"]) != ROOT_ARCHIVE_COMPUTED_FIELDS):
@@ -945,7 +947,7 @@ def _verify_root_archive(values, expected, *, mask=None, creating=False):
         raise ValueError("Unknown effective provider root archive patches.")
     spec_mask = object_mask.get("spec", {}) if type(object_mask) is dict else {}
     source_mask = spec_mask.get("source", {}) if type(spec_mask) is dict else {}
-    _verify_root_document(observed, expected, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
+    _verify_root_document(observed, live, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
 
 
 def _verify_root_archive_revisions(before, after):
@@ -998,17 +1000,32 @@ def rendered_site_values(snapshots, outputs, earlier):
     OpenTofu records new site values before it changes the root. When an apply ends between the two, the next plan leaves the
     values as they are and only updates the root. In that plan the root may still be exactly what values rendered that
     setup_aws_environment.py kept before the apply. They then count as the applied ones in every comparison.
+
+    An OpenTofu process that was killed after the API had accepted the new root leaves the earlier `manifest` in the state,
+    while the refreshed `object` shows the planned values.
     """
     planned, prior = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
     root = snapshots[1].get("kubernetes_manifest.root")
     if root is not None and prior is not None and planned == prior:
+        mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
+        applied = canonical_site_patches(planned, mode)
         for values in (prior, *reversed(earlier)):
             try:
-                _verify_root_archive(root["values"], canonical_site_patches(values, outputs.get("recovery_policy", {}).get("mode", "bounded")))
+                patches = canonical_site_patches(values, mode)
+                _verify_root_archive(root["values"], patches, observed=applied if _root_shows(root["values"], applied) else patches)
             except (LookupError, TypeError, ValueError):
                 continue
             return values
     return prior
+
+
+def _root_shows(values, patches):
+    """The live root, as the provider read it, has exactly these patches."""
+    try:
+        _verify_root_document(values.get("object"), patches)
+    except (LookupError, TypeError, ValueError):
+        return False
+    return True
 
 
 def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
@@ -1042,6 +1059,9 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
     before_patches = canonical_site_patches(rendered, recovery_mode) if root_address in prior else None
     after_patches = (before_patches if before_patches is not None and rendered == planned_site["input"] else
                      canonical_site_patches(planned_site["input"], recovery_mode))
+    # Only the root of an earlier rendering can already show the planned one. See rendered_site_values.
+    patched = before_patches is not None and rendered != prior_site["input"] and _root_shows(prior[root_address]["values"], after_patches)
+    live_patches = after_patches if patched else before_patches
     verify_database_generation(after_patches, requested)
     changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])}
     drift = {item["address"]: item["change"] for item in plan.get("resource_drift", [])}
@@ -1063,7 +1083,7 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
                          change is not None and change.get("actions") not in (["update"], ["no-op"])):
         raise ValueError("Existing root archive binding lacks a known update plan.")
     if before_patches is not None:
-        _verify_root_archive(prior[root_address]["values"], before_patches)
+        _verify_root_archive(prior[root_address]["values"], before_patches, observed=live_patches)
     mask = change.get("after_unknown", {}) if change else {}
     if type(mask) is not dict:
         raise ValueError("Unknown planned root archive state.")
@@ -1072,7 +1092,7 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
         _verify_root_archive_revisions(prior[root_address]["values"], planned[root_address]["values"])
     if change is not None:
         if before_patches is not None:
-            _verify_root_archive(change.get("before"), before_patches)
+            _verify_root_archive(change.get("before"), before_patches, observed=live_patches)
         _verify_root_archive(change.get("after"), after_patches, mask=mask, creating=creating)
         if not creating:
             _verify_root_archive_revisions(prior[root_address]["values"], change["before"])
@@ -1081,9 +1101,9 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
         if before_patches is None:
             raise ValueError("Unexpected existing root archive drift.")
         _verify_root_archive(drift[root_address].get("before"), before_patches)
-        _verify_root_archive(drift[root_address].get("after"), before_patches)
+        _verify_root_archive(drift[root_address].get("after"), before_patches, observed=live_patches)
     # The server stops serving at once when its configured generation differs from the one its database holds.
-    if (not creating and archive_generation.site_generation(rendered) != requested and
+    if (not creating and not patched and archive_generation.site_generation(rendered) != requested and
             not root_sync_off(prior[root_address]["values"])):
         raise ValueError("The archive generation of a running environment changes only while automated sync of the root "
                          "is off. Run the reset or close first.")
