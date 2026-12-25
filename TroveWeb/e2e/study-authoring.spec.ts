@@ -1248,6 +1248,7 @@ test.describe("study authoring", () => {
   test("lists the blockers of a draft that cannot be published and focuses them", async ({
     researcherPage: page,
   }, testInfo) => {
+    test.slow();
     const suffix = `${Date.now()}-${testInfo.project.name}`;
     const studyTitle = `Blocked E2E ${suffix}`;
     const questionnaireName = `Draft questionnaire ${suffix}`;
@@ -1322,13 +1323,39 @@ test.describe("study authoring", () => {
     await expect(
       page.getByRole("button", { name: "Documents de-DE", exact: true }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Publish", exact: true }).click();
+    const openConsent = async () => {
+      await page.getByRole("button", { name: "Publish", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Validate draft", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Open consent" }).press("Enter");
+    };
+    const englishConsent = page.getByRole("form", { name: "Consent (en-US)" });
+    await openConsent();
+    await expect(englishConsent).toBeFocused();
+
+    // Unsaved text in another locale stays unless the researcher leaves it.
     await page
-      .getByRole("button", { name: "Validate draft", exact: true })
+      .getByRole("button", { name: "Documents en-US", exact: true })
       .click();
-    await page.getByRole("button", { name: "Open consent" }).press("Enter");
+    await page
+      .getByRole("menuitemradio", { name: "de-DE", exact: true })
+      .click();
+    const title = page.getByRole("textbox", { name: /^Consent title/ });
+    await title.fill("Einwilligung");
+    const leave = page.getByRole("dialog", { name: "Leave this page?" });
+    await openConsent();
+    await leave.getByRole("button", { name: "Stay" }).click();
     await expect(
-      page.getByRole("form", { name: "Consent (en-US)" }),
-    ).toBeFocused();
+      page.getByRole("form", { name: "Consent (de-DE)" }),
+    ).toBeVisible();
+    await expect(title).toHaveValue("Einwilligung");
+    await openConsent();
+    await leave.getByRole("button", { name: "Leave anyway" }).click();
+    await expect(englishConsent).toBeFocused();
+    await expect(title).toHaveValue("");
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/configuration\/general/);
   });
 });

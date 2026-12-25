@@ -89,6 +89,22 @@ struct PublicationReadinessTests {
     }
 
     @Test
+    func aDetailsLanguageTheBundleCannotKeyHasOneBlocker() async throws {
+        try await Self.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let serbian = try #require(LanguageTag(rawValue: "sr-Latn"))
+            let english = try #require(LanguageTag(rawValue: "en"))
+            study.details = try #require(StudyDetailData(
+                sourceLanguage: english, content: [english: .init(title: "Study"), serbian: .init(title: "Studija")]
+            ))
+            try await study.save(on: app.db)
+            let report = try await Self.validate(study.requireId(), app: app, token: token)
+            #expect(report.status == .invalid && report.blockers.map(\.rule) == ["details-language-region"])
+        }
+    }
+
+    @Test
     func readinessFactsOutsideTheirBoundsAreRejected() async throws {
         try await Self.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)

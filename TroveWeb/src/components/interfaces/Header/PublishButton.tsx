@@ -17,7 +17,7 @@ import {
   toast,
 } from "@schmiedmayerlab/grove-design-system";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useLocation, useNavigate, useParams } from "@tanstack/react-router";
 import { Rocket } from "lucide-react";
 import { useState } from "react";
 import { getStudiesByStudyId } from "@/lib/api/generated/sdk.gen";
@@ -67,6 +67,9 @@ const PublicationDialog = ({
   onClose: () => void;
 }) => {
   const navigate = useNavigate();
+  const onConsent = useLocation({
+    select: ({ pathname }) => /\/configuration\/consent\/?$/.test(pathname),
+  });
   const { group } = useParams({ strict: false });
   const validateStudy = useValidateStudyMutation();
   const publishStudy = usePublishStudyMutation();
@@ -223,6 +226,7 @@ const PublicationDialog = ({
                     params,
                     search: { locale: consentLocale },
                     hash,
+                    replace: onConsent,
                   });
                 else if (collection)
                   await navigate({
