@@ -318,7 +318,7 @@ jobs:
         run: |
           for product in tests cli; do
             if [[ ! -f "$RUNNER_TEMP/binaries/TroveServer-real-store-binaries-$product/binaries.tar.zst" ]]; then
-              echo "::error::Real-store binaries expired, re-run all jobs. The $product archive is missing; it is kept for 7 days."
+              echo "::error::Real-store binaries missing or expired, re-run all jobs. The $product archive was not downloaded; it is kept for 7 days."
               exit 1
             fi
           done

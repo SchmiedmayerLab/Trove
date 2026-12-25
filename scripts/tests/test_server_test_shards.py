@@ -190,7 +190,7 @@ class ServerTestShardTests(unittest.TestCase):
             result = subprocess.run(["bash", "-e", "-c", required["run"]], capture_output=True, text=True, check=False,
                                     env={**os.environ, "RUNNER_TEMP": str(self.root)})
             self.assertEqual(result.returncode, status, result.stdout)
-            self.assertEqual("binaries expired, re-run all jobs" in result.stdout, status == 1)
+            self.assertEqual("binaries missing or expired, re-run all jobs" in result.stdout, status == 1)
 
 
 if __name__ == "__main__":
