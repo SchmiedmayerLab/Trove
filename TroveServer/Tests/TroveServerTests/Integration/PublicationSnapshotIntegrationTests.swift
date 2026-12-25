@@ -283,8 +283,11 @@ struct PublicationSnapshotIntegrationTests {
     @Test(arguments: StorageFault.allCases)
     func aPublicationTheStorageDidNotKeepCanBeRepeated(fault: StorageFault) async throws {
         try await PublicationWorkflowFixtures.withApp(storageProvider: ConsentEvidenceStorage(fault: fault)) { app, token in
-            let studyID = try await Self.study(on: app).requireId()
+            let study = try await Self.study(on: app)
+            let studyID = try study.requireId()
             #expect(try await PublicationWorkflowFixtures.validate(studyID, app: app, token: token).status == .serviceUnavailable)
+            // The repeat states the same draft revision.
+            #expect(try await Study.find(studyID, on: app.db)?.draftRevision == study.draftRevision)
             #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)
 

@@ -38,7 +38,7 @@ actor ConsentEvidenceStorage: BufferedTestObjectStorageProvider {
             throw Failure.unavailable
         case .otherBytes:
             fault = nil
-            objects[key] = data + Data("CORRUPTED".utf8)
+            objects[key] = Data(data.reversed()) // The same length, so only the digest differs.
         case .readbackError, nil:
             objects[key] = data
         }
