@@ -952,7 +952,7 @@ def run_job(template: dict, name: str) -> str:
 
 
 def operator_job() -> dict:
-    """The last synced database operator Job. It may have failed: held sync creates no other, and reconcile runs it again."""
+    """The last synced database operator Job. It may have failed: while sync is held, reconcile runs it again itself."""
     job = get("job", DATABASE_OPERATOR)
     require(job is not None and (condition(job, "Complete") or condition(job, "Failed")),
             f"The Job {DATABASE_OPERATOR} has not finished.")
@@ -1035,7 +1035,9 @@ def reconcile(context: Context, arguments) -> None:
             live = cluster("trove-db")
             require(archive_server(live) == context.names["trove-db"] and archives(live) and not restored(live, "trove-db", context),
                     "The database is not a new one that archives under this generation. A lost or restored database needs close and restore.")
-            operator_job()
+            # Sync is not held yet, so Argo CD runs a corrected Job. After a failed one the server may not even exist.
+            require(condition(operator_job(), "Complete"), f"The Job {DATABASE_OPERATOR} has failed. Correct the cause, for example "
+                    "with a synced candidate, and wait until Argo CD has run the Job again.")
     unsettled = record is None or record["phase"] == "stopped"
     paths = procedure_records(context, closed, arguments.reset_record) if unsettled else {}
     if closed is None and unsettled:
@@ -1044,7 +1046,8 @@ def reconcile(context: Context, arguments) -> None:
         stop()
     if unsettled:
         require(not pods(SERVER, CLEANUP), "The server or the artifact cleanup still runs.")
-        # A restored database needs the grants and secrets of this deployment, and one whose Job failed may lack its schema.
+        # A restored database needs the grants and secrets of this deployment. The held sync does not repeat a failed Job, for
+        # example of a restore of only the Keycloak database, whose Trove database may lack its schema.
         if "trove-db" in databases or not condition(operator_job(), "Complete"):
             run_job(operator_template(), DATABASE_OPERATOR + "-restore")
         wait_for_no_sessions()

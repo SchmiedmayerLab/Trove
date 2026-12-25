@@ -990,6 +990,20 @@ class RecoverTests(unittest.TestCase):
             self.unchanged("reconcile", fails="held without a record")
         self.world.jobs[recover.DATABASE_OPERATOR]["status"] = {"active": 1}
         self.unchanged("reconcile", fails="has not finished")
+
+    def test_reconcile_of_a_new_database_requires_a_completed_operator_job_before_it_holds_sync(self):
+        self.first_setup()
+        self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
+        for _ in range(2):
+            self.unchanged("reconcile", fails="has failed. Correct the cause")
+            self.assertEqual([path.name for path in self.records.iterdir()], ["data-authority.json"])
+            self.assertTrue(self.world.enabled)
+            self.assertIsNone(self.world.row)
+        # Once this run holds sync, only the tool can repeat a failed Job.
+        self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete()
+        with patch.object(recover, "wait_for_no_sessions", side_effect=RuntimeError("connection lost")):
+            self.step("reconcile", fails="connection lost")
+        self.assertEqual(self.record("reconcile")["phase"], "stopped")
         self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
         self.step("reconcile")
         self.assertIn("job trove-database-operator-restore", self.world.events)
