@@ -64,9 +64,20 @@ extension StudyExportBrowserDownloads {
             """)
                 .first()
         guard row != nil else { throw CancellationError() }
+        let clock = ContinuousClock()
+        var lastAnswer = clock.now
         while true {
             try Task.checkCancellation()
-            switch try await streamState(id) {
+            let state: State?
+            do {
+                state = try await streamState(id)
+                lastAnswer = clock.now
+            } catch where ServerError.isTemporary(error) && clock.now - lastAnswer < .seconds(configuration.releaseSeconds) {
+                // The release can still succeed once the database answers, and only this response has the rest of the archive.
+                try await Self.waitForReleasePoll()
+                continue
+            }
+            switch state {
             case .released:
                 return
             case .ready:

@@ -294,14 +294,14 @@ extension FrozenCaptureIntegrityTests {
             let copyHeader = try Self.copiedHeader(header, id: copy, excludeTasks: excludeTasks)
             let input = try await Self.originalMembers(of: job, kind: kind, limit: sourceCount, on: sql)
             let members = try alter(input.body)
-            let (participant, enrollment) = (input.participant, input.enrollment)
             try await sql.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: copy))").run()
             for (offset, fields) in members.enumerated() {
-                let bytes = try JSONSerialization.data(withJSONObject: fields)
                 let revision: Int? = kind == .task ? metadataRevision : nil
                 try await sql.raw("""
-                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision)
-                    VALUES (\(bind: copy), \(bind: kind.rawValue), \(bind: Int64(offset) + 1), \(bind: participant), \(bind: enrollment), \(bind: bytes), \(bind: revision))
+                    INSERT INTO study_export_capture_members
+                        (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision, record_id)
+                    VALUES (\(bind: copy), \(bind: kind.rawValue), \(bind: Int64(offset) + 1), \(bind: input.participant), \(bind: input.enrollment),
+                        \(bind: JSONSerialization.data(withJSONObject: fields)), \(bind: revision), \(bind: Self.record(of: fields, kind: kind)))
                     """)
                     .run()
             }
@@ -322,6 +322,14 @@ extension FrozenCaptureIntegrityTests {
                 .run()
         }
         return copy
+    }
+
+    private static func record(of member: [String: Any], kind: Kind) -> UUID? {
+        guard kind == .event else {
+            return nil
+        }
+        let output = (member["outputs"] as? [[String: Any]])?.first
+        return (output?["recordID"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
     }
 
     private static func outputCount(_ members: [[String: Any]], kind: Kind) throws -> Int {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
-import { apiSessionSignal, client } from "@/lib/api/client";
+import { ApiError, apiSessionSignal, client } from "@/lib/api/client";
 import {
   createStudyExportBrowserDownload,
   getStudyExportBrowserDownload,
@@ -47,7 +47,21 @@ const submitAttachment = (url: string, id: string, capability: string) => {
   return frame;
 };
 
-const pollInterval = (signal: AbortSignal) =>
+/**
+ * A request is refused with 503 while the server cannot authorize it, for example because another
+ * export of the study is published. Repeating a release for about 15 minutes covers a long publication.
+ */
+const busyPause = 10_000;
+const maximumBusyAnswers = 60;
+
+/**
+ * The server asks the identity provider for the session and the access on every progress request. The
+ * first request follows soon, so that a small archive is released without a long wait.
+ */
+const firstProgressPause = 750;
+const progressPause = 5_000;
+
+const pollInterval = (signal: AbortSignal, pause: number) =>
   new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const abort = () => {
@@ -61,9 +75,29 @@ const pollInterval = (signal: AbortSignal) =>
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", abort);
       resolve();
-    }, 750);
+    }, pause);
     signal.addEventListener("abort", abort, { once: true });
   });
+
+/** The server authorizes every attempt completely and keeps the transfer between them. */
+const repeatWhileBusy = async <Result>(
+  request: () => Promise<Result>,
+  signal: AbortSignal,
+): Promise<Result> => {
+  for (let refusals = 0; ;) {
+    try {
+      return await request();
+    } catch (problem) {
+      refusals += 1;
+      if (
+        !(problem instanceof ApiError && problem.status === 503) ||
+        refusals > maximumBusyAnswers
+      )
+        throw problem;
+    }
+    await pollInterval(signal, busyPause);
+  }
+};
 
 const removeCompletedAttachment = async (
   frame: HTMLIFrameElement,
@@ -74,14 +108,18 @@ const removeCompletedAttachment = async (
   // Release acknowledges authorization. The server records the full count
   // after writing the tail. Wait for that signal before removing the target.
   const signal = AbortSignal.any([session, AbortSignal.timeout(120_000)]);
-  for (;;) {
-    await pollInterval(signal);
-    const { data } = await getStudyExportBrowserDownload({
-      path,
+  for (let pause = firstProgressPause; ; pause = progressPause) {
+    await pollInterval(signal, pause);
+    const { data } = await repeatWhileBusy(
+      () =>
+        getStudyExportBrowserDownload({
+          path,
+          signal,
+          cache: "no-store",
+          throwOnError: true,
+        }),
       signal,
-      cache: "no-store",
-      throwOnError: true,
-    });
+    );
     signal.throwIfAborted();
     const progress = zStudyExportBrowserProgress.parse(data);
     if (progress.state !== "released") return;
@@ -139,12 +177,13 @@ export const requestBrowserArchive = async (
       grant.downloadId,
       grant.capability,
     );
-    for (;;) {
-      await pollInterval(signal);
-      const progress = zStudyExportBrowserProgress.parse(
-        (await getStudyExportBrowserDownload({ ...options, path: controlPath }))
-          .data,
+    for (let pause = firstProgressPause; ; pause = progressPause) {
+      await pollInterval(signal, pause);
+      const { data } = await repeatWhileBusy(
+        () => getStudyExportBrowserDownload({ ...options, path: controlPath }),
+        signal,
       );
+      const progress = zStudyExportBrowserProgress.parse(data);
       signal.throwIfAborted();
       const sent = BigInt(progress.bytesSent);
       if (
@@ -159,7 +198,11 @@ export const requestBrowserArchive = async (
     finalizing();
     signal.throwIfAborted();
     releaseStarted = true;
-    await releaseStudyExportBrowserDownload({ ...options, path: controlPath });
+    await repeatWhileBusy(
+      () =>
+        releaseStudyExportBrowserDownload({ ...options, path: controlPath }),
+      signal,
+    );
     // Cleanup only uses the initiating API session and never cancels the transfer.
     finished = true;
     void removeCompletedAttachment(

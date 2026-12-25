@@ -5,6 +5,7 @@ import Fluent
 import Foundation
 import OpenAPIRuntime
 import SQLKit
+import Synchronization
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -92,6 +93,9 @@ struct StudyExportDisclosureAuthorityTests {
                 #expect(denied.status == loss.status, "GET \(route) after live authority loss")
                 #expect(await storage.reads == 0)
             }
+            for export in [pending, absent] {
+                #expect(try await app.sendRequest(.POST, export + "/execution") { $0.bearerAuth(token) }.status == loss.status)
+            }
             for requestID in [request, UUID()] {
                 let denied = try await FrozenStudyExportTests.create(study: study, request: requestID, app: app, bearer: token)
                 #expect(denied.status == loss.status)
@@ -141,8 +145,13 @@ struct StudyExportDisclosureAuthorityTests {
 
     @Test(arguments: [OwnerCapture.unrestricted, .explicitWithoutMembers])
     private func withdrawalStopsStatusAndSegment(_ capture: OwnerCapture) async throws {
+        let checks = Mutex(0)
         try await PublicationWorkflowFixtures.withApp(
-            validator: QuestionnaireWorkerReply.validator(), grantorAuthority: FrozenStudyExportTests.live
+            validator: QuestionnaireWorkerReply.validator(),
+            grantorAuthority: .init { actor in
+                checks.withLock { $0 += 1 }
+                return try await FrozenStudyExportTests.live.fetch(actor)
+            }
         ) { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let study = fixture.studyIDs[0]
@@ -164,9 +173,12 @@ struct StudyExportDisclosureAuthorityTests {
                     try await service.studyExportManifest(studyID: study, id: id)
                 }
             } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+            // The researcher's access is checked last, so it is still current when the part is sent.
+            let previousChecks = checks.withLock { $0 }
             await #expect {
                 try await service.authorizeArchiveSegment(studyID: study, id: id, actor: actor)
             } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+            #expect(checks.withLock { $0 } == previousChecks)
             let after = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM audit_events").first())
             #expect(try audits.decode(column: "count", as: Int.self) == after.decode(column: "count", as: Int.self))
         }
@@ -262,9 +274,9 @@ extension StudyExportDisclosureAuthorityTests {
                 try await Enrollment(participantId: participant, studyId: study, currentRevision: 1, id: enrollment).create(on: transaction)
                 guard offset < memberCount else { continue }
                 try await sql.raw("""
-                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member)
+                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, record_id)
                     VALUES (\(bind: id), 'event', \(bind: offset + 1), \(bind: participant), \(bind: enrollment),
-                        \(bind: Data(#"{"outputs":[{}]}"#.utf8)))
+                        \(bind: Data(#"{"outputs":[{}]}"#.utf8)), \(bind: UUID()))
                     """)
                     .run()
             }
@@ -351,7 +363,7 @@ extension StudyExportDisclosureAuthorityTests {
             return try await Self.browserArchive(study: study, id: id, manifest: manifest, on: app)
         }
         return try await AuthContext.$current.withValue(actor) {
-            try await service.downloadStudyExport(studyID: study, id: id)
+            try await service.openArchiveDownload(studyID: study, id: id).body
         }
     }
 

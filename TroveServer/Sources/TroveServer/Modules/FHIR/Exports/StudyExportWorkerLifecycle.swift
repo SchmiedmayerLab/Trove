@@ -21,7 +21,6 @@ actor StudyExportWorkerLoop {
             requester: AuditActor,
             clientID: String?,
             using authority: GrantorAuthorityProvider,
-            tokenExpiry: Date? = nil,
             sessionID: String? = nil
         ) async throws -> AuthContext {
             guard let clientID, (try? clientPolicy.access(for: clientID)) == .interactive else { throw ServerError.forbidden }
@@ -39,7 +38,6 @@ actor StudyExportWorkerLoop {
                 participantRole: participantRole,
                 auditConfiguration: auditConfiguration,
                 executingClientID: clientID,
-                tokenExpiresAt: tokenExpiry,
                 sessionID: sessionID
             )
         }
@@ -103,8 +101,9 @@ actor StudyExportWorkerLoop {
             }
         } catch {
             try Task.checkCancellation()
-            let denied = (error as? ServerError)?.status == .forbidden
-            try await StudyExportDispatch.recordFailure(candidate, denied: denied, on: studies.repository.database)
+            let denied = StudyExportDispatch.isDenial(error)
+            // An attempt that had started recorded its failure and changed the request, so this applies only to one that had not.
+            try await StudyExportDispatch.recordFailure(toStart: candidate, denied: denied, on: studies.repository.database)
             if !denied {
                 throw error
             }

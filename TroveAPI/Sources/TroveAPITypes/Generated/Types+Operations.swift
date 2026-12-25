@@ -3006,7 +3006,7 @@ public enum Operations {
     }
     /// Read the manifest of a study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. A withdrawn enrollment, a retracted record or a revoked role denies the whole export. For an export whose preparation was requested and has not finished, these are the only checks, and they take no locks. Making its archive available, and reading any other export, rechecks every member under the participant and enrollment locks, and then a changed accepted result also denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.

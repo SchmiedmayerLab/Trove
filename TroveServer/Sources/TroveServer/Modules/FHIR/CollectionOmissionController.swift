@@ -106,9 +106,9 @@ extension ClinicalEventService {
 
     private func omissionRefusal(_ error: any Error) -> Components.Schemas.ProblemDetails {
         let constraint = (error as? any DatabaseError)?.isConstraintFailure == true
-        let refusal = error as? ServerError
+        let refusal = error as? ServerError ?? .busy(for: error)
         let status = refusal?.status.code ?? (constraint ? 409 : 500)
-        if ServerError.isClockDeferral(error) {
+        if ServerError.isClockDeferral(error) || ServerError.isLockTimeout(error) {
             database.logger.notice("Omission member deferred", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
         } else if status >= 500 {
             database.logger.error("Omission member failed", metadata: ["errorType": .string(String(reflecting: type(of: error)))])

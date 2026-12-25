@@ -32,7 +32,7 @@ enum ProviderAttemptFailure: Sendable, Equatable {
         if let retry = error as? ProviderTransportRetry {
             return .transient(notBefore: retry.notBefore)
         }
-        if let error = error as? ServerError, [.badGateway, .serviceUnavailable, .gatewayTimeout].contains(error.status) {
+        if let error = error as? ServerError ?? .busy(for: error), [.badGateway, .serviceUnavailable, .gatewayTimeout].contains(error.status) {
             return .transient(notBefore: nil)
         }
         return switch error as? ProviderFailure {

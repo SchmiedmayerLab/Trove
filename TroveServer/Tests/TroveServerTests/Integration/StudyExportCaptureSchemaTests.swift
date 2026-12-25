@@ -297,14 +297,20 @@ extension StudyExportCaptureSchemaTests {
         }
     }
 
+    /// Only events belong to a source record.
+    private static func record(of kind: String) -> UUID? {
+        kind == "event" ? UUID() : nil
+    }
+
     private static func insertMember(
         _ job: UUID, kind: String, ordinal: Int64, on sql: any SQLDatabase, completed: Bool = false
     ) async throws {
         let revision: Int? = kind == "task" ? 1 : nil
         let value = kind == "task" ? (completed ? #"{"task":{"completion":{}}}"# : #"{"task":{}}"#) : #"{"outputs":[{}]}"#
         try await sql.raw("""
-            INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision)
-            VALUES (\(bind: job), \(bind: kind), \(bind: ordinal), \(bind: UUID()), \(bind: UUID()), \(bind: Data(value.utf8)), \(bind: revision))
+            INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision, record_id)
+            VALUES (\(bind: job), \(bind: kind), \(bind: ordinal), \(bind: UUID()), \(bind: UUID()), \(bind: Data(value.utf8)), \(bind: revision),
+                \(bind: record(of: kind)))
             """)
             .run()
     }
@@ -346,9 +352,9 @@ extension StudyExportCaptureSchemaTests {
                 let ownerIndex = layout.pageOwners.isEmpty ? 0 : (kind == "event" ? index : layout.pageOwners[index])
                 let owner = owners[ownerIndex]
                 try await sql.raw("""
-                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member)
+                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, record_id)
                     VALUES (\(bind: job), \(bind: kind), \(bind: Int64(index + 1)), \(bind: owner.participant),
-                        \(bind: owner.enrollment), \(bind: Data(member.utf8)))
+                        \(bind: owner.enrollment), \(bind: Data(member.utf8)), \(bind: record(of: kind)))
                     """)
                     .run()
             }
@@ -427,8 +433,10 @@ extension StudyExportCaptureSchemaTests {
                     try await Self.insertBuild(job, on: transaction)
                     let revision: Int? = kind == "task" ? 1 : nil
                     try await transaction.raw("""
-                        INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision)
-                        VALUES (\(bind: job), \(bind: kind), 1, \(bind: UUID()), \(bind: UUID()), \(bind: Data(member.utf8)), \(bind: revision))
+                        INSERT INTO study_export_capture_members
+                            (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision, record_id)
+                        VALUES (\(bind: job), \(bind: kind), 1, \(bind: UUID()), \(bind: UUID()), \(bind: Data(member.utf8)), \(bind: revision),
+                            \(bind: Self.record(of: kind)))
                         """)
                         .run()
                     let counts: (events: Int64, tasks: Int64) = kind == "task" ? (0, 1) : (1, 0)

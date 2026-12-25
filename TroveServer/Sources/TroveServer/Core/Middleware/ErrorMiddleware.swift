@@ -62,6 +62,11 @@ struct ErrorMiddleware: ServerMiddleware {
             }
             return serverError.httpResponse
         }
+        if let busy = ServerError.busy(for: underlying) {
+            // An export can hold a lock for long. Used up connections can also mean an outage.
+            logger.log(level: ServerError.isLockTimeout(underlying) ? .notice : .error, "Server operation deferred", metadata: diagnostics)
+            return busy.httpResponse
+        }
         if underlying is DecodingError {
             logger.info("Invalid request body", metadata: diagnostics)
             return ServerError.invalidRequestBody.httpResponse

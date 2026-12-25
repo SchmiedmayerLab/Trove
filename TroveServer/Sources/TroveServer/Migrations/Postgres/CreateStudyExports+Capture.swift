@@ -183,12 +183,18 @@ extension CreateStudyExports {
                 enrollment_id \(uuid) NOT NULL,
                 member \(bytes) NOT NULL,
                 task_revision \(ordinal),
+                record_id \(uuid),
+                CHECK ((kind = 'event') = (record_id IS NOT NULL)),
                 CHECK ((kind IN ('event', 'grant-page', 'omission-evidence') AND task_revision IS NULL)
                     OR (kind = 'task' AND task_revision IS NOT NULL AND \(revisionCheck))),
                 PRIMARY KEY (job_id, kind, ordinal)
             ) \(tableOptions)
             """)
             .run()
+        try await indexCaptureMembers(on: sql)
+    }
+
+    private func indexCaptureMembers(on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             CREATE INDEX study_export_capture_members_participant
                 ON study_export_capture_members (job_id, participant_id, kind, ordinal)
@@ -203,6 +209,12 @@ extension CreateStudyExports {
             CREATE INDEX study_export_capture_members_task_revision
                 ON study_export_capture_members (job_id, kind, task_revision, ordinal)
                 WHERE task_revision IS NOT NULL
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE INDEX study_export_capture_members_record
+                ON study_export_capture_members (job_id, record_id)
+                WHERE record_id IS NOT NULL
             """)
             .run()
     }

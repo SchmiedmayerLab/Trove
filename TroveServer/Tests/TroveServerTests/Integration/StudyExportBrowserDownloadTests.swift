@@ -19,14 +19,26 @@ struct StudyExportBrowserDownloadTests {
         case withdrawal, capturedRetraction, unrelatedRetraction
     }
 
-    private actor Sessions {
+    actor Sessions {
         private var active = true
         private var pause = false
+        private var isUnavailable = false
         private var pending: CheckedContinuation<Void, Never>?
-        var isWaiting: Bool { pending != nil }
+        private var isWaiting: Bool { pending != nil }
 
         func revoke() { active = false }
         func pauseVerification() { pause = true }
+
+        /// The next session check fails like one that cannot reach the identity provider.
+        func makeUnavailableOnce() { isUnavailable = true }
+
+        /// Returns as soon as a session check waits. A loaded machine can take long to reach it.
+        func waitUntilPaused() async throws {
+            for _ in 0..<2400 where !isWaiting {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try #require(isWaiting)
+        }
 
         func resumeVerification() {
             pause = false
@@ -38,11 +50,15 @@ struct StudyExportBrowserDownloadTests {
             if pause {
                 await withCheckedContinuation { pending = $0 }
             }
+            if isUnavailable {
+                isUnavailable = false
+                throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+            }
             guard active else { throw ServerError.forbidden }
         }
     }
 
-    private struct Transfer {
+    struct Transfer {
         let export: FrozenTaskExportTests.Export
         let form: Components.Schemas.StudyExportBrowserCapability
         let download: UUID
@@ -114,7 +130,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
+    static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
         try .init(
             idleSeconds: 12,
             identity: .init(
@@ -131,7 +147,7 @@ struct StudyExportBrowserDownloadTests {
         "replica-b/" + path
     }
 
-    private static func token(
+    static func token(
         session: UUID,
         subject: String = "researcher-test-user",
         role: String = TestApp.researcherRole,
@@ -169,7 +185,7 @@ struct StudyExportBrowserDownloadTests {
         throw CancellationError()
     }
 
-    private static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
+    static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
         let assignment = try await TaskCompletionFixture.assign(app: app, researcher: researcher)
         let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: owner)
         return try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
@@ -188,7 +204,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
+    static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
         let result = try await mint(on: app, export: export, owner: owner)
         try #require(result.status == .ok)
         #expect(result.headers.first(name: .cacheControl) == "no-store")
@@ -420,11 +436,7 @@ extension StudyExportBrowserDownloadTests {
             await sessions.pauseVerification()
             async let inflight = Self.mint(on: app, export: export, owner: secondTab, second: true)
             do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                #expect(await sessions.isWaiting)
+                try await sessions.waitUntilPaused()
                 #expect(try await Self.close(on: app, owner: owner, second: false).status == .noContent)
                 #expect(try await Self.close(on: app, owner: secondTab, second: true).status == .noContent)
             } catch {
@@ -454,11 +466,7 @@ extension StudyExportBrowserDownloadTests {
             await sessions.pauseVerification()
             async let pending = transfer.release(on: app)
             do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                try #require(await sessions.isWaiting)
+                try await sessions.waitUntilPaused()
                 #expect(try await Self.close(on: app, owner: owner, second: true).status == .noContent)
             } catch {
                 await sessions.resumeVerification()

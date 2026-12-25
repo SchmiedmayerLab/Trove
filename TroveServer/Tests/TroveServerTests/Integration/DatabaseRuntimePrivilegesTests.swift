@@ -469,7 +469,7 @@ extension DatabaseRuntimePrivilegesTests {
             let configuration = SQLPostgresConfiguration(
                 hostname: "127.0.0.1", port: port, username: role, password: password, database: databaseName, tls: .disable
             )
-            DatabaseConfiguration.configurePostgres(for: app, configuration: configuration, maxConnectionsPerEventLoop: 2)
+            DatabaseConfiguration.configurePostgres(for: app, configuration: configuration)
             try await body(app)
             try await app.asyncShutdown()
         } catch {
