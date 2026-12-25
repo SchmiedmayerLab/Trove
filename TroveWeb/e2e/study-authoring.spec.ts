@@ -1107,7 +1107,8 @@ test.describe("study authoring", () => {
         "../../TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json",
       ),
       "utf8",
-    );
+      // The FHIR Validator refuses a response that answers an example.org canonical.
+    ).replace("https://example.org/", "https://questionnaires.trove.test/");
     const save = async (method: string) => {
       const response = page.waitForResponse(
         (candidate) =>
@@ -1173,6 +1174,16 @@ test.describe("study authoring", () => {
     );
     expect(edited.administrationLanguages).toEqual(["en-US", "de"]);
 
+    // The default schedule assigns the questionnaire once at enrollment.
+    await page.getByRole("button", { name: "Add schedule" }).click();
+    await page
+      .getByRole("dialog", { name: "Schedule" })
+      .getByRole("button", { name: "Add schedule" })
+      .click();
+    await expect(
+      page.getByText("Schedule created", { exact: true }),
+    ).toBeVisible();
+
     for (const language of ["American English (en-US)", "German (de)"]) {
       await page
         .getByRole("button", { name: `Approve ${language}`, exact: true })
@@ -1197,7 +1208,7 @@ test.describe("study authoring", () => {
       { componentId: edited.id, sha256: edited.sha256 },
     ]);
 
-    // scripts/check-cli.py compares these values after the server has restarted.
+    // scripts/check-cli.py compares these values and answers the questionnaire after the server has restarted.
     const directory = process.env.TROVE_E2E_PUBLICATIONS;
     if (!directory) return;
     await mkdir(directory, { recursive: true });

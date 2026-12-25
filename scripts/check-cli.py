@@ -24,6 +24,7 @@ import re
 from secrets import token_bytes, token_urlsafe
 import subprocess
 import sys
+import tarfile
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -143,7 +144,7 @@ def reader_token(http):
         "username": username, "email": username, "enabled": True, "emailVerified": True,
         "firstName": "Synthetic", "lastName": "Reader",
         "credentials": [{"type": "password", "value": password, "temporary": False}],
-        "groups": [f"/{GROUP}/{role}" for role in ("admin", "audit-reader", "data-reader")],
+        "groups": [f"/{GROUP}/{role}" for role in ("admin", "researcher", "principal-investigator", "audit-reader", "data-reader")],
     })
     user = realm + "/users/" + str(UUID(urlsplit(headers["Location"]).path.rsplit("/", 1)[-1]))
     try:
@@ -224,8 +225,25 @@ def enroll(api, study, participant):
                method="POST", body={}, expected=201)["id"]
 
 
-def check_publication(cli, api, http, participant, path):
-    """Compare a publication the browser recorded with what the restarted server returns."""
+def accept_consent(api, path, participant, review):
+    """Accept the reviewed consent presentation of the enrollment at `path`."""
+    boundary = "cli-smoke-" + uuid4().hex
+    fields = (("presentation", json.dumps(review["presentation"]).encode(), "application/json"),
+              ("reviewedRevision", b"1", "application/json"),
+              ("consentData", b'{"toggles":{"agree":true}}', "application/json"),
+              ("consentPDF", b"%PDF-1.4 Synthetic CLI smoke consent evidence", "application/pdf"))
+    multipart = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
+        + content + b"\r\n" for name, content, mime in fields
+    ) + f"--{boundary}--\r\n".encode()
+    return api(path + "/consents", credential=participant, method="POST", body=multipart, expected=201, headers={
+        "Content-Type": "multipart/form-data; boundary=" + boundary,
+        "Idempotency-Key": str(uuid4()), "If-Match": review["enrollmentETag"],
+    })
+
+
+def check_publication(cli, api, http, participant, reader, path):
+    """Compare a publication the browser recorded with what the restarted server returns, collects and exports."""
     recorded = json.loads(path.read_bytes())
     publication = recorded["publication"]
     study = publication["studyId"]
@@ -244,10 +262,9 @@ def check_publication(cli, api, http, participant, path):
     if retry != publication or api(f"/studies/{study}/published") != [publication]:
         raise SystemExit("A repeated publication request did not return the original publication")
 
-    enrollment = enroll(api, study, participant)
+    enrollment = f"/participant/enrollments/{enroll(api, study, participant)}"
     [locale] = draft["consent"]
-    presentation = api(f"/participant/enrollments/{enrollment}/consent-presentation?" + urlencode({"locale": locale}),
-                       credential=participant)
+    presentation = api(enrollment + "/consent-presentation?" + urlencode({"locale": locale}), credential=participant)
     # The study collects no measurements and has no enrollment period, so the server adds only the front matter.
     front_matter = f"---\ntitle: {draft['consent'][locale]['title']}\nversion: 1.0.0\n---\n"
     if presentation["markdown"] != front_matter + recorded["consent"]:
@@ -261,6 +278,67 @@ def check_publication(cli, api, http, participant, path):
     if published != {questionnaire}:
         raise SystemExit("The published archive does not hold the questionnaire edited in the browser")
 
+    accept_consent(api, enrollment, participant, presentation)
+    answers = answer_in_german(api, enrollment, participant, instrument["sha256"])
+    check_export(cli, api, reader, publication, questionnaire, answers)
+
+
+def answer_in_german(api, enrollment, participant, digest):
+    """Complete the assigned questionnaire in German and return what the export must hold of the response."""
+    [task] = api(enrollment + "/tasks", credential=participant)["items"]
+    if task["sha256"] != digest or task["administrationLanguages"] != ["en-US", "de"]:
+        raise SystemExit("The assigned task does not name the questionnaire edited in the browser")
+    # The assignment time comes from the server, so a clock difference to this host cannot refuse the session.
+    started = task["assignedAt"]
+    path = f"/participant/tasks/{task['id']}"
+    session = api(path + "/session", credential=participant, method="POST", headers={"If-Match": f'"{task["version"]}"'},
+                  body={"id": str(uuid4()), "language": "de", "startedAt": started})
+    coffee = {"system": "urn:oid:2.25.249846150839427180313926152102489201273", "code": "coffee", "display": "Coffee"}
+    answers = {
+        "questionnaire": task["questionnaireCanonical"], "language": "de", "authored": started,
+        "item": [{"linkId": "visited", "answer": [{"valueBoolean": True}]},
+                 {"linkId": "drink", "answer": [{"valueCoding": coffee}]}],
+    }
+    response = json.dumps(answers | {
+        "resourceType": "QuestionnaireResponse", "status": "completed",
+        "meta": {"profile": ["https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response"]},
+        "extension": [{
+            "url": "http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode",
+            "valueCodeableConcept": {"coding": [{
+                "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationMode", "code": "ELECTRONIC",
+            }]},
+        }],
+        "identifier": {"system": "https://responses.trove.test/id", "value": str(uuid4())},
+        "subject": {"type": "Patient", "identifier": session["subjectIdentifier"]},
+    }).encode()
+    receipt = api(path + "/completion", credential=participant, method="POST", body=response, headers={
+        "Content-Type": "application/octet-stream", "Idempotency-Key": str(uuid4()), "If-Match": f'"{session["id"]}"',
+    })
+    if (receipt["language"], receipt["questionnaireSHA256"], receipt["responseSHA256"]) != (
+            "de", digest, hashlib.sha256(response).hexdigest()):
+        raise SystemExit("The receipt does not identify the German response to the questionnaire edited in the browser")
+    return answers
+
+
+def check_export(cli, api, reader, publication, questionnaire, answers):
+    """Compare the study export with the published questionnaire and the accepted response."""
+    study = publication["studyId"]
+    export = json.loads(cli("export", "create", "--study", study, "--request-id", str(uuid4()), "--queue-only",
+                            credential=reader))["id"]
+    # The CLI polls every ten seconds while a worker prepares the archive. This request prepares it at once.
+    api(f"/studies/{study}/exports/{export}/execution?background=false", credential=reader, method="POST")
+    archive = cli("export", "download", export, "--study", study, credential=reader)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        members = {member.name: files.extractfile(member).read() for member in files}
+    [instrument] = publication["instruments"]
+    name = f"/questionnaire-{publication['revision']}-{instrument['componentId'].lower()}.json"
+    if [data for path, data in members.items() if path.endswith(name)] != [questionnaire]:
+        raise SystemExit("The export does not hold the questionnaire edited in the browser unchanged")
+    responses = [json.loads(line) for path, data in members.items() if path.startswith("data/QuestionnaireResponse/")
+                 for line in data.splitlines()]
+    if [{key: response[key] for key in answers} for response in responses] != [answers]:
+        raise SystemExit("The export does not hold the German response")
+
 
 def admit_measurements(cli, api, study, revision, candidate, participant, assets):
     publication = json.loads(cli("study", "publish", study, "--revision", revision, "--validation", candidate))
@@ -268,19 +346,7 @@ def admit_measurements(cli, api, study, revision, candidate, participant, assets
         raise SystemExit("Study publication did not match the reviewed CLI candidate")
     path = f"/participant/enrollments/{enroll(api, study, participant)}"
     review = api(path + "/consent-presentation?locale=en-US", credential=participant)
-    boundary = "cli-smoke-" + uuid4().hex
-    fields = (("presentation", json.dumps(review["presentation"]).encode(), "application/json"),
-              ("reviewedRevision", b"1", "application/json"),
-              ("consentData", b'{"toggles":{"agree":true}}', "application/json"),
-              ("consentPDF", b"%PDF-1.4 Synthetic CLI smoke consent evidence", "application/pdf"))
-    multipart = b"".join(
-        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
-        + content + b"\r\n" for name, content, mime in fields
-    ) + f"--{boundary}--\r\n".encode()
-    consent = api(path + "/consents", credential=participant, method="POST", body=multipart, expected=201, headers={
-        "Content-Type": "multipart/form-data; boundary=" + boundary,
-        "Idempotency-Key": str(uuid4()), "If-Match": review["enrollmentETag"],
-    })
+    consent = accept_consent(api, path, participant, review)
     installation = str(uuid4())
     secret = base64.b64encode(token_bytes(32)).decode()
     registration = api("/participant/sources", credential=participant, method="POST", body={
@@ -443,7 +509,7 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--stack", action="store_true")
     parser.add_argument("--publications", type=Path,
-                        help="Only compare the publications the browser tests recorded in this directory with the running stack")
+                        help="Only check the publications the browser tests recorded in this directory against the running stack")
     validation = parser.add_mutually_exclusive_group()
     validation.add_argument("--validator-assets", type=Path, help="Prepared validator assets for positive study data pagination")
     validation.add_argument("--without-validator", action="store_true", help="Use the native CI stack without a validator worker")
@@ -506,9 +572,10 @@ def main():
         recorded = sorted(args.publications.glob("*.json"))
         if not recorded:
             raise SystemExit("The browser tests recorded no publication")
-        for path in recorded:
-            check_publication(cli, api, http, fixture_token("alice@example.com"), path)
-        print(f"ok: {len(recorded)} browser publications match after the restart")
+        with reader_token(http) as reader:
+            for path in recorded:
+                check_publication(cli, api, http, fixture_token("alice@example.com"), reader, path)
+        print(f"ok: {len(recorded)} browser publications match, collect and export after the restart")
         return
 
     group = next(group["id"] for group in api("/groups") if group["name"] == GROUP)
