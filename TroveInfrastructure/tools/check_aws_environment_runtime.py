@@ -361,7 +361,7 @@ def require_applied_root(operator, root, saved):
     # name the root. The evidence carries the live UID, which setup compares between the plan and the start of the apply.
     require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(source["kustomize"]["patches"], list) and source["kustomize"]["patches"]
-            and applied_root_spec(root) == applied_root_spec(saved["object"]),
+            and applied_root_spec(root, root) == applied_root_spec(saved["object"], root),
             "Live root identity or applied specification differs.")
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected = setup.configured_root_source(e.revision)
@@ -372,11 +372,11 @@ def require_applied_root(operator, root, saved):
     return staged
 
 
-def applied_root_spec(root):
-    """The spec that OpenTofu applied. A deployment sets the revision and the candidate, and a pause the automated sync."""
+def applied_root_spec(root, live):
+    """The spec that OpenTofu applied. A deployment sets the revision and the candidate, and a pause turns automated sync off."""
     source = {key: value for key, value in root["spec"]["source"].items() if key != "targetRevision"}
     source["kustomize"] = {key: value for key, value in source["kustomize"].items() if key != "commonAnnotations"}
-    return setup.unpaused_spec({**root["spec"], "source": source})
+    return setup.unpaused_spec({**root["spec"], "source": source}, live["spec"])
 
 
 # A quoted value with its escaped quotes, also inside a string that is itself escaped. The closing quote can be cut off.
@@ -390,6 +390,9 @@ VALUE = rf"""(?:{QUOTED}|\\\\+"[^"]*"?|[^\s}}]+)"""
 NAMED = rf"""(?i){CREDENTIAL_NAME}{QUOTE}\s*[:=]|\bname{QUOTE}\s*[:=]\s*{QUOTE}[\w.-]*{CREDENTIAL_NAME}(?![\w.-])|(?<![\w-])--?[\w.-]*{CREDENTIAL_NAME}(?![\w.-])"""
 # A line of YAML or JSON is indented or begins with a key, a list item, a quote or a bracket that holds no log level.
 STRUCTURED = r"""\s*$|\s+\S|-\s|[\w.-]+:(?:\s|$)|(?!\[\s*[A-Z]+\s*\])[][{}"'\\]"""
+# What a log puts before a message: the time, and then the level, the process and the logger.
+LOG_PREFIX = (r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\s"
+              r"(?:\s*[A-Z]+\s(?:\s*\d+ --- (?:\[[^]]*\]\s*)+(?:[\w.$]+\s*: )?)?)?")
 # Where YAML or JSON begins within a line.
 INLINE = rf"""(?i)\{{|\[(?=\s*[][{{"'\\])|\b(?:name|value){QUOTE}\s*[:=]"""
 LEFT_OUT = "structured output that names a credential left out]"
@@ -410,7 +413,7 @@ def redacted_lines(text):
     with a digit. The text therefore also loses identifiers and digests. Names of Java classes remain.
     """
     lines = []
-    for structured, block in itertools.groupby(text.splitlines(), lambda line: re.match(STRUCTURED, line) is not None):
+    for structured, block in itertools.groupby(text.splitlines(), is_structured):
         block = list(block)
         # What follows an entry of the line before can be its value.
         if structured and (lines and lines[-1].endswith(LEFT_OUT) or len(block) > 1 and re.search(NAMED, "\n".join(block))):
@@ -426,6 +429,11 @@ def redacted_lines(text):
     text = re.sub(r"[A-Za-z0-9+/=_~.-]{20,}", lambda word: "[redacted]" if re.search(r"\d", word[0]) or len(word[0]) >= 40 and
                   not re.fullmatch(r"([a-z]+\.){2,}[A-Za-z]+\.?", word[0]) else word[0], text)
     return [line[:300] for line in text.split("\n")]
+
+
+def is_structured(line):
+    """Whether the message of a line is part of YAML or JSON."""
+    return re.match(STRUCTURED, re.sub(f"^{LOG_PREFIX}", "", line)) is not None
 
 
 def shortened(line):
@@ -464,7 +472,7 @@ def failed_containers(operator, path, job):
             log = log.decode(errors="replace").splitlines()
             if len(log) >= LOG_TAIL:
                 # The limit can cut YAML or JSON after the name of a credential.
-                log = list(itertools.dropwhile(lambda line: re.match(STRUCTURED, line), log))
+                log = list(itertools.dropwhile(is_structured, log))
             log = [line for line in redacted_lines("\n".join(log)) if line and (re.search(shown, line) or line.endswith(LEFT_OUT))]
             lines.extend("  " + line for line in log[-LOG_LINES:])
         if lines:

@@ -2043,6 +2043,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
         # YAML and JSON that name a credential are left out, and an argument follows its option.
         left_out = f"[{runtime.LEFT_OUT}"
+        prefix_of_logger = "2026-12-25T10:00:00.000Z ERROR 1 --- [           main] d.a.k.config.KeycloakConfigRunner        : "
         for entry, shown in (
                 ('{"name":"DB_PASSWORD","value":"aa bb"}', left_out), ('{"value":"aa bb","name":"DB_PASSWORD"}', left_out),
                 ('{"name": "API_TOKEN", "optional": true, "value": "aa"}', left_out), ('{"clientSecret": "aa"}', left_out),
@@ -2071,12 +2072,16 @@ class RuntimeTests(unittest.TestCase):
                 ("ERROR:  password authentication failed\nDETAIL:  Role x", ["ERROR: password authentication failed", "DETAIL: Role x"])):
             self.assertEqual(runtime.redacted_lines(text), shown)
             self.assertEqual(runtime.redacted(text), " ".join(shown))
+        # Every line of a log can carry its time and level.
+        for before in ("2026-12-25T10:00:00.000Z ", "2026-12-25 10:00:00,123 ERROR ", prefix_of_logger):
+            self.assertEqual(runtime.redacted_lines(f"{before}- name: DB_PASSWORD\n{before}  value: aa\n{before}after"),
+                             [f"[2 lines of {left_out[1:]}", " ".join(f"{before}after".split())])
         for line in ('{"name":"keycloak","value":"on"}',
                      "unknown option --verbose given", "the --password option is missing", "--realm trove --token"):
             shown = runtime.redacted(line)
             self.assertEqual(shown, line.replace("--password option", "--password [redacted]"))
         # The cause of a failure stays readable.
-        prefix = "2026-12-25T10:00:00.000Z ERROR 1 --- [           main] d.a.k.config.KeycloakConfigRunner        : "
+        prefix = prefix_of_logger
         for cause in ("HTTP 400 Bad Request", "de.adorsys.keycloak.config.exception.ImportProcessingException: Cannot create client",
                       '"Unable to parse the realm file"', "Cannot update realm 'trove': Conflict", "Connection refused (keycloak: Connection refused)"):
             self.assertEqual(runtime.redacted(prefix + cause), " ".join((prefix + cause).split()))
@@ -2399,7 +2404,7 @@ class CompletionTests(unittest.TestCase):
             with self.subTest(change=change), patch.dict(values, change):
                 self.assertRegex(self.repeat(record)[1], "changed after the apply; plan again")
         for app in (root, apps):
-            for automated in (None, {"prune": True, "enabled": False}):
+            for automated in (None, {"prune": True, "selfHeal": True, "enabled": False}):
                 with patch.dict(app["spec"]["syncPolicy"], automated=automated), \
                      patch.object(self.operator, "applied_state", return_value=setup.read_object(applied.read_bytes())["state"]):
                     self.assertRegex(self.repeat(record)[1], "Automated sync of .* is off")
@@ -2416,6 +2421,8 @@ class CompletionTests(unittest.TestCase):
         record, _, _ = self.stage("first")
         # Someone changed the failed Application, whose operation then used the changed source as well.
         source = apps["spec"]["source"]
+        with patch.dict(apps["spec"]["syncPolicy"], automated={"prune": False, "selfHeal": True}):
+            self.assertRegex(self.repeat(record)[1], r"live spec differs.*apps \(syncPolicy\).*No sync was started")
         for change in ({"targetRevision": "b" * 40}, {"path": "TroveInfrastructure/apps/other"}):
             with self.subTest(change=change), patch.dict(apps["spec"], source={**source, **change}), \
                  patch.object(setup, "synchronizes_spec", return_value=True):

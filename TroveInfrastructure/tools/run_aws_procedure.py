@@ -51,8 +51,9 @@ PUBLISHER = "trove-certificate-publisher"
 AWAITING_APPROVAL = 3
 # cert-manager requests a certificate at its renewal time, also when the Certificate is created again.
 RENEWAL_MARGIN = timedelta(days=1)
-# A stage that can create it must have ended before, which takes less than one provisioning session.
-RENEWAL_REST = timedelta(hours=1)
+# A step that can create it must have ended before. A sync that it started can outlast the provisioning session of one hour:
+# Argo CD ends it after controller.sync.timeout.seconds in bootstrap/helm-values/aws.yaml, which is 6 hours.
+RENEWAL_REST = timedelta(hours=8)
 # The publisher runs every two minutes for at most 110 seconds.
 PUBLICATION_LIMIT = 600
 # The names of the steps in their order. The approval of the same step precedes it.
@@ -316,7 +317,7 @@ class Session:
 
     def require_no_backup_due(self):
         due = self.backups_due()
-        require(due is None, f"{due} Run the command again afterwards.")
+        require(due is None, f"{due} Run the command again afterwards. {reset_aws_database.WAY_BACK}")
 
     @staticmethod
     def warn_backup():

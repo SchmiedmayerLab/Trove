@@ -277,10 +277,12 @@ class Commands(setups.FakeCommands):
                         # Only a plan that finishes the interrupted apply passes, and only from recorded values.
                         assert self.before == self.after and shown in json.loads(self.e.earlier_site_values.read_bytes())
                 self.marker = marker(variables)
+                manifest = setups.root_document()
+                manifest["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True}}
                 action = ["update"] if self.before != self.after else ["no-op"]
                 self.current_plan = setups.plan(
-                    setups.initial_change(), setups.root_change(["update"] if shown != self.after else ["no-op"], before=live, after=live, before_manifest=setups.root_document(),
-                                                                after_manifest=setups.root_document()),
+                    setups.initial_change(), setups.root_change(["update"] if shown != self.after else ["no-op"], before=live, after=live, before_manifest=manifest,
+                                                                after_manifest=copy.deepcopy(manifest)),
                     {"address": "terraform_data.site_values", "change": {
                         "actions": action, "before": {"input": self.before}, "after": {"input": self.after}}})
             if world.extra_change and world.extra_change[0] == root:
@@ -1017,6 +1019,20 @@ class ProcedureTests(unittest.TestCase):
         with patch.object(Run, "stage", changed), self.assertRaisesRegex(operator.Stop, "root Application field spec.syncPolicy.syncOptions"):
             self.attempt(deletion)
         self.assertEqual(self.world.load()["applies"], ["aws", "aws-cluster"])
+
+    def test_a_changed_policy_of_the_automated_sync_is_refused_before_anything_changes(self):
+        with self.world.state() as state:
+            state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = {"prune": False, "selfHeal": True}
+        with self.assertRaisesRegex(operator.Stop, r"(?s)root Application field spec.syncPolicy.automated.prune.*Nothing was changed"):
+            self.attempt()
+        self.assertNotIn("applies", self.world.load())
+
+    def test_the_renewal_margin_covers_a_sync_that_outlasts_its_session(self):
+        values = (Path(__file__).resolve().parents[2] / "bootstrap/helm-values/aws.yaml").read_text()
+        timeout = timedelta(seconds=int(re.search(r'controller\.sync\.timeout\.seconds: "(\d+)"', values)[1]))
+        session = timedelta(hours=1)
+        self.assertGreater(procedure.RENEWAL_REST, timeout + session)
+        self.assertLess(procedure.RENEWAL_REST, procedure.RENEWAL_MARGIN)
 
     def test_the_finish_step_synchronizes_only_the_applied_root_with_the_candidate(self):
         deletion, original = self.until("deletion"), Run.step
