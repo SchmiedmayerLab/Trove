@@ -82,10 +82,7 @@ extension InferenceProvisioning {
                 if let ended {
                     return try ended.get()
                 }
-                step = {
-                    let recovered = try await service.recoverPlatformCredentialFirstWrite(firstWrite(version, of: route), access: access)
-                    return recovered ? .recovered : .unconfirmed
-                }
+                step = { try await recover(version, of: route) }
             case let .empty(registered, previous):
                 // An unconfirmed write that is gone was refused in the run that sent it, so this run writes.
                 if let credential = try ended?.get(), credential != .unconfirmed {
@@ -107,6 +104,22 @@ extension InferenceProvisioning {
         }
         _ = try ended?.get()
         throw InferenceConnectionService.Failure.unavailable
+    }
+
+    /// Recovers a pending write. The run that reserved it may still store the version after a lookup found none, so only a
+    /// second lookup, once that run can no longer be writing, makes the write unconfirmed.
+    private func recover(_ version: UUID, of route: RouteRegistration) async throws -> Credential {
+        let request = firstWrite(version, of: route)
+        if try await service.recoverPlatformCredentialFirstWrite(request, access: access) {
+            return .recovered
+        }
+        try await Task.sleep(for: longestWrite)
+        guard case let .pending(current) = try await observe(route) else {
+            // The write was settled meanwhile, and the caller reads its state.
+            return .unconfirmed
+        }
+        guard current == version else { throw InferenceConnectionService.Failure.unavailable }
+        return try await service.recoverPlatformCredentialFirstWrite(request, access: access) ? .recovered : .unconfirmed
     }
 
     private func firstWrite(

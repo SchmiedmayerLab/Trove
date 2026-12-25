@@ -120,7 +120,8 @@ extension InferenceProvisioningTests {
                 database: provisioning.service.database, authorization: AuthorizationService(), routes: routes
             ),
             readCredential: readCredential,
-            access: provisioning.access
+            access: provisioning.access,
+            longestWrite: provisioning.longestWrite
         )
     }
 

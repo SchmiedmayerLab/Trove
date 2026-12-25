@@ -135,7 +135,8 @@ extension InferenceProvisioningTests {
             routes: [registration],
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: [Data("gateway".utf8): route]),
             readCredential: readCredential,
-            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment)
+            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment),
+            longestWrite: .zero
         )
     }
 
@@ -172,6 +173,9 @@ extension InferenceProvisioningTests {
             store.removeAll()
             let second = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(second.credentials == [.unconfirmed])
+            // Only the second lookup, after the longest write, is final.
+            #expect(store.locates.withLock { $0 } == 2)
+            #expect(store.versions.withLock { $0.isEmpty })
             #expect(provider.reads.withLock { $0 } == 1)
         }
     }

@@ -139,6 +139,9 @@ struct InferenceProvisioning: Sendable {
     let service: InferenceConnectionService
     let readCredential: ReadCredential?
     let access: PlatformAdministrationAccess
+    /// The time after which no other run can still be sending a write that it reserved: the 10 seconds that a provider write
+    /// may take, with a margin for the steps before it.
+    var longestWrite = Duration.seconds(30)
 
     static func credentialID(routeID: String, generation: Int64) -> UUID {
         .nameBased(namespace: credentialNamespace, name: "\(routeID):\(generation)")

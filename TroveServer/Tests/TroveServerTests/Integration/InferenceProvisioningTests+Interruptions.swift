@@ -240,6 +240,30 @@ extension InferenceProvisioningTests {
     }
 
     @Test
+    func aVersionThatIsStoredAfterTheFirstLookupIsRecovered() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            try await Self.interrupt(try Self.provisioning(store, provider: provider, on: app), by: .lostResponse, store: store)
+            let written = store.versions.withLock { versions in
+                defer { versions.removeAll() }
+                return versions
+            }
+            // The run that reserved the write stores the version after the store looked, and stops before it confirms it.
+            store.beforeNextLocateAnswer.withLock {
+                $0 = { store.versions.withLock { $0 = written } }
+            }
+            let report = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(report == .init(
+                registrations: [.unchanged], credentials: [.recovered], assignments: 1, defaultSelected: true, eligibilityGrants: 1
+            ))
+            #expect(store.locates.withLock { $0 } == 2)
+            #expect(store.versions.withLock { $0 } == written)
+            #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    @Test
     func aTeamThatIsCreatedLaterGetsTheCredentialAndTheDefault() async throws {
         try await Self.withApp { app in
             let provider = Provider()

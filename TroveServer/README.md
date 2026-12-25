@@ -510,7 +510,8 @@ fails, the sync runs it again, and the next run writes again. When the response
 to a first write is lost, the next run locates the version that the attempt created by its
 request identifier, verifies it and activates it, which AWS Secrets Manager supports. When the
 vault cannot locate it, as with Google Secret Manager or when the attempt created no version,
-the command reports the credential as unconfirmed: a platform administrator revokes it and
+the command looks once more after 30 seconds, when no other run can still be writing it, and then
+reports the credential as unconfirmed: a platform administrator revokes it and
 registers a credential with the provider's key. A lookup that the secret store refuses leaves
 the write pending and fails the command, so the next run looks again.
 
