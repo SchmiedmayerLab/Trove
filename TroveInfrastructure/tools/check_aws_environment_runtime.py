@@ -361,6 +361,13 @@ def applied_root_spec(root):
     return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
 
 
+# A quoted value with its escaped quotes, also inside a string that is itself escaped. The closing quote can be cut off.
+QUOTED = r"""(?:\\"(?:\\\\(?:\\.)?|\\[^"\\]|[^\\])*(?:\\")?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)"""
+# Only these endings belong to the name of a credential. Others make another word, such as keycloak or secretsmanager.
+CREDENTIAL_NAME = (r"(?:password|passwd|pwd|passphrase|secret|token|key|credentials?)"
+                   r"(?:[_-][\w-]*|Base64|String|Value|Data|Hash)?")
+
+
 def redacted(text):
     """One line of cluster output for the operator, without what looks like a credential or an email address.
 
@@ -372,9 +379,8 @@ def redacted(text):
     # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
     if len(text) > 1000:
         text = text[:1000].rpartition(" ")[0] or "[redacted]"
-    text = re.sub(r"(?i)\b(bearer|basic)\s+[^\s\"',;]+", r"\1 [redacted]", text)
-    text = re.sub(r"""(?i)((?:password|passwd|pwd|secret|token|key)[\w-]*\\?["']?\s*[:=]\s*)(?:\\?"[^"]*"?|\\?'[^']*'?|\S+)""",
-                  r"\1[redacted]", text)
+    text = re.sub(rf"""(?i)\b(bearer|basic)\s+(?:{QUOTED}|[^\s"',;\\]+)""", r"\1 [redacted]", text)
+    text = re.sub(rf"""(?i)({CREDENTIAL_NAME}\\?["']?\s*[:=]\s*)(?:{QUOTED}|\S+)""", r"\1[redacted]", text)
     text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
     text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
     text = re.sub(r"[A-Za-z0-9+/=_~.-]{20,}", lambda word: "[redacted]" if re.search(r"\d", word[0]) or len(word[0]) >= 40 and
