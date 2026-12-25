@@ -392,7 +392,7 @@ NAMED = rf"""(?i){CREDENTIAL_NAME}{QUOTE}\s*[:=]|\bname{QUOTE}\s*[:=]\s*{QUOTE}[
 STRUCTURED = r"""\s*$|\s+\S|-\s|[\w.-]+:(?:\s|$)|(?!\[\s*[A-Z]+\s*\])[][{}"'\\]"""
 # What a log puts before a message: the time, and then the level, the process and the logger.
 LOG_PREFIX = (r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\s"
-              r"(?:\s*[A-Z]+\s(?:\s*\d+ --- (?:\[[^]]*\]\s*)+(?:[\w.$]+\s*: )?)?)?")
+              r"(?:\s*\[?[A-Z]+\]?\s(?:\s*\d+ --- (?:\[[^]]*\]\s*)+(?:[\w.$]+\s*: )?)?)?")
 # Where YAML or JSON begins within a line.
 INLINE = rf"""(?i)\{{|\[(?=\s*[][{{"'\\])|\b(?:name|value){QUOTE}\s*[:=]"""
 LEFT_OUT = "structured output that names a credential left out]"

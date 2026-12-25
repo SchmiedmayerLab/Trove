@@ -2073,7 +2073,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.redacted_lines(text), shown)
             self.assertEqual(runtime.redacted(text), " ".join(shown))
         # Every line of a log can carry its time and level.
-        for before in ("2026-12-25T10:00:00.000Z ", "2026-12-25 10:00:00,123 ERROR ", prefix_of_logger):
+        for before in ("2026-12-25T10:00:00.000Z ", "2026-12-25 10:00:00,123 ERROR ", "2026-12-25T10:00:00.000Z [ERROR] ", prefix_of_logger):
             self.assertEqual(runtime.redacted_lines(f"{before}- name: DB_PASSWORD\n{before}  value: aa\n{before}after"),
                              [f"[2 lines of {left_out[1:]}", " ".join(f"{before}after".split())])
         for line in ('{"name":"keycloak","value":"on"}',

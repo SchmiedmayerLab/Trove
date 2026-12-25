@@ -1046,6 +1046,8 @@ class ResetTests(unittest.TestCase):
                 self.assert_nothing_deleted(calls)
                 self.assertEqual(after["deployment"]["spec"]["replicas"], replicas)
                 self.assertEqual(any(call[:3] == ["kubectl", "scale", "deployment"] for call in calls), not replicas)
+                if stopped and replicas:
+                    self.assertEqual(calls[-1][:4], ["kubectl", "get", "deployment", "trove-server"])
                 self.assertIn("abandon the reset as AWS.md describes under Abandoning a Reset", result.stderr)
                 self.assertEqual("the reset can also be abandoned" in result.stderr, stopped)
 

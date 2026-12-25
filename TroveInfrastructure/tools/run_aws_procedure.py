@@ -455,6 +455,10 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         for name in reset_aws_database.APPLICATIONS:
             policy = (apps.get(name, {}).get("spec", {}).get("syncPolicy") or {}).get("automated")
             require(policy is not None and policy.get("enabled") is not False, f"Automated sync of {name} is off.")
+        # The plan shows an empty policy, which turns sync on without pruning, like a removed one. The live object does not.
+        policy = {key: value for key, value in apps["root-aws"]["spec"]["syncPolicy"]["automated"].items() if key != "enabled"}
+        require(policy == reset_aws_database.ROOT_AUTOMATED, "The automated sync of root-aws has other settings than the committed "
+                f"{json.dumps(reset_aws_database.ROOT_AUTOMATED)}: {json.dumps(policy)}. Correct it first.")
         running = [name for name, app in apps.items() if app.get("operation")]
         require(not running, "Wait for the running sync of " + ", ".join(sorted(running)))
         failed = setup.given_up_syncs(apps)
