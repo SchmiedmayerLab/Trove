@@ -121,7 +121,9 @@ struct ProviderWorkerTests {
             #expect(try await sql.raw("SELECT id FROM clinical_events").all().isEmpty)
 
             try await ClinicalEventBatchTests.setAcceptance(accepted, consent: consentID, on: app.db)
-            #expect(try await worker(ClinicalEventBatchTests.validator()).run(connectionID: connectionID, now: feed.nextAttempt))
+            // SQLite reads a time rounded to the microsecond, which can be earlier than the stored one.
+            let due = feed.nextAttempt.addingTimeInterval(1)
+            #expect(try await worker(ClinicalEventBatchTests.validator()).run(connectionID: connectionID, now: due))
             #expect(try await sql.raw("SELECT study_id FROM study_data_grants").all().count == 2)
         }
     }
