@@ -240,3 +240,27 @@ extension StudyPublicationCandidateTests {
         })
     }
 }
+
+
+extension StudyPublicationCandidateTests {
+    @Test
+    func publicationRevisionStopsAtTheExportBound() async throws {
+        try await TestApp.withApp(validator: Self.validator(), grantorAuthority: Self.authority) { app, _ in
+            let studyID = try await Self.study(on: app).requireId()
+            let last = PublishedStudy.maximumRevision
+            _ = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: last - 1)
+            let next: @Sendable () async throws -> Int = {
+                try await app.db.transaction { transaction in
+                    try await StudyValidationService.nextPublicationRevision(studyID: studyID, on: transaction)
+                }
+            }
+            #expect(try await next() == last)
+            _ = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: last)
+            await #expect {
+                try await next()
+            } throws: { error in
+                (error as? ServerError)?.status == .conflict
+            }
+        }
+    }
+}

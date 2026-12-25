@@ -14,20 +14,20 @@ import GroveFHIRContract
 /// so the batch envelope is not one native session: a collection window selects the recording
 /// only when it selects every row. This value is receiver evidence; it grants no access by itself.
 struct RecordingRowExtent: Sendable, Equatable, Codable {
+    /// Registered formats whose rows are fetched in arbitrary batches instead of one native session.
+    static let batchFormats: [RegisteredRecordingFormat] = [
+        .ambientLightSamples, .ambientPressureSamples, .deviceMotionSamples, .headphoneSettingsSamples,
+        .heartRateSamples, .odometerSamples, .pedometerSamples, .triaxialAccelerationSamples, .triaxialRotationSamples
+    ]
+
     /// The earliest row without a duration.
     private(set) var earliestPoint: RecordedInstant?
     /// The earliest end among rows that carry a native interval.
     private(set) var earliestIntervalEnd: RecordedInstant?
     private(set) var latestStart: RecordedInstant?
 
-    /// Registered formats whose rows are fetched in arbitrary batches instead of one native session.
     static func applies(to format: RegisteredRecordingFormat) -> Bool {
-        switch format {
-        case .ambientLightSamples, .ambientPressureSamples, .deviceMotionSamples, .headphoneSettingsSamples,
-             .heartRateSamples, .odometerSamples, .pedometerSamples, .triaxialAccelerationSamples, .triaxialRotationSamples:
-            true
-        default: false
-        }
+        batchFormats.contains(format)
     }
 
     /// The registered CSV reader validates canonical numeric grammar before these exact lexemes are compared.
@@ -47,13 +47,19 @@ struct RecordingRowExtent: Sendable, Equatable, Codable {
 
     /// Point rows are selected half-open; a row with a native interval is selected whole when it overlaps.
     /// A recording without rows is never selected.
-    func isSelected(windowStart: Date, windowEnd: Date?) throws -> Bool {
+    func isSelected(windowStart: Date?, windowEnd: Date?) throws -> Bool {
         guard let latestStart else {
             return false
         }
+        let upper = try windowEnd.map(RecordedInstant.init(authorityDate:))
+        guard upper.map({ latestStart < $0 }) ?? true else {
+            return false
+        }
+        guard let windowStart else {
+            return true
+        }
         let lower = try RecordedInstant(authorityDate: windowStart)
-        let upper = try windowEnd.map { try RecordedInstant(authorityDate: $0) }
-        return (upper.map { $0 > lower && latestStart < $0 } ?? true)
+        return (upper.map { $0 > lower } ?? true)
             && (earliestPoint.map { $0 >= lower } ?? true)
             && (earliestIntervalEnd.map { $0 > lower } ?? true)
     }

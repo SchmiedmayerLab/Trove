@@ -53,35 +53,49 @@ enum StudyDeviceUnitDisclosure {
     private static var unavailable: ServerError { .internalServerError("Study data is unavailable") }
 
     /// The events among `eventIDs` for which this study receives unit facts. Every one of the study's grants for an
-    /// event counts, whichever page or grant identifier led to it. Loads the study's publications once.
+    /// event counts, whichever page or grant identifier led to it. Validates publications in bounded pages.
     static func receivingEvents(_ eventIDs: Set<UUID>, studyID: UUID, on database: any Database) async throws -> Set<UUID> {
         guard !eventIDs.isEmpty else {
             return []
         }
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        let rows = try await sql.raw("""
-            SELECT DISTINCT n.event_id, g.publication_id, g.revision FROM study_data_grants g
-            JOIN clinical_event_nodes n ON n.id = g.node_id
-            WHERE g.study_id = \(bind: studyID) AND n.event_id IN (\(binds: Array(eventIDs)))
-            """)
-            .all()
-        let grants = try rows.map {
-            try Grant(
-                eventID: $0.decode(column: "event_id", as: UUID.self),
-                publicationID: $0.decode(column: "publication_id", as: UUID.self),
-                revision: $0.decode(column: "revision", as: Int.self)
-            )
-        }
-        // A grant naming a publication that is not loaded fails through the guard in `receivingEvents(_:policies:studyID:)`.
-        let publications = try await PublishedStudy.query(on: database)
-            .filter(\.$id ~~ Array(Set(grants.map(\.publicationID))))
-            .filter(\.$study.$id == studyID)
-            .field(\.$id)
-            .field(\.$collectionPolicy)
-            .all()
-        let policies = try Dictionary(uniqueKeysWithValues: publications.map { try ($0.requireID(), $0.collectionPolicy) })
-        return try receivingEvents(grants, policies: policies, studyID: studyID)
+        var after: Grant?
+        var seen: Set<UUID> = []
+        var withheld: Set<UUID> = []
+        repeat {
+            try Task.checkCancellation()
+            let boundary: SQLQueryString = after.map {
+                "AND (n.event_id, g.publication_id, g.revision) > (\(bind: $0.eventID), \(bind: $0.publicationID), \(bind: $0.revision))"
+            } ?? ""
+            let rows = try await sql.raw("""
+                SELECT DISTINCT n.event_id, g.publication_id, g.revision FROM study_data_grants g
+                JOIN clinical_event_nodes n ON n.id = g.node_id
+                WHERE g.study_id = \(bind: studyID) AND n.event_id IN (\(binds: Array(eventIDs))) \(boundary)
+                ORDER BY n.event_id, g.publication_id, g.revision LIMIT 128
+                """)
+                .all()
+            let grants = try rows.map {
+                try Grant(
+                    eventID: $0.decode(column: "event_id", as: UUID.self),
+                    publicationID: $0.decode(column: "publication_id", as: UUID.self),
+                    revision: $0.decode(column: "revision", as: Int.self)
+                )
+            }
+            if grants.isEmpty { break }
+            let publications = try await PublishedStudy.query(on: database)
+                .filter(\.$id ~~ Array(Set(grants.map(\.publicationID))))
+                .filter(\.$study.$id == studyID)
+                .field(\.$id)
+                .field(\.$collectionPolicy)
+                .all()
+            let policies = try Dictionary(uniqueKeysWithValues: publications.map { try ($0.requireID(), $0.collectionPolicy) })
+            let events = Set(grants.map(\.eventID))
+            seen.formUnion(events)
+            withheld.formUnion(try events.subtracting(receivingEvents(grants, policies: policies, studyID: studyID)))
+            after = grants.count == 128 ? grants.last : nil
+        } while after != nil
+        return seen.subtracting(withheld)
     }
 
     /// An event receives unit facts only when it has grants and every one of them comes from a revision that receives

@@ -24,6 +24,15 @@ extension Controller {
         )
         return .ok(.init(body: .json(results)))
     }
+
+    func getStudyOmissions(_ input: Operations.GetStudyOmissions.Input) async throws -> Operations.GetStudyOmissions.Output {
+        let limit = input.query.limit ?? 50
+        guard (1...100).contains(limit) else { throw ServerError.badRequest("Request between 1 and 100 omissions") }
+        let page = try await studyService.omissionPage(
+            studyID: input.path.studyId.requireId(), before: input.query.before, limit: limit
+        )
+        return .ok(.init(headers: .init(cacheControl: .noStore), body: .json(page)))
+    }
 }
 
 

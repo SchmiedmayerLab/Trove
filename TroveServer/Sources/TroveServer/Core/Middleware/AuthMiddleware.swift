@@ -29,6 +29,12 @@ struct AuthMiddleware: ServerMiddleware {
         operationID: String,
         next: (HTTPRequest, HTTPBody?, ServerRequestMetadata) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
+        // The native form cannot set Authorization. Its only credential is
+        // the operation-scoped, one-use form capability verified by the controller.
+        if StudyExportBrowserForm.operations.contains(operationID) {
+            guard request.headerFields[.authorization] == nil else { throw ServerError.invalidToken }
+            return try await next(request, body, metadata)
+        }
         guard let authHeader = request.headerFields[.authorization] else {
             throw ServerError.missingToken
         }

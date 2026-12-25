@@ -19,13 +19,9 @@ enum StudyTaskProjection {
     }
 
     /// One collection Bundle with the Task and, for a completed occurrence, its version-linked QuestionnaireResponse.
-    static func delivery(
-        _ member: TaskExportMember,
-        pins: StudyTaskDefinitions.Pins,
-        questionnaire: String,
-        response: Data?,
-        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
-    ) throws -> Data {
+    static func deliveryProjection(
+        _ member: TaskExportMember, pins: StudyTaskDefinitions.Pins, questionnaire: String, response: Data?
+    ) throws -> StudyExportProjection {
         let study = member.instrument.studyID
         let resource = try json(task(member, pins: pins, questionnaire: questionnaire))
         var entries: [StudyProjectionJSON] = [try .object(["fullUrl": .string(root(study) + ":tasks:" + member.occurrence), "resource": resource])]
@@ -40,35 +36,30 @@ enum StudyTaskProjection {
         default:
             throw ServerError.unexpectedError
         }
-        return try StudyProjectionJSON.object([
-            "resourceType": .string("Bundle"),
-            "id": .string(member.occurrence),
-            "type": .string("collection"),
-            "entry": .array(entries)
-        ])
-            .encoded(maximumBytes: maximumBytes)
+        return try StudyExportProjection(fields: fields(id: member.occurrence), count: entries.count) { [entries] in entries[$0] }
     }
 
-    /// One collection Bundle with the protocol, the questionnaire components and their exact Questionnaires.
-    static func definitions(
-        _ publication: TaskExportPublication, study: UUID, publicationID: UUID, maximumBytes: Int = StudyExportLimits.standard.bundleBytes
-    ) throws -> Data {
+    /// The graph and each questionnaire retain their input validation budget.
+    static func definitions(_ publication: TaskExportPublication, publicationID: UUID) throws -> StudyExportProjection {
         let graph = try StudyProjectionJSON.readResult(publication.graph)
-        guard var entries = graph["entry"]?.array else { throw StudyTaskDefinitions.invalid }
-        for component in publication.questionnaires.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+        guard let entries = graph["entry"]?.array else { throw StudyTaskDefinitions.invalid }
+        let components = publication.questionnaires.keys.sorted { $0.uuidString < $1.uuidString }
+        let fields = try fields(id: publicationID.uuidString.lowercased())
+        return StudyExportProjection(fields: fields, count: entries.count + components.count) { index in
+            if index < entries.count {
+                return entries[index]
+            }
+            let component = components[index - entries.count]
             guard let questionnaire = publication.questionnaires[component] else { throw ServerError.unexpectedError }
-            entries.append(try .object([
+            return try .object([
                 "fullUrl": .string("urn:uuid:" + component.uuidString.lowercased()),
                 "resource": StudyProjectionJSON.readResult(questionnaire.bytes)
-            ]))
+            ])
         }
-        return try StudyProjectionJSON.object([
-            "resourceType": .string("Bundle"),
-            "id": .string(publicationID.uuidString.lowercased()),
-            "type": .string("collection"),
-            "entry": .array(entries)
-        ])
-            .encoded(maximumBytes: maximumBytes)
+    }
+
+    private static func fields(id: String) throws -> [String: StudyProjectionJSON] {
+        try ["resourceType": .string("Bundle"), "id": .string(id), "type": .string("collection")]
     }
 
     private static func json(_ object: [String: Any]) throws -> StudyProjectionJSON {
@@ -129,13 +120,18 @@ enum StudyTaskProjection {
         guard bytes.count <= FHIRValidationClient.maximumBytes, FHIRValidationClient.digest(bytes) == completion.responseDigest else {
             throw ServerError.conflict("Task result checksum or size does not match")
         }
-        try TaskResultEvidence.check(
-            bytes, opens: member.window.start, cutoff: member.window.end, subjectSystem: subject.system, subjectValue: subject.value
+        let authored = try TaskResultEvidence.check(
+            bytes,
+            opens: max(member.window.start, completion.startedAt.flooredToSecond),
+            cutoff: member.window.end,
+            subjectSystem: subject.system,
+            subjectValue: subject.value
         )
-        guard completion.version > 0, var response = try StudyProjectionJSON.readResult(bytes).object, response["modifierExtension"] == nil,
+        guard authored == completion.authored, completion.version > 0,
+              var response = try StudyProjectionJSON.readResult(bytes).object, response["modifierExtension"] == nil,
               response["resourceType"]?.string == "QuestionnaireResponse", response["status"]?.string == "completed",
               response["questionnaire"]?.string == questionnaire, response["language"]?.string == completion.language,
-              response["authored"]?.string != nil else { throw ServerError.conflict("Task result evidence does not match the assignment") }
+              response["authored"]?.string == authored else { throw ServerError.conflict("Task result evidence does not match the assignment") }
         // The result keeps its accepted answers. Identity and version come from the receipt.
         let retained = ["resourceType", "status", "questionnaire", "language", "authored", "item", "extension", "contained"]
         response = response.filter { retained.contains($0.key) }

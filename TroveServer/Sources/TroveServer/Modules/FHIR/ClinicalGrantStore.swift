@@ -200,10 +200,13 @@ struct ClinicalGrantStore: Sendable {
         let id = UUID()
         try await sql.raw("""
             INSERT INTO study_data_grants (id, node_id, source_id, participant_id, study_id, enrollment_id,
-                consent_id, publication_id, revision, accepted_at)
+                consent_id, publication_id, revision, accepted_at, event_id, received_at)
             VALUES (\(bind: id), \(bind: nodeID), \(bind: source.id), \(bind: source.participantID),
                 \(bind: authority.studyID), \(bind: authority.enrollmentID), \(bind: authority.consentID),
-                \(bind: authority.publicationID), \(bind: authority.revision), \(bind: acceptedAt))
+                \(bind: authority.publicationID), \(bind: authority.revision), \(bind: acceptedAt),
+                (SELECT event_id FROM clinical_event_nodes WHERE id = \(bind: nodeID)),
+                (SELECT event.received_at FROM clinical_event_nodes n JOIN clinical_events event ON event.id = n.event_id
+                    WHERE n.id = \(bind: nodeID)))
             """)
             .run()
         try await AuditRepository.recordMutation(.init(

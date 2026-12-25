@@ -19,7 +19,7 @@ struct StudyPointProjectionTests {
         let event = try StudyProjectionFixture.event()
         let original = event.rawBytes
         let result = try StudyPointProjection.project(event, outputs: Set(event.outputs.map(\.fullURL)), subject: StudyProjectionFixture.subject())
-        let text = String(decoding: result.json, as: UTF8.self)
+        let text = try String(decoding: result.json, as: UTF8.self)
         #expect(text.contains(StudyProjectionFixture.decimal))
         #expect(text.contains(NativeIdentifierFixture.uuid))
         #expect(text.contains(StudyProjectionFixture.writerVersion))
@@ -43,7 +43,7 @@ struct StudyPointProjectionTests {
         try #require(event.outputs.count == 2)
         let first = try #require(event.outputs.first)
         let result = try StudyPointProjection.project(event, outputs: [first.fullURL], subject: StudyProjectionFixture.subject())
-        let text = String(decoding: result.json, as: UTF8.self)
+        let text = try String(decoding: result.json, as: UTF8.self)
         #expect(!text.contains("UNSELECTED-OUTPUT"))
         #expect(!text.contains("UNSELECTED-DEVICE"))
         #expect(try StudyProjectionFixture.resources(result, type: "Observation").count == 1)
@@ -68,7 +68,7 @@ struct StudyPointProjectionTests {
         let identifier = try #require(dependency["identifier"] as? [String: String])
         let context = try #require(event.questionnaireContexts.first)
         #expect(identifier == ["system": context.identifier.system, "value": context.identifier.value])
-        let text = String(decoding: result.json, as: UTF8.self)
+        let text = try String(decoding: result.json, as: UTF8.self)
         #expect(!text.contains("workflow-researchStudy"))
         #expect(!text.contains("participant-001"))
         try Self.expectClosedReferences(result)
@@ -82,11 +82,9 @@ struct StudyPointProjectionTests {
         let second = try StudyPointProjection.project(event, outputs: selected, subject: StudyProjectionFixture.subject("enrollment-b"))
         let record = try ExchangeRecord(validating: event.rawBytes)
         #expect(first.id != second.id)
-        #expect(first.sourceVersion == record.version.identifier.identifier)
-        #expect(first.sourceRecord == record.sourceRecord)
         #expect(first.entries.allSatisfy { $0.derivedFullURL != $0.originalFullURL && !$0.sourceProfiles.isEmpty })
         for view in [first, second] {
-            let text = String(decoding: view.json, as: UTF8.self)
+            let text = try String(decoding: view.json, as: UTF8.self)
             #expect(!text.contains(record.version.identifier.identifier.value))
             #expect(!text.contains("grove-exchange-entry-key"))
             #expect(!text.contains("device-snapshot"))
@@ -100,8 +98,8 @@ struct StudyPointProjectionTests {
                 #expect((meta["tag"] as? [[String: String]])?.contains { $0["code"] == "SUBSETTED" } == true)
             }
         }
-        #expect(String(decoding: second.json, as: UTF8.self).contains("enrollment-b"))
-        #expect(!String(decoding: second.json, as: UTF8.self).contains("enrollment-a"))
+        #expect(String(decoding: try second.json, as: UTF8.self).contains("enrollment-b"))
+        #expect(!String(decoding: try second.json, as: UTF8.self).contains("enrollment-a"))
     }
 
     @Test

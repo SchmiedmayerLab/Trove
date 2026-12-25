@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+import Crypto
+import Foundation
+import OpenAPIRuntime
+
+
+/// Segments contain raw archive bytes. Leaves hash the segment bytes. A proof object
+/// contains its children's two raw SHA-256 digests in left-to-right order. Its own
+/// digest authenticates those bytes. The roots object concatenates the forest roots
+/// in stream order and the descriptor pins its SHA-256.
+enum StudyExportArchiveStorage {
+    enum Failure: Error, Equatable {
+        case invalidState
+        case invalidDescriptor
+        case archiveSizeOverflow
+        case integrityMismatch
+    }
+
+    struct Scope: Codable, Equatable, Sendable {
+        let jobID: UUID
+        let attemptID: UUID
+
+        var prefix: String {
+            "study-export-archives/v1/\(jobID.uuidString.lowercased())/\(attemptID.uuidString.lowercased())"
+        }
+
+        var rootsKey: String { "\(prefix)/roots" }
+
+        func segmentKey(_ index: UInt64) -> String { "\(prefix)/segments/\(index)" }
+
+        func proofKey(level: Int, index: UInt64) -> String { "\(prefix)/proofs/\(level)/\(index)" }
+    }
+
+    /// Persist all fields in the trusted ready-job record. In particular, never recover
+    /// the root checksum or the scope from object storage or request data.
+    struct Descriptor: Codable, Equatable, Sendable {
+        let scope: Scope
+        let byteCount: UInt64
+        let segmentSize: Int
+        let rootsSHA256: Data
+        let contentSHA256: String
+
+        func requireContent(byteCount: UInt64, sha256: String?) throws {
+            guard self.byteCount == byteCount, contentSHA256 == sha256 else { throw Failure.integrityMismatch }
+        }
+
+        func download(
+            from storage: ObjectStorageService, beforeYield: (@Sendable () async throws -> Void)? = nil
+        ) throws -> HTTPBody {
+            guard (1...StudyExportArchiveStorage.segmentSize).contains(segmentSize),
+                  rootsSHA256.count == StudyExportArchiveStorage.digestSize else {
+                throw Failure.invalidDescriptor
+            }
+            if byteCount == 0 {
+                let digest = SHA256.hash(data: Data())
+                guard rootsSHA256 == Data(digest) else { throw Failure.invalidDescriptor }
+                guard contentSHA256 == digest.map({ String(format: "%02x", $0) }).joined() else {
+                    throw Failure.integrityMismatch
+                }
+                return HTTPBody(Data())
+            }
+            let length = Int64(exactly: byteCount).map(HTTPBody.Length.known) ?? .unknown
+            let download = Download(storage: storage, descriptor: self, beforeYield: beforeYield)
+            return HTTPBody(download, length: length, iterationBehavior: .single)
+        }
+    }
+
+    private struct Download: AsyncSequence, Sendable {
+        typealias Element = HTTPBody.ByteChunk
+
+        struct Node {
+            let level: Int
+            let index: UInt64
+            let digest: Data
+        }
+
+        struct AsyncIterator: AsyncIteratorProtocol {
+            let storage: ObjectStorageService
+            let descriptor: Descriptor
+            let beforeYield: (@Sendable () async throws -> Void)?
+            var pending: [Node] = []
+            var remaining: UInt64
+            var finished = false
+            var contentHash = SHA256()
+
+            mutating func next() async throws -> Element? {
+                guard !finished else {
+                    return nil
+                }
+                do {
+                    try Task.checkCancellation()
+                    guard remaining > 0 else {
+                        finished = true
+                        return nil
+                    }
+                    if pending.isEmpty { try await loadRoots() }
+                    let segment = try await readNextSegment()
+                    contentHash.update(data: segment)
+                    // Hold back the final segment if the authenticated objects disagree with the manifest.
+                    if remaining == 0 {
+                        let digest = contentHash.finalize().map { String(format: "%02x", $0) }.joined()
+                        guard digest == descriptor.contentSHA256 else { throw StudyExportArchiveStorage.Failure.integrityMismatch }
+                    }
+                    try await beforeYield?()
+                    try Task.checkCancellation()
+                    return ArraySlice(segment)
+                } catch {
+                    finished = true
+                    throw error
+                }
+            }
+
+            private mutating func loadRoots() async throws {
+                let segmentSize = UInt64(descriptor.segmentSize)
+                let count = (remaining - 1) / segmentSize + 1
+                let roots = try await verifiedObject(
+                    key: descriptor.scope.rootsKey,
+                    size: count.nonzeroBitCount * digestSize,
+                    digest: descriptor.rootsSHA256
+                )
+
+                // The roots form the binary decomposition of the segment count, in
+                // left-to-right order. Push them in reverse for depth-first traversal.
+                var end = count
+                var digestEnd = roots.endIndex
+                for level in 0..<UInt64.bitWidth where count & (UInt64(1) << level) != 0 {
+                    end -= UInt64(1) << level
+                    let start = digestEnd - digestSize
+                    pending.append(Node(level: level, index: end >> level, digest: roots[start..<digestEnd]))
+                    digestEnd = start
+                }
+            }
+
+            private mutating func readNextSegment() async throws -> Data {
+                while let node = pending.popLast() {
+                    if node.level == 0 {
+                        let size = Int(Swift.min(remaining, UInt64(descriptor.segmentSize)))
+                        let segment = try await verifiedObject(
+                            key: descriptor.scope.segmentKey(node.index), size: size, digest: node.digest
+                        )
+                        remaining -= UInt64(size)
+                        return segment
+                    }
+                    let children = try await verifiedObject(
+                        key: descriptor.scope.proofKey(level: node.level, index: node.index),
+                        size: 2 * digestSize,
+                        digest: node.digest
+                    )
+                    let level = node.level - 1
+                    pending.append(Node(level: level, index: node.index * 2 + 1, digest: children.suffix(digestSize)))
+                    pending.append(Node(level: level, index: node.index * 2, digest: children.prefix(digestSize)))
+                }
+                throw StudyExportArchiveStorage.Failure.integrityMismatch
+            }
+
+            private func verifiedObject(key: String, size: Int, digest: Data) async throws -> Data {
+                let bytes = try await storage.download(key: key, maximumBytes: size)
+                guard bytes.count == size, Data(SHA256.hash(data: bytes)) == digest else {
+                    throw StudyExportArchiveStorage.Failure.integrityMismatch
+                }
+                try Task.checkCancellation()
+                return bytes
+            }
+        }
+
+        let storage: ObjectStorageService
+        let descriptor: Descriptor
+
+        let beforeYield: (@Sendable () async throws -> Void)?
+
+        func makeAsyncIterator() -> AsyncIterator {
+            AsyncIterator(storage: storage, descriptor: descriptor, beforeYield: beforeYield, remaining: descriptor.byteCount)
+        }
+    }
+
+    static let segmentSize = 8 * 1024 * 1024
+    static let digestSize = SHA256.byteCount
+    static let contentType = "application/octet-stream"
+}

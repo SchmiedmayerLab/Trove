@@ -3,32 +3,54 @@
 
 import Fluent
 import Foundation
+import OpenAPIRuntime
 import SQLKit
 import TroveAPIServer
 
 
 extension StudyService {
+    private enum ExportExecutionStart: Sendable {
+        case ready(Components.Schemas.FrozenExport)
+        case render(ExportRender)
+    }
+
+    private struct ExportRender: Sendable {
+        let lease: StudyExportExecution.Lease
+        let snapshot: ExportMembership.Header
+        let outputCount: Int
+        let group: UUID
+    }
+
+    private struct PreparedExport: Sendable {
+        let file: FrozenExportFile
+        let content: StudyExportArchiveStorage.Descriptor
+    }
+
+    /// Runs first in the render transaction; tests use it to cancel a render in progress.
+    @TaskLocal static var renderTransactionBegan: @Sendable () async throws -> Void = {}
+
     private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
         guard let group = try await Group.find(study.$group.id, on: database),
-              actor.principalInvestigatorGroups.contains(group.name) else { throw ServerError.forbidden }
-        try actor.checkDataAccess(groupName: group.name)
+              actor.isExactPrincipalInvestigator(groupName: group.name) else { throw ServerError.forbidden }
+        try actor.checkExactDataAccess(groupName: group.name)
         guard actor.tokenExpiresAt.map({ $0 > Date() }) ?? true else { throw ServerError.forbidden }
     }
 
     // swiftlint:disable:next function_parameter_count
-    private static func exportAudit(
+    static func exportAudit(
         _ action: AuditEvent.Action,
-        snapshot: ExportMembership,
+        snapshot: ExportMembership.Header,
         actor: AuthContext,
         study: Study,
         part: String?,
         on database: any Database
     ) async throws {
+        let version = try action == .exportCreated ? ExportScope.auditVersion(snapshot.scope) : part
         let event = AuditEvent(
             context: actor.auditContext,
             action: action,
             scope: .study(studyID: snapshot.studyID, groupID: study.$group.id),
-            target: .init(id: snapshot.id, version: part)
+            target: .init(id: snapshot.id, version: version)
         )
         if action.isDisclosure {
             try await AuditRepository.recordDisclosureIntent(event, on: database)
@@ -37,214 +59,434 @@ extension StudyService {
         }
     }
 
-    private static func capture(
-        studyID: UUID, versions: ExportMembership.Versions, tasks: [TaskExportMember], fence: StudyDataFence, on database: any Database
-    ) async throws -> ExportMembership {
-        try await ExportMembership(
-            studyID: studyID,
-            id: UUID(),
-            capturedAt: Date(),
-            versions: versions,
-            outputs: fence.page.outputs,
-            tasks: tasks,
-            grants: Set(fence.grants.map(\.id)),
-            revisions: Dictionary(grouping: fence.grants, by: \.nodeID).mapValues { $0.map(\.revision) },
-            enrollmentEnds: ExportMembership.ends(fence),
-            receiving: StudyDeviceUnitDisclosure.receivingEvents(Set(fence.page.outputs.map(\.eventID)), studyID: studyID, on: database)
-        )
+    private func maintainExportLease(
+        _ lease: StudyExportExecution.Lease, wait: @Sendable () async throws -> Void
+    ) async throws -> Never {
+        while true {
+            try await wait()
+            try Task.checkCancellation()
+            guard try await renewExportLease(lease) else {
+                throw ServerError.conflict("Export execution lease expired or was replaced")
+            }
+        }
     }
 
-    /// Runs one export transaction. `prefetch` reads object storage after the authority check and before any lock is taken.
-    private func exportTransaction<Value: Sendable>(
+    func liveExportActor(_ study: Study, actor: AuthContext, on database: any Database) async throws -> AuthContext {
+        let live = try await authorizationService.grantorAuthority.fetch(actor.auditContext.actor)
+        guard live.enabled, live.issuer.utf8.elementsEqual(actor.issuer.utf8), live.subject.utf8.elementsEqual(actor.subject.utf8),
+              live.roles.contains(actor.researcherRole) else { throw ServerError.forbidden }
+        let current = try AuthContext(
+            issuer: live.issuer,
+            subject: live.subject,
+            email: actor.email,
+            roles: live.roles,
+            groups: live.groups,
+            researcherRole: actor.researcherRole,
+            participantRole: actor.participantRole,
+            auditConfiguration: AuditConfiguration(applicationRevision: actor.auditContext.applicationRevision),
+            executingClientID: actor.executingClientID,
+            clientAccess: actor.clientAccess,
+            delegationID: actor.delegationID,
+            tokenExpiresAt: actor.tokenExpiresAt,
+            correlationID: actor.auditContext.correlationID
+        )
+        try await Self.exportAuthority(study, actor: current, on: database)
+        return current
+    }
+
+    /// Capture may prefetch objects after checking live authority and before taking the capture locks.
+    func exportTransaction<Value: Sendable>(
         studyID: UUID,
-        prefetch: @escaping @Sendable () async throws -> TaskExportObjects = { TaskExportObjects() },
+        checkLiveBeforeRead: Bool = false,
+        readCommitted: Bool = false,
+        relaysCancellation: Bool = false,
+        prefetch: (@Sendable (StudyArtifactScope) async throws -> TaskExportObjects)? = nil,
         operation: @escaping @Sendable (AuthContext, any Database, any SQLDatabase, TaskExportObjects) async throws -> Value
     ) async throws -> Value {
         let actor = try AuthContext.checkIsResearcher()
         let study = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
         try await Self.exportAuthority(study, actor: actor, on: repository.database)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
-        let objects = try await prefetch()
-        return try await repository.database.transaction { database in
+        let objects: TaskExportObjects
+        if let prefetch {
+            try Task.checkCancellation()
+            _ = try await repository.database.withConnection { database in
+                try await self.liveExportActor(study, actor: actor, on: database)
+            }
+            objects = try await prefetch(.init(studyID: studyID, groupID: study.$group.id))
+            try Task.checkCancellation()
+        } else {
+            objects = TaskExportObjects()
+        }
+        let run: @Sendable (any Database) async throws -> Value = { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            if readCommitted, sql.dialect.name == "postgresql" {
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+            }
+            if checkLiveBeforeRead {
+                _ = try await self.liveExportActor(study, actor: actor, on: database)
+            }
             let result = try await operation(actor, database, sql, objects)
             try await Self.exportAuthority(study, actor: actor, on: database)
             return result
         }
-    }
-
-    /// Creation reads only the publication archives; an existing request reads none.
-    private func creationPrefetch(studyID: UUID, request: UUID) -> @Sendable () async throws -> TaskExportObjects {
-        let artifacts = ArtifactStore(database: repository.database, storage: exportStorage)
-        let database = repository.database
-        return {
-            guard let sql = database as? any SQLDatabase else {
-                return TaskExportObjects()
-            }
-            let existing = try await sql.raw("""
-                SELECT id FROM study_export_jobs WHERE study_id = \(bind: studyID) AND request_id = \(bind: request)
-                """)
-                .all()
-            guard existing.isEmpty else {
-                return TaskExportObjects()
-            }
-            let tasks = try await database.transaction { try await TaskExportMember.select(study: studyID, ids: nil, on: $0) }
-            return try await TaskExportObjects.fetch(tasks, using: artifacts)
+        if prefetch != nil || relaysCancellation {
+            return try await Self.exportCaptureTransaction(on: repository.database, run)
         }
+        return try await TaskClock.transaction(on: repository.database, run)
     }
 
     func createStudyExport(studyID: UUID, input: Components.Schemas.FrozenExportRequest) async throws -> Components.Schemas.FrozenExport {
         let request = try input.requestId.requireId()
-        let prefetch = creationPrefetch(studyID: studyID, request: request)
-        return try await exportTransaction(studyID: studyID, prefetch: prefetch) { actor, database, sql, objects in
-            if let existing = try await sql.raw("""
-                SELECT id FROM study_export_jobs WHERE study_id = \(bind: studyID) AND request_id = \(bind: request)
-                """)
-                    .first() {
-                let id = try existing.decode(column: "id", as: UUID.self)
-                let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
-                guard job.snapshot.versions == input.versions else { throw ServerError.conflict("Export request ID already used") }
-                try await Self.exportAudit(.exportDisclosure, snapshot: job.snapshot, actor: actor, study: job.study, part: "manifest", on: database)
-                return try await job.manifest()
+        let scope = try ExportScope(input.scope)
+        let versions: StudyDataQuery.Versions = input.versions == .history ? .history : .current
+        let prefetch = creationPrefetch(studyID: studyID, request: request, scope: scope)
+        return try await exportTransaction(studyID: studyID, readCommitted: true, prefetch: prefetch) { actor, database, sql, objects in
+            if let id = try await Self.exportID(studyID: studyID, request: request, on: sql) {
+                return try await self.replayCapture(studyID: studyID, id: id, input: input, scope: scope, actor: actor, database: database)
             }
-            let observed = try await TaskExportMember.select(study: studyID, ids: nil, on: database)
-            let fence = try await ExportMembership.selection(
-                study: studyID, versions: input.versions == .history ? .history : .current, ids: nil, tasks: observed, on: database
-            )
+            let query = StudyDataQuery(database: database)
+            let owners = try await query.lockCaptureOwners(studyID: studyID, scope: scope)
             let study = try await self.repository.lockStudy(id: studyID, on: database)
             try await Self.exportAuthority(study, actor: actor, on: database)
-            // Every task member is read again under the participant and enrollment locks.
-            let tasks = try await TaskExportMember.select(study: studyID, ids: nil, on: database)
-            guard tasks == observed else { throw ServerError.conflict("Study tasks changed; retry the same request") }
-            var cache = TaskExportMember.AuthorizationCache()
-            for task in tasks { try await task.authorize(group: study.$group.id, cache: &cache, on: database) }
-            _ = try await self.taskPublications(tasks, objects: objects, on: database)
-            let snapshot = try await Self.capture(studyID: studyID, versions: input.versions, tasks: tasks, fence: fence, on: database)
-            try await self.checkExportRows(fence, studyID: studyID, database: database)
-            let bytes = try JSONEncoder().encode(snapshot)
-            guard let inserted = try await sql.raw("""
-                INSERT INTO study_export_jobs (id, study_id, request_id, membership)
-                VALUES (\(bind: snapshot.id), \(bind: studyID), \(bind: request), \(bind: bytes))
-                ON CONFLICT (study_id, request_id) DO NOTHING RETURNING id
-                """)
-                    .first(), try inserted.decode(column: "id", as: UUID.self) == snapshot.id else {
-                throw ServerError.conflict("Concurrent export creation; retry the same request")
+            try await query.verifyCaptureOwners(owners, studyID: studyID, scope: scope)
+            try Task.checkCancellation()
+            let snapshot = ExportMembership.Header(
+                studyID: studyID,
+                id: UUID(),
+                projectionSeed: UUID(),
+                capturedAt: try TaskOccurrenceStore.microseconds(TaskClock.now()),
+                versions: input.versions,
+                scope: scope.value,
+                subjectOwners: try await scope.sealSubjectOwners(studyID: studyID, on: sql)
+            )
+            var writer = try await StudyExportCaptureStore(sql: sql).begin(snapshot)
+            try await self.captureClinical(versions: versions, scope: scope, owners: owners, query: query, writer: &writer)
+            try await self.captureOmissionEvidence(scope: scope, owners: owners, sql: sql, writer: &writer)
+            if scope.value.tasksAndQuestionnaires {
+                try await self.captureTasks(study: study, scope: scope, owners: owners, objects: objects, query: query, writer: &writer)
             }
-            try await Self.exportAudit(.exportCreated, snapshot: snapshot, actor: actor, study: study, part: nil, on: database)
-            try await Self.exportAudit(.exportDisclosure, snapshot: snapshot, actor: actor, study: study, part: "manifest", on: database)
-            return snapshot.manifest
+            try Task.checkCancellation()
+            try await writer.seal(request: request)
+            try await StudyExportExecution(sql: sql).enqueue(snapshot.id)
+            let live = try await self.liveExportActor(study, actor: actor, on: database)
+            try await Self.exportAudit(.exportCreated, snapshot: snapshot, actor: live, study: study, part: nil, on: database)
+            try await Self.exportAudit(.exportDisclosure, snapshot: snapshot, actor: live, study: study, part: "manifest", on: database)
+            return snapshot.manifest(outputCount: writer.outputCount)
         }
     }
 
-    private func checkExportRows(_ fence: StudyDataFence, studyID: UUID, database: any Database) async throws {
-        let store = StudyDataExportStore(database: database, limits: exportLimits)
-        let query = StudyDataQuery(database: database)
-        let grants = Dictionary(grouping: fence.grants, by: \.nodeID)
-        for (eventID, outputs) in Dictionary(grouping: fence.page.outputs, by: \.eventID) {
-            let event = try await store.retainedEvent(id: eventID)
-            for output in outputs {
-                for grant in grants[output.nodeID] ?? [] {
-                    try await query.requireEveryRowSelected(event, output: output, grant: grant, studyID: studyID, otherwise: .forbidden)
-                }
-            }
-        }
-    }
-
-    private func loadExport(
-        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase
-    ) async throws -> AuthorizedExport {
-        guard let row = try await sql.raw("""
-            SELECT membership FROM study_export_jobs WHERE study_id = \(bind: studyID) AND id = \(bind: id)
-            """)
-                .first() else { throw ServerError.notFound("Export not found") }
-        let snapshot = try JSONDecoder().decode(ExportMembership.self, from: row.decode(column: "membership", as: Data.self))
-        guard snapshot.studyID == studyID, snapshot.id == id else { throw ServerError.unexpectedError }
-        let fence = try await snapshot.currentFence(on: database)
-        let study = try await repository.lockStudy(id: studyID, on: database)
-        try await Self.exportAuthority(study, actor: actor, on: database)
-        try await TaskExportMember.check(snapshot.tasks, study: study, on: database)
-        try await checkExportRows(fence, studyID: studyID, database: database)
-        return AuthorizedExport(snapshot: snapshot, fence: fence, study: study, sql: sql)
-    }
-
-    func withStudyExport<Value: Sendable>(
+    // swiftlint:disable:next function_parameter_count
+    private func replayCapture(
         studyID: UUID,
         id: UUID,
-        part: String,
-        execute: Bool = false,
-        read: @escaping @Sendable (AuthorizedExport) async throws -> Value
-    ) async throws -> Value {
-        let artifacts = ArtifactStore(database: repository.database, storage: exportStorage)
-        let sql = repository.database as? any SQLDatabase
-        let limits = exportLimits
-        let prefetch: @Sendable () async throws -> TaskExportObjects = {
-            guard execute, let sql, let row = try await sql.raw("""
-                SELECT membership FROM study_export_jobs WHERE study_id = \(bind: studyID) AND id = \(bind: id)
-                """)
-                    .first(),
-                  try await sql.raw("SELECT id FROM study_export_files WHERE id = \(bind: id)").all().isEmpty else { return TaskExportObjects() }
-            let snapshot = try JSONDecoder().decode(ExportMembership.self, from: row.decode(column: "membership", as: Data.self))
-            return try await TaskExportObjects.fetch(snapshot.tasks, using: artifacts, responseBudget: limits.pageBytes)
+        input: Components.Schemas.FrozenExportRequest,
+        scope: ExportScope,
+        actor: AuthContext,
+        database: any Database
+    ) async throws -> Components.Schemas.FrozenExport {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
+        guard job.snapshot.versions == input.versions,
+              try ExportScope.sameSelection(job.snapshot.scope, scope.value) else {
+            throw ServerError.conflict("Export request ID already used")
         }
-        return try await exportTransaction(studyID: studyID, prefetch: prefetch) { actor, database, sql, objects in
-            let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
-            if execute, try await job.manifest().status == .queued {
-                try await self.execute(job, studyID: studyID, actor: actor, objects: objects, on: database)
-            }
-            let value = try await read(job)
-            try await Self.exportAudit(.exportDisclosure, snapshot: job.snapshot, actor: actor, study: job.study, part: part, on: database)
-            return value
-        }
-    }
-
-    /// Reads the exact archived definitions of every revision the task members name.
-    private func taskPublications(
-        _ tasks: [TaskExportMember], objects: TaskExportObjects, on database: any Database
-    ) async throws -> [UUID: TaskExportPublication] {
-        let artifacts = ArtifactStore(database: database, storage: exportStorage)
-        var result: [UUID: TaskExportPublication] = [:]
-        for (id, members) in Dictionary(grouping: tasks.map(\.instrument), by: \.publicationID) {
-            result[id] = try await TaskExportPublication.load(members, objects: objects, using: artifacts)
-        }
-        return result
-    }
-
-    /// Writes the export file once, under the transaction that rechecked every member.
-    private func execute(
-        _ job: AuthorizedExport, studyID: UUID, actor: AuthContext, objects: TaskExportObjects, on database: any Database
-    ) async throws {
-        let page = try await StudyDataExportStore(database: database, limits: exportLimits).page(
-            studyID: studyID,
-            versions: job.snapshot.versions == .history ? .history : .current,
-            evidence: job.fence,
-            recordedAt: job.snapshot.capturedAt,
-            frozen: job.snapshot
+        let manifest = try await job.manifest()
+        let live = try await self.liveExportActor(job.study, actor: actor, on: database)
+        try await Self.exportAudit(
+            .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
         )
-        var file = try FrozenExportFile(snapshot: job.snapshot, page: page)
+        return manifest
+    }
+
+    func loadExport(
+        studyID: UUID, id: UUID, actor: AuthContext, on database: any Database, sql: any SQLDatabase, lease: StudyExportExecution.Lease? = nil
+    ) async throws -> AuthorizedExport {
+        let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
+        return try await authorizeExport(receipt, actor: actor, on: database, sql: sql, lease: lease)
+    }
+
+    nonisolated(nonsending) func authorizeExport(
+        _ receipt: StudyExportCaptureStore.Receipt,
+        actor: AuthContext,
+        on database: any Database,
+        sql: any SQLDatabase,
+        lease: StudyExportExecution.Lease? = nil,
+        consumer: ClinicalGrantConsumer = { _, _, _, _ in }
+    ) async throws -> AuthorizedExport {
+        let header = receipt.header
+        let scope = try ExportScope(header.scope)
+        let studyID = header.studyID
+        let query = StudyDataQuery(database: database)
+        let store = StudyExportCaptureStore(sql: sql, lease: lease)
+        try await query.lockFrozenOwners(header, scope: scope)
+        let study = try await repository.lockStudy(id: studyID, on: database)
+        try await Self.exportAuthority(study, actor: actor, on: database)
+        try await store.verifyOmissionEvidence(receipt, scope: scope)
+        let pauses = if scope.value.tasksAndQuestionnaires {
+            try await TaskExportMember.PauseHistory.load(study: studyID, capturedAt: header.capturedAt, on: database)
+        } else {
+            TaskExportMember.PauseHistory(intervals: [], capturedAt: header.capturedAt)
+        }
+        var outputCount = 0
+        try await StudyExportCaptureStore.Replay.with { replay in
+            try await store.forEachTaskPage(receipt, replay: replay) { tasks in
+                try await TaskExportMember.check(tasks, study: study, scope: scope, pauses: pauses, on: database)
+                outputCount += tasks.reduce(0) { $0 + ($1.completion == nil ? 1 : 2) }
+            }
+            let pass = ClinicalPass(header: header, scope: scope, query: query)
+            try await store.forEachClinicalBatch(receipt, replay: replay) { batch in
+                try await self.authorizeClinicalBatch(batch, in: pass, consumer: consumer)
+                outputCount += batch.reduce(0) { $0 + $1.event.outputs.count }
+            }
+        }
+        guard outputCount == receipt.outputCount else { throw ServerError.unexpectedError }
+        return AuthorizedExport(
+            snapshot: header,
+            outputCount: outputCount,
+            study: study,
+            sql: sql,
+            pageBytes: exportLimits.pageBytes
+        )
+    }
+
+    func queueStudyExport(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
+        try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+            let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
+            let live = try await self.liveExportActor(job.study, actor: actor, on: database)
+            if try await job.manifest().status == .queued, try await StudyExportDispatch(sql: sql).enqueue(id, by: live) {
+                try await Self.exportAudit(
+                    .exportPreparationRequested, snapshot: job.snapshot, actor: live, study: job.study, part: nil, on: database
+                )
+            }
+            let manifest = try await job.manifest()
+            try await Self.exportAudit(
+                .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
+            )
+            return manifest
+        }
+    }
+
+    func executeStudyExport(
+        studyID: UUID,
+        id: UUID,
+        dispatch: StudyExportDispatch.Candidate? = nil,
+        archiveSegmentSize: Int = StudyExportArchiveStorage.segmentSize,
+        waitForHeartbeat: @escaping @Sendable () async throws -> Void = {
+            try await Task.sleep(for: .seconds(StudyExportExecution.leaseSeconds / 5))
+        }
+    ) async throws -> Components.Schemas.FrozenExport {
+        let discloseManifest = dispatch == nil
+        let start = try await startExportExecution(studyID: studyID, id: id, dispatch: dispatch)
+        let render: ExportRender
+        switch start {
+        case .ready(let manifest): return manifest
+        case .render(let claimed): render = claimed
+        }
+        guard let sql = repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let execution = StudyExportExecution(sql: sql)
+        do {
+            let ready = try await withThrowingTaskGroup(of: PreparedExport.self) { workers in
+                workers.addTask {
+                    try await self.renderExport(render, segmentSize: archiveSegmentSize)
+                }
+                workers.addTask {
+                    try await self.maintainExportLease(render.lease, wait: waitForHeartbeat)
+                }
+                defer { workers.cancelAll() }
+                guard let result = try await workers.next() else { throw ServerError.unexpectedError }
+                return result
+            }
+            // The group has joined both children, including any in-flight renewal.
+            // Publication renews inside its own transaction after the heartbeat has stopped.
+            return try await publishExport(ready, studyID: studyID, lease: render.lease, discloseManifest: discloseManifest)
+        } catch {
+            // Both workers have stopped. The locator survives cancellation, ambiguous commits and late PUTs.
+            try? await execution.release(render.lease)
+            // The worker can observe a committed file on its next iteration without disclosing it.
+            guard discloseManifest, let recovered = try await recoverStudyExport(studyID: studyID, lease: render.lease) else { throw error }
+            return recovered
+        }
+    }
+
+    private func startExportExecution(
+        studyID: UUID, id: UUID, dispatch: StudyExportDispatch.Candidate?
+    ) async throws -> ExportExecutionStart {
+        try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+            let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
+            let manifest = try await job.manifest()
+            if manifest.status == .ready {
+                if dispatch == nil {
+                    let live = try await self.liveExportActor(job.study, actor: actor, on: database)
+                    try await Self.exportAudit(
+                        .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
+                    )
+                }
+                return .ready(manifest)
+            }
+            let schedule = StudyExportDispatch(sql: sql)
+            if let dispatch {
+                guard dispatch.jobID == id, dispatch.studyID == studyID, try await schedule.lockEligible(dispatch) else {
+                    throw ServerError.conflict("Export preparation request changed")
+                }
+            } else {
+                try await schedule.lockForForegroundClaim(id)
+            }
+            guard let lease = try await StudyExportExecution(sql: sql).claim(id) else {
+                throw ServerError.conflict("Export execution is already active")
+            }
+            return .render(ExportRender(lease: lease, snapshot: job.snapshot, outputCount: job.outputCount, group: job.study.$group.id))
+        }
+    }
+
+    /// A failed commit acknowledgment can leave this attempt's immutable file published.
+    /// Recheck authority and audit the disclosure in a new transaction before returning it.
+    func recoverStudyExport(studyID: UUID, lease: StudyExportExecution.Lease) async throws -> Components.Schemas.FrozenExport? {
+        try Task.checkCancellation()
+        return try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+            guard try await StudyExportExecution(sql: sql).isPublished(lease) else {
+                return nil
+            }
+            let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql)
+            let manifest = try await job.manifest()
+            guard manifest.status == .ready else { throw ServerError.unexpectedError }
+            let live = try await self.liveExportActor(job.study, actor: actor, on: database)
+            try await Self.exportAudit(
+                .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
+            )
+            return manifest
+        }
+    }
+
+    private func renderExport(_ render: ExportRender, segmentSize: Int) async throws -> PreparedExport {
+        let sink = try StudyExportArchiveSink(
+            storage: exportStorage, jobID: render.lease.jobID, attemptID: render.lease.attemptID, segmentSize: segmentSize
+        )
+        // Rendering only prepares private bytes. Publication obtains its own authorization fence.
+        var file = try await buildFile(render)
+        try await file.writeArchive(to: sink)
+        return try await PreparedExport(file: file, content: sink.finish())
+    }
+
+    private func publishExport(
+        _ ready: PreparedExport, studyID: UUID, lease: StudyExportExecution.Lease, discloseManifest: Bool
+    ) async throws -> Components.Schemas.FrozenExport {
+        try Task.checkCancellation()
+        return try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+            let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql, lease: lease)
+            try Task.checkCancellation()
+            try await ready.file.insert(content: ready.content, on: database)
+            // The ready row is still private. A requester who lost access while the index
+            // was written must roll back the ready row and all its index evidence.
+            let live = try await self.liveExportActor(job.study, actor: actor, on: database)
+            try Task.checkCancellation()
+            try await Self.exportAudit(.exportExecuted, snapshot: job.snapshot, actor: live, study: job.study, part: nil, on: database)
+            let result = try await job.manifest()
+            if discloseManifest {
+                try await Self.exportAudit(
+                    .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
+                )
+            }
+            return result
+        }
+    }
+
+    private func buildFile(_ render: ExportRender) async throws -> FrozenExportFile {
+        let studyID = render.snapshot.studyID
+        // The transaction body runs in another task and does not see the caller's task-local values.
+        let began = Self.renderTransactionBegan
+        // Fluent runs the transaction body in its own task. A lost lease must still stop rendering.
+        var file = try await exportTransaction(studyID: studyID, relaysCancellation: true) { actor, database, sql, _ in
+            try await began()
+            let snapshot = render.snapshot
+            let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: snapshot.id)
+            var clinical = try FrozenExportFile(snapshot: snapshot, outputCount: render.outputCount)
+            let authorized = try await self.renderClinical(receipt, actor: actor, on: database, sql: sql, into: &clinical)
+            guard authorized.outputCount == render.outputCount else { throw ServerError.unexpectedError }
+            try await clinical.renderOmissions(jobID: snapshot.id, on: sql)
+            return clinical
+        }
+        try await renderTaskPages(into: &file, render: render)
+        return file
+    }
+
+    /// Projects each captured event from its verified grant pages while the authorization transaction holds its locks.
+    nonisolated(nonsending) func renderClinical(
+        _ receipt: StudyExportCaptureStore.Receipt,
+        actor: AuthContext,
+        on database: any Database,
+        sql: any SQLDatabase,
+        into file: inout FrozenExportFile
+    ) async throws -> AuthorizedExport {
+        let header = receipt.header
+        let versions: StudyDataQuery.Versions = header.versions == .history ? .history : .current
+        var pending: StudyExportClinicalRecord?
+        let authorized = try await authorizeExport(receipt, actor: actor, on: database, sql: sql) { event, retained, grants, last in
+            var record = try pending ?? StudyExportClinicalRecord(event, header: header)
+            pending = nil
+            guard record.eventID == event.outputs.first?.eventID else { throw ServerError.unexpectedError }
+            try record.append(grants)
+            guard last else {
+                pending = record
+                return
+            }
+            let projected = try record.project(retained, versions: versions)
+            try file.append(clinical: projected, outputs: event.outputs, header: header, revisions: record.revisions(node:))
+        }
+        guard pending == nil else { throw ServerError.unexpectedError }
+        return authorized
+    }
+
+    private func renderTaskPages(into file: inout FrozenExportFile, render: ExportRender) async throws {
+        let database = repository.database
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let artifacts = ArtifactStore(database: database, storage: exportStorage)
-        let publications = try await taskPublications(job.snapshot.tasks, objects: objects, on: database)
-        for (id, publication) in publications.sorted(by: { $0.value.revision < $1.value.revision }) {
-            let line = try StudyTaskProjection.definitions(publication, study: studyID, publicationID: id, maximumBytes: exportLimits.bundleBytes)
-            try file.append(definitions: line, publication: id, revision: publication.revision, limit: exportLimits.pageBytes)
-        }
-        for task in job.snapshot.tasks {
-            guard let publication = publications[task.instrument.publicationID],
-                  let questionnaire = publication.questionnaires[task.instrument.componentID] else { throw ServerError.unexpectedError }
-            let pins = try StudyTaskDefinitions.resolve(
-                publication.graph,
-                study: studyID,
-                revision: task.instrument.revision,
-                component: task.instrument.componentID,
-                questionnaire: questionnaire.canonical
+        let store = StudyExportCaptureStore(sql: sql)
+        let studyID = render.snapshot.studyID
+        let receipt = try await store.receipt(studyID: studyID, id: render.snapshot.id)
+        var rendered: Int64 = 0
+        var after = 0
+        while let revision = try await store.nextTaskRevision(receipt, after: after) {
+            try Task.checkCancellation()
+            let instruments = try await store.taskInstruments(receipt, revision: revision)
+            guard let id = instruments.first?.publicationID else { throw ServerError.unexpectedError }
+            let publication = try await TaskExportPublication.load(instruments, group: render.group, using: artifacts)
+            let definitions = try StudyTaskProjection.definitions(publication, publicationID: id)
+            try file.append(
+                definitions: definitions,
+                publication: id,
+                revision: revision,
+                originalQuestionnaires: publication.questionnaires.mapValues(\.bytes)
             )
-            let response = try await task.acceptedResponse(group: job.study.$group.id, objects: objects, using: artifacts)
-            let line = try StudyTaskProjection.delivery(
-                task, pins: pins, questionnaire: questionnaire.canonical, response: response, maximumBytes: exportLimits.bundleBytes
-            )
-            try file.append(task: task, line: line, limit: exportLimits.pageBytes)
+            try await StudyExportCaptureStore.Replay.with { replay in
+                try await store.forEachTaskPage(receipt, replay: replay, revision: revision) { tasks in
+                    for task in tasks {
+                        try Task.checkCancellation()
+                        let projection = try await self.taskDelivery(task, publication: publication, render: render, using: artifacts)
+                        try file.append(task: task, projection: projection)
+                        rendered += 1
+                    }
+                }
+            }
+            after = revision
         }
-        file.finish()
-        try await file.insert(id: job.snapshot.id, on: job.sql)
-        try await Self.exportAudit(.exportExecuted, snapshot: job.snapshot, actor: actor, study: job.study, part: nil, on: database)
+        guard rendered == receipt.taskCount else { throw ServerError.unexpectedError }
+    }
+
+    private func taskDelivery(
+        _ task: TaskExportMember, publication: TaskExportPublication, render: ExportRender, using artifacts: ArtifactStore
+    ) async throws -> StudyExportProjection {
+        guard let questionnaire = publication.questionnaires[task.instrument.componentID] else { throw ServerError.unexpectedError }
+        let pins = try StudyTaskDefinitions.resolve(
+            publication.graph,
+            study: task.instrument.studyID,
+            revision: task.instrument.revision,
+            component: task.instrument.componentID,
+            questionnaire: questionnaire.canonical
+        )
+        let response = try await task.acceptedResponse(group: render.group, using: artifacts)
+        return try StudyTaskProjection.deliveryProjection(
+            task, pins: pins, questionnaire: questionnaire.canonical, response: response
+        )
     }
 }

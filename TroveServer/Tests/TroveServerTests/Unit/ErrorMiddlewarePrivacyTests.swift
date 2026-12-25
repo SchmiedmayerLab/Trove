@@ -37,7 +37,7 @@ struct ErrorMiddlewarePrivacyTests {
         var logLevel: Logger.Level = .trace
 
         func log(event: LogEvent) {
-            let entry = "\(event.message) \(metadata) \(event.metadata ?? [:])"
+            let entry = "\(event.level) \(event.message) \(metadata) \(event.metadata ?? [:])"
             capture.entries.withLock { $0.append(entry) }
         }
 
@@ -85,5 +85,26 @@ struct ErrorMiddlewarePrivacyTests {
         #expect(entries.count == 1)
         #expect(entries.allSatisfy { !$0.contains(sentinel) })
         #expect(entries.allSatisfy { $0.contains("submitConsent") && $0.contains("errorType") })
+    }
+    @Test(arguments: [true, false])
+    func onlyAClockDeferralCarriesItsRetryTimeAndIsLoggedAsANotice(deferred: Bool) async throws {
+        let capture = LogCapture()
+        let logger = Logger(label: "deferral-test") { _ in CapturingLogHandler(capture: capture) }
+        let now = Date()
+        let error = deferred
+            ? TroveServer.ServerError.deferred(until: now.addingTimeInterval(59.5), asOf: now, title: "Synthetic Deferral", detail: "private-detail")
+            : FHIRValidationClient.unavailable
+        let (response, body) = try await ErrorMiddleware(logger: logger).intercept(
+            HTTPRequest(method: .post, scheme: "https", authority: "example.test", path: "/events"),
+            body: nil,
+            metadata: ServerRequestMetadata(),
+            operationID: "submitEvent"
+        ) { _, _, _ in throw error }
+        #expect(response.status == .serviceUnavailable)
+        #expect(response.headerFields[.retryAfter] == (deferred ? "60" : nil))
+        #expect(try await !String(collecting: #require(body), upTo: 4096).contains("private-detail"))
+        let entries = capture.entries.withLock { $0 }
+        #expect(entries.count == 1)
+        #expect(entries.first?.hasPrefix(deferred ? "notice" : "error") == true)
     }
 }

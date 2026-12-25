@@ -4,6 +4,7 @@
 import { downloadBlob } from "@/utils/downloadBlob";
 import { ApiError, apiSessionSignal } from "../api/client";
 import { getStudyRecording } from "../api/generated/sdk.gen";
+import { browserSavePicker } from "./browserSavePicker";
 import {
   recordingFileExtension,
   recordingOriginalMediaHeaderMatches,
@@ -14,18 +15,8 @@ import { studyRecordingSchema, type StudyRecording } from "./studyRecordings";
 export const recordingFallbackByteLimit = 64 * 1024 * 1024;
 export const recordingFallbackCapacityMessage = `This browser can save recordings up to ${recordingFallbackByteLimit / 1024 / 1024} MiB. For larger recordings, use the Trove CLI or a browser with streaming file saves.`;
 
-type SavePicker = (options: {
-  suggestedName: string;
-  types: Array<{ description: string; accept: Record<string, string[]> }>;
-}) => Promise<FileSystemFileHandle>;
-
-const savePicker = (): SavePicker | undefined =>
-  typeof window === "undefined" ? undefined : (
-    (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker
-  );
-
 export const supportsStreamingRecordingSave = (): boolean =>
-  typeof savePicker() === "function";
+  typeof browserSavePicker() === "function";
 
 class RecordingCapacityError extends Error {}
 
@@ -38,7 +29,7 @@ export const downloadStudyRecording = async (
   const recording = studyRecordingSchema.parse(requested);
   const signal = AbortSignal.any([cancellation, apiSessionSignal()]);
   signal.throwIfAborted();
-  const picker = savePicker();
+  const picker = browserSavePicker();
   if (!picker && recording.byteCount > recordingFallbackByteLimit) {
     throw new RecordingCapacityError();
   }

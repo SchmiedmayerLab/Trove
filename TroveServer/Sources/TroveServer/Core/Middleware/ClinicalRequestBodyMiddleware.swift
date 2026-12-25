@@ -12,11 +12,51 @@ import OpenAPIRuntime
 import TroveAPIServer
 
 
+/// The generated optional fields treat JSON null as omission. Validate presence before forwarding
+/// the original bytes to the generated decoder, which still owns value decoding.
+private struct ExportScopePresence: Decodable {
+    private enum CodingKeys: String, CodingKey { case scope }
+
+    private struct Scope: Decodable {
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case measurementTypes, start, end, subjectIds
+        }
+
+        init(from decoder: any Decoder) throws {
+            let scope = try decoder.container(keyedBy: CodingKeys.self)
+            for key in CodingKeys.allCases where scope.contains(key) {
+                if try scope.decodeNil(forKey: key) { throw ServerError.invalidRequestBody }
+            }
+            _ = try scope.decodeIfPresent([Selector].self, forKey: .measurementTypes)
+        }
+    }
+
+    private struct Selector: Decodable {
+        private enum CodingKeys: String, CodingKey { case sourceTypeIdentifier }
+
+        init(from decoder: any Decoder) throws {
+            let selector = try decoder.container(keyedBy: CodingKeys.self)
+            if selector.contains(.sourceTypeIdentifier) {
+                _ = try selector.decode(String.self, forKey: .sourceTypeIdentifier)
+            }
+        }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let request = try decoder.container(keyedBy: CodingKeys.self)
+        if request.contains(.scope) {
+            _ = try request.decode(Scope.self, forKey: .scope)
+        }
+    }
+}
+
+
 /// Bound ingestion envelopes and scenario requests before generated JSON decoding; authentication runs first.
 struct ClinicalRequestBodyMiddleware: ServerMiddleware {
     static let scenarioBytes = 4 * 1024 * 1024
     /// Holds the 128 entries a submission may carry. The app keeps the reasons of one entry within 22,000 bytes.
     static let omissionBytes = 8 * 1024 * 1024
+    private static let exportBytes = 2 * 1024 * 1024
     private static let participantLimits = [
         Operations.StartTaskSession.id: 4096,
         Operations.DeclareParticipantRecordingTransfer.id: RecordingTransferDeclaration.maximumBytes,
@@ -40,6 +80,8 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
             return try await next(request, authoringBody(body, operationID: operationID), metadata)
         case Operations.UploadParticipantRecordingTransfer.id:
             return try await next(request, recordingBody(request, body: body), metadata)
+        case Operations.CreateStudyExport.id:
+            return try await next(request, exportBody(body), metadata)
         case Operations.PostParticipantSourcesSourceIdEvents.id, Operations.SubmitParticipantEventBatch.id,
              Operations.SubmitParticipantRecordBundle.id:
             limit = limits.envelopeBytes
@@ -66,6 +108,17 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         // Leave room for a base64 document envelope or a proposal with citations and scenarios.
         let limit = operationID == Operations.CreateAuthoringJob.id ? 352 * 1024 : 2 * 1024 * 1024
         return HTTPBody(try await collect(body, upTo: limit, participantOnly: false))
+    }
+
+    private func exportBody(_ body: HTTPBody?) async throws -> HTTPBody {
+        _ = try AuthContext.checkIsResearcher()
+        let bytes = try await collect(body, upTo: Self.exportBytes, participantOnly: false)
+        do {
+            _ = try JSONDecoder().decode(ExportScopePresence.self, from: bytes)
+        } catch {
+            throw ServerError.invalidRequestBody
+        }
+        return HTTPBody(bytes)
     }
 
     private func collect(_ body: HTTPBody?, upTo limit: Int, participantOnly: Bool) async throws -> Data {

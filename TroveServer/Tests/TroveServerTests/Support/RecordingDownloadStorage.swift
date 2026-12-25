@@ -12,21 +12,35 @@ import Foundation
 
 /// Small deterministic storage double; large streaming behavior requires separate evidence.
 actor RecordingDownloadStorage: BufferedTestObjectStorageProvider {
-    private let storage = InMemoryObjectStorageProvider()
+    private let storage: any ObjectStorageProvider
     private var action: (@Sendable () async throws -> Void)?
-    private(set) var reads = 0
+    private var uploadAction: (@Sendable () async throws -> Void)?
+    private(set) var readKeys: [String] = []
+    var reads: Int { readKeys.count }
+    var hasPendingUploadAction: Bool { uploadAction != nil }
+
+    init(storage: any ObjectStorageProvider = InMemoryObjectStorageProvider()) {
+        self.storage = storage
+    }
 
     func reset(afterRead action: (@Sendable () async throws -> Void)? = nil) {
-        reads = 0
+        readKeys.removeAll()
         self.action = action
     }
 
+    func beforeNextUpload(_ action: @escaping @Sendable () async throws -> Void) {
+        uploadAction = action
+    }
+
     func uploadBuffered(data: Data, key: String, contentType: String) async throws {
+        let action = uploadAction
+        uploadAction = nil
+        try await action?()
         try await storage.upload(data: data, key: key, contentType: contentType)
     }
 
     func downloadBuffered(key: String, maximumBytes: Int) async throws -> Data {
-        reads += 1
+        readKeys.append(key)
         let bytes = try await storage.download(key: key, maximumBytes: maximumBytes)
         let action = self.action
         self.action = nil

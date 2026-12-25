@@ -72,6 +72,8 @@ omission entry that names the record, its stream, its measured interval and the
 converter's reason, never its values. Clinical documents and SensorKit batches stop
 their stream instead and stay on the device for a later version of the app. A
 record converted without some of its fields is collected and reported the same way.
+Researchers see each study's omissions, counted by stream and reason, next to its
+data.
 
 The server keeps one logical source per participant and native repository.
 Each installation registers its own credential and recovers the server-held

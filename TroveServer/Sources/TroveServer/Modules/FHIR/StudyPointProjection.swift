@@ -22,14 +22,14 @@ enum StudyPointProjection {
 
     struct Result: Sendable {
         let id: UUID
-        let json: Data
+        var json: Data { get throws { try document.encoded() } }
         let document: StudyProjectionJSON
-        let sourceRecord: BusinessIdentifier
-        let sourceVersion: BusinessIdentifier
         let entries: [EntryLineage]
-        /// This policy is part of the result's interpretation, not a producer conformance claim.
-        let policy = "study-point-view-v1"
+        var policy: String { StudyPointProjection.policy }
     }
+
+    /// This policy is part of the result's interpretation, not a producer conformance claim.
+    static let policy = "study-point-view-v1"
 
     static func project(
         _ event: ValidatedExchangeEvent,
@@ -38,7 +38,8 @@ enum StudyPointProjection {
         receivesDeviceUnitIdentifiers: Bool,
         id: UUID = UUID(),
         recordingURLs: [String: String] = [:],
-        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
+        identity: StudyProjectionIdentity? = nil,
+        filtersClinicalOutputs: Bool = false
     ) throws -> Result {
         do {
             let record = try ExchangeRecord(validating: event.rawBytes)
@@ -49,40 +50,41 @@ enum StudyPointProjection {
             )
             guard record.kind == .active, !outputs.isEmpty, Set(recordingURLs.keys).isSubset(of: outputs),
                   outputs.isSubset(of: Set(point.outputs.map(\.fullURL))) else { throw FHIRValidationClient.invalid }
-            try FHIRWorkoutProjection.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
-            try FHIRHealthKitECGBoundary.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
-            let resources = try index(StudyProjectionJSON.read(record))
+            // Scoped frozen exports may subset an already accepted event. Custody validation and
+            // grant completeness still apply to the original event before any output is eligible.
+            if !filtersClinicalOutputs {
+                try FHIRWorkoutProjection.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
+                try FHIRHealthKitECGBoundary.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
+            }
             let transform = StudyPointResourceProjection(
-                resources: resources,
+                resources: try index(StudyProjectionJSON.read(record)),
                 subject: subject,
                 outputs: outputs,
                 recordingURLs: recordingURLs,
-                receivesDeviceUnitIdentifiers: receivesDeviceUnitIdentifiers
+                receivesDeviceUnitIdentifiers: receivesDeviceUnitIdentifiers,
+                filtersClinicalOutputs: filtersClinicalOutputs
             )
             let selected = try closure(outputs: outputs, provenance: record.version.fullURL, transform: transform)
-            let addresses = selected.keys.sorted().map { ($0, "urn:uuid:" + UUID().uuidString.lowercased()) }
+            let addresses = selected.keys.map { (original: $0, derived: StudyProjectionIdentity.entryURL(identity: identity, originalAddress: $0)) }
+            // Frozen entry positions must not follow custody addresses across captures.
+            let ordered = addresses.sorted { identity == nil ? $0.original < $1.original : $0.derived < $1.derived }
             let mapping = Dictionary(uniqueKeysWithValues: addresses)
-            let entries = try addresses.map { original, derived in
-                try entry(original: original, derived: derived, resources: selected, mapping: mapping)
-            }
+            let entries = try ordered.map { try entry(original: $0.original, derived: $0.derived, resources: selected, mapping: mapping) }
             let bundle: StudyProjectionJSON = try .object([
                 "resourceType": .string("Bundle"), "id": .string(id.uuidString.lowercased()), "type": .string("collection"),
                 "meta": .object(["tag": .array([StudyPointResourceProjection.subsetTag])]),
                 "entry": .array(entries)
             ])
-            let lineage = addresses.map { original, derived in
+            let lineage = ordered.map { original, derived in
                 EntryLineage(
                     originalFullURL: original,
                     derivedFullURL: derived,
-                    sourceProfiles: resources[original]?["meta"]?["profile"]?.array?.compactMap(\.string) ?? []
+                    sourceProfiles: transform.resources[original]?["meta"]?["profile"]?.array?.compactMap(\.string) ?? []
                 )
             }
             return try .init(
                 id: id,
-                json: bundle.encoded(maximumBytes: maximumBytes),
                 document: bundle,
-                sourceRecord: record.sourceRecord,
-                sourceVersion: record.version.identifier.identifier,
                 entries: lineage
             )
         } catch let error as StudyProjectionJSON.Failure {

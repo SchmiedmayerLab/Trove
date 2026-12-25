@@ -8,6 +8,10 @@
 
 import { env } from "../env";
 import { client } from "./generated/client.gen";
+import {
+  boundStudyExportResponse,
+  validateStudyExportRoute,
+} from "./studyExportTransport";
 
 /**
  * Structured API error based on RFC 7807 Problem Details.
@@ -35,9 +39,17 @@ export class ApiError extends Error {
 }
 
 type AccessTokenProvider = () => Promise<string | undefined>;
-const apiOrigin = new URL(env.VITE_API_BASE_PATH).origin;
+const apiBase = `${env.VITE_API_BASE_PATH}/api/v0`;
+const apiOrigin = new URL(apiBase).origin;
+const closeSessionURL = new URL(
+  `${apiBase}/exports/browser-downloads/close-session`,
+).href;
+const callerSignals = new WeakMap<Request, AbortSignal>();
 
-const createSession = (provider: AccessTokenProvider | undefined) => {
+const createSession = (
+  provider: AccessTokenProvider | undefined,
+  currentToken?: () => string | undefined,
+) => {
   const controller = new AbortController();
   let refresh: Promise<string | undefined> | undefined;
   const check = () => controller.signal.throwIfAborted();
@@ -47,13 +59,37 @@ const createSession = (provider: AccessTokenProvider | undefined) => {
     if (new URL(original.url).origin !== apiOrigin) {
       throw new Error("API requests must use the configured origin");
     }
+    // Keep the caller's signal through token renewal. A Request's dependent
+    // signal travels through several native copies before reaching this point.
+    const callerSignal =
+      init?.signal ??
+      (input instanceof Request ? callerSignals.get(input) : undefined);
+    const signal = AbortSignal.any([
+      original.signal,
+      controller.signal,
+      ...(callerSignal ? [callerSignal] : []),
+    ]);
     const request = new Request(original, {
       redirect: "error",
-      signal: AbortSignal.any([original.signal, controller.signal]),
+      signal,
     });
-    request.signal.throwIfAborted();
+    signal.throwIfAborted();
     request.headers.delete("Authorization");
-    if (provider) {
+    if (request.method === "POST" && request.url === closeSessionURL) {
+      // Sign-out must reach the fence even when proactive refresh is unavailable.
+      const token = currentToken?.();
+      if (!token) {
+        throw new ApiError({ title: "Authentication Required", status: 401 });
+      }
+      request.headers.set("Authorization", `Bearer ${token}`);
+    } else if (!provider && currentToken) {
+      throw new DOMException("The dashboard session expired.", "AbortError");
+    } else if (provider) {
+      if (refresh && currentToken) {
+        // A request joining a pending renewal still requires the same session.
+        currentToken();
+        check();
+      }
       refresh ??= Promise.resolve()
         .then(() => {
           check();
@@ -66,14 +102,14 @@ const createSession = (provider: AccessTokenProvider | undefined) => {
       const token = await new Promise<string | undefined>((resolve, reject) => {
         const cancelled = () =>
           reject(new DOMException("The request was cancelled.", "AbortError"));
-        request.signal.addEventListener("abort", cancelled, { once: true });
+        signal.addEventListener("abort", cancelled, { once: true });
         void pending.then(
           (value) => {
-            request.signal.removeEventListener("abort", cancelled);
+            signal.removeEventListener("abort", cancelled);
             resolve(value);
           },
           (error: unknown) => {
-            request.signal.removeEventListener("abort", cancelled);
+            signal.removeEventListener("abort", cancelled);
             reject(
               error instanceof Error ? error : (
                 new Error("Token refresh failed")
@@ -88,7 +124,7 @@ const createSession = (provider: AccessTokenProvider | undefined) => {
       }
       request.headers.set("Authorization", `Bearer ${token}`);
     }
-    request.signal.throwIfAborted();
+    signal.throwIfAborted();
     const response = await globalThis.fetch(request);
     check();
     return response;
@@ -107,15 +143,17 @@ export const apiSessionSignal = (): AbortSignal => session.controller.signal;
  */
 export const setAccessTokenProvider = (
   provider: AccessTokenProvider | undefined,
+  currentToken?: () => string | undefined,
 ) => {
   session.controller.abort();
-  session = createSession(provider);
+  session = createSession(provider, currentToken);
   client.setConfig({ fetch: session.fetch });
+  return session.controller.signal;
 };
 
 // Configure the base URL for all API requests
 client.setConfig({
-  baseUrl: `${env.VITE_API_BASE_PATH}/api/v0`,
+  baseUrl: apiBase,
   fetch: session.fetch,
 });
 
@@ -125,6 +163,7 @@ client.interceptors.request.use((request, options) => {
   if (options.fetch !== session.fetch) {
     throw new DOMException("The authentication session changed.", "AbortError");
   }
+  validateStudyExportRoute(options.url, options.path);
   const current = session;
   const guardResponse =
     (callback: typeof options.responseValidator) => async (data: unknown) => {
@@ -135,10 +174,16 @@ client.interceptors.request.use((request, options) => {
     };
   options.responseValidator = guardResponse(options.responseValidator);
   options.responseTransformer = guardResponse(options.responseTransformer);
-  return new Request(request, {
+  const guardedRequest = new Request(request, {
     signal: AbortSignal.any([request.signal, current.controller.signal]),
   });
+  if (options.signal) callerSignals.set(guardedRequest, options.signal);
+  return guardedRequest;
 });
+
+client.interceptors.response.use((response, request, options) =>
+  boundStudyExportResponse(options.url, response, request.signal),
+);
 
 // Error interceptor: wraps RFC 7807 Problem Details responses into ApiError
 client.interceptors.error.use(

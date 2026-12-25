@@ -78,6 +78,19 @@ struct ProfileBoundaryTests {
         }
     }
 
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires an isolated PostgreSQL test database"))
+    func dateOfBirthKeepsItsDayWhateverTheDatabaseTimeZone() async throws {
+        try await TestApp.withApp { app, _ in
+            let (admin, name) = try TestDatabase.postgresObserver(for: app)
+            try await admin.raw("ALTER DATABASE \(ident: name) SET TimeZone TO 'America/Los_Angeles'").run()
+            try await TestDatabase.withRestartedApplication(app) { restarted in
+                let participant = try await ParticipantFixtures.createParticipant(on: restarted.db)
+                let stored = try #require(try await Participant.find(participant.requireId(), on: restarted.db))
+                #expect(try Components.Schemas.ParticipantProfile(stored).dateOfBirth == "2000-01-15")
+            }
+        }
+    }
+
     @Test(arguments: ["2000-1-15", "2000-02-30"])
     func invalidProfileUpdateLeavesStoredDataUnchanged(value: String) async throws {
         try await TestApp.withApp(token: .participant(subject: "profile-boundary")) { app, token in
