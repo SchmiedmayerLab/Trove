@@ -461,7 +461,8 @@ reported and the wait continues.
 If an apply of `argocd`, `cluster-closed`, `candidate-staging`, `certificate-issuance` or `cluster` ends without
 `apply-completed`, correct the reported cause and repeat the same `apply` command with its record and approval. When the
 output said that the change is applied, the command starts each sync that Argo CD gave up again, waits, and completes
-the stage without another OpenTofu run. It refuses if the descriptor, candidate, configuration revision, state, cluster,
+the stage without another OpenTofu run. It starts only a source that the applied root Application renders, which it
+checks with `kubectl kustomize`. It refuses if the descriptor, candidate, configuration revision, state, cluster,
 deployment credentials or root Application changed since the apply, and if a sync was given up while automated sync is
 off. With the private API setting, the repeated command needs an open `connect` session, as described below. After such
 a refusal and for every other stage, plan and apply the stage again. A new plan also refuses a sync that was given up,
@@ -472,7 +473,7 @@ stages; when a long run outlasts it, end the run and resume with `run --from-sta
 
 OpenTofu applies the new site values before it changes the root Application. When an apply of `certificate-issuance` or
 `cluster` ends in between, the root still shows the earlier values. The repeated command then plans what is left, applies
-it only if every change belongs to the approved ones, and completes the stage. For this comparison the operator directory
+it only if every change belongs to the approved ones, and completes the stage. When nothing is left, it applies nothing. For this comparison the operator directory
 keeps the site values of the last applies in `earlier-site-values.json`. Without that file such a plan is refused. An
 approval is refused when another setup stage or the reset has applied the cluster since. This check does not see an apply
 that was made directly through [`tofu-operator.sh`](aws/account/tofu-operator.sh). Until the
@@ -1693,20 +1694,22 @@ python3 tools/run_aws_procedure.py "$SITE" reset
 
 The command derives the generation, the digests, the certificate values and the activation record, and writes the [descriptor](#operator-environment-setup) and the variable files. It asks for three approvals. At a terminal it waits for the hash of each. Without one it prints the review, the hash and the next command, and ends with status 3; continue with `--approve SHA256`.
 
-1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications, the runs of the certificate publisher and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb, and it names every other database cluster, workload or Service in the namespace that would not end with the site. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
-2. **Deletion** of what the inventory lists: the Trove database, the live artifacts and the platform credentials with their ARNs and version identifiers. The command repeats the checks of the preflight directly before it deletes anything. An inventory that has changed since its approval needs another one. The site goes offline with the deletion. The command then closes the site for the new candidate, issues from the registered certificate, opens the site internally, starts the base backups, runs `reconcile` and `verify`, and confirms a run of the certificate publisher.
-3. **Public access**, the approval of the last `cluster` stage. The command then checks that the site serves the candidate.
+1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications, the runs of the certificate publisher and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb, and it names every other database cluster, workload or Service in the namespace that would not end with the site. The finished first publication Job of a newly provisioned site is among them and may be removed. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
+2. **Deletion** of what the inventory lists: the Trove database, its claims and volumes, the live artifacts and the platform credentials with their ARNs and version identifiers. The command repeats the checks of the preflight directly before it deletes anything. An inventory that has changed since its approval needs another one. The approval covers the exact candidate file, and of the storage only the listed objects, by their identifiers. Storage that appears later is kept, and the command stops and names it. The site goes offline with the deletion. The command then closes the site for the new candidate, issues from the registered certificate, opens the site internally, starts the base backups, runs `reconcile` and `verify`, and confirms a run of the certificate publisher.
+3. **Public access**, the approval of the last `cluster` stage. The site stays offline until this approval, so a late one prolongs the outage. The command then checks that the site serves the candidate.
 
 Between the approvals a stage continues only when its plan holds exactly the changes of that stage. The site keeps its registered certificate. When cert-manager requests a certificate for it, the command stops.
 
-After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Four causes need more than that:
+After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Five causes need more than that:
 
 - A failed run of the certificate publisher stops the preflight, the deletion, the internal stage and the public stage. Read its log, then delete that Job.
 - A changed tool needs its new commit as `configuration_revision` in the descriptor. An OpenTofu apply that ended early is finished with the unchanged tool first.
 - A state lock that an interrupted OpenTofu run left is removed by hand, as [Planning and Applying](#planning-and-applying) describes.
 - A request for the site's certificate stops every run until the request no longer exists.
+- A renewal that became due stops every stage that can create the Certificate, as [Renewal During a Reset](#renewal-during-a-reset) describes.
 
-When the inventory or the plan of the public stage changed, the command asks for that approval again. A daily backup that starts soon delays the deletion. After the deletion it causes only a warning.
+When the inventory or the plan of the public stage changed, the command asks for that approval again.
+The daily backups run between 02:45 and 04:30 UTC. The command refuses the start and the deletion when this window or another scheduled backup falls into the next 90 minutes, the expected outage, and while a backup runs. Once the deletion has started, the command continues inside the window with a warning, because the data is already incomplete and waiting only prolongs the outage. It still stops while a backup of `keycloak-db` or of the artifacts runs, and continues when it is repeated afterwards.
 
 Its records are in `trove-dev-operator/reset-GENERATION` next to the descriptor. The command runs only in `dev`. Every other environment keeps one approval per setup stage, and there the approval of public access and the confirmations of the [restore tool](#replacing-a-cluster) are entered at a terminal.
 
@@ -1728,6 +1731,23 @@ An isolated dev environment with disposable recovery has no generation. The comm
 ```
 
 Review the inventory and repeat the command with `--yes` after approval.
+
+### Renewal During a Reset
+
+The reset removes the Certificate `trove-main-tls-cert` and creates it again from the stored pair. Cert-manager requests a new certificate at once when the renewal time of that pair has passed, normally 30 days before it expires. The command records the renewal time before the deletion and checks it before each stage that can create the Certificate. An hour before that time it stops, and nothing of the stage is applied.
+
+With an earlier deadline than the end of the reset, one renewal is the way to continue. It counts toward the [issuer's rate limit](#production-issuer-renewal) and needs its own approval. The Trove database is not involved, and the stored certificate stays valid meanwhile.
+
+1. If the command stopped before `certificate-issuance` completed, plan and apply that stage by itself:
+
+   ```sh
+   python3 tools/setup_aws_environment.py "$SITE" plan certificate-issuance --record "$RECORD"
+   python3 tools/setup_aws_environment.py "$SITE" apply certificate-issuance --record "$RECORD" --approve "$APPROVAL"
+   ```
+
+2. Wait until the Certificate is ready with a later `status.renewalTime`. Then delete the finished CertificateRequest, because the reset stops while an unknown one exists.
+3. Run the reset again. The internal stage starts the certificate publisher, which stores the new pair. The stage or the later check of the publisher then stops, because the descriptor names the earlier version.
+4. Read the new version from the publisher's log line `Confirmed TLS version`, and its fingerprint from [`verify_aws_certificate.py`](tools/verify_aws_certificate.py) with `--stored-only`. Write both into the descriptor as `current_version` and `leaf_sha256`, and run the reset again. It plans the stage with the new version.
 
 ### Abandoning a Reset
 

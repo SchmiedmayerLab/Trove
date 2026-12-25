@@ -365,6 +365,7 @@ class Commands(setups.FakeCommands):
                     "name": procedure.PUBLISHER, "uid": runtimes.POD_UID}}]}),
                 *((f"get {kind} ", {"items": state.get(kind, [])}) for kind in (
                     "services", "deployments", "statefulsets", "daemonsets", "replicasets", "ingressroutes.traefik.io", "ingresses.networking.k8s.io")),
+                (f"get cronjob {procedure.PUBLISHER}", {"metadata": {"uid": runtimes.POD_UID}}),
                 ("get cronjob", state["cronjob"]), ("get clusters.postgresql.cnpg.io/trove-db", state["cluster"] or {}),
                 ("get applications", {"items": list(state["apps"].values())}), ("application root-aws", state["apps"]["root-aws"])):
             if pattern in joined:
@@ -422,8 +423,9 @@ class Run(procedure.Reset):
                 self.interrupted.append(step)
                 raise Interrupted("the connection was lost")
 
-    def requests(self):
-        return self.world.load()["requests"]
+    def certificates(self, kind):
+        state = self.world.load()
+        return state["requests"] if kind == "certificaterequests" else state.get("live_certificates", [])
 
 
 class ProcedureTests(unittest.TestCase):
@@ -526,7 +528,7 @@ class ProcedureTests(unittest.TestCase):
             self.assertEqual(state["requests"], [])
             # Nothing is applied or deleted twice: the generation, the closed, issuing, internal and public site.
             self.assertEqual(state["applies"][len(before.get("applies", [])):], ["aws"] + ["aws-cluster"] * 4)
-            self.assertEqual(len(self.world.calls("kubectl", "delete", "clusters.postgresql.cnpg.io/trove-db")), number - 3)
+            self.assertEqual(len(self.world.calls("kubectl", "delete", "--raw", "/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters/trove-db")), number - 3)
             self.assertEqual(len(state["created"]), 2 * (number - 3))
             self.assertEqual(site["certificate"], {
                 "store_arn": setups.CERT_ARN, "generation": "generation-example", "source": "retained", "trust_roots": site["certificate"]["trust_roots"],
@@ -591,7 +593,10 @@ class ProcedureTests(unittest.TestCase):
         self.world.unsettled = {"cluster"}
         with self.assertRaisesRegex(operator.Stop, "cluster did not settle"):
             self.attempt(public)
-        self.assertIsNone(self.attempt())
+        # test_check_aws_environment_runtime.py compares databases.
+        with patch.object(operator.Setup, "require_reviewed_databases") as compared:
+            self.assertIsNone(self.attempt())
+        compared.assert_called_once()
         self.assertEqual(self.world.load()["applies"], ["aws"] + ["aws-cluster"] * 4)
         # The failed base backup is replaced, and the other one is kept.
         self.assertEqual(len(self.world.load()["created"]), 3)
@@ -736,7 +741,7 @@ class ProcedureTests(unittest.TestCase):
         change = [{"section": "resource_changes", "address": "terraform_data.site_values", "actions": ["update"]}]
         old = json.dumps(["../components/certificate-publication", "../components/certificate-issuance"])
         closed = json.dumps(["../components/certificate-publication", "../components/consumers-closed"])
-        accept = lambda step, **values: procedure.require_cluster_change(environment, step, change, values)  # noqa: E731
+        accept = lambda step, **values: procedure.require_cluster_change(environment, step, change, values, [])  # noqa: E731
         accept("closed", public_access=["true", "false"], infrastructure_components=[old, closed])
         accept("public", public_access=["false", "true"])
         for step, values in (("internal", {"public_access": ["false", "true"]}), ("closed", {"hostname": ["a", "b"]}),
@@ -748,7 +753,11 @@ class ProcedureTests(unittest.TestCase):
         for item in ({"section": "resource_changes", "address": "terraform_data.site_values", "actions": ["create"]},
                      {"section": "resource_drift", "address": "helm_release.argocd", "actions": ["update"]}):
             with self.assertRaisesRegex(operator.Stop, item["address"]):
-                procedure.require_cluster_change(environment, "closed", [item], {})
+                procedure.require_cluster_change(environment, "closed", [item], {}, [])
+        root = [{"section": "resource_changes", "address": "kubernetes_manifest.root", "actions": ["update"]}]
+        procedure.require_cluster_change(environment, "closed", root, {}, [])
+        with self.assertRaisesRegex(operator.Stop, "root Application field spec.syncPolicy.syncOptions"):
+            procedure.require_cluster_change(environment, "closed", root, {}, ["spec.syncPolicy.syncOptions"])
 
     def test_a_certificate_request_stops_the_run(self):
         request = {"metadata": {"name": "trove-main-tls-cert-7", "uid": "new", "ownerReferences": [
@@ -770,8 +779,12 @@ class ProcedureTests(unittest.TestCase):
         original = self.world.load()
         changed = lambda **values: original | values  # noqa: E731
         for state, clock, message in (
-                (original, NOON.replace(hour=1, minute=40), "trove-db-daily at 03:00 UTC"),
-                (original, NOON.replace(hour=3, minute=30), "trove-artifact-backup at 04:00 UTC"),
+                *((original, NOON.replace(hour=hour, minute=minute), "would touch the daily backup window, 02:45 to 04:30 UTC")
+                  for hour, minute in ((1, 15), (1, 20), (1, 40), (3, 30), (4, 1), (4, 29))),
+                (changed(cronjob=copy.deepcopy(original["cronjob"]) | {"spec": original["cronjob"]["spec"] | {"schedule": "0 13 * * *"}}), NOON,
+                 "trove-artifact-backup at 13:00 UTC"),
+                (changed(backup_lists=original["backup_lists"] | {"backups.postgresql.cnpg.io": {"items": [
+                    {"metadata": {"name": "daily"}, "status": {"phase": "running"}}]}}), NOON, "outstanding database backup"),
                 (changed(renewal="2026-01-06T06:00:00Z"), NOON, "renews the certificate"),
                 (changed(apps={**original["apps"], "infrastructure": resets.application("infrastructure", automated=False)}), NOON, "sync of infrastructure is off"),
                 (changed(apps={**original["apps"], "apps": resets.application("apps", running=True)}), NOON, "running sync of apps"),
@@ -790,14 +803,15 @@ class ProcedureTests(unittest.TestCase):
 
     def test_the_deletion_checks_the_backup_window_again(self):
         deletion = self.until("deletion")
-        self.clock = NOON.replace(hour=2)
-        with self.assertRaisesRegex(operator.Stop, "within the expected outage"):
-            self.attempt(deletion)
+        for hour, minute in ((1, 20), (4, 10)):
+            self.clock = NOON.replace(hour=hour, minute=minute)
+            with self.assertRaisesRegex(operator.Stop, "would touch the daily backup window"):
+                self.attempt(deletion)
         self.assertIsNotNone(self.world.load()["cluster"])
         # An earlier run paused the site and stopped before it deleted anything.
         with self.world.state() as state:
             del state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"]
-        with self.assertRaisesRegex(operator.Stop, "within the expected outage"):
+        with self.assertRaisesRegex(operator.Stop, "would touch the daily backup window"):
             self.attempt()
         self.assertIsNotNone(self.world.load()["cluster"])
         with self.world.state() as state:
@@ -808,9 +822,9 @@ class ProcedureTests(unittest.TestCase):
             self.attempt()
         # Once the database is gone, a backup that starts soon delays nothing.
         self.assertIsNone(self.world.load()["cluster"])
-        self.clock = NOON.replace(hour=2) + timedelta(days=1)
+        self.clock = NOON.replace(hour=3) + timedelta(days=1)
         self.assertIsNotNone(self.attempt())
-        self.assertIn("Warning: A daily backup starts within the expected outage", self.output)
+        self.assertEqual(self.output.count("Warning: The site is offline during the daily backup window"), 7)
         self.assertEqual(self.world.gate(), "internal")
 
     def test_the_publisher_must_confirm_the_registered_version(self):
@@ -822,13 +836,138 @@ class ProcedureTests(unittest.TestCase):
         self.assertNotIn("activation_evidence", json.loads(self.site.read_bytes()))
         # The earlier candidate can publish between the deletion and the closed site.
         current = self.world.load()["publications"]
-        with self.world.state() as state:
-            state["publications"] = [publication("publisher-80", PREVIOUS_IMAGE)]
-        with patch.object(procedure, "PUBLICATION_LIMIT", 0), self.assertRaisesRegex(operator.Stop, "has not completed a run in time"):
-            self.attempt()
+        early = publication("publisher-81", self.world.image)
+        earlier = procedure.Procedure(self.site)
+        earlier.state["earlier_publications"].append(early[0]["metadata"]["uid"])
+        earlier.save()
+        manual = publication("publisher-82", self.world.image)
+        manual[0]["metadata"].pop("ownerReferences")
+        for found in (publication("publisher-80", PREVIOUS_IMAGE), early, manual):
+            with self.world.state() as state:
+                state["publications"] = [found]
+            with self.subTest(found[0]["metadata"]["name"]), patch.object(procedure, "PUBLICATION_LIMIT", 0), \
+                 self.assertRaisesRegex(operator.Stop, "has not completed a run in time"):
+                self.attempt()
         with self.world.state() as state:
             state["publications"] = current
         self.assertIn("Approval of public", self.attempt() and self.output)
+
+    def test_the_closed_step_records_the_earlier_publications(self):
+        deletion = self.until("deletion")
+        original = Run.stage
+        with patch.object(Run, "stage", side_effect=operator.Stop("next step")), self.assertRaisesRegex(operator.Stop, "next step"):
+            self.attempt(deletion)
+        self.assertEqual(Run.stage, original)
+        self.assertEqual(procedure.Procedure(self.site).state["earlier_publications"],
+                         [job["metadata"]["uid"] for job, _ in self.world.load()["publications"]])
+
+    def test_a_due_renewal_stops_every_stage_that_can_create_the_certificate(self):
+        approval = self.until("deletion")
+        with self.world.state() as state:
+            state["renewal"] = "2026-01-10T12:00:00Z"
+        original = Run.setup
+
+        def late(moment):
+            """The renewal time is reached during a command of setup_aws_environment.py."""
+            def setup(run, action, stage, *arguments):
+                if (action, stage) == moment:
+                    self.clock = NOON + timedelta(days=5)
+                return original(run, action, stage, *arguments)
+            return patch.object(Run, "setup", setup)
+
+        def refused(approval, step):
+            applies = self.world.load()["applies"]
+            with self.assertRaisesRegex(operator.Stop, f"renewal of the certificate is due at 2026-01-10 12:00 UTC, so the step {step} would.*Nothing was applied"):
+                self.attempt(approval)
+            self.assertEqual(self.world.load()["applies"], applies)
+            return self.world.load()
+
+        with late(("apply", "certificate-issuance")):
+            # The issuance is applied before the renewal is due, and the internal stage follows after it.
+            with self.assertRaisesRegex(operator.Stop, "the step internal would"):
+                self.attempt(approval)
+        self.assertEqual(self.world.gate(), "closed")
+        refused(None, "internal")
+        # The Certificate was renewed, for example by hand. An existing one is not created again.
+        with self.world.state() as state:
+            state["live_certificates"] = [{"metadata": {"name": procedure.CERTIFICATE}, "status": {"renewalTime": "2026-03-10T12:00:00Z"}}]
+        public = self.attempt()
+        self.assertIn("Approval of public", self.output)
+        with self.world.state() as state:
+            state["live_certificates"] = []
+        refused(public, "public")
+        self.clock = NOON
+        approve = Run.approve
+
+        def takes_days(run, *arguments):
+            approve(run, *arguments)
+            self.clock = NOON + timedelta(days=5)
+
+        with patch.object(Run, "approve", takes_days):
+            refused(public, "public")
+        self.clock = NOON
+        self.assertIsNone(self.attempt())
+
+    def test_a_due_renewal_stops_the_first_and_the_repeated_issuance(self):
+        approval = self.until("deletion")
+        self.world.unsettled = {"candidate-staging"}
+        with self.assertRaisesRegex(operator.Stop, "candidate-staging did not settle"):
+            self.attempt(approval)
+        applies = self.world.load()["applies"]
+        self.clock = datetime(2026, 2, 28, 23, 30, tzinfo=timezone.utc)
+        with self.assertRaisesRegex(operator.Stop, "step certificate-issuance would request a new certificate"):
+            self.attempt()
+        self.clock = NOON
+        self.world.lost_applies = 1
+        with self.assertRaisesRegex(operator.Stop, "aws-cluster failed"):
+            self.attempt()
+        self.clock = datetime(2026, 2, 28, 23, 30, tzinfo=timezone.utc)
+        with self.assertRaisesRegex(operator.Stop, "step certificate-issuance would request a new certificate"):
+            self.attempt()
+        # The interrupted apply is not in the list, and nothing followed it.
+        self.assertEqual(self.world.load()["applies"], applies)
+
+    def test_an_unreadable_plan_of_the_public_stage_is_planned_again(self):
+        public = self.until("public")
+        record = Path(procedure.Procedure(self.site).state["records"]["public"])
+        for content in (b"", b"{"):
+            (record / "approval.json").write_bytes(content)
+            again = self.attempt()
+            self.assertNotEqual(again, public)
+            record = Path(procedure.Procedure(self.site).state["records"]["public"])
+        self.assertIsNone(self.attempt(again))
+
+    def test_the_deletion_covers_only_the_approved_storage(self):
+        """Another volume appears between the last comparison of the command and the deletion."""
+        deletion, original = self.until("deletion"), procedure.Session.reset
+
+        def appears(session, *arguments, **options):
+            if "--yes" in arguments:
+                with self.world.state() as state:
+                    state["volumes"].append(resets.volume("pvc-9", "trove-db-9", "vol-" + "9" * 17))
+                    state["volume_claims"] = {**state.get("volume_claims", {}), "vol-" + "9" * 17: "trove-db-9"}
+            return original(session, *arguments, **options)
+
+        with patch.object(procedure.Session, "reset", appears), self.assertRaisesRegex(operator.Stop, "volume pvc-9"):
+            self.attempt(deletion)
+        self.assertIsNotNone(self.world.load()["cluster"])
+        self.assertEqual(self.world.calls("aws", "ec2", "delete-volume"), [])
+
+    def test_the_deletion_uses_only_the_approved_candidate(self):
+        deletion, original = self.until("deletion"), procedure.Session.reset
+        candidate = self.root / "candidate.json"
+        data = candidate.read_bytes()
+
+        def substituted(session, *arguments, **options):
+            if "--yes" in arguments:
+                candidate.write_bytes(data.replace(b"sha-", b"SHA-", 1))
+            return original(session, *arguments, **options)
+
+        with patch.object(procedure.Session, "reset", substituted), self.assertRaisesRegex(operator.Stop, "The candidate differs"):
+            self.attempt(deletion)
+        self.assertIsNotNone(self.world.load()["cluster"])
+        candidate.write_bytes(data)
+        self.assertIsNotNone(self.attempt())
 
     def test_every_other_environment_keeps_its_own_approvals(self):
         data = json.loads(self.site.read_bytes())

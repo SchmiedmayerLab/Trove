@@ -53,6 +53,10 @@ FAKE_KUBECTL = textwrap.dedent("""\
             show(state["keycloak_cluster"])
         elif kind.startswith("clusters.postgresql.cnpg.io/"):
             show(state["cluster"])
+        elif kind.startswith(("persistentvolumeclaims/", "persistentvolumes/")):
+            kind, name = kind.split("/")
+            items = state["claims" if kind == "persistentvolumeclaims" else "volumes"]
+            show(next((item for item in items if item["metadata"]["name"] == name), None))
         elif kind == "persistentvolumeclaims":
             show({{"items": state["claims"]}})
         elif kind == "persistentvolumes":
@@ -109,13 +113,19 @@ FAKE_KUBECTL = textwrap.dedent("""\
         state["backup_lists"]["backups.postgresql.cnpg.io"]["items"].append(document)
         show(document)
     elif command == "delete":
-        kind = arguments[1]
-        if kind.startswith("clusters.postgresql.cnpg.io/"):
+        *_, kind, name = arguments[2].split("/")
+        items = [state["cluster"]] if kind == "clusters" else state["claims" if kind == "persistentvolumeclaims" else "volumes"]
+        live = next((item for item in items if item and item["metadata"]["name"] == name), None)
+        if live is None:
+            sys.exit("Error from server (NotFound): " + name + " not found")
+        if live["metadata"]["uid"] != json.loads(sys.stdin.read())["preconditions"]["uid"]:
+            sys.exit("Error from server (Conflict): the UID in the precondition does not match")
+        if kind == "clusters":
             state["cluster"] = None
-        elif kind == "persistentvolumeclaims":
-            state["claims"] = []
-        elif kind == "persistentvolume":
-            state["volumes"] = [volume for volume in state["volumes"] if volume["metadata"]["name"] != arguments[2]]
+            if state.get("volume_during_deletion"):
+                state["volumes"].append(state["volume_during_deletion"])
+        else:
+            items.remove(live)
     json.dump(state, open(path, "w"))
     """)
 
@@ -499,14 +509,15 @@ class ResetTests(unittest.TestCase):
             "kubectl patch application root-aws",
             "kubectl patch application infrastructure",
             "kubectl patch application apps",
-            "kubectl delete clusters.postgresql.cnpg.io/trove-db --namespace",
-            "kubectl delete persistentvolumeclaims --namespace",
+            "kubectl delete --raw /apis/postgresql.cnpg.io/v1/namespaces/trove/clusters/trove-db",
+            "kubectl delete --raw /api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1",
+            "kubectl delete --raw /api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1-wal",
             "aws ec2 wait volume-available",
             "aws ec2 delete-volume --volume-id",
-            "kubectl delete persistentvolume pvc-1",
+            "kubectl delete --raw /api/v1/persistentvolumes/pvc-1",
             "aws ec2 wait volume-available",
             "aws ec2 delete-volume --volume-id",
-            "kubectl delete persistentvolume pvc-2",
+            "kubectl delete --raw /api/v1/persistentvolumes/pvc-2",
             "aws s3 rm s3://trove-dev-artifacts-example",
             "kubectl patch application root-aws",
             "kubectl patch application root-aws",
@@ -730,10 +741,11 @@ class ResetTests(unittest.TestCase):
             self.assertEqual(changes, [
                 "kubectl patch application root-aws", "kubectl patch application infrastructure",
                 "kubectl patch application apps",
-                "kubectl delete clusters.postgresql.cnpg.io/trove-db --namespace",
-                "kubectl delete persistentvolumeclaims --namespace",
-                "aws ec2 delete-volume --volume-id", "kubectl delete persistentvolume pvc-1",
-                "aws ec2 delete-volume --volume-id", "kubectl delete persistentvolume pvc-2",
+                "kubectl delete --raw /apis/postgresql.cnpg.io/v1/namespaces/trove/clusters/trove-db",
+                "kubectl delete --raw /api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1",
+            "kubectl delete --raw /api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1-wal",
+                "aws ec2 delete-volume --volume-id", "kubectl delete --raw /api/v1/persistentvolumes/pvc-1",
+                "aws ec2 delete-volume --volume-id", "kubectl delete --raw /api/v1/persistentvolumes/pvc-2",
                 "aws s3 rm s3://trove-dev-artifacts-example",
                 "kubectl patch application root-aws"])
             self.assertNotIn("automated", after["apps"]["root-aws"]["spec"]["syncPolicy"])
@@ -834,7 +846,7 @@ class ResetTests(unittest.TestCase):
             self.assertEqual(self.secret_calls(calls, "delete-secret"), [secrets[FIRST]["arn"], secrets[SECOND]["arn"]])
             order = [" ".join(call[:3]) for call in calls]
             stop, database, first = (order.index(step) for step in (
-                "kubectl scale deployment", "kubectl delete clusters.postgresql.cnpg.io/trove-db", "aws secretsmanager delete-secret"))
+                "kubectl scale deployment", "kubectl delete --raw", "aws secretsmanager delete-secret"))
             revision = next(index for index, call in enumerate(calls) if call[1] == "patch" and REVISION in call[-1])
             gone = max(index for index, step in enumerate(order) if step == "aws secretsmanager describe-secret")
             self.assertEqual(sorted((stop, database, first, gone, revision)), [stop, database, first, gone, revision])
@@ -846,6 +858,92 @@ class ResetTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("Platform inference credentials", result.stdout)
             self.assertEqual(final["secrets"], created)
+
+    def test_deletes_only_the_reviewed_storage(self):
+        added = volume("pvc-9", "trove-db-2", "vol-0ddddddddddddddddd")
+        claims = {"vol-0aaaaaaaaaaaaaaaa": "trove-db-1", "vol-0bbbbbbbbbbbbbbbb": "trove-db-1-wal", "vol-0ddddddddddddddddd": "trove-db-2"}
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            reviewed = json.loads(record.read_text())
+            self.assertEqual(reviewed["targets"]["claims"], {"trove-db-1": "uid-trove-db-1", "trove-db-1-wal": "uid-trove-db-1-wal"})
+            self.assertEqual(reviewed["targets"]["volumes"]["pvc-1"], {
+                "volume": "vol-0aaaaaaaaaaaaaaaa", "claim": "trove-db-1", "uid": "uid-pvc-1", "claim_uid": "uid-trove-db-1"})
+            volumes = state()["volumes"]
+            for name, changes, message in (
+                    ("volume", {"volumes": [*volumes, added]}, "volume pvc-9 (vol-0ddddddddddddddddd)"),
+                    ("claim", {"claims": [*state()["claims"], {"metadata": {"name": "trove-db-2", "uid": "uid-trove-db-2"}}]}, "claim trove-db-2"),
+                    ("missing", {"volumes": volumes[1:]}, "volume pvc-1"),
+                    ("late", {"volume_after_pause": added}, "volume pvc-9")):
+                for started in (False, True):
+                    if name == "missing" and started:
+                        continue
+                    with self.subTest(change=name, started=started):
+                        record.write_text(json.dumps(reviewed | ({"started": "2026-12-25T00:00:00Z"} if started else {})))
+                        result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record),
+                                                          fake=generation_state(volume_claims=claims, **changes))
+                        self.assertIn(message, result.stderr)
+                        self.assertIn("The deletion has started" if started else "Nothing was deleted", result.stderr)
+                        self.assert_nothing_deleted(calls)
+            # A volume that appears while the reviewed ones are deleted is kept and named.
+            record.write_text(json.dumps(reviewed))
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state(
+                volume_claims=claims, volume_during_deletion=added))
+            self.assertIn("Storage appeared during the deletion and was kept: volume pvc-9", result.stderr)
+            self.assertIn(added, after["volumes"])
+            self.assertNotIn("vol-0ddddddddddddddddd", [call[4] for call in calls if call[1:3] == ["ec2", "delete-volume"]])
+            self.assertIn("started", json.loads(record.read_text()))
+            # Another object under a reviewed name is refused by the API server.
+            replaced = generation_state(volumes=[dict(volumes[0], metadata={"name": "pvc-1", "uid": "uid-other"}), *volumes[1:]])
+            with patch.object(reset_aws_database, "kubectl_input", side_effect=RuntimeError("(Conflict)")):
+                self.assertRaisesRegex(RuntimeError, "Conflict", reset_aws_database.delete_object,
+                                       "/api/v1", "persistentvolumes", "pvc-1", "uid-pvc-1")
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=replaced)
+            self.assertIn("volume pvc-1", result.stderr)
+            self.assert_nothing_deleted(calls)
+
+    def test_deletes_only_for_the_reviewed_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            reviewed = json.loads(record.read_text())
+            # The same revision under another publication record.
+            for value in (reviewed | {"candidate_sha256": "0" * 64}, reviewed | {"candidate_sha256": "0" * 64, "started": "2026-12-25T00:00:00Z"},
+                          reviewed | {"candidate_sha256": "0" * 64, "deleted": {"revision": REVISION}}):
+                record.write_text(json.dumps(value))
+                fake = generation_state()
+                result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                self.assertIn("The candidate differs", result.stderr)
+                self.assertEqual(after, fake)
+
+    def test_no_backup_runs_during_the_inventory_or_the_deletion(self):
+        def running(database="trove-db"):
+            return {"metadata": {"name": "daily"}, "spec": {"cluster": {"name": database}}, "status": {"phase": "running"}}
+
+        fake = generation_state(applied=False)
+        fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running()]
+        result, _, _ = self.run_reset(*NEW_GENERATION, fake=fake)
+        self.assertIn("outstanding database backup", result.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            record.write_text(json.dumps(json.loads(record.read_text()) | {"started": "2026-12-25T00:00:00Z"}))
+            for database, blocked in (("keycloak-db", True), ("trove-db", False)):
+                # The backup of the deleted database cannot end any more.
+                fake = generation_state(cluster=None, claims=[], volumes=[])
+                fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running(database)]
+                result, _, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                self.assertEqual("outstanding database backup" in result.stderr, blocked, result.stderr)
+                self.assertEqual(result.returncode != 0, blocked)
+
+    def test_a_scheduled_credential_is_accepted_only_after_the_deletion_started(self):
+        reviewed = OTHER_SECRETS | secret(FIRST)
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=reviewed))
+            value = json.loads(record.read_text())
+            for started in (False, True):
+                record.write_text(json.dumps(value | ({"started": "2026-12-25T00:00:00Z"} if started else {})))
+                fake = generation_state(secrets=reviewed | secret(FIRST, versions=["version-2"], scheduled="window"))
+                result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                self.assertEqual("changed after the reviewed inventory" in result.stderr, not started, result.stderr)
+                self.assertEqual(result.returncode == 0, started)
 
     def test_refuses_credentials_that_changed_after_the_inventory(self):
         reviewed = OTHER_SECRETS | secret(FIRST)
@@ -890,7 +988,7 @@ class ResetTests(unittest.TestCase):
             # A credential that is not in the record stays also now.
             result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=copy.deepcopy(after) | {
                 "secrets": after["secrets"] | secret(FIRST, suffix="NeW456")})
-            self.assertIn("The database is already deleted", result.stderr)
+            self.assertIn("The deletion has started", result.stderr)
             self.assert_nothing_deleted(calls)
             result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
             self.assertEqual(result.returncode, 0, result.stderr)

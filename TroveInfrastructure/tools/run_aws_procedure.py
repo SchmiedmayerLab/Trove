@@ -23,7 +23,7 @@ the live state.
 
 import argparse
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as clock, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -48,16 +48,23 @@ CERTIFICATE = "trove-main-tls-cert"
 PUBLISHER = "trove-certificate-publisher"
 # The status of a run that ends at an approval.
 AWAITING_APPROVAL = 3
-# No daily backup may start within this time after the start and before the deletion. The first reset needed about 60
-# minutes from the deletion to the new base backups.
+# The expected outage. The first reset needed about 60 minutes from the deletion to the new base backups.
 OUTAGE = timedelta(minutes=90)
+# The daily backups of infrastructure/aws/backup.yaml start and end in this time of the day in UTC. No start, no deletion and
+# no expected outage may touch it.
+WINDOW = (clock(2, 45), clock(4, 30))
+WINDOW_TEXT = f"{WINDOW[0]:%H:%M} to {WINDOW[1]:%H:%M} UTC"
 # cert-manager requests a certificate at its renewal time, also when the Certificate is created again.
 RENEWAL_MARGIN = timedelta(days=1)
+# A stage that can create it must have ended before, which takes less than one provisioning session.
+RENEWAL_REST = timedelta(hours=1)
 # The publisher runs every two minutes for at most 110 seconds.
 PUBLICATION_LIMIT = 600
 # The names of the steps in their order. The approval of the same step precedes it.
 STEPS = ("infrastructure", "inventory", "deletion", "closed", "certificate-issuance", "internal", "finish", "reconcile",
          "verify", "activation", "public", "site")
+# Between the deletion and the first verified plan of the public site.
+OFFLINE = ("closed", "finish", "reconcile", "verify", "activation")
 # The setup stage of a step.
 STAGES = {"certificate-issuance": "certificate-issuance", "internal": "cluster", "public": "cluster"}
 # The resources that a cluster stage updates. The Argo CD release, for example, is not among them.
@@ -71,6 +78,12 @@ class ApprovalNeeded(Exception):
 
 def now():
     return datetime.now(timezone.utc)
+
+
+def backup_window(start, end):
+    """Whether the time between start and end touches the daily backup window."""
+    return any(start < datetime.combine(day, WINDOW[1], timezone.utc) and end >= datetime.combine(day, WINDOW[0], timezone.utc)
+               for day in (start.date(), end.date()))
 
 
 def next_run(schedule, after):
@@ -110,8 +123,10 @@ def require_infrastructure_change(plan):
     require(not found, "The infrastructure plan has other changes than the archive generation: " + ", ".join(found))
 
 
-def require_cluster_change(environment, step, changes, values):
-    """A plan of a cluster stage updates only what the stage changes, each site value to exactly its new value."""
+def require_cluster_change(environment, step, changes, values, root):
+    """A plan of a cluster stage updates only what the stage changes, each site value to exactly its new value.
+
+    The verifier derives the patches of the root Application from the site values, and no other field of the root changes."""
     site = environment.data["site"]
     public, consumers, issuing = step == "public", step in ("internal", "public"), step != "closed"
     found = [f"{'+'.join(item['actions'])} {item['address']}" for item in changes if item["actions"] != ["read"] and not (
@@ -139,6 +154,7 @@ def require_cluster_change(environment, step, changes, values):
             valid = name in expected and after == expected[name]
         if not valid:
             found.append(f"site value {name}")
+    found += [f"root Application field {name}" for name in root]
     require(not found, f"The plan of the step {step} has unexpected changes: " + ", ".join(found))
 
 
@@ -182,7 +198,7 @@ class Procedure:
     def deletion(self):
         """The review and the approval hash of the deletion. The state's serial number says nothing about its content."""
         listing, record = (self.directory / "inventory.txt").read_bytes(), read_object((self.directory / "reset.json").read_bytes())
-        return sha(encode({"listing": listing.decode(), "record": {key: value for key, value in record.items() if key not in ("state", "deleted")}}))
+        return sha(encode({"listing": listing.decode(), "record": {key: value for key, value in record.items() if key not in ("state", "started", "deleted")}}))
 
 
 class Session:
@@ -202,6 +218,8 @@ class Session:
                 require(environment.data["site"]["archive_generation"] == self.p.state["archive_generation"],
                         "The descriptor names another archive generation than the unfinished reset.")
                 self.open(environment)
+            if step in OFFLINE and backup_window(now(), now()):
+                self.warn_backup()
             getattr(self, step.replace("-", "_"))()
 
     def open(self, environment):
@@ -271,16 +289,18 @@ class Session:
                                       "certificate_generation", "certificate_candidate", "certificate_serving_ready", "public_access")})
         environment = copy.copy(self.e)
         environment.data = self.e.data | {"site": self.e.data["site"] | {"archive_generation": generation}}
-        require_cluster_change(environment, "closed", changes, setup.site_value_changes(document))
+        require_cluster_change(environment, "closed", changes, setup.site_value_changes(document), setup.root_changes(document))
         return plan, document, any(item["section"] == "resource_changes" and item["actions"] == ["update"] for item in changes)
 
     def backups_due(self):
-        """The daily backups that start within the expected outage, or None."""
+        """The daily backups that the expected outage would meet, or None."""
         schedules = {item["metadata"]["name"]: item["spec"]["schedule"]
                      for item in self.get("scheduledbackups.postgresql.cnpg.io", "--namespace", "trove")["items"]}
         artifacts = reset_aws_database.ARTIFACT_BACKUP
         schedules[artifacts] = self.get("cronjob", artifacts, "--namespace", "trove")["spec"]["schedule"]
         start = now()
+        if backup_window(start, start + OUTAGE):
+            return f"The expected outage of {OUTAGE.seconds // 60} minutes would touch the daily backup window, {WINDOW_TEXT}."
         due = {name: next_run(schedule, start) for name, schedule in schedules.items()}
         due = {name: run for name, run in due.items() if run <= start + OUTAGE}
         return "A daily backup starts within the expected outage: " + ", ".join(
@@ -288,7 +308,13 @@ class Session:
 
     def require_no_backup_due(self):
         due = self.backups_due()
-        require(due is None, f"{due} Run the command again when it has completed.")
+        require(due is None, f"{due} Run the command again afterwards.")
+
+    @staticmethod
+    def warn_backup():
+        """Once the deletion has started, waiting would only prolong the outage."""
+        print(f"Warning: The site is offline during the daily backup window, {WINDOW_TEXT}. The run continues, because waiting would "
+              "prolong the outage. A daily backup can fail while the databases change. The reset starts its own base backups.", flush=True)
 
     # Steps
 
@@ -365,6 +391,8 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         renewal = datetime.fromisoformat(status["renewalTime"])
         require(renewal > now() + RENEWAL_MARGIN, f"cert-manager renews the certificate at {status['renewalTime']}. Reset after the "
                 "renewal, because a Certificate that the reset creates again would request one.")
+        self.p.state["renewal"] = renewal.isoformat()
+        self.p.save()
         return renewal
 
     def credentials(self):
@@ -447,19 +475,14 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         record = self.p.directory / "reset.json"
         reviewed = read_object(record.read_bytes())
         if not reviewed.get("deleted"):
-            live = reset_aws_database.CLUSTER
-            found = self.get(f"clusters.postgresql.cnpg.io/{live}", "--namespace", "trove", "--ignore-not-found").get("metadata", {})
-            if found.get("uid") == reviewed["trove_db_uid"] and not found.get("deletionTimestamp"):
+            if not reviewed.get("started"):
                 # Nothing is deleted yet. The approval covers exactly the reviewed inventory.
                 self.require_unchanged_facts()
                 self.inventory()
-                require(self.p.deletion() == self.p.state["approvals"]["deletion"],
-                        "What the deletion covers has changed since its approval. Nothing was deleted. Review the new inventory.")
-            else:
-                # The database is gone, and only the rest of the reset brings the site back.
-                due = self.backups_due()
-                if due:
-                    print(f"Warning: {due} It can fail while the databases change, and the reset starts its own base backups.")
+            elif backup_window(now(), now()):
+                self.warn_backup()
+            require(self.p.deletion() == self.p.state["approvals"]["deletion"], "What the deletion covers has changed since its approval. " + (
+                "Review the inventory record." if reviewed.get("started") else "Nothing was deleted. Review the new inventory."))
             self.reset("--inventory", record, "--yes")
         self.p.describe(database_evidence=self.p.reference(record))
 
@@ -473,6 +496,9 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
             self.s.restart_given_up_syncs(self.kubeconfig)
         # The next stage needs the candidate synchronized in the closed site.
         self.s.checked_runtime("candidate-staging", self.kubeconfig, phase="verify", first_use_job_uid=None)
+        # The schedule is suspended now. Only a later run shows that the publisher works again.
+        self.p.state["earlier_publications"] = [job["metadata"]["uid"] for job in self.publications()]
+        self.p.save()
 
     def finish(self):
         self.reset("--inventory", self.p.directory / "reset.json", "--yes")
@@ -501,15 +527,17 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
             "data_authority": {"mode": read_object(authority.read_bytes())["mode"], "proof": self.p.reference(authority)}})
         self.p.describe(activation_evidence=self.p.reference(path))
 
+    def publications(self):
+        """The runs of the certificate publisher's schedule."""
+        schedule = self.get("cronjob", PUBLISHER, "--namespace", "trove")["metadata"]["uid"]
+        return [job for job in self.get("jobs", "--namespace", "trove")["items"] if observer.owner(job, "CronJob", PUBLISHER, schedule)]
+
     def confirm_publication(self, version):
-        deleted = read_object((self.p.directory / "reset.json").read_bytes())["deleted"]["recorded_at"]
         deadline = time.monotonic() + PUBLICATION_LIMIT
         while True:
-            jobs = {job["metadata"]["name"]: job for job in self.get("jobs", "--namespace", "trove")["items"]
-                    if job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER and
-                    # The earlier candidate can still publish between the deletion and the closed site.
-                    job["spec"]["template"]["spec"]["containers"][0]["image"] == observer.image(self.e) and
-                    job["metadata"]["creationTimestamp"] > deleted}
+            jobs = {job["metadata"]["name"]: job for job in self.publications()
+                    if job["metadata"]["uid"] not in self.p.state["earlier_publications"] and
+                    job["spec"]["template"]["spec"]["containers"][0]["image"] == observer.image(self.e)}
             failed = [name for name, job in jobs.items() if job.get("status", {}).get("failed")]
             require(not failed, f"The certificate publisher failed: {', '.join(failed)}. Inspect and remove the Job first.")
             for name in (name for name, job in jobs.items() if job.get("status", {}).get("succeeded")):
@@ -557,11 +585,12 @@ class Reset:
         self.call(sys.executable, "-B", setup.TOOLS / "deploy_candidate.py", "verify", "--revision", environment.revision,
                   "--hostname", environment.data["hostname"], session=False)
 
-    def requests(self):
+    def certificates(self, kind):
+        """The objects of cert-manager in the site's namespace."""
         result = subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), "get",
-                                 "certificaterequests.cert-manager.io", "--namespace", "trove", "--output", "json"],
+                                 f"{kind}.cert-manager.io", "--namespace", "trove", "--output", "json"],
                                 capture_output=True, env=dict(os.environ, TROVE_ENVIRONMENT=self.p.environment))
-        require(result.returncode == 0, "The certificate requests cannot be read.")
+        require(result.returncode == 0, f"The {kind} of cert-manager cannot be read.")
         return read_object(result.stdout)["items"]
 
     # Approvals
@@ -632,11 +661,30 @@ class Reset:
 
     def guard(self):
         """The site keeps its certificate. A request would count against the issuer's rate limit and replace it."""
-        new = [item["metadata"]["name"] for item in site_requests(self.requests())
+        new = [item["metadata"]["name"] for item in site_requests(self.certificates("certificaterequests"))
                if item["metadata"]["uid"] not in self.p.state["certificate_requests"]]
         require(not new, f"cert-manager requested a certificate for the site: {', '.join(new)}. The reset must not request one and "
                 "continues only when the request no longer exists. Inspect it with kubectl describe certificaterequest "
                 f"{new[0] if new else ''} --namespace trove before anything else.")
+
+    def require_no_renewal(self, name):
+        """A Certificate that is created again past its renewal time requests a certificate at once."""
+        renewal = datetime.fromisoformat(self.p.state["renewal"])
+        if renewal > now() + RENEWAL_REST:
+            return
+        # An existing Certificate that was renewed meanwhile is not created again and names its own time.
+        live = [item.get("status", {}).get("renewalTime") for item in self.certificates("certificates") if item["metadata"]["name"] == CERTIFICATE]
+        require(live and live[0] and datetime.fromisoformat(live[0]) > now() + RENEWAL_REST,
+                f"The renewal of the certificate is due at {renewal:%Y-%m-%d %H:%M} UTC, so the step {name} would request a new "
+                "certificate. Nothing was applied. AWS.md, Renewal During a Reset, describes how to continue.")
+
+    @staticmethod
+    def prepared(record):
+        """Whether the plan of a stage is complete. An unreadable one was never approved."""
+        try:
+            return bool(read_object((record / "approval.json").read_bytes()))
+        except (OSError, ValueError, Stop):
+            return False
 
     def stage(self, name):
         """Plan and apply one setup stage. The approval of a stage also finishes its interrupted or unsettled apply."""
@@ -644,6 +692,7 @@ class Reset:
         record = Path(record) if record else None
         if record and (record / "apply-completed").exists():
             return
+        self.require_no_renewal(name)
         if record and (record / "apply-started").exists():
             try:
                 self.setup("apply", STAGES[name], "--record", record, "--approve", sha((record / "approval.json").read_bytes()))
@@ -653,16 +702,18 @@ class Reset:
                     raise
             record = None
         # Without a person's review a prepared plan has no value, so an interrupted stage is planned again.
-        if name != "public" or record is None or not (record / "approval.json").exists():
+        if name != "public" or record is None or not self.prepared(record):
             record = self.p.work / f"{STAGES[name]}-{uuid.uuid4().hex}"
             self.p.state["records"][name] = str(record)
             self.p.save()
             self.setup("plan", STAGES[name], "--record", record)
         manifest = (record / "approval.json").read_bytes()
         metadata = read_object(manifest)
-        require_cluster_change(setup.Environment(self.p.site), name, metadata["changes"], metadata["site_values"])
+        require_cluster_change(setup.Environment(self.p.site), name, metadata["changes"], metadata["site_values"], metadata["root_changes"])
         if name == "public":
             self.approve(name, record / "review.txt", sha(manifest))
+            # The approval can take any time.
+            self.require_no_renewal(name)
         try:
             self.setup("apply", STAGES[name], "--record", record, "--approve", sha(manifest))
         except Stop:

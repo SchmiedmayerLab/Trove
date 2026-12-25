@@ -62,6 +62,7 @@ The Keycloak database is kept.
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -195,12 +196,15 @@ def backup_items(kind: str) -> list[dict]:
     return value["items"]
 
 
-def require_no_backup_workloads(schedules: bool = True) -> None:
-    """Reject outstanding backups, including jobs left by removed CronJobs, and unless allowed, schedules."""
+def require_no_backup_workloads(schedules: bool = True, database_exists: bool = True) -> None:
+    """Reject outstanding backups, including jobs left by removed CronJobs, and unless allowed, schedules.
+
+    A backup of the deleted database cannot end any more."""
     if schedules and backup_items("scheduledbackups.postgresql.cnpg.io"):
         raise RuntimeError("--no-backups conflicts with deployed backup schedules")
     for backup in backup_items("backups.postgresql.cnpg.io"):
-        if backup.get("status", {}).get("phase") not in ("completed", "failed"):
+        orphan = not database_exists and backup.get("spec", {}).get("cluster", {}).get("name") == CLUSTER
+        if backup.get("status", {}).get("phase") not in ("completed", "failed") and not orphan:
             raise RuntimeError("Reset is blocked by an outstanding database backup.")
     for job in backup_items("jobs.batch"):
         metadata = job.get("metadata", {})
@@ -234,12 +238,9 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
     claim_uids = {claim["metadata"]["name"]: uid(claim) for claim in claims}
     if len(claim_uids) != len(claims):
         raise RuntimeError("Reset claim inventory contains duplicate identities.")
-    # Volumes bound to the Cluster's claims, also after the claims are gone.
     volumes = {}
-    for volume in (get("persistentvolumes") or {}).get("items", []):
-        claim = volume.get("spec", {}).get("claimRef") or {}
-        if claim.get("namespace") != NAMESPACE or re.fullmatch(rf"{CLUSTER}-[0-9]+(-wal)?", claim.get("name", "")) is None:
-            continue
+    for volume in database_volumes():
+        claim = volume["spec"]["claimRef"]
         handle = (volume["spec"].get("csi") or {}).get("volumeHandle")
         if handle is None or re.fullmatch(r"vol-[0-9a-f]+", handle) is None:
             raise RuntimeError(f"the volume {volume['metadata']['name']} is not an EBS volume")
@@ -313,24 +314,48 @@ def valid_credential_record(entries) -> bool:
     return isinstance(entries, list) and all(
         isinstance(entry, dict) and all(isinstance(entry.get(key), str) for key in ("name", "arn")) and
         remove_aws_platform_credentials.is_credential(PLATFORM_CREDENTIALS, entry["name"]) and
-        isinstance(entry.get("versions"), list) and all(isinstance(version, str) for version in entry["versions"])
+        isinstance(entry.get("versions"), list) and all(isinstance(version, str) for version in entry["versions"]) and
+        isinstance(entry.get("scheduled"), bool)
         for entry in entries)
 
 
-def require_reviewed_credentials(found: list[dict], reviewed: list[dict], database_exists: bool) -> None:
-    """Refuse a credential that is not the reviewed one. Once the database is gone, an earlier run may have deleted some."""
+def require_reviewed_credentials(found: list[dict], reviewed: list[dict], started: bool) -> None:
+    """Refuse a credential that is not the reviewed one. Once the deletion started, an earlier run may have deleted some."""
     def same(credential: dict, other: dict) -> bool:
-        # A secret that is scheduled for deletion takes no new version.
-        return (credential["arn"] == other["arn"] and
-                (credential["scheduled"] or credential["versions"] == other["versions"]))
+        # The deletion schedules a secret, which then takes no new version.
+        return credential == other or started and credential["arn"] == other["arn"] and (
+            credential["scheduled"] or credential["versions"] == other["versions"])
 
     changed = [credential["name"] for credential in found if not any(same(credential, other) for other in reviewed)]
-    if database_exists:
+    if not started:
         changed += sorted({other["name"] for other in reviewed} - {credential["name"] for credential in found})
     if changed:
         raise RuntimeError(f"Platform credentials changed after the reviewed inventory: {', '.join(changed)}. " + (
-            "Nothing was deleted. Review a new inventory." if database_exists else
-            "The database is already deleted. Review them, delete them with remove_aws_platform_credentials.py and run the reset again."))
+            "The deletion has started. Review them, delete them with remove_aws_platform_credentials.py and run the reset again."
+            if started else "Nothing was deleted. Review a new inventory."))
+
+
+def targets(found: dict) -> dict:
+    """The storage that the deletion covers, by its immutable identities."""
+    return {"claims": found["claim_uids"], "volumes": found["volumes"]}
+
+
+def require_reviewed_targets(found: dict, record: dict) -> None:
+    """Refuse storage that is not the reviewed one. Once the deletion started, an earlier run may have deleted some."""
+    reviewed, started = record["targets"], record.get("started") is not None
+    volumes = reviewed["volumes"]
+    changed = [f"claim {name}" for name, uid in found["claim_uids"].items() if reviewed["claims"].get(name) != uid]
+    changed += [f"volume {name} ({volume['volume']})" for name, volume in found["volumes"].items() if volume != volumes.get(name) and not (
+        started and name in volumes and volume == volumes[name] | {"volume": None})]
+    if found["cluster_uid"] != record["trove_db_uid"] and not (started and found["cluster_uid"] is None):
+        changed.insert(0, f"Cluster {CLUSTER}")
+    if not started:
+        changed += [f"claim {name}" for name in reviewed["claims"].keys() - found["claim_uids"].keys()]
+        changed += [f"volume {name}" for name in volumes.keys() - found["volumes"].keys()]
+    if changed:
+        raise RuntimeError(f"The storage differs from the reviewed inventory: {', '.join(changed)}. " + (
+            "The deletion has started. Review and remove what is not in the inventory record, then run the reset again."
+            if started else "Nothing was deleted. Review a new inventory."))
 
 
 def delete_platform_credentials(credentials: list[dict], wait_seconds: float = 300) -> None:
@@ -345,7 +370,7 @@ def delete_platform_credentials(credentials: list[dict], wait_seconds: float = 3
                 raise RuntimeError(f"the platform credential {credential['name']} still exists; run the reset again")
             time.sleep(2)
         print(f"Deleted the platform credential {credential['name']}.")
-    require_reviewed_credentials(platform_credentials(), [], database_exists=False)
+    require_reviewed_credentials(platform_credentials(), [], started=True)
 
 
 @contextlib.contextmanager
@@ -507,7 +532,7 @@ def new_generation(arguments: argparse.Namespace, account: str, endpoint: str, a
             "state": {"lineage": evidence["lineage"], "serial": evidence["serial"]}}
 
 
-def generation_phase(arguments: argparse.Namespace, found: dict) -> tuple[str, dict]:
+def generation_phase(arguments: argparse.Namespace, found: dict, candidate_sha256: str) -> tuple[str, dict]:
     """delete until the deletion is recorded; finish afterwards."""
     try:
         record = json.loads(Path(arguments.inventory).read_bytes())
@@ -516,10 +541,12 @@ def generation_phase(arguments: argparse.Namespace, found: dict) -> tuple[str, d
     if (not isinstance(record, dict) or record.get("kind") != "new-generation" or
             record.get("archive_generation") != arguments.new_generation or not record.get("trove_db_uid")):
         raise RuntimeError("The inventory record belongs to another generation or names no Trove database.")
+    if record.get("candidate_sha256") != candidate_sha256:
+        raise RuntimeError("The candidate differs from the one of the reviewed inventory. Nothing was changed by this run.")
     if record.get("deleted") is not None:
         return "finish", record
-    if not valid_credential_record(record.get("platform_credentials")):
-        raise RuntimeError("The inventory record holds no valid list of platform credentials. Record and review a new inventory.")
+    if not valid_credential_record(record.get("platform_credentials")) or not isinstance(record.get("targets"), dict):
+        raise RuntimeError("The inventory record holds no valid list of platform credentials and storage. Record and review a new inventory.")
     if found["cluster_uid"] not in (None, record["trove_db_uid"]):
         raise RuntimeError("Another Trove database exists before the reset recorded its deletion, for example because the "
                            "cluster stage was applied early. Start again with another new generation.")
@@ -641,18 +668,59 @@ def end_operation(name: str, wait_seconds: float = 300) -> None:
         time.sleep(2)
 
 
-def delete_data(found: dict) -> None:
-    kubectl("delete", f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE, "--ignore-not-found",
-            "--wait=true", "--timeout=300s")
-    kubectl("delete", "persistentvolumeclaims", "--namespace", NAMESPACE, "--selector", f"cnpg.io/cluster={CLUSTER}",
-            "--ignore-not-found", "--wait=true", "--timeout=300s")
+def delete_object(api: str, kind: str, name: str, uid: str, *scope: str, wait_seconds: float = 300) -> None:
+    """Delete exactly the reviewed object and wait until it is gone. The API server refuses another object of this name."""
+    path = "/".join((api, *(("namespaces", scope[1]) if scope else ()), kind.partition(".")[0], name))
+    try:
+        kubectl_input({"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background", "preconditions": {"uid": uid}},
+                      "delete", "--raw", path, "--filename", "-")
+    except RuntimeError as error:
+        if "(NotFound)" not in str(error):
+            raise
+    deadline = time.monotonic() + wait_seconds
+    while (get(f"{kind}/{name}", *scope) or {}).get("metadata", {}).get("uid") == uid:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{kind}/{name} is being deleted but still exists")
+        time.sleep(2)
+
+
+def delete_data(found: dict, wait_seconds: float = 300) -> None:
+    """Delete the members of the reviewed inventory and refuse to continue when others appeared meanwhile."""
+    namespace = ("--namespace", NAMESPACE)
+    if found["cluster_uid"] is not None:
+        delete_object("/apis/postgresql.cnpg.io/v1", "clusters.postgresql.cnpg.io", CLUSTER, found["cluster_uid"], *namespace)
+    for name, uid in found["claim_uids"].items():
+        delete_object("/api/v1", "persistentvolumeclaims", name, uid, *namespace)
     print(f"Deleted the {CLUSTER} Cluster and its claims.")
     for name, volume in found["volumes"].items():
         delete_ebs_volume(volume["volume"])
-        kubectl("delete", "persistentvolume", name, "--ignore-not-found", "--wait=true", "--timeout=300s")
+        delete_object("/api/v1", "persistentvolumes", name, volume["uid"])
         print(f"Deleted the EBS volume {volume['volume']} and the volume {name}.")
+    deadline = time.monotonic() + wait_seconds
+    # Kubernetes removes a claim of the deleted Cluster by itself, but keeps its volume.
+    while left := remaining_storage():
+        if time.monotonic() >= deadline or any(name.startswith("volume ") for name in left):
+            raise RuntimeError(f"Storage appeared during the deletion and was kept: {', '.join(left)}. Review and remove it.")
+        time.sleep(2)
     aws("s3", "rm", f"s3://{found['bucket']}", "--recursive", "--only-show-errors")
     print(f"Deleted the objects in the artifact bucket {found['bucket']}.")
+
+
+def remaining_storage() -> list[str]:
+    """The Trove database, its claims and its volumes that exist."""
+    claims = (get("persistentvolumeclaims", "--namespace", NAMESPACE, "--selector", f"cnpg.io/cluster={CLUSTER}") or {}).get("items", [])
+    cluster = get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE)
+    return ([f"Cluster {CLUSTER}"] if cluster else []) + [f"claim {claim['metadata']['name']}" for claim in claims] + [
+        f"volume {volume['metadata']['name']}" for volume in database_volumes()]
+
+
+def database_volumes() -> list[dict]:
+    """The volumes bound to the claims of the Trove database, also after the claims are gone."""
+    def bound(volume: dict) -> bool:
+        claim = volume.get("spec", {}).get("claimRef") or {}
+        return claim.get("namespace") == NAMESPACE and re.fullmatch(rf"{CLUSTER}-[0-9]+(-wal)?", claim.get("name", "")) is not None
+
+    return [volume for volume in (get("persistentvolumes") or {}).get("items", []) if bound(volume)]
 
 
 def delete_ebs_volume(volume: str | None) -> None:
@@ -697,7 +765,10 @@ def main() -> None:
     if (arguments.inventory is not None) != bool(arguments.new_generation and arguments.yes):
         parser.error("--new-generation --yes takes the --inventory record of the inventory run")
     try:
-        revision, digests, validator_identity = set_aws_revision.candidate(arguments.candidate)
+        # Read once, so that the reviewed bytes are the ones that are used.
+        publication = Path(arguments.candidate).read_bytes()
+        candidate_sha256 = hashlib.sha256(publication).hexdigest()
+        revision, digests, validator_identity = set_aws_revision.candidate_values(json.loads(publication))
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
     account, endpoint, operator = require_development(arguments.environment)
@@ -711,7 +782,8 @@ def main() -> None:
         policy_evidence = require_disposable_policy(account, endpoint, artifact_bucket)
     elif arguments.new_generation and not arguments.yes:
         policy_evidence = new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket)
-    phase, record = generation_phase(arguments, found) if arguments.new_generation and arguments.yes else (None, None)
+        require_no_backup_workloads(schedules=False)
+    phase, record = generation_phase(arguments, found, candidate_sha256) if arguments.new_generation and arguments.yes else (None, None)
     # The finish run deletes nothing, and the new database may already have created its own credentials.
     credentials = [] if phase == "finish" else platform_credentials()
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
@@ -738,7 +810,8 @@ def main() -> None:
             print(f"  Certificate: active. {CLOSED_FIRST}")
     if not arguments.yes:
         if arguments.record is not None:
-            write_record(arguments.record, policy_evidence | {"platform_credentials": credentials})
+            write_record(arguments.record, policy_evidence | {
+                "candidate_sha256": candidate_sha256, "platform_credentials": credentials, "targets": targets(found)})
             print(f"Wrote the new generation's inventory record to {arguments.record}.")
         print("Nothing was changed. Run again with --yes to delete these and deploy the new commit.")
         return
@@ -758,7 +831,7 @@ def main() -> None:
         if refreshed != found:
             raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
         remaining = platform_credentials()
-        require_reviewed_credentials(remaining, credentials, found["cluster"])
+        require_reviewed_credentials(remaining, credentials, started=False)
         delete_data(found)
         delete_platform_credentials(remaining)
         root = set_aws_revision.Kubectl()
@@ -791,8 +864,10 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
     revision, digests, validator_identity = candidate
     root = set_aws_revision.Kubectl()
     if phase == "delete":
-        require_reviewed_credentials(credentials, record["platform_credentials"], found["cluster"])
-        require_no_backup_workloads(schedules=False)
+        started = record.get("started") is not None
+        require_reviewed_targets(found, record)
+        require_reviewed_credentials(credentials, record["platform_credentials"], started)
+        require_no_backup_workloads(schedules=False, database_exists=found["cluster"])
         # Refuse everything that needs no stopped site before stopping it.
         new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
         with stopped_site():
@@ -800,11 +875,15 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
             stop_credential_writers()
             # Recheck after ending any Argo operation that could have changed the databases or started a backup.
             new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
-            require_no_backup_workloads(schedules=False)
-            if inventory(artifact_bucket, backup_bucket) != found:
-                raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
+            require_no_backup_workloads(schedules=False, database_exists=found["cluster"])
+            found = inventory(artifact_bucket, backup_bucket)
+            require_reviewed_targets(found, record)
             remaining = platform_credentials()
-            require_reviewed_credentials(remaining, record["platform_credentials"], found["cluster"])
+            require_reviewed_credentials(remaining, record["platform_credentials"], started)
+            if not started:
+                # From here on, a rerun may find less than the reviewed inventory.
+                record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                replace_record(Path(arguments.inventory), record)
             # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
             delete_data(found)
             delete_platform_credentials(remaining)
