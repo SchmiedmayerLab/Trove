@@ -113,6 +113,20 @@ struct ArtifactLifecycleTests {
         }
     }
 
+    /// A client repeats a consent or a response after 503, but a publication candidate has to be validated again.
+    @Test(arguments: [(ArtifactReference.Purpose.consent, 503), (.taskResponse, 503), (.publication, 409)])
+    func anArtifactThatExpiredBeforeItsAcceptanceIsRefused(purpose: ArtifactReference.Purpose, status: Int) async throws {
+        try await TestApp.withApp(storageProvider: ArtifactStorage()) { app, _ in
+            let store = ArtifactStore(database: app.db, storage: app.grove[ObjectStorageService.self])
+            let reference = try await store.stage(Self.bytes, purpose: purpose, ownerID: Self.owner, scope: Self.scope)
+            #expect(try await store.cleanup(now: Date().addingTimeInterval(7200)).deleted == 1)
+            let refusal = await #expect(throws: ServerError.self) {
+                try await app.db.transaction { transaction in try await store.retain(reference, on: transaction) }
+            }
+            #expect(refusal.map { Int($0.status.code) } == status)
+        }
+    }
+
     @Test
     func lateUploadCannotBeAcceptedAndIsDeletedOnTheNextSweep() async throws {
         let provider = ArtifactStorage()

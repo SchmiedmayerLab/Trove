@@ -280,14 +280,16 @@ struct PublicationSnapshotIntegrationTests {
         }
     }
 
-    @Test
-    func failedStorageDoesNotPublishRevision() async throws {
-        let storage = PublicationStorage()
-        try await PublicationWorkflowFixtures.withApp(storageProvider: storage) { app, token in
-            let study = try await Self.study(on: app)
-            await storage.afterNextUpload { throw ServerError.internalServerError("Synthetic storage interruption") }
-            #expect(try await PublicationWorkflowFixtures.validate(study.requireId(), app: app, token: token).status == .internalServerError)
+    @Test(arguments: StorageFault.allCases)
+    func aPublicationTheStorageDidNotKeepCanBeRepeated(fault: StorageFault) async throws {
+        try await PublicationWorkflowFixtures.withApp(storageProvider: ConsentEvidenceStorage(fault: fault)) { app, token in
+            let studyID = try await Self.study(on: app).requireId()
+            #expect(try await PublicationWorkflowFixtures.validate(studyID, app: app, token: token).status == .serviceUnavailable)
+            #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)
+
+            #expect(try await PublicationWorkflowFixtures.publish(studyID, app: app, token: token).status == .created)
+            #expect(try await PublishedStudy.query(on: app.db).count() == 1)
         }
     }
 

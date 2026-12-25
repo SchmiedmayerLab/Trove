@@ -14,21 +14,42 @@ import Testing
 import VaporTesting
 
 
-private actor ConsentEvidenceStorage: BufferedTestObjectStorageProvider {
+/// How the storage fails the first upload. Later ones succeed.
+enum StorageFault: CaseIterable {
+    case otherBytes, uploadError, readbackError
+}
+
+
+actor ConsentEvidenceStorage: BufferedTestObjectStorageProvider {
+    private enum Failure: Error { case unavailable }
+
     private var objects: [String: Data] = [:]
-    private let corruptUploads: Bool
+    private var fault: StorageFault?
     private(set) var downloads: [String] = []
 
-    init(corruptUploads: Bool = false) {
-        self.corruptUploads = corruptUploads
+    init(fault: StorageFault? = nil) {
+        self.fault = fault
     }
 
-    func uploadBuffered(data: Data, key: String, contentType: String) {
-        objects[key] = corruptUploads ? data + Data("CORRUPTED".utf8) : data
+    func uploadBuffered(data: Data, key: String, contentType: String) throws {
+        switch fault {
+        case .uploadError:
+            fault = nil
+            throw Failure.unavailable
+        case .otherBytes:
+            fault = nil
+            objects[key] = data + Data("CORRUPTED".utf8)
+        case .readbackError, nil:
+            objects[key] = data
+        }
     }
 
     func downloadBuffered(key: String, maximumBytes: Int = 50 * 1024 * 1024) throws -> Data {
         downloads.append(key)
+        if fault == .readbackError {
+            fault = nil
+            throw Failure.unavailable
+        }
         guard let data = objects[key] else {
             throw ServerError.notFound("Synthetic evidence not found")
         }
@@ -45,27 +66,31 @@ struct ConsentEvidenceIntegrityTests {
     private static let subject = "consent-evidence-participant"
     private static let privatePDF = Data("%PDF-1.4 PRIVATE-CONSENT-EVIDENCE".utf8)
 
-    @Test
-    func corruptedStagedEvidenceCannotBeAccepted() async throws {
-        let storage = ConsentEvidenceStorage(corruptUploads: true)
+    /// The storage fails while the consent is sent: nothing is recorded, and the app sends the same signed consent again.
+    @Test(arguments: StorageFault.allCases)
+    func aConsentTheStorageDidNotKeepCanBeSentAgain(fault: StorageFault) async throws {
+        let storage = ConsentEvidenceStorage(fault: fault)
         try await TestApp.withApp(token: .participant(subject: Self.subject), storageProvider: storage) { app, token in
             let beforeRequest = try await Self.pendingEnrollment(on: app)
             let enrollmentID = try beforeRequest.requireId()
             let presentation = try await ConsentRequestFixtures.presentation(on: app, enrollmentID: enrollmentID.uuidString, token: token)
-            try await app.test(.POST, "\(apiBasePath)/participant/enrollments/\(enrollmentID)/consents", beforeRequest: { request in
-                request.bearerAuth(token)
-                try request.encodeMultipartConsentBody(
-                    commandID: UUID(),
-                    enrollmentETag: presentation.enrollmentETag,
-                    consentData: ["toggles": ["agree": true], "selects": [:], "signatures": [:]],
-                    presentation: presentation.presentation,
-                    pdfData: Self.privatePDF,
-                    reviewedRevision: presentation.revision
-                )
-            }) { response in
-                #expect(response.status == .conflict)
-                Self.expectNoEvidence(in: response)
+            let commandID = UUID()
+            let send: @Sendable () async throws -> TestingHTTPResponse = {
+                try await app.sendRequest(.POST, "\(apiBasePath)/participant/enrollments/\(enrollmentID)/consents", beforeRequest: { request in
+                    request.bearerAuth(token)
+                    try request.encodeMultipartConsentBody(
+                        commandID: commandID,
+                        enrollmentETag: presentation.enrollmentETag,
+                        consentData: ["toggles": ["agree": true], "selects": [:], "signatures": [:]],
+                        presentation: presentation.presentation,
+                        pdfData: Self.privatePDF,
+                        reviewedRevision: presentation.revision
+                    )
+                })
             }
+            let failed = try await send()
+            #expect(failed.status == .serviceUnavailable)
+            Self.expectNoEvidence(in: failed)
             let consentCount = try await EnrollmentConsent.query(on: app.db).count()
             #expect(consentCount == 0)
             try await Self.expectNoConsentAudit(on: app)
@@ -74,7 +99,11 @@ struct ConsentEvidenceIntegrityTests {
             #expect(retained.stateVersion == beforeRequest.stateVersion)
             #expect(retained.withdrawnAt == nil)
             #expect(retained.updatedAt == beforeRequest.updatedAt)
-            #expect(await storage.downloads.count == 1)
+
+            #expect(try await send().status == .created)
+            let consent = try #require(try await EnrollmentConsent.query(on: app.db).first())
+            #expect(try await EnrollmentConsent.query(on: app.db).count() == 1)
+            #expect(consent.commandID == commandID && consent.evidenceDigest == ArtifactStore.digest(Self.privatePDF))
         }
     }
 
