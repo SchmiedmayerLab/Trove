@@ -67,7 +67,9 @@ enum StudyReadinessCheck {
             }
             // An existing blank text in the language is the one to write.
             let locale = blank.contains(bundled) ? bundled : blank.first { $0.hasLanguageAndScript(of: spoken) } ?? bundled
-            let removal = language == details.sourceLanguage ? "" : ", or remove \(language) from the study details"
+            // Removing a region of the main language would leave the main language without a text.
+            let isMainLanguage = bundled.hasLanguageAndScript(of: Locale.Language(identifier: details.sourceLanguage.rawValue))
+            let removal = isMainLanguage ? "" : ", or remove \(language) from the study details"
             return .trove(
                 "readiness-consent-missing",
                 path: "consent.\(locale)",

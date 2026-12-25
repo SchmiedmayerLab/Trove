@@ -158,6 +158,16 @@ struct StudyReadinessCheckTests {
     }
 
     @Test
+    func aRegionOfTheMainLanguageIsNotOfferedForRemoval() throws {
+        let diagnostics = StudyReadinessCheck.consentDiagnostics(
+            details: try Self.details(["en-US", "en-GB"]), consent: try Self.consent(["en-US": ""])
+        )
+        #expect(diagnostics.map(\.nextAction) == [
+            "Add the document locale en-US to the study if it is missing, and write the consent in it."
+        ])
+    }
+
+    @Test
     func aLanguageTheBundleCannotKeyHasNoConsentFinding() throws {
         #expect(StudyReadinessCheck.consentDiagnostics(details: try Self.details(["sr-Latn"]), consent: .init()).isEmpty)
     }
