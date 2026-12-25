@@ -20,12 +20,16 @@ extension InferenceProvisioningTests {
         static let account = "123456789012"
 
         let versions = Mutex<[String: String]>([:])
-        /// The operation of each request with the kind of its secret identifier.
+        /// The operation of each request with the kind of its secret identifier, or an unknown identifier itself.
         let requests = Mutex<[String]>([])
         /// The status and body with which the next request is answered instead; a write is stored first after a 5xx.
         let nextAnswer = Mutex<(HTTPResponseStatus, String)?>(nil)
         /// The account in the ARN of each receipt.
         let receiptAccount = Mutex(SecretsManagerStandIn.account)
+
+        private static func arn(of name: String, account: String) -> String {
+            "arn:aws:secretsmanager:us-west-2:\(account):secret:\(name)-AbCdEf"
+        }
 
         func vault(for credentialID: UUID, encryption: CredentialEncryption) throws -> ManagedCredentialVault {
             let secret = try ManagedCredentialVault.AWSSecret(
@@ -46,8 +50,13 @@ extension InferenceProvisioningTests {
         }
 
         private func answer(_ operation: String, _ request: [String: String], name: String) throws -> Data {
-            let byName = (request["Name"] ?? request["SecretId"]) == name
-            requests.withLock { $0.append("\(operation) by \(byName ? "name" : "ARN")") }
+            let identifier = try #require(request["Name"] ?? request["SecretId"])
+            let kind = switch identifier {
+            case name: "name"
+            case Self.arn(of: name, account: Self.account): "ARN"
+            default: identifier
+            }
+            requests.withLock { $0.append("\(operation) by \(kind)") }
             let answer = nextAnswer.withLock { answer in
                 defer { answer = nil }
                 return answer
@@ -65,7 +74,7 @@ extension InferenceProvisioningTests {
             let version = try #require(written ?? request["VersionId"])
             let account = receiptAccount.withLock { $0 }
             var receipt = [
-                "ARN": "arn:aws:secretsmanager:us-west-2:\(account):secret:\(name)-AbCdEf", "Name": name, "VersionId": version
+                "ARN": Self.arn(of: name, account: account), "Name": name, "VersionId": version
             ]
             if operation == "GetSecretValue" {
                 receipt["SecretBinary"] = try #require(versions.withLock { $0[version] })

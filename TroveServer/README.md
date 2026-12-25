@@ -483,11 +483,12 @@ an administrator rotated carries over and the source is not read again. A creden
 held a key, such as an unconfirmed one that an administrator revoked, is skipped, and without an
 earlier key the source is read. When an administrator revoked the credential that held the key,
 the command creates none for the new generation, reports it, and a platform administrator
-registers one. The read holds the earlier credential, and after the write the command checks it
-again, also when a later run settles an interrupted write: a revocation in between revokes the new
-credential. A rotation cannot come in between, because the earlier generation is no longer
-registered. Once a credential has an active or retired version or is revoked, later runs leave it
-unchanged; platform administrators rotate and revoke it like any platform credential.
+registers one. The version records the credential that its key was carried from. Revoking that
+credential, at any time, also revokes every credential whose current version still carries its key,
+with one audit event each, and refuses a carry that is still running. A key that was imported from
+the source or that an administrator rotated since stays. A rotation cannot come in between, because
+the earlier generation is no longer registered. Once a credential has an active or retired version
+or is revoked, later runs leave it unchanged; platform administrators rotate and revoke it like any platform credential.
 
 The command assigns the credential to each route team that exists, except a team whose latest
 assignment of a credential of any generation of the route is revoked. It selects the route as the

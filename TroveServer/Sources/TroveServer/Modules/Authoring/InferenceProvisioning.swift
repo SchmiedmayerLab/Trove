@@ -83,13 +83,13 @@ struct InferenceProvisioning: Sendable {
     enum Credential: Equatable, Sendable {
         /// The provider key from the source was written and activated in this run.
         case imported
-        /// A first write of an earlier run, whose response was lost, was located, verified and activated in this run.
+        /// A first write that was interrupted before this run, such as one whose response was lost, was activated in this run.
         case recovered
         /// The key of the previous generation's active credential was written and activated in this run.
         case carried
-        /// The credential had an active or retired version before this run.
+        /// The credential had an active or retired version before this run, or another run activated one meanwhile.
         case kept
-        /// An administrator revoked the credential.
+        /// An administrator revoked the credential, or one that its key was carried from.
         case revoked
         /// An administrator revoked the previous generation's credential, so this generation gets none.
         case previousRevoked
@@ -312,22 +312,16 @@ extension InferenceProvisioning {
             guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
                 return .unconfirmed
             }
-            guard try await !settledAfterRevocation(route, credentialID: credentialID, versionID: pending.id, on: sql) else {
-                return .previousRevoked
-            }
             outcome = .recovered
         } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
             let request = InferenceConnectionService.PlatformCredentialRotationRequest(
                 route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
             )
             try await service.activateConfirmedPlatformCredential(request, access: access)
-            guard try await !settledAfterRevocation(route, credentialID: credentialID, versionID: confirmed.id, on: sql) else {
-                return .previousRevoked
-            }
-            outcome = .imported
+            outcome = .recovered
         } else {
             let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
-            guard [.imported, .carried].contains(written) else {
+            guard [.imported, .carried, .kept].contains(written) else {
                 return written
             }
             outcome = written

@@ -37,6 +37,8 @@ extension InferenceConnectionService {
         let credentialID: UUID
         let versionID: UUID
         let expectedVersionID: UUID?
+        /// The credential whose key a new version carries.
+        var carriedFrom: UUID?
     }
 
     struct PlatformCredentialMetadata: Decodable, Sendable {
@@ -202,7 +204,9 @@ extension InferenceConnectionService {
         } prepareAuthority: {
             try await refreshPlatformCredentialAuthority(access)
         }
-        return (rotation, .init(credentialID: request.credentialID, versionID: request.versionID, target: target))
+        return (rotation, .init(
+            credentialID: request.credentialID, versionID: request.versionID, target: target, carriedFrom: request.carriedFrom
+        ))
     }
 
     func rotatePlatformCredential(

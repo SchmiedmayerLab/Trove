@@ -27,6 +27,10 @@ extension InferenceProvisioningTests {
         let locates = Mutex(0)
         /// Runs once when the next write is answered, after it was stored.
         let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next read is answered.
+        let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Whether the next write is refused without an effect.
+        let refusesNextWrite = Mutex(false)
 
         func vault(for credentialID: UUID, encryption: CredentialEncryption) throws -> ManagedCredentialVault {
             let name = "trove-test-inference-platform-\(credentialID.uuidString.lowercased())"
@@ -35,6 +39,9 @@ extension InferenceProvisioningTests {
             return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, ownedSecretARN in
                 let version = attempt.uuidString.lowercased()
                 return {
+                    guard !self.takeRefusal() else {
+                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ThrottlingException") }, cancel: {})
+                    }
                     guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
                         return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})
                     }
@@ -44,11 +51,7 @@ extension InferenceProvisioningTests {
                         return remaining > 0
                     }
                     return .init(response: {
-                        let hook = self.beforeNextWriteAnswer.withLock { hook in
-                            defer { hook = nil }
-                            return hook
-                        }
-                        try await hook?()
+                        try await self.runWriteHook()
                         guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
                         return .init(resource: resource.name, version: version, secretARN: arn)
                     }, cancel: {})
@@ -56,6 +59,7 @@ extension InferenceProvisioningTests {
             } prepareRead: { reference in
                 {
                     .init(response: {
+                        try await self.runReadHook()
                         guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
                             throw ManagedCredentialVault.Failure.unavailable
                         }
@@ -74,6 +78,29 @@ extension InferenceProvisioningTests {
                     }, cancel: {})
                 }
             }
+        }
+
+        private func takeRefusal() -> Bool {
+            refusesNextWrite.withLock { refuses in
+                defer { refuses = false }
+                return refuses
+            }
+        }
+
+        private func runWriteHook() async throws {
+            let hook = beforeNextWriteAnswer.withLock { hook in
+                defer { hook = nil }
+                return hook
+            }
+            try await hook?()
+        }
+
+        private func runReadHook() async throws {
+            let hook = beforeNextReadAnswer.withLock { hook in
+                defer { hook = nil }
+                return hook
+            }
+            try await hook?()
         }
 
         func removeAll() {

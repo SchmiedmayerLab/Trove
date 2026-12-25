@@ -32,13 +32,6 @@ extension InferenceProvisioning {
         let arn: String?
     }
 
-    /// The new generation's credential and the version that holds the carried key.
-    struct CarriedCredential {
-        let route: InferenceConnectionService.ReviewedCredentialRoute
-        let id: UUID
-        let written: UUID
-    }
-
     private func creationByProvisioning() throws -> SQLQueryString {
         let actor = try access.currentActor().actor
         return "creation.actor_issuer = \(bind: actor.issuer) AND creation.actor_subject = \(bind: actor.subject)"
@@ -81,65 +74,61 @@ extension InferenceProvisioning {
         let reviewed = InferenceConnectionService.ReviewedCredentialRoute(
             id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
         )
-        let source: (Credential, ReadCredential)
+        let carriedFrom: UUID?
+        let source: ReadCredential
         switch try await previousCredential(route, on: sql) {
         case let previous? where previous.revoked:
             return .previousRevoked
         case let previous? where previous.active != nil:
-            source = (.carried, { try await carriedKey(previous, configured: configured) })
+            carriedFrom = previous.id
+            source = { try await carriedKey(previous, configured: configured) }
         default:
             guard let readCredential else {
                 return .noSource
             }
-            source = (.imported, readCredential)
+            carriedFrom = nil
+            source = readCredential
         }
         if !registered {
             try await service.changePlatformCredential(.register(id: credentialID, label: Self.credentialLabel), route: reviewed, access: access)
         }
         let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-            route: reviewed, credentialID: credentialID, versionID: UUID(), expectedVersionID: nil
+            route: reviewed, credentialID: credentialID, versionID: UUID(), expectedVersionID: nil, carriedFrom: carriedFrom
         )
-        let written: UUID
         do {
-            written = try await service.rotatePlatformCredential(request, credential: try await source.1(), access: access)
-        } catch ManagedCredentialVault.Failure.writeUnconfirmed {
-            return .unconfirmed
+            _ = try await service.rotatePlatformCredential(request, credential: try await source(), access: access)
+            return carriedFrom == nil ? .imported : .carried
         } catch let ManagedCredentialVault.Failure.rejected(code) {
             return .refused(code)
+        } catch where !(error is CancellationError) {
+            return try await outcome(of: error, route: route, credentialID: credentialID, on: sql)
         }
-        guard source.0 == .carried, let carried = try await previousCredential(route, on: sql) else {
-            return source.0
-        }
-        return try await followPrevious(carried, credential: CarriedCredential(route: reviewed, id: credentialID, written: written))
     }
 
-    /// An administrator may revoke the previous credential while its key is carried over; the revocation then revokes
-    /// the new credential too. The carried read holds the previous credential's row, so only a revocation after that read
-    /// and before the activation reaches this check. A rotation cannot happen meanwhile: the service rotates a credential
-    /// only while the route generation that it belongs to is registered, and this run registered the next one first.
-    private func followPrevious(_ previous: PreviousCredential, credential: CarriedCredential) async throws -> Credential {
-        guard previous.revoked else {
-            return .carried
+    /// The state of the credential after a first write that this run could not complete, because an administrator revoked a
+    /// credential or another run settled the version meanwhile. Any other error is thrown again.
+    private func outcome(
+        of error: any Error, route: RouteRegistration, credentialID: UUID, on sql: any SQLDatabase
+    ) async throws -> Credential {
+        if try await previousCredential(route, on: sql)?.revoked == true {
+            return .previousRevoked
         }
-        try await service.changePlatformCredential(
-            .revoke(id: credential.id, expected: .init(active: credential.written, pending: nil)), route: credential.route, access: access
-        )
-        return .previousRevoked
-    }
-
-    /// Whether an administrator revoked the previous credential before this run settled the first write of an earlier one.
-    /// That write may have carried the revoked key, so the new credential is revoked too.
-    func settledAfterRevocation(
-        _ route: RouteRegistration, credentialID: UUID, versionID: UUID, on sql: any SQLDatabase
-    ) async throws -> Bool {
-        guard let previous = try await previousCredential(route, on: sql) else {
-            return false
+        let revoked = try await sql.raw("""
+            SELECT id FROM integration_credentials WHERE id = \(bind: credentialID) AND revocation_audit_id IS NOT NULL
+            """)
+            .first()
+        if revoked != nil {
+            return .revoked
         }
-        let reviewed = InferenceConnectionService.ReviewedCredentialRoute(
-            id: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
-        )
-        let credential = CarriedCredential(route: reviewed, id: credentialID, written: versionID)
-        return try await followPrevious(previous, credential: credential) == .previousRevoked
+        let settled = try await sql.raw("""
+            SELECT id FROM integration_credential_versions WHERE credential_id = \(bind: credentialID) AND state IN ('active', 'retired')
+            """)
+            .first()
+        if settled != nil {
+            return .kept
+        }
+        guard case ManagedCredentialVault.Failure.writeUnconfirmed = error else { throw error }
+        return .unconfirmed
     }
 
     /// Reads the key of the previous generation's active version from the vault and checks its binding.
