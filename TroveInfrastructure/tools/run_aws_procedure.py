@@ -23,7 +23,7 @@ the live state.
 
 import argparse
 import copy
-from datetime import datetime, time as clock, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -40,6 +40,7 @@ import check_aws_environment_runtime as observer  # noqa: E402
 import recover_aws_environment  # noqa: E402
 import reset_aws_database  # noqa: E402
 import setup_aws_environment as setup  # noqa: E402
+from reset_aws_database import OUTAGE, WINDOW_TEXT, backup_window  # noqa: E402
 from setup_aws_environment import Stop, encode, read_object, require, sha  # noqa: E402
 import verify_aws_runtime_plan  # noqa: E402
 
@@ -48,12 +49,6 @@ CERTIFICATE = "trove-main-tls-cert"
 PUBLISHER = "trove-certificate-publisher"
 # The status of a run that ends at an approval.
 AWAITING_APPROVAL = 3
-# The expected outage. The first reset needed about 60 minutes from the deletion to the new base backups.
-OUTAGE = timedelta(minutes=90)
-# The daily backups of infrastructure/aws/backup.yaml start and end in this time of the day in UTC. No start, no deletion and
-# no expected outage may touch it.
-WINDOW = (clock(2, 45), clock(4, 30))
-WINDOW_TEXT = f"{WINDOW[0]:%H:%M} to {WINDOW[1]:%H:%M} UTC"
 # cert-manager requests a certificate at its renewal time, also when the Certificate is created again.
 RENEWAL_MARGIN = timedelta(days=1)
 # A stage that can create it must have ended before, which takes less than one provisioning session.
@@ -78,12 +73,6 @@ class ApprovalNeeded(Exception):
 
 def now():
     return datetime.now(timezone.utc)
-
-
-def backup_window(start, end):
-    """Whether the time between start and end touches the daily backup window."""
-    return any(start < datetime.combine(day, WINDOW[1], timezone.utc) and end >= datetime.combine(day, WINDOW[0], timezone.utc)
-               for day in (start.date(), end.date()))
 
 
 def next_run(schedule, after):
@@ -178,6 +167,24 @@ class Procedure:
     def save(self):
         reset_aws_database.replace_record(self.directory / "procedure.json", self.state)
 
+    def renewed(self):
+        """Drop the activation record of an earlier version of the certificate, and the plan and the approval of public access."""
+        site = read_object(self.site.read_bytes())
+        reference = site.get("activation_evidence")
+        if reference is None:
+            return
+        pin, certificate = read_object((self.site.parent / reference["path"]).read_bytes())["certificate"], site["certificate"]
+        if (pin["version"], pin["leaf_sha256"]) == (certificate["current_version"], certificate["leaf_sha256"]):
+            return
+        self.state["completed"] = [name for name in self.state["completed"] if name not in ("activation", "public")]
+        for part in ("records", "approvals"):
+            self.state[part].pop("public", None)
+        self.save()
+        # Last, so that a run that is interrupted before this finds the difference again.
+        del site["activation_evidence"]
+        reset_aws_database.replace_record(self.site, site)
+        print("The descriptor names another version of the certificate, so the activation record and the approval of public access are made again.")
+
     def begin(self):
         if self.directory:
             # Nothing was approved, so nothing was changed.
@@ -198,7 +205,8 @@ class Procedure:
     def deletion(self):
         """The review and the approval hash of the deletion. The state's serial number says nothing about its content."""
         listing, record = (self.directory / "inventory.txt").read_bytes(), read_object((self.directory / "reset.json").read_bytes())
-        return sha(encode({"listing": listing.decode(), "record": {key: value for key, value in record.items() if key not in ("state", "started", "deleted")}}))
+        progress = ("state", "started", "credential_deletions", "deleted")
+        return sha(encode({"listing": listing.decode(), "record": {key: value for key, value in record.items() if key not in progress}}))
 
 
 class Session:
@@ -299,8 +307,8 @@ class Session:
         artifacts = reset_aws_database.ARTIFACT_BACKUP
         schedules[artifacts] = self.get("cronjob", artifacts, "--namespace", "trove")["spec"]["schedule"]
         start = now()
-        if backup_window(start, start + OUTAGE):
-            return f"The expected outage of {OUTAGE.seconds // 60} minutes would touch the daily backup window, {WINDOW_TEXT}."
+        if reason := reset_aws_database.outage_in_backup_window(start):
+            return reason
         due = {name: next_run(schedule, start) for name, schedule in schedules.items()}
         due = {name: run for name, run in due.items() if run <= start + OUTAGE}
         return "A daily backup starts within the expected outage: " + ", ".join(
@@ -317,6 +325,9 @@ class Session:
               "prolong the outage. A daily backup can fail while the databases change. The reset starts its own base backups.", flush=True)
 
     # Steps
+
+    def connect(self):
+        """Every session writes the kubeconfig, which the certificate guard reads."""
 
     def preflight(self):
         """Check everything that would otherwise stop the reset after the deletion, and write the next descriptor."""
@@ -475,14 +486,16 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         record = self.p.directory / "reset.json"
         reviewed = read_object(record.read_bytes())
         if not reviewed.get("deleted"):
-            if not reviewed.get("started"):
+            databases = {item["metadata"]["name"]: item for item in self.get("clusters.postgresql.cnpg.io", "--namespace", "trove")["items"]}
+            started = reset_aws_database.deletion_started(reviewed, databases.get("trove-db"))
+            if not started:
                 # Nothing is deleted yet. The approval covers exactly the reviewed inventory.
                 self.require_unchanged_facts()
                 self.inventory()
             elif backup_window(now(), now()):
                 self.warn_backup()
             require(self.p.deletion() == self.p.state["approvals"]["deletion"], "What the deletion covers has changed since its approval. " + (
-                "Review the inventory record." if reviewed.get("started") else "Nothing was deleted. Review the new inventory."))
+                "Review the inventory record." if started else "Nothing was deleted. Review the new inventory."))
             self.reset("--inventory", record, "--yes")
         self.p.describe(database_evidence=self.p.reference(record))
 
@@ -501,7 +514,10 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         self.p.save()
 
     def finish(self):
-        self.reset("--inventory", self.p.directory / "reset.json", "--yes")
+        # The tool compares this root again before each change.
+        root = self.s.live_root(self.kubeconfig)
+        require(self.s.require_applied_root(root), "The root Application does not select the candidate.")
+        self.reset("--inventory", self.p.directory / "reset.json", "--yes", "--root-sha256", reset_aws_database.root_sha256(root))
 
     def reconcile(self):
         self.recover("reconcile")
@@ -540,7 +556,9 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
                     job["spec"]["template"]["spec"]["containers"][0]["image"] == observer.image(self.e)}
             failed = [name for name, job in jobs.items() if job.get("status", {}).get("failed")]
             require(not failed, f"The certificate publisher failed: {', '.join(failed)}. Inspect and remove the Job first.")
-            for name in (name for name, job in jobs.items() if job.get("status", {}).get("succeeded")):
+            # An earlier run can have confirmed the version before a renewal.
+            finished = [name for name, job in jobs.items() if job.get("status", {}).get("succeeded")]
+            for name in sorted(finished, key=lambda name: jobs[name]["metadata"]["creationTimestamp"])[-1:]:
                 require(f"Confirmed TLS version {version}" in self.kubectl("logs", "--namespace", "trove", f"job/{name}").decode().splitlines(),
                         f"The certificate publisher Job {name} did not confirm the registered version {version}.")
                 print(f"The certificate publisher confirmed the registered version {version}.")
@@ -587,11 +605,18 @@ class Reset:
 
     def certificates(self, kind):
         """The objects of cert-manager in the site's namespace."""
-        result = subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), "get",
-                                 f"{kind}.cert-manager.io", "--namespace", "trove", "--output", "json"],
-                                capture_output=True, env=dict(os.environ, TROVE_ENVIRONMENT=self.p.environment))
-        require(result.returncode == 0, f"The {kind} of cert-manager cannot be read.")
-        return read_object(result.stdout)["items"]
+        for renewed in (False, True):
+            result = self.read("get", f"{kind}.cert-manager.io", "--namespace", "trove", "--output", "json")
+            if result.returncode == 0:
+                return read_object(result.stdout)["items"]
+            if not renewed:
+                # The kubeconfig of the last session can be missing or outdated.
+                self.step("connect")
+        raise Stop(f"The {kind} of cert-manager cannot be read.")
+
+    def read(self, *arguments):
+        return subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), *arguments],
+                              capture_output=True, env=dict(os.environ, TROVE_ENVIRONMENT=self.p.environment))
 
     # Approvals
 
@@ -628,6 +653,7 @@ class Reset:
         if self.p.next.exists():
             shutil.copyfile(self.p.site, self.p.directory / "previous-site.json")
             os.replace(self.p.next, self.p.site)
+        self.p.renewed()
         self.guard()
         for name in STEPS:
             if name in self.p.state["completed"]:
@@ -640,10 +666,13 @@ class Reset:
                     self.stage(name)
                 elif name == "site":
                     self.site_check()
-                elif name == "verify":
-                    # Starts another base backup when one has failed, and none otherwise. Each waits in a session of its own.
+                elif name in ("finish", "verify"):
+                    # The sync that `finish` starts can create the Certificate. Before `verify` it starts another base backup
+                    # when one has failed, and none otherwise. Each waits in a session of its own.
+                    self.require_no_renewal(name)
                     self.step("finish")
-                    self.step(name)
+                    if name == "verify":
+                        self.step(name)
                 else:
                     self.step(name)
             except Stop as error:
@@ -712,8 +741,8 @@ class Reset:
         require_cluster_change(setup.Environment(self.p.site), name, metadata["changes"], metadata["site_values"], metadata["root_changes"])
         if name == "public":
             self.approve(name, record / "review.txt", sha(manifest))
-            # The approval can take any time.
-            self.require_no_renewal(name)
+        # A plan and an approval can take any time.
+        self.require_no_renewal(name)
         try:
             self.setup("apply", STAGES[name], "--record", record, "--approve", sha(manifest))
         except Stop:
@@ -729,7 +758,7 @@ def main(argv=None):
     parser.add_argument("site", type=Path, help="the descriptor of the environment, site.json")
     parser.add_argument("procedure", choices=("reset",))
     parser.add_argument("--approve", metavar="SHA256", help="the approved hash that the last run printed")
-    parser.add_argument("--operator-session", choices=("preflight", *STEPS), help=argparse.SUPPRESS)
+    parser.add_argument("--operator-session", choices=("preflight", "connect", *STEPS), help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
     os.umask(0o077)
     if arguments.operator_session:

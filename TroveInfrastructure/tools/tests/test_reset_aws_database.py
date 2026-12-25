@@ -27,6 +27,21 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 ENDPOINT = "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com"
 ROLE = "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/operator"
 
+# The command with a clock that shows the moments of FAKE_CLOCK one after the other.
+RUNNER = textwrap.dedent(f"""\
+    import datetime, os, sys
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, {str(ROOT / "tools")!r})
+    import reset_aws_database
+    moments = [datetime.datetime.fromisoformat(item) for item in os.environ["FAKE_CLOCK"].split()]
+    reset_aws_database.now = lambda: moments.pop(0) if len(moments) > 1 else moments[0]
+    try:
+        reset_aws_database.main()
+    except RuntimeError as error:
+        sys.exit(f"Failed: {{error}}")
+    """)
+NOON = "2026-01-05T12:00:00+00:00"
+
 # Both stand-ins log to one file, so the tests see the order of all calls.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
@@ -91,6 +106,8 @@ FAKE_KUBECTL = textwrap.dedent("""\
                 state["volumes"].append(state["volume_after_pause"])
             if arguments[2] == "root-aws" and state.get("cluster_uid_after_pause"):
                 state["cluster"]["metadata"]["uid"] = state["cluster_uid_after_pause"]
+            if arguments[2] == "root-aws" and state.get("keycloak_uid_after_pause"):
+                state["keycloak_cluster"]["metadata"]["uid"] = state["keycloak_uid_after_pause"]
         else:
             merge(app, body)
             if body.get("status", {{}}).get("operationState", {{}}).get("phase") == "Terminating":
@@ -112,6 +129,9 @@ FAKE_KUBECTL = textwrap.dedent("""\
         state["created"].append(document)
         state["backup_lists"]["backups.postgresql.cnpg.io"]["items"].append(document)
         show(document)
+    elif command == "delete" and state.pop("delete_fails", False):
+        json.dump(state, open(path, "w"))
+        sys.exit("Unable to connect to the server")
     elif command == "delete":
         *_, kind, name = arguments[2].split("/")
         items = [state["cluster"]] if kind == "clusters" else state["claims" if kind == "persistentvolumeclaims" else "volumes"]
@@ -160,6 +180,14 @@ FAKE_AWS = textwrap.dedent("""\
         sys.exit("upload failed: connection reset")
     def save():
         json.dump(state, open(os.environ["FAKE_STATE"], "w"))
+    if arguments[:2] == ["s3", "rm"] and state.get("secrets_during_rm"):
+        state["secrets"].update(state.pop("secrets_during_rm"))
+        save()
+    if arguments[:2] == ["ec2", "wait"] and arguments[4] in state.get("attached", []):
+        sys.exit("Waiter VolumeAvailable failed: Max attempts exceeded")
+    if arguments[:2] == ["ec2", "delete-volume"]:
+        state.setdefault("deleted_volumes", []).append(arguments[3])
+        save()
     if arguments[0] == "secretsmanager":
         secrets = state["secrets"]
         operation, target = arguments[1], arguments[arguments.index("--secret-id") + 1] if "--secret-id" in arguments else None
@@ -329,8 +357,11 @@ WORKLOAD_WRITES = {
 
 class ResetTests(unittest.TestCase):
     def run_reset(self, *extra, environment="dev", fake=None,
-                  buckets=("trove-dev-artifacts-example", "trove-dev-backups-example")):
+                  buckets=("trove-dev-artifacts-example", "trove-dev-backups-example"), clock=NOON, root=None):
         fake = fake or state()
+        if "--inventory" in extra:
+            # The approved root of the second run.
+            extra = (*extra, "--root-sha256", reset_aws_database.root_sha256(root or fake["apps"]["root-aws"]))
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             for name, source in (("kubectl", FAKE_KUBECTL), ("aws", FAKE_AWS), ("tofu", FAKE_TOFU)):
@@ -351,14 +382,14 @@ class ResetTests(unittest.TestCase):
                 "images": {component: {"repository": f"ghcr.io/schmiedmayerlab/{repositories[component]}",
                                        "digest": "sha256:" + digit * 64} for component, digit in digests.items()}}))
             result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--environment", environment, "--candidate",
+                [sys.executable, "-c", RUNNER, "--environment", environment, "--candidate",
                  str(directory / "candidate.json"), "--artifact-bucket", buckets[0],
                  *(["--backup-bucket", buckets[1]] if buckets[1] else []),
                  "--wait-seconds", "0", *extra],
                 capture_output=True, text=True, timeout=60,
                 env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_LOG": str(directory / "log"),
                      "FAKE_STATE": str(directory / "state"), "TF_DATA_DIR": str(data), "AWS_REGION": "us-west-2",
-                     "AWS_DEFAULT_REGION": "us-west-2", "TF_CLI_ARGS_state": "-state=obsolete.tfstate"})
+                     "AWS_DEFAULT_REGION": "us-west-2", "TF_CLI_ARGS_state": "-state=obsolete.tfstate", "FAKE_CLOCK": clock})
             calls = [json.loads(line) for line in (directory / "log").read_text().splitlines()]
             return result, calls, json.loads((directory / "state").read_text())
 
@@ -754,9 +785,7 @@ class ResetTests(unittest.TestCase):
             self.assertFalse([call for call in calls if call[0] == "aws" and
                               "trove-dev-backups-example" in " ".join(call) and call[2] not in ("list-object-versions", "list-multipart-uploads", "list-objects-v2")])
             self.assertNotIn("keycloak", json.dumps([call for call in calls if call[1] == "delete"]))
-            # The finish run refuses until the cluster stage carries the new names, then resumes sync and backs up.
-            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
-            self.assertIn("Apply the cluster stage", result.stderr)
+            # The finish run resumes sync and backs up.
             after["apps"]["root-aws"]["spec"]["source"]["kustomize"] = generation_state()["apps"]["root-aws"]["spec"]["source"]["kustomize"]
             # A closed site has no server configuration.
             result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after | {"configmap": None})
@@ -879,8 +908,10 @@ class ResetTests(unittest.TestCase):
                         continue
                     with self.subTest(change=name, started=started):
                         record.write_text(json.dumps(reviewed | ({"started": "2026-12-25T00:00:00Z"} if started else {})))
-                        result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record),
-                                                          fake=generation_state(volume_claims=claims, **changes))
+                        fake = generation_state(volume_claims=claims, **changes)
+                        if started:
+                            fake["cluster"]["metadata"]["deletionTimestamp"] = "2026-12-25T00:00:01Z"
+                        result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
                         self.assertIn(message, result.stderr)
                         self.assertIn("The deletion has started" if started else "Nothing was deleted", result.stderr)
                         self.assert_nothing_deleted(calls)
@@ -933,17 +964,131 @@ class ResetTests(unittest.TestCase):
                 self.assertEqual("outstanding database backup" in result.stderr, blocked, result.stderr)
                 self.assertEqual(result.returncode != 0, blocked)
 
-    def test_a_scheduled_credential_is_accepted_only_after_the_deletion_started(self):
+    def test_a_scheduled_credential_is_accepted_only_after_its_own_deletion_was_attempted(self):
         reviewed = OTHER_SECRETS | secret(FIRST)
+        arn = reviewed[FIRST]["arn"]
         with tempfile.TemporaryDirectory() as directory:
             record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=reviewed))
             value = json.loads(record.read_text())
-            for started in (False, True):
-                record.write_text(json.dumps(value | ({"started": "2026-12-25T00:00:00Z"} if started else {})))
-                fake = generation_state(secrets=reviewed | secret(FIRST, versions=["version-2"], scheduled="window"))
-                result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
-                self.assertEqual("changed after the reviewed inventory" in result.stderr, not started, result.stderr)
-                self.assertEqual(result.returncode == 0, started)
+            for attempted in ([], [arn.replace("AbC123", "NeW456")], [arn]):
+                for versions in (["version-1"], [], ["version-2"], ["version-1", "version-2"]):
+                    with self.subTest(attempted=attempted, versions=versions):
+                        # The database is gone, so the deletion has started.
+                        record.write_text(json.dumps(value | {"started": "2026-12-25T00:00:00Z", "credential_deletions": attempted}))
+                        fake = generation_state(cluster=None, claims=[], secrets=reviewed | secret(FIRST, versions=versions, scheduled="window"))
+                        result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                        accepted = attempted == [arn] and "version-2" not in versions
+                        self.assertEqual("changed after the reviewed inventory" in result.stderr, not accepted, result.stderr)
+                        self.assertEqual((result.returncode == 0, len(self.secret_calls(calls, "delete-secret"))), (accepted, int(accepted)))
+
+    def test_a_credential_that_changes_during_the_deletion_is_kept(self):
+        reviewed = OTHER_SECRETS | secret(FIRST)
+        for changed in (secret(FIRST, versions=["version-2"]), secret(FIRST, suffix="NeW456"), secret(FIRST, scheduled="window")):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+                record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=reviewed))
+                result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state(
+                    secrets=reviewed, secrets_during_rm=changed))
+                self.assertIn(f"changed after the reviewed inventory: {FIRST}", result.stderr)
+                self.assertEqual((self.secret_calls(calls, "delete-secret"), after["secrets"]), ([], OTHER_SECRETS | changed))
+
+    def test_a_deletion_that_reached_nothing_is_checked_like_the_first(self):
+        reviewed = OTHER_SECRETS | secret(FIRST)
+        late, window = "2026-01-05T04:10:00+00:00", "would touch the daily backup window, 02:45 to 04:30 UTC. Nothing was deleted"
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=reviewed))
+            result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state(
+                secrets=reviewed, delete_fails=True))
+            self.assertIn("Unable to connect", result.stderr)
+            self.assertIn("started", json.loads(record.read_text()))
+            rotated = after | {"secrets": reviewed | secret(FIRST, versions=["version-2"], scheduled="window")}
+            for fake, clock, message in ((after, late, window), (rotated, NOON, "Nothing was deleted. Review a new inventory"),
+                                         (after | {"volumes": after["volumes"][1:]}, NOON, "volume pvc-1. Nothing was deleted")):
+                with self.subTest(message=message):
+                    result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=copy.deepcopy(fake), clock=clock)
+                    self.assertIn(message, result.stderr)
+                    self.assert_nothing_deleted(calls)
+            # A database that is being deleted is incomplete, so the deletion continues at any time.
+            after["cluster"]["metadata"]["deletionTimestamp"] = "2026-01-05T01:00:00Z"
+            result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after, clock=late)
+            self.assertEqual((result.returncode, after["cluster"]), (0, None), result.stderr)
+
+    def test_the_clock_is_checked_before_the_site_stops_and_before_the_first_deletion(self):
+        early, late = "2026-01-05T01:14:00+00:00", "2026-01-05T01:17:00+00:00"
+        for clock, stopped in ((late, False), (f"{early} {late}", True), (early, None)):
+            with self.subTest(clock=clock), tempfile.TemporaryDirectory() as directory:
+                result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(self.inventory_record(directory)),
+                                                      fake=generation_state(), clock=clock)
+                if stopped is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    continue
+                self.assertIn("would touch the daily backup window", result.stderr)
+                self.assert_nothing_deleted(calls)
+                self.assertEqual(after["deployment"]["spec"]["replicas"], 0 if stopped else 1)
+                self.assertEqual("the reset can also be abandoned" in result.stderr, stopped)
+
+    def test_another_retained_database_stops_the_deletion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            replaced = generation_state()
+            replaced["keycloak_cluster"]["metadata"]["uid"] = "uid-other"
+            for fake, stopped in ((replaced, False), (generation_state(keycloak_uid_after_pause="uid-other"), True)):
+                with self.subTest(stopped=stopped):
+                    result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertIn("The retained keycloak-db is another database than the reviewed one", result.stderr)
+                    self.assert_nothing_deleted(calls)
+                    self.assertEqual(after["deployment"]["spec"]["replicas"], 0 if stopped else 1)
+
+    def test_every_reviewed_ebs_volume_is_accounted_for(self):
+        handle = "vol-0aaaaaaaaaaaaaaaa"
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            started = json.loads(record.read_text()) | {"started": "2026-12-25T00:00:00Z"}
+
+            def rerun(**changes):
+                """The database and the PersistentVolume are gone. The EBS volume remains."""
+                record.write_text(json.dumps(started))
+                return self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state(
+                    cluster=None, claims=[], volumes=state()["volumes"][1:], **changes))
+
+            for changes, message in (({"attached": [handle]}, f"The EBS volume {handle} is still attached"),
+                                     ({"volume_claims": {handle: "other-1"}}, f"the EBS volume {handle} was not created for the claim")):
+                result, calls, _ = rerun(**changes)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn(handle, [call[4] for call in calls if call[1:3] == ["ec2", "delete-volume"]])
+                self.assertNotIn("deleted", json.loads(record.read_text()))
+            result, calls, _ = rerun()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([call[4] for call in calls if call[1:3] == ["ec2", "delete-volume"]], [handle, "vol-0bbbbbbbbbbbbbbbb"])
+            result, calls, _ = rerun(deleted_volumes=[handle])
+            self.assertEqual([call[4] for call in calls if call[1:3] == ["ec2", "delete-volume"]], ["vol-0bbbbbbbbbbbbbbbb"])
+
+    def test_the_finish_run_synchronizes_only_the_approved_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            _, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state())
+            approved = after["apps"]["root-aws"]
+
+            def changed(**source):
+                """The failed operation of another source, which a restart would repeat."""
+                fake = copy.deepcopy(after)
+                app = fake["apps"]["root-aws"]
+                app["spec"]["source"].update(source)
+                app["status"] = {"operationState": {"phase": "Failed", "syncResult": {"source": copy.deepcopy(app["spec"]["source"])}}}
+                return fake
+
+            options = changed()
+            options["apps"]["root-aws"]["spec"]["syncPolicy"]["syncOptions"] = ["Force=true"]
+            for paused in (True, False):
+                for fake in (changed(targetRevision="2" * 40), changed(path="other"), copy.deepcopy(options)):
+                    if not paused:
+                        # The finish run is repeated before verify.
+                        fake["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = {"prune": True, "selfHeal": True, "enabled": True}
+                    with self.subTest(paused=paused, spec=fake["apps"]["root-aws"]["spec"]):
+                        result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake, root=approved)
+                        self.assertIn("The live root Application differs from the approved one. No sync was started", result.stderr)
+                        self.assertFalse([call for call in calls if call[1] in ("patch", "create")])
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_refuses_credentials_that_changed_after_the_inventory(self):
         reviewed = OTHER_SECRETS | secret(FIRST)

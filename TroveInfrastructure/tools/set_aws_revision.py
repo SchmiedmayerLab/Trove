@@ -235,16 +235,18 @@ def terminate(resource_version: str) -> dict:
     return {"metadata": {"resourceVersion": resource_version}, "status": {"operationState": {"phase": "Terminating"}}}
 
 
-def wait_for_operation(root, revision: str, wait_seconds: float) -> None:
+def wait_for_operation(root, revision: str, wait_seconds: float, require_approved=lambda application: None) -> None:
     """Wait until an operation of the spec's source runs or has succeeded.
 
     Ends stale operations meanwhile and starts one new sync after a failed
-    sync of the same source, which Argo CD does not retry.
+    sync of the same source, which Argo CD does not retry. require_approved
+    refuses an Application that no sync may start for.
     """
     deadline = time.monotonic() + wait_seconds
     restarted = False
     while True:
         application = root.get()
+        require_approved(application)
         phase = (application.get("status", {}).get("operationState") or {}).get("phase")
         if uses_spec(application):
             if application.get("operation") or phase in ("Running", "Succeeded"):

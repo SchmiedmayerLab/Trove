@@ -30,8 +30,9 @@ Without --yes the command records the inventory. With --yes --inventory RECORD
 the applied infrastructure must already name the new generation; the first run
 pauses automated sync, requires both databases to archive under their earlier
 names, deletes and leaves sync paused. After the cluster stage with the new
-archive names, a second run turns sync on, waits until both databases archive
-under the new names and starts a base backup of each. The new database holds
+archive names, a second run with the --root-sha256 of the approved root
+Application turns sync on, waits until both databases archive under the new
+names and starts a base backup of each. The new database holds
 no generation, so the server starts only after recover_aws_environment.py
 reconcile. The reset keeps the backup bucket, the earlier archives, the
 keyrings and the Keycloak database.
@@ -62,6 +63,7 @@ The Keycloak database is kept.
 
 import argparse
 import contextlib
+from datetime import datetime, time as clock, timedelta, timezone
 import hashlib
 import json
 import os
@@ -100,6 +102,33 @@ ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
 # The Trove database's archive names: the implicit name, numbered replacements
 # and named archive generations.
 SERVER = rf"{CLUSTER}(-[0-9]+|-{archive_generation.GENERATION_PATTERN})?"
+# The expected outage. The first reset needed about 60 minutes from the deletion to the new base backups.
+OUTAGE = timedelta(minutes=90)
+# The daily backups of infrastructure/aws/backup.yaml start and end in this time of the day in UTC. No start, no deletion and
+# no expected outage may touch it.
+WINDOW = (clock(2, 45), clock(4, 30))
+WINDOW_TEXT = f"{WINDOW[0]:%H:%M} to {WINDOW[1]:%H:%M} UTC"
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def backup_window(start, end) -> bool:
+    """Whether the time between start and end touches the daily backup window."""
+    return any(start < datetime.combine(day, WINDOW[1], timezone.utc) and end >= datetime.combine(day, WINDOW[0], timezone.utc)
+               for day in (start.date(), end.date()))
+
+
+def outage_in_backup_window(start) -> str | None:
+    """Why the expected outage cannot start now."""
+    return (f"The expected outage of {OUTAGE.seconds // 60} minutes would touch the daily backup window, {WINDOW_TEXT}."
+            if backup_window(start, start + OUTAGE) else None)
+
+
+def require_outage_outside_backup_window() -> None:
+    if reason := outage_in_backup_window(now()):
+        raise RuntimeError(f"{reason} Nothing was deleted. Run the reset again afterwards.")
 
 
 def aws(*arguments: str) -> str:
@@ -319,12 +348,19 @@ def valid_credential_record(entries) -> bool:
         for entry in entries)
 
 
-def require_reviewed_credentials(found: list[dict], reviewed: list[dict], started: bool) -> None:
+def deletion_started(record: dict, cluster: dict | None) -> bool:
+    """Whether an earlier run deleted something. It deletes the database first, so an intact one means that nothing is deleted."""
+    metadata = (cluster or {}).get("metadata", {})
+    return record.get("started") is not None and (
+        metadata.get("uid") != record["trove_db_uid"] or metadata.get("deletionTimestamp") is not None)
+
+
+def require_reviewed_credentials(found: list[dict], reviewed: list[dict], started: bool, attempted=()) -> None:
     """Refuse a credential that is not the reviewed one. Once the deletion started, an earlier run may have deleted some."""
     def same(credential: dict, other: dict) -> bool:
-        # The deletion schedules a secret, which then takes no new version.
-        return credential == other or started and credential["arn"] == other["arn"] and (
-            credential["scheduled"] or credential["versions"] == other["versions"])
+        # An attempted deletion schedules exactly this secret, which then takes no new version and loses the reviewed ones.
+        return credential == other or credential["arn"] == other["arn"] and credential["arn"] in attempted and (
+            credential["scheduled"] and set(credential["versions"]) <= set(other["versions"]))
 
     changed = [credential["name"] for credential in found if not any(same(credential, other) for other in reviewed)]
     if not started:
@@ -340,9 +376,9 @@ def targets(found: dict) -> dict:
     return {"claims": found["claim_uids"], "volumes": found["volumes"]}
 
 
-def require_reviewed_targets(found: dict, record: dict) -> None:
+def require_reviewed_targets(found: dict, record: dict, started: bool) -> None:
     """Refuse storage that is not the reviewed one. Once the deletion started, an earlier run may have deleted some."""
-    reviewed, started = record["targets"], record.get("started") is not None
+    reviewed = record["targets"]
     volumes = reviewed["volumes"]
     changed = [f"claim {name}" for name, uid in found["claim_uids"].items() if reviewed["claims"].get(name) != uid]
     changed += [f"volume {name} ({volume['volume']})" for name, volume in found["volumes"].items() if volume != volumes.get(name) and not (
@@ -358,9 +394,20 @@ def require_reviewed_targets(found: dict, record: dict) -> None:
             if started else "Nothing was deleted. Review a new inventory."))
 
 
-def delete_platform_credentials(credentials: list[dict], wait_seconds: float = 300) -> None:
-    """Delete the secrets at once and wait until their names are gone; Secrets Manager deletes asynchronously."""
+def delete_platform_credentials(credentials: list[dict], attempted: list[str], save=lambda: None, wait_seconds: float = 300) -> None:
+    """Delete the reviewed secrets at once and wait until their names are gone; Secrets Manager deletes asynchronously.
+
+    The deletion of the storage before this takes minutes, so each secret is compared again directly before its own
+    deletion. attempted names the secrets whose deletion was requested, and save keeps it for a rerun.
+    """
     for credential in credentials:
+        live = platform_credential(credential["name"])
+        if live is None:
+            continue
+        require_reviewed_credentials([live], [credential], started=True, attempted=attempted)
+        if credential["arn"] not in attempted:
+            attempted.append(credential["arn"])
+            save()
         aws("secretsmanager", "delete-secret", "--secret-id", credential["arn"], "--force-delete-without-recovery",
             "--query", "Name")
     deadline = time.monotonic() + wait_seconds
@@ -485,13 +532,13 @@ def archive_servers() -> dict[str, str]:
 
 
 def new_generation(arguments: argparse.Namespace, account: str, endpoint: str, artifact_bucket: str,
-                   backup_bucket: str, *, phase: str = "inventory") -> dict:
+                   backup_bucket: str, *, phase: str = "inventory", reviewed: dict | None = None) -> dict:
     """Check the new archive generation and return the inventory record.
 
     inventory and delete require unused targets and both databases still
-    archiving under their earlier names. delete and finish also require the
-    applied infrastructure to name the new generation; finish requires the
-    root Application to carry the new archive names.
+    archiving under their earlier names. delete also requires the retained
+    Keycloak database of the reviewed record. delete and finish also require
+    the applied infrastructure to name the new generation.
     """
     generation = arguments.new_generation
     names = archive_generation.names(generation)
@@ -506,9 +553,6 @@ def new_generation(arguments: argparse.Namespace, account: str, endpoint: str, a
     if phase != "inventory" and outputs.get("archive_generation") != generation:
         raise RuntimeError("Apply the new archive generation to the infrastructure before the reset.")
     if phase == "finish":
-        root = json.dumps(application("root-aws").get("spec", {})).replace('\\"', '"')
-        if any(f'"{name}' not in root for name in names.values()):
-            raise RuntimeError("Apply the cluster stage with the new archive names, then run the reset again.")
         return {}
     servers = archive_servers()
     if any(servers.get(database) == name for database, name in names.items()):
@@ -520,6 +564,8 @@ def new_generation(arguments: argparse.Namespace, account: str, endpoint: str, a
         raise RuntimeError("The new archive generation's prefixes in the backup bucket are not empty.")
     clusters = {database: get(f"clusters.postgresql.cnpg.io/{database}", "--namespace", NAMESPACE) or {} for database in names}
     uids = {database: cluster.get("metadata", {}).get("uid") for database, cluster in clusters.items()}
+    if reviewed is not None and uids["keycloak-db"] != reviewed["keycloak_db_uid"]:
+        raise RuntimeError("The retained keycloak-db is another database than the reviewed one. This run deleted nothing. Inspect it before the reset.")
     # An empty replacement of a lost database cannot archive into the archive that its predecessor left.
     if not any(condition.get("type") == "ContinuousArchiving" and condition.get("status") == "True"
                for condition in clusters["keycloak-db"].get("status", {}).get("conditions", [])):
@@ -622,6 +668,13 @@ def start_backup(database: str, generation: str) -> str:
     return created["metadata"]["name"]
 
 
+def root_sha256(app: dict) -> str:
+    """The digest of the spec of the root Application without automated sync, which the reset pauses."""
+    spec = app["spec"]
+    policy = {key: value for key, value in (spec.get("syncPolicy") or {}).items() if key != "automated"}
+    return hashlib.sha256(json.dumps(spec | {"syncPolicy": policy}, sort_keys=True).encode()).hexdigest()
+
+
 def automated(name: str) -> dict | None:
     return application(name)["spec"].get("syncPolicy", {}).get("automated")
 
@@ -647,10 +700,14 @@ def stop_automated_sync() -> dict:
     raise RuntimeError("automated sync came back on; check kubectl get applications -n argocd")
 
 
-def paused(name: str) -> bool:
+def sync_off(app: dict) -> bool:
     """No automated sync, or one that a restore holds with enabled: false."""
-    policy = automated(name)
+    policy = (app["spec"].get("syncPolicy") or {}).get("automated")
     return policy is None or policy.get("enabled") is False
+
+
+def paused(name: str) -> bool:
+    return sync_off(application(name))
 
 
 def end_operation(name: str, wait_seconds: float = 300) -> None:
@@ -684,16 +741,21 @@ def delete_object(api: str, kind: str, name: str, uid: str, *scope: str, wait_se
         time.sleep(2)
 
 
-def delete_data(found: dict, wait_seconds: float = 300) -> None:
-    """Delete the members of the reviewed inventory and refuse to continue when others appeared meanwhile."""
+def delete_data(found: dict, volumes: dict, wait_seconds: float = 300) -> None:
+    """Delete the members of the reviewed inventory and refuse to continue when others appeared meanwhile.
+
+    volumes are the reviewed ones. Their storage class retains the EBS volume when a PersistentVolume disappears, so each
+    is looked up by its own ID.
+    """
     namespace = ("--namespace", NAMESPACE)
     if found["cluster_uid"] is not None:
         delete_object("/apis/postgresql.cnpg.io/v1", "clusters.postgresql.cnpg.io", CLUSTER, found["cluster_uid"], *namespace)
     for name, uid in found["claim_uids"].items():
         delete_object("/api/v1", "persistentvolumeclaims", name, uid, *namespace)
     print(f"Deleted the {CLUSTER} Cluster and its claims.")
-    for name, volume in found["volumes"].items():
-        delete_ebs_volume(volume["volume"])
+    for name, volume in volumes.items():
+        if volume["volume"] is not None and ebs_volume_exists(volume["volume"], volume["claim"]):
+            delete_ebs_volume(volume["volume"])
         delete_object("/api/v1", "persistentvolumes", name, volume["uid"])
         print(f"Deleted the EBS volume {volume['volume']} and the volume {name}.")
     deadline = time.monotonic() + wait_seconds
@@ -723,16 +785,15 @@ def database_volumes() -> list[dict]:
     return [volume for volume in (get("persistentvolumes") or {}).get("items", []) if bound(volume)]
 
 
-def delete_ebs_volume(volume: str | None) -> None:
-    """Delete the EBS volume, checked during the inventory, once it is detached; an earlier run may have deleted it."""
-    if volume is None:
-        return
+def delete_ebs_volume(volume: str) -> None:
+    """Delete the reviewed EBS volume once it is detached; an earlier run may have deleted it."""
     try:
         aws("ec2", "wait", "volume-available", "--volume-ids", volume)
         aws("ec2", "delete-volume", "--volume-id", volume)
     except RuntimeError as error:
         if "InvalidVolume.NotFound" not in str(error):
-            raise
+            raise RuntimeError(f"The EBS volume {volume} is still attached or could not be deleted, so it was kept: {error}. "
+                               "Inspect it with aws ec2 describe-volumes.") from None
 
 
 def main() -> None:
@@ -748,6 +809,7 @@ def main() -> None:
                         help="reset a bounded deployment into this new site.archive_generation")
     parser.add_argument("--record", type=Path, help="write the new generation's inventory record here (without --yes)")
     parser.add_argument("--inventory", type=Path, help="the inventory record that --new-generation --yes resets from")
+    parser.add_argument("--root-sha256", help="the approved root Application that the second run of --new-generation --yes synchronizes")
     parser.add_argument("--yes", action="store_true", help="delete and deploy; without it, only list what is deleted")
     parser.add_argument("--wait-seconds", type=int, default=300,
                         help="how long to wait for a sync of the new revision to start (default 300)")
@@ -832,8 +894,8 @@ def main() -> None:
             raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
         remaining = platform_credentials()
         require_reviewed_credentials(remaining, credentials, started=False)
-        delete_data(found)
-        delete_platform_credentials(remaining)
+        delete_data(found, found["volumes"])
+        delete_platform_credentials(remaining, [])
         root = set_aws_revision.Kubectl()
         root.patch(set_aws_revision.patch(revision, digests, validator_identity))
         root.patch({"spec": {"syncPolicy": {"automated": policy}}})
@@ -864,35 +926,40 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
     revision, digests, validator_identity = candidate
     root = set_aws_revision.Kubectl()
     if phase == "delete":
-        started = record.get("started") is not None
-        require_reviewed_targets(found, record)
-        require_reviewed_credentials(credentials, record["platform_credentials"], started)
-        require_no_backup_workloads(schedules=False, database_exists=found["cluster"])
+        path = Path(arguments.inventory)
+        attempted = record.setdefault("credential_deletions", [])
+
+        def require_reviewed(found: dict, credentials: list[dict]) -> bool:
+            """Compare the live state with the record. A rerun with an intact database passes the checks of a first run."""
+            started = deletion_started(record, get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE))
+            require_reviewed_targets(found, record, started)
+            require_reviewed_credentials(credentials, record["platform_credentials"], started, attempted)
+            new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete", reviewed=record)
+            require_no_backup_workloads(schedules=False, database_exists=found["cluster"])
+            if not started:
+                require_outage_outside_backup_window()
+            return started
+
         # Refuse everything that needs no stopped site before stopping it.
-        new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
+        require_reviewed(found, credentials)
         with stopped_site():
             stop_automated_sync()
             stop_credential_writers()
             # Recheck after ending any Argo operation that could have changed the databases or started a backup.
-            new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
-            require_no_backup_workloads(schedules=False, database_exists=found["cluster"])
             found = inventory(artifact_bucket, backup_bucket)
-            require_reviewed_targets(found, record)
-            remaining = platform_credentials()
-            require_reviewed_credentials(remaining, record["platform_credentials"], started)
-            if not started:
+            if not require_reviewed(found, platform_credentials()):
                 # From here on, a rerun may find less than the reviewed inventory.
                 record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                replace_record(Path(arguments.inventory), record)
+                replace_record(path, record)
             # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
-            delete_data(found)
-            delete_platform_credentials(remaining)
+            delete_data(found, record["targets"]["volumes"])
+            delete_platform_credentials(record["platform_credentials"], attempted, lambda: replace_record(path, record))
             root.patch(set_aws_revision.patch(revision, digests, validator_identity))
             record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "operator": operator,
                                  "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-            replace_record(Path(arguments.inventory), record)
+            replace_record(path, record)
         print(f"Set root-aws to {revision} with automated sync paused. Apply the cluster stage with the new "
-              "archive generation, then run the reset again with --yes to finish.")
+              "archive generation, then finish the reset with run_aws_procedure.py.")
         if certificate_active():
             print(CLOSED_FIRST)
         return
@@ -902,10 +969,27 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
         raise RuntimeError("The recorded deletion belongs to another candidate or bucket, or the inventoried "
                            "Trove database still exists.")
     new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="finish")
-    if paused("root-aws"):
-        root.patch({"spec": {"syncPolicy": {"automated": {**ROOT_AUTOMATED, "enabled": True}}}})
+
+    def require_approved(app: dict) -> None:
+        if root_sha256(app) != arguments.root_sha256:
+            raise RuntimeError("The live root Application differs from the approved one. No sync was started. Finish the reset with "
+                               "run_aws_procedure.py, which compares it with the applied stage and the candidate.")
+
+    for _ in range(10):
+        app = root.get()
+        require_approved(app)
+        if not sync_off(app):
+            break
+        try:
+            root.patch({"metadata": {"resourceVersion": app["metadata"]["resourceVersion"]},
+                        "spec": {"syncPolicy": {"automated": {**ROOT_AUTOMATED, "enabled": True}}}})
+        except set_aws_revision.Conflict:
+            continue
         print("Turned automated sync of root-aws on again.")
-    set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
+        break
+    else:
+        raise RuntimeError("Automated sync of root-aws could not be turned on: too many conflicts. Run the reset again.")
+    set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds, require_approved)
     start_generation(arguments.new_generation, arguments.generation_wait_seconds)
     print("Run recover_aws_environment.py reconcile next, then verify, both with this record as --reset-record; the "
           "server starts only on a reconciled database.")
