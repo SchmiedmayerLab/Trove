@@ -807,9 +807,17 @@ def normalize_source(value):
     return value
 
 
-def unpaused_spec(spec):
-    """The normalized spec of an Application without its automated sync, which a reset or a restore turns off."""
-    policy = {key: value for key, value in (spec.get("syncPolicy") or {}).items() if key != "automated"}
+def unpaused_spec(spec, live=None):
+    """The normalized spec of an Application without what a pause changes.
+
+    A pause sets `enabled` of the automated sync, and the reset removes the automated sync. Its other settings are compared
+    unless the live spec has none.
+    """
+    policy, live = dict(spec.get("syncPolicy") or {}), ((spec if live is None else live).get("syncPolicy") or {}).get("automated")
+    automated = policy.pop("automated", None)
+    # The provider returns a removed policy as an object whose members are all null. An empty object turns sync on.
+    if automated and (live == {} or normalize_source(live)):
+        policy["automated"] = {key: value for key, value in automated.items() if key != "enabled"}
     return normalize_source({**spec, "syncPolicy": policy})
 
 
@@ -1020,7 +1028,7 @@ def root_changes(plan):
     pause turns automated sync off.
     """
     patches = ("spec", "source", "kustomize", "patches")
-    live = {patches, ("spec", "source", "targetRevision"), ("spec", "source", "kustomize", "commonAnnotations"), ("spec", "syncPolicy", "automated")}
+    live = {patches, ("spec", "source", "targetRevision"), ("spec", "source", "kustomize", "commonAnnotations")}
 
     def fields(before, after, expected, path=()):
         if path in expected or before == after:
@@ -1034,15 +1042,23 @@ def root_changes(plan):
                item["change"]["actions"] == ["update"]]
     return sorted({name for change in changes for name in (
         *fields(*(normalize_source(change[key]["manifest"]) for key in ("before", "after")), {patches}),
-        *fields(*({"spec": normalize_source(value["spec"])} for value in (change["before"]["object"], change["after"]["manifest"])), live))})
+        *fields(*({"spec": unpaused_spec(value["spec"], change["before"]["object"]["spec"])}
+                  for value in (change["before"]["object"], change["after"]["manifest"])), live))})
 
 
 def tofu_reasons(diagnostic):
     """What the plan verifier and OpenTofu reported, without the excerpts of sources and values around an error."""
-    from check_aws_environment_runtime import redacted
-    reasons, lock, shown, boxed = [], False, False, False
+    from check_aws_environment_runtime import redacted_lines
+    reasons, block, lock, shown, boxed = [], [], False, False, False
+
+    def redact():
+        # The name of a credential and its value can stand in different lines.
+        reasons.extend("  " + line for line in redacted_lines("\n".join(block)) if line)
+        block.clear()
+
     for line in re.sub(r"\x1b\[[0-9;]*m", "", diagnostic).splitlines():
         if line.startswith(PLAN_REJECTED):
+            redact()
             reasons.append(line)
             continue
         text = re.sub(r"^[╷│╵]\s?", "", line).rstrip()
@@ -1054,8 +1070,19 @@ def tofu_reasons(diagnostic):
         if not shown or not text or re.match(r"\s*(?:[├│╵]|\d+:|on .* line \d+)", text):
             continue
         lock |= "state lock" in text
+        # The title is no YAML, although it begins like it.
+        title = text.startswith("Error:")
+        if title:
+            redact()
         # The identifier of a lock looks like a credential, and removing the lock needs it.
-        reasons.append("  " + (text.strip() if re.fullmatch(r"\s*ID:\s+[0-9a-f-]{36}", text) else redacted(text)))
+        if re.fullmatch(r"\s*ID:\s+[0-9a-f-]{36}", text):
+            redact()
+            reasons.append("  " + text.strip())
+        else:
+            block.append(text)
+        if title:
+            redact()
+    redact()
     if lock:
         reasons.append("An interrupted OpenTofu run can leave its lock. When no other operation runs, remove exactly this lock "
                        "with tofu force-unlock. It is never removed automatically.")
@@ -2245,14 +2272,14 @@ class Setup:
             except (Stop, OSError, ValueError, LookupError, TypeError) as failed:
                 raise Stop("\n".join(str(item) if isinstance(item, Stop) else INVALID for item in (error, failed))) from error
             raise
-        self.resume_controllers(kubeconfig, path)
+        self.resume_controllers(kubeconfig, path, interrupted=False)
 
-    def resume_controllers(self, kubeconfig, path=None):
+    def resume_controllers(self, kubeconfig, path=None, interrupted=True):
         """End the pause, also one that an interrupted call left open."""
         path = path or self.pause_path(kubeconfig)
         if not path.exists():
             return
-        before, written, confirmed = read_object(path.read_bytes()), {}, False
+        before, written, confirmed, start = read_object(path.read_bytes()), {}, False, self.clock.monotonic()
 
         def write(name, command, value):
             command(kubeconfig, name, value)
@@ -2260,6 +2287,8 @@ class Setup:
 
         def remaining():
             nonlocal confirmed
+            # A write of an interrupted pause can arrive as long as its request can live.
+            early = interrupted and self.clock.monotonic() - start <= REQUEST_TIMEOUT
             state, blockers = self.controllers(kubeconfig)
             changed = [name for name, value in state["automated"].items() if value not in (
                            before["automated"][name], before["automated"][name] | {"enabled": False})] + \
@@ -2276,9 +2305,8 @@ class Setup:
             for name in held:
                 write(name, self.hold_sync, before["automated"][name].get("enabled"))
             reasons = [f"{name} is not as before the pause." for name in stopped + held] or blockers["unavailable"]
-            # Only a second look some seconds later excludes such a late write.
-            confirmed, first = not reasons, not confirmed
-            return reasons or (["The former state is checked once more."] if first else [])
+            confirmed, again = not reasons, early or not confirmed
+            return reasons or (["The former state is checked once more."] if again else [])
 
         try:
             self.wait_for_controllers(remaining, "The controllers did not run again")
@@ -2697,7 +2725,11 @@ class Setup:
                 return
             root = apps.get("root-aws")
             self.require_applied_root(root)
-            # The spec also holds the destination, the project and the options of the sync.
+            for name in apps.keys() & {"root-aws", *failed}:
+                automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
+                require(automated is not None and automated.get("enabled") is not False,
+                        f"Automated sync of {name} is off, as during a reset or a restore. No sync was started.")
+            # The spec also holds the destination, the project and the policy of the sync.
             expected, changed = self.rendered_specs(root) | {"root-aws": unpaused_spec(root["spec"])}, []
             for name, app in failed.items():
                 spec, rendered = unpaused_spec(app["spec"]), expected.get(name, {})
@@ -2705,10 +2737,6 @@ class Setup:
                     changed.append(f"{name} ({', '.join(differing)})")
             require(not changed, "The live spec differs from the one that the applied root Application names: " + ", ".join(changed) +
                     ". No sync was started. Correct the Application first.")
-            for name in apps.keys() & {"root-aws", *failed}:
-                automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
-                require(automated is not None and automated.get("enabled") is not False,
-                        f"Automated sync of {name} is off, as during a reset or a restore. No sync was started.")
             for name, app in failed.items():
                 spec = app["spec"]
                 body = set_aws_revision.restart({**app, "spec": {"source": None, **spec}})

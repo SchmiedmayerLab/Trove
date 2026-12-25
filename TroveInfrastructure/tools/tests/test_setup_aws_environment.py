@@ -1627,6 +1627,12 @@ class SetupTests(unittest.TestCase):
             for hidden in ("hunter2", "someone", "line 5"):
                 self.assertNotIn(hidden, shown)
         self.assertEqual(operator.tofu_reasons("Plan: 1 to change.\n"), [])
+        # The name of a credential and its value can stand in different lines.
+        split = "Error: Invalid environment\n\n  - name: DB_PASSWORD\n    value: hunter2\n"
+        for text in (split, "╷\n" + re.sub("(?m)^", "│ ", split.rstrip()) + "\n╵\n"):
+            shown = "\n".join(operator.tofu_reasons(text))
+            self.assertIn("Error: Invalid environment", shown)
+            self.assertNotIn("hunter2", shown)
         # A long report keeps the hint about the lock.
         reasons = operator.tofu_reasons(plain + "detail\n" * 40)
         self.assertEqual(len(reasons), 20)
@@ -2636,14 +2642,14 @@ class RegistrationPauseTests(unittest.TestCase):
                 change()
                 scale = self.setup.resume_controllers
 
-                def recover(*args, scale=scale, healthy=healthy):
+                def recover(*args, scale=scale, healthy=healthy, **options):
                     if not self.pause.exists():
                         return
                     for app, former in zip(self.c.apps.values(), healthy[0].values()):
                         app.update(status=former["status"])
                         app.pop("operation", None)
                     self.c.pods.update(healthy[1])
-                    scale(*args)
+                    scale(*args, **options)
                 with patch.object(self.setup, "resume_controllers", side_effect=recover), self.assertRaisesRegex(operator.Stop, reason):
                     self.apply()
                 self.assertNotIn("register", self.c.changes)
@@ -2681,7 +2687,7 @@ class RegistrationPauseTests(unittest.TestCase):
 
     def killed_cleanup(self):
         """The command ends where it would end the pause. Without a pause it only looks for one."""
-        def resume(*_):
+        def resume(*_, **options):
             if self.pause.exists():
                 raise Killed
         return patch.object(self.setup, "resume_controllers", side_effect=resume)
@@ -2737,7 +2743,6 @@ class RegistrationPauseTests(unittest.TestCase):
     def test_write_that_arrives_after_its_interruption_is_undone(self):
         self.plan()
         automated = self.c.apps["root-aws"]["spec"]["syncPolicy"]["automated"]
-        reads = []
 
         def late(*args):
             if "patch" in args:
@@ -2745,16 +2750,15 @@ class RegistrationPauseTests(unittest.TestCase):
                 raise KeyboardInterrupt
 
         def arrive(*args):
-            # The first inventory still shows the former state, and the write lands behind it.
-            if args[-1].endswith("/applications"):
-                reads.append(args)
-                if len(reads) == 2:
-                    automated["enabled"] = False
+            # The write lands behind the last look at the Applications before its request ends.
+            if args[-1].endswith("/deployments") and self.now == operator.REQUEST_TIMEOUT:
+                self.c.failure = lambda *_: None
+                automated["enabled"] = False
         self.c.failure = late
         with self.assertRaises(KeyboardInterrupt):
             self.apply()
         self.assertEqual(self.c.changes, [("root-aws", True)])
-        self.assertGreaterEqual(self.now, 2 * operator.SETTLE_INTERVAL)
+        self.assertGreater(self.now, operator.REQUEST_TIMEOUT)
         self.assert_resumed()
 
     def test_change_right_before_the_pause_is_refused(self):
@@ -2828,6 +2832,7 @@ class RegistrationPauseTests(unittest.TestCase):
         # The fixture keeps the complete root apart from the list.
         self.c.apps["root-aws"]["metadata"].update(self.c.root["metadata"])
         self.c.apps["root-aws"]["spec"]["source"] = self.c.root["spec"]["source"]
+        self.c.applied_root["spec"]["syncPolicy"] = copy.deepcopy(self.c.apps["root-aws"]["spec"]["syncPolicy"])
         self.c.apps["infrastructure"]["status"]["operationState"] = {"phase": "Failed"}
         self.c.apps["infrastructure"]["spec"]["destination"] = {"namespace": "elsewhere"}
         with patch.object(self.setup, "rendered_specs", return_value={"infrastructure": {}}) as rendered, \
@@ -2988,6 +2993,12 @@ class RecordTests(unittest.TestCase):
 
         unchanged = lambda spec: None  # noqa: E731
         self.assertEqual(changes(unchanged, paused), [])
+        # Only a pause may change the automated sync. The provider returns a removed policy with null members.
+        for automated in (None, {"prune": None, "selfHeal": None}, {"prune": True, "enabled": False}, {"prune": True, "enabled": True}):
+            self.assertEqual(changes(unchanged, lambda spec, value=automated: spec["syncPolicy"].update(automated=value)), [])
+        for automated in ({"prune": False}, {"prune": False, "enabled": False}, {}):
+            self.assertEqual(changes(unchanged, lambda spec, value=automated: spec["syncPolicy"].update(automated=value)),
+                             ["spec.syncPolicy.automated.prune"])
         self.assertEqual(changes(unchanged, lambda spec: spec["syncPolicy"]["syncOptions"].extend(["Force=true", "Replace=true"])), ["spec.syncPolicy.syncOptions"])
         self.assertEqual(changes(unchanged, lambda spec: spec["source"].update(path="other")), ["spec.source.path"])
         self.assertEqual(changes(unchanged, lambda spec: spec.update(destination={"namespace": "other"})), ["spec.destination.namespace"])
@@ -3006,7 +3017,7 @@ class RecordTests(unittest.TestCase):
         found = operator.Setup(Mock(), Mock(run=run)).rendered_specs(root)
         self.assertLessEqual({"infrastructure", "apps", "traefik"}, found.keys())
         self.assertEqual(found["apps"]["destination"], {"namespace": "trove", "server": "https://kubernetes.default.svc"})
-        self.assertNotIn("automated", found["apps"]["syncPolicy"])
+        self.assertEqual(found["apps"]["syncPolicy"]["automated"], {"prune": True, "selfHeal": True})
         self.assertIn("syncOptions", found["apps"]["syncPolicy"])
         apps = found["apps"]["source"]
         self.assertEqual((apps["path"], apps["targetRevision"]), ("TroveInfrastructure/apps/closed", "b" * 40))

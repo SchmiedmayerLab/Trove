@@ -59,7 +59,7 @@ FAKE_KUBECTL = textwrap.dedent("""\
         print(json.dumps(value) if value is not None else "")
     command = arguments[0]
     if command == "config":
-        print(state["server"])
+        print(json.dumps({{"clusters": [{{"cluster": {{"server": state["server"], **state.get("tls", {{}})}}}}]}}))
     elif command == "get":
         kind = arguments[1]
         if kind == "application":
@@ -220,7 +220,7 @@ FAKE_AWS = textwrap.dedent("""\
     elif arguments[:2] == ["sts", "get-caller-identity"]:
         print(json.dumps({{"Arn": state["identity"], "Account": state["identity"].split(":")[4]}}))
     elif arguments[:2] == ["eks", "describe-cluster"]:
-        print(json.dumps({{"cluster": {{"endpoint": state["endpoint"]}}}}))
+        print(json.dumps({{"cluster": {{"endpoint": state["endpoint"], "resourcesVpcConfig": {{"endpointPublicAccess": "tls" not in state}}}}}}))
     elif arguments[:2] == ["s3api", "list-objects-v2"]:
         print(json.dumps(state.get("prefixes", ["databases/trove-db/", "databases/keycloak-db/"])))
     elif arguments[:2] in (["s3api", "list-object-versions"], ["s3api", "list-multipart-uploads"]):
@@ -406,6 +406,9 @@ class ResetTests(unittest.TestCase):
             ({"identity": "arn:aws:sts::111122223333:assumed-role/trove-prod-deployer/operator"}, "provisioning role"),
             ({"identity": "arn:aws:sts::111122223333:assumed-role/trove-dev-github-deploy/run"}, "provisioning role"),
             ({"server": "https://OTHER.gr7.us-west-2.eks.amazonaws.com"}, "is not trove-dev"),
+            ({"server": "https://127.0.0.1:8443"}, "is not trove-dev"),
+            ({"server": "https://127.0.0.1:8443", "tls": {}}, "is not trove-dev"),
+            ({"server": "https://127.0.0.1:8443", "tls": {"tls-server-name": "OTHER.gr7.us-west-2.eks.amazonaws.com"}}, "is not trove-dev"),
         ):
             with self.subTest(changes=changes):
                 result, calls, _ = self.run_reset("--yes", fake=state(**changes))
@@ -1012,9 +1015,27 @@ class ResetTests(unittest.TestCase):
             result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after, clock=late)
             self.assertEqual((result.returncode, after["cluster"]), (0, None), result.stderr)
 
+    def test_a_private_endpoint_is_reached_through_the_setup_connection(self):
+        result, _, _ = self.run_reset(fake=state(server="https://127.0.0.1:8443", tls={"tls-server-name": ENDPOINT.removeprefix("https://")}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_approved_root_includes_the_policy_of_its_sync(self):
+        def digest(automated):
+            app = application("root-aws")
+            app["spec"]["syncPolicy"]["automated"] = automated
+            return reset_aws_database.root_sha256(app)
+
+        approved = digest(dict(reset_aws_database.ROOT_AUTOMATED))
+        # A removed policy is the one that the finish step turns on again.
+        for same in (None, reset_aws_database.ROOT_AUTOMATED | {"enabled": True}, reset_aws_database.ROOT_AUTOMATED | {"enabled": False}):
+            self.assertEqual(digest(same), approved)
+        for other in ({"prune": False, "selfHeal": True}, {"prune": False, "selfHeal": True, "enabled": False}, {"selfHeal": True}, {}):
+            self.assertNotEqual(digest(other), approved)
+
     def test_the_clock_is_checked_before_the_site_stops_and_before_the_first_deletion(self):
         early, late = "2026-01-05T01:14:00+00:00", "2026-01-05T01:17:00+00:00"
-        for clock, stopped in ((late, False), (f"{early} {late}", True), (early, None)):
+        # Between the second and the third check, only the server is stopped.
+        for clock, stopped, replicas in ((late, False, 1), (f"{early} {late}", True, 1), (f"{early} {early} {late}", True, 0), (early, None, 0)):
             with self.subTest(clock=clock), tempfile.TemporaryDirectory() as directory:
                 result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(self.inventory_record(directory)),
                                                       fake=generation_state(), clock=clock)
@@ -1023,7 +1044,9 @@ class ResetTests(unittest.TestCase):
                     continue
                 self.assertIn("would touch the daily backup window", result.stderr)
                 self.assert_nothing_deleted(calls)
-                self.assertEqual(after["deployment"]["spec"]["replicas"], 0 if stopped else 1)
+                self.assertEqual(after["deployment"]["spec"]["replicas"], replicas)
+                self.assertEqual(any(call[:3] == ["kubectl", "scale", "deployment"] for call in calls), not replicas)
+                self.assertIn("abandon the reset as AWS.md describes under Abandoning a Reset", result.stderr)
                 self.assertEqual("the reset can also be abandoned" in result.stderr, stopped)
 
     def test_another_retained_database_stops_the_deletion(self):

@@ -126,9 +126,13 @@ def outage_in_backup_window(start) -> str | None:
             if backup_window(start, start + OUTAGE) else None)
 
 
+# For a refusal while the reviewed database is intact.
+WAY_BACK = "If the site is already stopped and must serve before that, abandon the reset as AWS.md describes under Abandoning a Reset."
+
+
 def require_outage_outside_backup_window() -> None:
     if reason := outage_in_backup_window(now()):
-        raise RuntimeError(f"{reason} Nothing was deleted. Run the reset again afterwards.")
+        raise RuntimeError(f"{reason} Nothing was deleted. Run the reset again afterwards. {WAY_BACK}")
 
 
 def aws(*arguments: str) -> str:
@@ -172,9 +176,13 @@ def require_cluster(environment: str) -> tuple[str, str, str]:
     role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[A-Za-z0-9_+=,.@-]{{2,64}}", identity.get("Arn", ""))
     if role is None:
         raise RuntimeError(f"use the provisioning role {name}-deployer")
-    endpoint = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]["endpoint"]
-    server = kubectl("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}").strip()
-    if server != endpoint:
+    cluster = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]
+    endpoint = cluster["endpoint"]
+    address = json.loads(kubectl("config", "view", "--minify", "--output", "json"))["clusters"][0]["cluster"]
+    # A private endpoint is reached through the open setup connection, which still verifies the name of the cluster.
+    expected = ((endpoint, None) if cluster["resourcesVpcConfig"]["endpointPublicAccess"] else
+                ("https://127.0.0.1:8443", endpoint.removeprefix("https://")))
+    if (address["server"], address.get("tls-server-name")) != expected:
         raise RuntimeError(f"the kubeconfig's cluster is not {name}")
     return role.group(1), endpoint, role.group()
 
@@ -669,9 +677,11 @@ def start_backup(database: str, generation: str) -> str:
 
 
 def root_sha256(app: dict) -> str:
-    """The digest of the spec of the root Application without automated sync, which the reset pauses."""
+    """The digest of the spec of the root Application. A paused root counts with the policy that the reset turns on again."""
     spec = app["spec"]
-    policy = {key: value for key, value in (spec.get("syncPolicy") or {}).items() if key != "automated"}
+    policy = dict(spec.get("syncPolicy") or {})
+    automated = ROOT_AUTOMATED if policy.get("automated") is None else policy["automated"]
+    policy["automated"] = {key: value for key, value in automated.items() if key != "enabled"}
     return hashlib.sha256(json.dumps(spec | {"syncPolicy": policy}, sort_keys=True).encode()).hexdigest()
 
 
@@ -944,6 +954,9 @@ def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket
         require_reviewed(found, credentials)
         with stopped_site():
             stop_automated_sync()
+            if not deletion_started(record, get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE)):
+                # Ending the syncs can take minutes. Until here the server still runs.
+                require_outage_outside_backup_window()
             stop_credential_writers()
             # Recheck after ending any Argo operation that could have changed the databases or started a backup.
             found = inventory(artifact_bucket, backup_bucket)
