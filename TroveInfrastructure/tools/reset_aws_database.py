@@ -355,8 +355,8 @@ def stopped_site():
         yield
     except RuntimeError as error:
         raise RuntimeError(f"{error}\nAutomated sync is off and the server is stopped, or the reset was stopping them. Correct the "
-                           "cause and run the reset again, which deletes what is left. While the database still exists, the reset "
-                           "can also be abandoned as AWS.md describes under Development Database Reset.") from error
+                           "cause and run the reset again, which deletes what is left. While the database exists and is "
+                           "not being deleted, the reset can also be abandoned as AWS.md describes under Abandoning a Reset.") from error
 
 
 def stop_credential_writers(wait_seconds: float = 600) -> None:

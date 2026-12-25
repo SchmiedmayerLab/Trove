@@ -1677,7 +1677,7 @@ reset() {
 
 1. Run `reset --record reset.json` and review the inventory. It lists the platform credentials with their ARNs and version identifiers, never their values. It requires empty archive prefixes for the new generation, databases that still use their earlier names and working WAL archiving of `keycloak-db`. Volumes that a restore kept must be removed first.
 2. Apply the infrastructure stage with the new generation.
-3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, stops the server, checks the inventory again, deletes the database, the artifacts and the recorded platform credentials, waits until their names are gone, and sets the new revision. It refuses a credential that was added, rotated or removed since the inventory; record and review a new one. After a refusal or an interruption, automated sync stays off and the server stays stopped. Correct the cause and repeat the command; it deletes what is left. To [abandon the reset](#abandoning-a-reset), the database must still exist.
+3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, stops the server, checks the inventory again, deletes the database, the artifacts and the recorded platform credentials, waits until their names are gone, and sets the new revision. It refuses a credential that was added, rotated or removed since the inventory; record and review a new one. After a refusal or an interruption, automated sync stays off and the server stays stopped. Correct the cause and repeat the command; it deletes what is left. To [abandon the reset](#abandoning-a-reset), the database must still exist and must not be in deletion.
 4. Apply the cluster stage with the new generation. Remove `trove-db` from `recovery_bootstrap` when an earlier restore set it, because the database would otherwise be created from the earlier archive.
 5. Run `reset --inventory reset.json --yes` again. It turns automated sync on, waits for both databases under their new names and starts a base backup of each.
 6. Run `recover reconcile --reset-record reset.json` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.
@@ -1705,11 +1705,11 @@ Review the inventory and repeat the command with `--yes` after approval.
 
 ### Abandoning a Reset
 
-While the `trove-db` Cluster of the inventory still exists, a stopped reset can be given up. Apply the infrastructure stage with the earlier archive generation again if step 2 changed it, then turn automated sync on:
+A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, apply the infrastructure stage with the earlier archive generation again if step 2 changed it, then turn automated sync on:
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" kubectl patch application root-aws --namespace argocd --type merge \
-  --patch '{"spec": {"syncPolicy": {"automated": {"prune": true, "selfHeal": true, "enabled": true}}}}'
+  --field-manager trove-deployment --patch '{"spec": {"syncPolicy": {"automated": {"prune": true, "selfHeal": true, "enabled": true}}}}'
 ```
 
 The sync of the root turns the sync of `infrastructure` and `apps` on again, and the sync of `apps` starts the server. Argo CD does not repeat a sync that the reset ended. If one of the three shows a failed sync, start a new one, the root first, for example with `argocd app sync root-aws`.
