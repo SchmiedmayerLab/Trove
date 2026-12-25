@@ -751,6 +751,70 @@ def normalize_source(value):
     return value
 
 
+def sources(value):
+    return value.get("sources") or value.get("source")
+
+
+def synchronizes_spec(app):
+    """Whether the last sync used the current source. One that names no source counts."""
+    if not app["spec"].get("sources"):
+        return set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)
+    state = app["status"]["operationState"]
+    used = sources((state.get("operation") or {}).get("sync") or {}) or sources(state.get("syncResult") or {})
+    return not used or set_aws_revision.without_empty(used) == set_aws_revision.without_empty(app["spec"]["sources"])
+
+
+def given_up_sync(app):
+    """How the last sync of the current source ended when it failed and Argo CD does not retry it, otherwise None."""
+    status = app.get("status", {})
+    # The operation stays while Argo CD retries. A failure of an earlier source says nothing about the current one.
+    if app.get("operation"):
+        return None
+    state = status.get("operationState") or {}
+    if state.get("phase") in ("Failed", "Error") and synchronizes_spec(app) and not ended_repetition(app):
+        return state["phase"]
+    # The condition belongs to the source that Argo CD compared last.
+    current = compared_spec(app)
+    # With any other message Argo CD could not start the sync, for example because the API server did not answer. It tries
+    # again, and until then the Application is out of sync.
+    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError" and
+                 (not c.get("message") or c["message"].startswith(("Failed last sync attempt to ", "Skipping sync attempt to ")))), None)
+
+
+def compared_spec(app):
+    """Whether the sync status describes the current source."""
+    compared = sources(app.get("status", {}).get("sync", {}).get("comparedTo", {}))
+    return compared is None or normalize_source(compared) == normalize_source(sources(app["spec"]))
+
+
+def ended_repetition(app):
+    """Someone ended the last sync, for example a reset or a restore, after an earlier one of the same source had completed.
+
+    The history holds only completed syncs. Without one the hooks of the source, such as the realm import, may not have
+    run. Argo CD adds to the message when a sync failed before it was ended, or when its own time limit ended it.
+    """
+    status = app["status"]
+    history = status.get("history") or []
+    return (status["operationState"].get("message") == "Operation terminated" and bool(history) and
+            set_aws_revision.without_empty(sources(history[-1])) == set_aws_revision.without_empty(sources(app["spec"])))
+
+
+def given_up_syncs(apps):
+    """The Applications whose sync Argo CD gave up, the root last, because it fails with its children.
+
+    Until the root has synchronized a child, the child has the source from before the change, whose failure says nothing.
+    """
+    failed = {name: app for name, app in sorted(apps.items(), key=lambda entry: entry[0] == "root-aws") if given_up_sync(app)}
+    root = apps.get("root-aws")
+    if not root or "root-aws" in failed:
+        return failed
+    sync = root.get("status", {}).get("sync", {})
+    current = {item["name"] for item in root.get("status", {}).get("resources") or []
+               if item["kind"] == "Application" and item.get("status") == "Synced"}
+    return {name: app for name, app in failed.items()
+            if compared_spec(root) and (sync.get("status") == "Synced" or name in current)}
+
+
 def root_source(document):
     """The only source field the cluster configuration may change is site patches."""
     require(isinstance(document, dict), "Missing root Application evidence.")
@@ -1517,8 +1581,8 @@ class Setup:
             return self.checked_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
         except (Stop, OSError, ValueError, LookupError, TypeError) as error:
             reason = str(error) if isinstance(error, Stop) else INVALID
-            raise Stop(f"{reason} The change of {stage} is applied; AWS.md, Planning and Applying, describes how to "
-                       "complete the stage.") from error
+            raise Stop(reason + ("\n" if "\n" in reason else " ") + f"The change of {stage} is applied; AWS.md, Planning and "
+                       "Applying, describes how to complete the stage.") from error
 
     def checked_runtime(self, stage, kubeconfig, *, phase, first_use_job_uid):
         require(not self.e.data["runtime_lifecycle"]["runtime_access_fenced"],
@@ -1541,7 +1605,7 @@ class Setup:
 
         After an apply every state that can still settle is observed again. Before one, only a running publisher is."""
         waits, limit = (Settling, SETTLE_LIMIT) if phase == "verify" else (Publishing, PUBLISHER_LIMIT)
-        start = self.clock.monotonic()
+        start, shown = self.clock.monotonic(), None
         while True:
             try:
                 return self.runtime_observation(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
@@ -1549,7 +1613,10 @@ class Setup:
                 elapsed = self.clock.monotonic() - start
                 if elapsed >= limit:
                     raise Stop(f"{stage} did not settle within {limit // 60} minutes. Last reason: {error}") from None
-                print(f"Waiting for {stage}, {elapsed:.0f} of {limit} s: {error}", flush=True)
+                # The report of a failed sync appears once and stays short while it is the same.
+                reason = str(error)
+                print(f"Waiting for {stage}, {elapsed:.0f} of {limit} s: {reason.splitlines()[0] if reason == shown else reason}", flush=True)
+                shown = reason
                 self.clock.sleep(min(SETTLE_INTERVAL, limit - elapsed))
 
     def runtime_observation(self, stage, kubeconfig, *, phase, first_use_job_uid):
@@ -1577,11 +1644,11 @@ class Setup:
         try:
             answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
         except CommandFailed as error:
-            # Only the marked line is the observer's own reason. Python and its libraries can print warnings around it.
+            # Only the marked lines are the observer's own reason. Python and its libraries can print warnings around it.
             reasons = [line.removeprefix(REFUSED) for line in error.diagnostic.decode(errors="replace").splitlines()
                        if line.startswith(REFUSED)]
             kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode, Stop)
-            raise kind(reasons[-1] if reasons else str(error)) from None
+            raise kind("\n".join(reasons) or str(error)) from None
         expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
                     "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
                     "candidate_sha256": self.e.data["candidate_sha256"]}
@@ -2211,16 +2278,82 @@ class Setup:
         used = ledger / f"used-{identifier}"
         require(issued.is_file() and read_object(issued.read_bytes()) == {"approval": approval, "path": str(record.resolve())},
                 "Approval was not issued for this exact record.")
-        require(not used.exists(), "This approval was already used; plan again.")
         require(all(metadata.get(key) == value for key, value in dict(self.e.binding(), stage=stage).items()),
                 "The approved descriptor, candidate, configuration or stage changed.")
         require(metadata.get("resume_intent") == self.resume_intent, "The approved bootstrap resume intent changed; plan again.")
         require(sha((record / "review.txt").read_bytes()) == metadata["review_sha256"], "Review changed since planning.")
-        require(not (record / "apply-started").exists(), "This approval was already used; plan again.")
+        if used.exists() or (record / "apply-started").exists():
+            applied = self.applied_path(metadata)
+            require(used.is_file() and applied.is_file() and not (record / "apply-completed").exists() and
+                    read_object(applied.read_bytes())["approval"] == approval, "This approval was already used; plan again.")
         return metadata, used
+
+    def applied_path(self, metadata):
+        return self.e.ledger() / f"applied-{metadata['record_id']}"
+
+    def applied_state(self, kubeconfig):
+        """What identifies the applied change: nothing of it may differ when the stage is completed later."""
+        root = self.live_root(kubeconfig)
+        return {"states": self.state_objects(), "cluster_uid": self.cluster_uid(kubeconfig),
+                "credentials": self.credential_versions((*write_aws_secrets.NAMES, *self.external_names())),
+                "root": None if root is None else {"uid": root["metadata"]["uid"], "spec_sha256": sha(encode(normalize_source(root["spec"])))}}
+
+    def record_applied(self, metadata, approval, kubeconfig):
+        """Allow the same approval to complete the stage. Without this record the stage needs another plan."""
+        try:
+            exclusive_file(self.applied_path(metadata), encode({"approval": approval, "state": self.applied_state(kubeconfig)}))
+        except (Stop, OSError, ValueError, LookupError, TypeError) as error:
+            print(f"Only another plan can complete this stage if it does not settle: {error if isinstance(error, Stop) else INVALID}", flush=True)
+            return
+        print("The change is applied. If the stage does not settle, correct the cause and repeat this apply command to complete it.", flush=True)
+
+    def restart_given_up_syncs(self, kubeconfig):
+        """Sync the unchanged source of each Application again whose sync Argo CD gave up."""
+        kubectl = ("kubectl", "--kubeconfig", str(kubeconfig))
+        for _ in range(3):
+            found = read_object(self.c.run(*kubectl, "get", "--raw", "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"))
+            apps = {app["metadata"]["name"]: app for app in found["items"]}
+            failed = given_up_syncs(apps)
+            if not failed:
+                return
+            for name in apps.keys() & {"root-aws", *failed}:
+                automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
+                require(automated is not None and automated.get("enabled") is not False,
+                        f"Automated sync of {name} is off, as during a reset or a restore. No sync was started.")
+            for name, app in failed.items():
+                spec = app["spec"]
+                body = set_aws_revision.restart({**app, "spec": {"source": None, **spec}})
+                if spec.get("sources"):
+                    del body["operation"]["sync"]["source"]
+                    body["operation"]["sync"].update(sources=spec["sources"], revisions=[source["targetRevision"] for source in spec["sources"]])
+                try:
+                    self.c.run(*kubectl, "patch", "application", name, "--namespace", "argocd", "--type", "merge",
+                               f"--field-manager={set_aws_revision.FIELD_MANAGER}", "--patch", json.dumps(body))
+                except Settling:
+                    # The Application changed after it was read. Read it again.
+                    continue
+                print(f"Started the sync of the Application {name} again.", flush=True)
+        raise Stop("A sync that Argo CD gave up could not be started again.")
+
+    def complete(self, stage, record, metadata):
+        """Finish the observation of a change that this approval already applied. OpenTofu does not run again."""
+        kubeconfig = self.kubeconfig(self.outputs())
+        state = self.applied_state(kubeconfig)
+        approved = metadata["prerequisites"]
+        require(encode(state) == encode(read_object(self.applied_path(metadata).read_bytes())["state"]) and
+                all(encode(state[key]) == encode(approved[key]) for key in ("cluster_uid", "credentials") if key in approved),
+                "The state, cluster, credentials or root Application changed after the apply; plan again.")
+        print(f"The change of {stage} is already applied. Completing the stage without another change.", flush=True)
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
     def apply(self, stage, record, approval):
         metadata, used = self.approval(stage, record, approval)
+        if used.exists():
+            self.complete(stage, record, metadata)
+            return
         before = self.prerequisites(stage)
         require(self.stage_binding(stage, before) == metadata["prerequisites"],
                 "State, cluster identity or credential versions changed; plan again.")
@@ -2291,6 +2424,7 @@ class Setup:
                     revisions = [item["values"] for item in resources if item["address"] == INITIAL_REVISION]
                     require(len(revisions) == 1 and revisions[0].get("input") == revisions[0].get("output") ==
                             metadata["initial_revision"], "The initial revision was not persisted by the bootstrap.")
+                self.record_applied(metadata, approval, before)
                 self.runtime_check(stage, before, phase="verify")
         elif stage == "candidate-staging":
             arguments = ["--revision", self.e.revision]
@@ -2300,6 +2434,7 @@ class Setup:
             self.c.run(sys.executable, "-B", str(TOOLS / "set_aws_revision.py"), *arguments,
                        env=dict(self.c.env, KUBECONFIG=str(before)))
             self.candidate_matches(self.live_root(before))
+            self.record_applied(metadata, approval, before)
             self.runtime_check(stage, before, phase="verify")
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
             self.certificate_bootstrap(stage, before, metadata["bootstrap_approval"],

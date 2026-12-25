@@ -83,6 +83,7 @@ class RuntimeTests(unittest.TestCase):
 
     def setUp(self):
         self.files, self.archiving, self.archiving_queries = {}, {}, []
+        self.logs, self.patches = {}, []
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
         self.oci = test_runtime_images.RuntimeImages()
@@ -213,6 +214,21 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(args[-1], setup.archive_generation.ARCHIVING_QUERY)
             self.archiving_queries.append((args[6], args[-3]))
             return self.archiving.get(args[6], b"t\n")
+        if args[0] == "kubectl" and args[3] == "logs":
+            self.assertEqual((args[5:7], args[7]), (("--namespace", "trove"), "--container"))
+            log = self.logs[args[4], args[8]]
+            if isinstance(log, Exception):
+                raise log
+            return log.encode()
+        if args[0] == "kubectl" and args[3] == "patch":
+            self.assertEqual((args[4], args[6:10], args[10]), ("application", ("--namespace", "argocd", "--type", "merge"),
+                                                               "--field-manager=trove-deployment"))
+            app = next(app for app in self.objects["applications"] if app["metadata"]["name"] == args[5])
+            body = setup.read_object(args[-1].encode())
+            self.assertEqual(body.pop("metadata"), {"resourceVersion": app["metadata"]["resourceVersion"]})
+            self.patches.append((args[5], body))
+            app.update(body)
+            return b""
         if args[0] == "kubectl":
             self.assertEqual(args[1:4], ("--kubeconfig", str(self.config), "get"))
             if args[4] == "--raw":
@@ -300,6 +316,9 @@ class RuntimeTests(unittest.TestCase):
             "images": [runtime.image(self.e, name) for name in setup.set_aws_revision.DIGESTS],
             "commonAnnotations": {"troveplatform.org/fhir-validator-identity": self.e.validator}}
         self.fake.root = apps[0]
+        for app in apps[1:]:
+            app["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True}, "retry": {"limit": 5},
+                                         "syncOptions": ["ServerSideApply=true"]}
         self.fake.root["spec"]["syncPolicy"] = setup.normalize_source(live_shapes.STORED_ROOT["spec"]["syncPolicy"])
         marker = {"generation": self.e.certificate["generation"] if issuing else None, "ready": False,
                   "candidate": self.e.certificate_candidate() if issuing else None}
@@ -1708,6 +1727,134 @@ class RuntimeTests(unittest.TestCase):
                                                                   self.operation(app, "Succeeded")))
                 self.assertEqual((refusal, len(clock.waits)), (None, 1))
 
+    def failed_operator_job(self):
+        """The state of the site whose operator Job is refused: the root only waits for its child, as Argo CD reports it."""
+        root, apps, *_ = self.objects["applications"]
+        root["status"]["health"]["status"] = "Progressing"
+        self.operation(root, "Succeeded")
+        self.operation(apps, "Failed")
+        apps["status"]["sync"]["status"] = "OutOfSync"
+        apps["status"]["operationState"].update(retryCount=5, syncResult={**apps["status"]["operationState"]["syncResult"], "resources": [
+            {"kind": "ConfigMap", "name": "trove-server-config", "status": "Synced", "hookPhase": "Succeeded", "message": "serverside-applied"},
+            {"kind": "Job", "name": "trove-database-operator", "hookPhase": "Failed", "message": "Job has reached the specified backoff limit"}]})
+        pods = []
+        for index, exits in enumerate(((0, 1), (0, 1), None)):
+            pod = item(f"trove-database-operator-{index}", spec={"containers": []}, status={"phase": "Failed"})
+            pod["metadata"].update(creationTimestamp=f"2026-01-01T00:0{index}:00Z", ownerReferences=[
+                {"kind": "Job", "name": "trove-database-operator" if exits else "other", "uid": JOB_UID, "controller": True}])
+            pod["status"].update(initContainerStatuses=[
+                {"name": name, "state": {"terminated": {"exitCode": code, "reason": "Error" if code else "Completed"}}}
+                for name, code in zip(("initialize-schema", "provision-inference"), exits or (1, 1))],
+                containerStatuses=[{"name": "grant-runtime", "state": {"waiting": {"reason": "PodInitializing"}}}])
+            pods.append(pod)
+        self.objects["pods"] = [*pods, *self.objects["pods"]]
+        self.logs["trove-database-operator-1", "provision-inference"] = (
+            "[ INFO ] Server configuration complete.\n"
+            "[ WARNING ] Inference credential write refused by the secret store with ResourceExistsException.\n"
+            "[ WARNING ] The secret store refused an inference credential write; the next run writes again.\n")
+        return root, apps
+
+    def test_a_failed_child_ends_the_wait_behind_a_progressing_root(self):
+        self.ready_runtime()
+        root, apps = self.failed_operator_job()
+        # The root stays Progressing for as long as the child is out of sync, so waiting for it took the whole limit.
+        apps["operation"] = {"sync": {}, "retry": {"limit": 5}}
+        state = apps["status"]["operationState"]
+        state["phase"] = "Running"
+        clock, output, refusal = self.wait(
+            "cluster", lambda: None, lambda: None, lambda: (apps.pop("operation"), state.update(phase="Failed")))
+        self.assertEqual(len(clock.waits), 3)
+        self.assertEqual(refusal.splitlines(), [
+            "Argo CD gave up the sync of the Application apps: Failed. Correct the cause and sync it again.",
+            "Job trove-database-operator: Job has reached the specified backoff limit",
+            "Container provision-inference of Pod trove-database-operator-1: Error, exit code 1.",
+            "  [ INFO ] Server configuration complete.",
+            "  [ WARNING ] Inference credential write refused by the secret store with ResourceExistsException.",
+            "  [ WARNING ] The secret store refused an inference credential write; the next run writes again.",
+            "The change of cluster is applied; AWS.md, Planning and Applying, describes how to complete the stage."])
+        # While Argo CD retries, the cause appears once.
+        self.assertEqual(output.count("Argo CD retries the failed sync of the Application apps, retry 5."), 3)
+        self.assertEqual(output.count("ResourceExistsException"), 1)
+
+    def test_a_child_is_final_only_with_the_source_that_the_root_gave_it(self):
+        self.ready_runtime()
+        root, apps = self.failed_operator_job()
+        sync = root["status"]["sync"]
+        child = {"kind": "Application", "name": "apps", "status": "Synced"}
+        with patch.dict(root, operation={"sync": {}}), patch.dict(sync, status="OutOfSync"):
+            # The root still synchronizes an earlier wave and has not yet reached this child.
+            for resources in ([], [{**child, "status": "OutOfSync"}], [{**child, "name": "infrastructure"}]):
+                root["status"]["resources"] = resources
+                self.assertIn("root-aws has not reconciled: operation running", self.wait("cluster")[2])
+            root["status"]["resources"] = [child]
+            clock, _, refusal = self.wait("cluster")
+            self.assertIn("gave up the sync of the Application apps", refusal)
+            self.assertEqual(clock.waits, [])
+            # The comparison is from before the change.
+            sync["comparedTo"]["source"]["targetRevision"] = "b" * 40
+            self.assertIn("root-aws has not reconciled: operation running", self.wait("cluster")[2])
+
+    def test_every_application_is_checked_and_the_root_comes_last(self):
+        self.ready_runtime()
+        root, apps, _, traefik = self.objects["applications"]
+        traefik["status"] = {"operationState": {"phase": "Failed", "message": "one or more objects failed to apply",
+            "syncResult": {"source": {"repoURL": ""}, "sources": deepcopy(traefik["spec"]["sources"])}}}
+        clock, _, refusal = self.wait("cluster")
+        self.assertRegex(refusal, "gave up the sync of the Application traefik: Failed.*\none or more objects failed to apply\n")
+        self.assertEqual(clock.waits, [])
+        self.operation(root, "Failed")
+        self.assertRegex(self.wait("cluster")[2], "(?s)Application traefik: Failed.*Application root-aws: Failed")
+        self.operation(root, "Succeeded")
+        traefik["status"]["operationState"]["syncResult"]["sources"][0]["targetRevision"] = "earlier"
+        self.assertIsNone(self.wait("cluster")[2])
+
+    def test_a_failure_report_shows_no_credential(self):
+        self.ready_runtime()
+        _, apps = self.failed_operator_job()
+        failed, *_ = [entry for entry in apps["status"]["operationState"]["syncResult"]["resources"] if entry["kind"] == "Job"]
+        pod = self.objects["pods"][1]
+        for name in setup.write_aws_secrets.NAMES:
+            generated = str(setup.write_aws_secrets.generate(name))
+            values = runtime.re.findall(r"[A-Za-z0-9+/=_-]{40,}", generated)
+            self.assertTrue(values, name)
+            for value in values:
+                for line in (value, f"x {value}.", f"'{value}'", generated):
+                    self.assertNotIn(value, runtime.redacted(line))
+        for line, shown in (
+                ("a" * 43 + " b", "[redacted] b"), ("password=short next", "password=[redacted] next"),
+                ('"secret" : "short",', '"secret" : [redacted]'), ("postgres://user:short@host/db", "[redacted]"),
+                ("Key (email)=(someone@example.test) exists", "Key (email)=([redacted]) exists"),
+                ("\x1b[31m ResourceAlreadyExistsException\x00", "[31m ResourceAlreadyExistsException"), ("é" * 400, "é" * 300)):
+            self.assertEqual(runtime.redacted(line), shown)
+        # The realm file with the client secret can follow an error of the import.
+        failed["name"] = "keycloak-config-cli"
+        pod["metadata"]["ownerReferences"][0]["name"] = "keycloak-config-cli"
+        state = pod["status"]["containerStatuses"][0] = {"name": "keycloak-config-cli", "state": {"terminated": {"exitCode": 1, "reason": "Error"}}}
+        pod["status"]["initContainerStatuses"] = []
+        self.logs[pod["metadata"]["name"], "keycloak-config-cli"] = (
+            "2026-01-01 INFO 1 --- [main] Importing\n2026-01-01 ERROR 1 --- [main] Unable to parse file 'realm.json'\n"
+            '  "secret": "client-secr\n  et-part"\n')
+        refusal = self.wait("cluster")[2]
+        self.assertIn("  2026-01-01 ERROR 1 --- [main] Unable to parse file 'realm.json'\nThe change of", refusal)
+        self.assertNotIn("et-part", refusal)
+        state["name"] = "sidecar"
+        self.assertIn("Its log is not shown.", self.wait("cluster")[2])
+        state["name"] = "grant-runtime"
+        self.logs[pod["metadata"]["name"], "grant-runtime"] = setup.Settling("kubectl failed")
+        self.assertIn("Its log could not be read.", self.wait("cluster")[2])
+        state["state"] = {"waiting": {"reason": "ImagePullBackOff"}}
+        self.assertIn("grant-runtime of Pod trove-database-operator-1: ImagePullBackOff.", self.wait("cluster")[2])
+        pod["status"] = None
+        self.assertRegex(self.wait("cluster")[2], "(?s)gave up the sync of the Application apps.*Its Pods could not be read.")
+
+    def test_the_containers_whose_log_is_shown_are_those_of_the_hook_jobs(self):
+        infrastructure = setup.INFRA
+        text = "".join((infrastructure / path).read_text() for path in (
+            "database-operator/job.yaml", "apps/components/inference-provider/provision-inference.yaml",
+            "infrastructure/base/keycloak/keycloak-config-cli-job.yaml"))
+        for container in runtime.LOGGED:
+            self.assertRegex(text, rf"(?m)^\s*(- )?name: {container}$")
+
     def test_an_ended_repetition_of_a_completed_sync_is_no_failure(self):
         self.ready_runtime()
         for app in self.objects["applications"][:3]:
@@ -1879,11 +2026,11 @@ class CompletionTests(unittest.TestCase):
         self.assertRegex(refusal, "did not settle.*load balancer.*has no address.*The change of cluster is applied; AWS.md")
         self.assertTrue((first / "apply-started").exists())
         self.assertFalse((first / "apply-completed").exists())
-        # Nothing starts while the reason remains, and a used approval stays used.
+        # Nothing starts while the reason remains, and the used approval only repeats the check.
         with self.assertRaisesRegex(setup.Stop, "has no address"):
             self.stage("early")
-        with self.fixture.observer_process(), self.assertRaisesRegex(setup.Stop, "already used"):
-            self.operator.apply("cluster", first, setup.sha((first / "approval.json").read_bytes()))
+        self.assertRegex(self.repeat(first)[1], "did not settle.*has no address")
+        self.assertEqual(len(self.applies), 1)
         service["status"] = address
         for change in self.fake.current_plan["resource_changes"]:
             change["change"]["actions"] = ["no-op"]
@@ -1894,6 +2041,96 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(setup.read_object((second / "approval.json").read_bytes())["changes"], [])
         self.assertEqual(self.applies, [["kubernetes_manifest.root", "terraform_data.certificate_activation[0]"], []])
         self.assertEqual(self.fake.state_versions["aws-cluster"], "applied")
+
+    def repeat(self, record, *changes):
+        """Repeat the apply of a record. Return its output and refusal."""
+        self.operator.clock = Clock(*changes)
+        with self.fixture.observer_process(), redirect_stdout(io.StringIO()) as out:
+            try:
+                self.operator.apply("cluster", record, setup.sha((record / "approval.json").read_bytes()))
+            except setup.Stop as error:
+                return out.getvalue(), str(error)
+        return out.getvalue(), None
+
+    def test_the_same_apply_completes_a_stage_after_its_sync_was_given_up(self):
+        root, apps, *_ = self.fixture.objects["applications"]
+        healthy = deepcopy(apps["status"])
+        self.on_apply = self.fixture.failed_operator_job
+        record, clock, refusal = self.stage("first")
+        self.assertEqual(clock.waits, [])
+        self.assertIn("ResourceExistsException", refusal)
+        self.assertEqual(self.fixture.patches, [])
+
+        def synchronize():
+            apps.pop("operation")
+            apps["status"] = healthy
+            root["status"]["health"]["status"] = "Healthy"
+
+        output, refusal = self.repeat(record, lambda: None, synchronize)
+        self.assertIsNone(refusal, output)
+        source, policy = apps["spec"]["source"], apps["spec"]["syncPolicy"]
+        self.assertEqual(self.fixture.patches, [("apps", {"operation": {
+            "sync": {"source": source, "prune": True, "syncOptions": policy["syncOptions"]},
+            "initiatedBy": {"username": "trove-deployment"}, "retry": policy["retry"]}})])
+        self.assertIn("Started the sync of the Application apps again.", output)
+        # The failure before the restart is no retry.
+        self.assertNotIn("retries", output)
+        self.assertTrue((record / "apply-completed").exists())
+        self.assertEqual(len(self.applies), 1)
+        self.assertRegex(self.repeat(record)[1], "already used")
+
+    def test_a_repeated_apply_refuses_a_changed_site_and_starts_nothing(self):
+        root, apps, *_ = self.fixture.objects["applications"]
+        self.on_apply = self.fixture.failed_operator_job
+        record, _, _ = self.stage("first")
+        ledger = self.e.ledger()
+        applied, = ledger.glob("applied-*")
+        for values, change in ((self.fake.state_versions, {"aws-cluster": "later"}), (self.fake.state_versions, {"aws": "later"}),
+                               (self.fake.versions, {"server-credentials": "z" * 32}), (root["metadata"], {"uid": JOB_UID}),
+                               (root["spec"], {"project": "default"}), (root["spec"]["source"], {"targetRevision": "b" * 40})):
+            with self.subTest(change=change), patch.dict(values, change):
+                self.assertRegex(self.repeat(record)[1], "changed after the apply; plan again")
+        for app in (root, apps):
+            for automated in (None, {"prune": True, "enabled": False}):
+                with patch.dict(app["spec"]["syncPolicy"], automated=automated), \
+                     patch.object(self.operator, "applied_state", return_value=setup.read_object(applied.read_bytes())["state"]):
+                    self.assertRegex(self.repeat(record)[1], "Automated sync of .* is off")
+        for path, message in ((record / "review.txt", "Review changed"), (record / "approval.json", "not issued"), (self.e.path, "changed")):
+            data = path.read_bytes()
+            path.write_bytes(data + b" ")
+            self.assertRegex(self.repeat(record)[1], message)
+            path.write_bytes(data)
+        # Without the record that the change was applied, for example after an interrupted apply, the stage needs another plan.
+        applied.rename(applied.with_suffix(".away"))
+        self.assertRegex(self.repeat(record)[1], "already used; plan again")
+        self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
+
+    def test_a_restart_reads_an_application_again_that_changed(self):
+        traefik = self.fixture.objects["applications"][-1]
+        self.fixture.failed_operator_job()
+        traefik["status"] = {"operationState": {"phase": "Failed"}}
+        for source in traefik["spec"]["sources"]:
+            source.setdefault("targetRevision", "1.0.0")
+        run, lost = self.fixture.commands.run.side_effect, [True]
+
+        def conflict(*args, **kwargs):
+            if args[3] == "patch" and lost:
+                lost.pop()
+                raise setup.Settling("kubectl --kubeconfig failed (exit 1).")
+            return run(*args, **kwargs)
+
+        with patch.object(self.operator.c, "run", side_effect=conflict), redirect_stdout(io.StringIO()):
+            self.operator.restart_given_up_syncs(self.fixture.config)
+        self.assertEqual([name for name, _ in self.fixture.patches], ["traefik", "apps"])
+        sync = self.fixture.patches[0][1]["operation"]["sync"]
+        self.assertNotIn("source", sync)
+        self.assertEqual(sync["sources"], traefik["spec"]["sources"])
+        self.assertEqual(sync["revisions"], ["1.0.0", self.e.revision])
+        with patch.object(self.operator.c, "run", side_effect=lambda *args, **_: conflict(*args) if args[3] == "get" else lost.append(1) or conflict(*args)), \
+             self.assertRaisesRegex(setup.Stop, "could not be started again"):
+            apps = self.fixture.objects["applications"][1]
+            apps.pop("operation")
+            self.operator.restart_given_up_syncs(self.fixture.config)
 
     def test_a_cluster_stage_completes_when_the_site_settles_during_the_wait(self):
         service, = self.fixture.objects["services"]

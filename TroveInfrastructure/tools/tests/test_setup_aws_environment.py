@@ -311,6 +311,8 @@ class FakeCommands:
                 return SERVING_UID.encode()
             if "certificate" in args:
                 return b""
+            if args[-1].endswith("/namespaces/argocd/applications"):
+                return operator.encode({"items": []})
             if "application" in args:
                 return operator.encode(self.root) if self.root else b""
             return b"ok"
@@ -1616,8 +1618,10 @@ class SetupTests(unittest.TestCase):
                 self.setup.apply("candidate-staging", self.record, self.approval())
             self.assertTrue((self.record / "apply-started").exists())
             self.assertFalse((self.record / "apply-completed").exists())
-            with self.assertRaisesRegex(operator.Stop, "already used"):
+            # The same approval repeats the check, not the change.
+            with self.assertRaisesRegex(operator.Stop, "did not settle"):
                 self.setup.apply("candidate-staging", self.record, self.approval())
+            self.assertEqual(len(patches), 1)
             settled = copy.deepcopy(self.c.root)
             self.runtime.side_effect = None
             self.record = self.environment.work / "completing"

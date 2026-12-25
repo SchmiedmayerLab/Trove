@@ -31,6 +31,13 @@ SERVING = "trove-main-tls-secret"
 ISSUED = "trove-main-tls-issued"
 # The Jobs that the infrastructure and apps Applications run as Argo CD hooks.
 HOOKS = ("keycloak-config-cli", "trove-database-operator")
+# The containers of these Jobs whose log a refusal may repeat, with the lines that it repeats. Their commands print no
+# credential. After an error in the realm file, which contains a client secret, keycloak-config-cli can also print a part of
+# the file, but not in the line that carries the level.
+LOGGED = {**dict.fromkeys(("initialize-schema", "provision-inference", "grant-runtime", "grant-cleanup"), ""),
+          "keycloak-config-cli": r"\bERROR\b"}
+LOG_TAIL = 300
+LOG_LINES = 15
 # The Jobs that recover_aws_environment.py creates. The API server ends their names with five characters.
 RESTORE_JOB = r"(trove-restore-reconcile-|trove-database-operator-restore-)[bcdfghjklmnpqrstvwxz2456789]{5}"
 
@@ -354,51 +361,99 @@ def applied_root_spec(root):
     return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
 
 
-def given_up_sync(app):
-    """How the last sync of the current source ended when it failed and Argo CD does not retry it, otherwise None."""
-    status = app.get("status", {})
-    # The operation stays while Argo CD retries. A failure of an earlier source says nothing about the current one, and a
-    # failure that names no source counts.
-    if app.get("operation"):
-        return None
-    state = status.get("operationState") or {}
-    if state.get("phase") in ("Failed", "Error") and (
-            set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)) and not ended_repetition(app):
-        return state["phase"]
-    # The condition belongs to the source that Argo CD compared last.
-    compared = status.get("sync", {}).get("comparedTo", {}).get("source")
-    current = compared is None or setup.normalize_source(compared) == setup.normalize_source(app["spec"]["source"])
-    # With any other message Argo CD could not start the sync, for example because the API server did not answer. It tries
-    # again, and until then the Application is out of sync.
-    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError" and
-                 (not c.get("message") or c["message"].startswith(("Failed last sync attempt to ", "Skipping sync attempt to ")))), None)
+def redacted(text):
+    """One line of cluster output for the operator, without what looks like a credential or an email address.
 
-
-def ended_repetition(app):
-    """Someone ended the last sync, for example a reset or a restore, after an earlier one of the same source had completed.
-
-    The history holds only completed syncs. Without one the hooks of the source, such as the realm import, may not have
-    run. Argo CD adds to the message when a sync failed before it was ended, or when its own time limit ended it.
+    The generated passwords and keys are random words of at least 40 characters. Shorter words count when they are long and
+    contain a digit, so the line also loses identifiers and digests.
     """
-    status = app["status"]
-    history = status.get("history") or []
-    return (status["operationState"].get("message") == "Operation terminated" and bool(history) and
-            set_aws_revision.without_empty(history[-1].get("source")) == set_aws_revision.without_empty(app["spec"]["source"]))
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
+    text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
+    text = re.sub(r"(?i)((?:password|secret|token|key)[\"']?\s*[:=]\s*)\S+", r"\1[redacted]", text)
+    text = re.sub(r"[A-Za-z0-9+/=_~-]{20,}", lambda word: "[redacted]" if len(word[0]) >= 40 or re.search(r"\d", word[0]) else word[0], text)
+    return text[:300]
 
 
-def require_no_given_up_sync(name, app):
-    result = given_up_sync(app)
-    require(result is None, f"Argo CD gave up the sync of the Application {name}: {result}. Correct the cause and sync it again.")
+def failed_containers(operator, path, job):
+    """The failed containers of the Job's latest failed Pod with the end of their logs."""
+    kubectl = ("kubectl", "--kubeconfig", str(path))
+    pods = [pod for pod in read_object(operator.c.run(*kubectl, "get", "--raw", "/api/v1/namespaces/trove/pods"))["items"]
+            if any((ref["kind"], ref["name"]) == ("Job", job) for ref in pod["metadata"].get("ownerReferences", []))]
+    for pod in sorted(pods, key=lambda pod: pod["metadata"].get("creationTimestamp", ""), reverse=True):
+        lines, name = [], pod["metadata"]["name"]
+        for container in [status for key in ("initContainerStatuses", "containerStatuses") for status in pod["status"].get(key) or []]:
+            ended, waiting = (container.get("state", {}).get(key) or {} for key in ("terminated", "waiting"))
+            if waiting.get("reason") not in (None, "PodInitializing", "ContainerCreating"):
+                lines.append(f"Container {container['name']} of Pod {name}: {waiting['reason']}.")
+            if not ended.get("exitCode"):
+                continue
+            lines.append(f"Container {container['name']} of Pod {name}: {ended.get('reason')}, exit code {ended['exitCode']}.")
+            shown = LOGGED.get(container["name"])
+            if shown is None:
+                lines.append("  Its log is not shown.")
+                continue
+            try:
+                log = operator.c.run(*kubectl, "logs", name, "--namespace", "trove", "--container", container["name"], f"--tail={LOG_TAIL}")
+            except Stop:
+                lines.append("  Its log could not be read.")
+                continue
+            log = [line for line in map(redacted, log.decode(errors="replace").splitlines()) if line and re.search(shown, line)]
+            lines.extend("  " + line for line in log[-LOG_LINES:])
+        if lines:
+            return lines
+    return []
+
+
+def failed_sync(operator, path, app):
+    """What failed in the last sync of an Application: its resources, and for a hook Job of Trove the container and its log."""
+    status = app.get("status", {})
+    state = status.get("operationState") or {}
+    failed = [item for item in (state.get("syncResult") or {}).get("resources") or []
+              if item.get("status") == "SyncFailed" or item.get("hookPhase") in ("Failed", "Error")][:5]
+    if not failed:
+        messages = [state.get("message")] + [c.get("message") for c in status.get("conditions") or [] if c["type"] == "SyncError"]
+        return [redacted(message) for message in messages if message]
+    lines = []
+    for item in failed:
+        lines.append(f"{item['kind']} {item['name']}: {redacted(item.get('message') or 'failed')}")
+        if item["kind"] == "Job" and item["name"] in HOOKS:
+            try:
+                lines.extend(failed_containers(operator, path, item["name"]))
+            except (Stop, LookupError, TypeError, ValueError, AttributeError):
+                lines.append("Its Pods could not be read.")
+    return lines
+
+
+def require_no_given_up_sync(operator, path, apps):
+    """Refuse the Applications whose failed sync Argo CD does not retry, with the cause."""
+    if apps:
+        raise Stop("\n".join(line for name, app in apps.items() for line in (
+            f"Argo CD gave up the sync of the Application {name}: {setup.given_up_sync(app)}. Correct the cause and sync it again.",
+            *failed_sync(operator, path, app))))
+
+
+def require_no_failed_sync(operator, path, apps):
+    """Look at every Application before the wait stops at the first one that is not settled, usually the root.
+
+    While Argo CD retries, the failure is only reported.
+    """
+    require_no_given_up_sync(operator, path, setup.given_up_syncs(apps))
+    for name, app in apps.items():
+        state = app.get("status", {}).get("operationState") or {}
+        if app.get("operation") and state.get("phase") == "Running" and state.get("retryCount"):
+            raise Settling("\n".join((f"Argo CD retries the failed sync of the Application {name}, retry {state['retryCount']}.",
+                                      *failed_sync(operator, path, app))))
 
 
 def observed_application(app):
     """What this check reads of an Application. Argo CD raises the resource version every few minutes without a change."""
     metadata, status = app["metadata"], app.get("status", {})
     return ([metadata.get(key) for key in ("uid", "name", "namespace", "deletionTimestamp")], app["spec"], app.get("operation"),
-            status.get("sync"), status.get("health", {}).get("status"), given_up_sync(app))
+            status.get("sync"), status.get("health", {}).get("status"), setup.given_up_sync(app))
 
 
-def applications(operator, state, apps, stage, phase):
+def applications(operator, path, state, apps, stage, phase):
     """Compare the applied root with live Applications, including deployment-owned inputs."""
     e = operator.e
     root = apps.get("root-aws")
@@ -444,9 +499,9 @@ def applications(operator, state, apps, stage, phase):
     require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
             "Live root identity or applied specification differs.")
-    settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     if phase == "verify":
-        require_no_given_up_sync("root-aws", root)
+        require_no_failed_sync(operator, path, apps)
+    settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected_source = setup.configured_root_source(e.revision)
     if staged:
@@ -479,7 +534,7 @@ def applications(operator, state, apps, stage, phase):
             compared = sync.get("comparedTo", {}).get("source")
             settled(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
                     f"Argo CD has not compared the current source of the Application {name}.")
-            require_no_given_up_sync(name, app)
+            require_no_given_up_sync(operator, path, {name: app} if setup.given_up_sync(app) else {})
             settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
                     f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
                     f"{'operation running' if app.get('operation') else 'no operation'}.")
@@ -1019,7 +1074,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
         helm = resource(state, "helm_release", "argocd")
         require(helm and helm["name"] == helm["namespace"] == "argocd" and helm["status"] == "deployed",
                 "Argo CD Helm bootstrap is incomplete.")
-    staged, issuing, gate = applications(operator, state, apps, stage, phase)
+    staged, issuing, gate = applications(operator, path, state, apps, stage, phase)
     if operator.e.data["recovery_policy"]["mode"] == "bounded":
         generation = operator.e.data["site"].get("archive_generation")
         for name, cluster in custom("postgresql.cnpg.io/v1", "Cluster", "clusters").items():
@@ -1190,7 +1245,8 @@ def main(argv=None):
         print(json.dumps(result, allow_nan=False))
         return 0
     except Stop as error:
-        print(setup.REFUSED + " ".join(str(error).split()), file=sys.stderr)
+        for line in str(error).splitlines():
+            print(setup.REFUSED + line, file=sys.stderr)
         return error.code
     except (OSError, LookupError, TypeError, ValueError, AttributeError, argparse.ArgumentTypeError):
         print(setup.REFUSED + "Invalid or unavailable runtime evidence.", file=sys.stderr)
