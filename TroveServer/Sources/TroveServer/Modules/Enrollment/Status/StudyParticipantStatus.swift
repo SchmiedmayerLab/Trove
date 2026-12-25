@@ -128,7 +128,9 @@ extension StudyService {
             let owners = try await projection.lockPage(after: after, limit: limit)
             let study = try await self.repository.studyForDisclosure(id: studyID, on: transaction)
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
-            let page = try await projection.page(enrollments: owners.enrollments, hasMore: owners.hasMore, now: TaskClock.now())
+            // Read times are compared with this one, and the database keeps microseconds.
+            let now = try TaskOccurrenceStore.microseconds(TaskClock.now())
+            let page = try await projection.page(enrollments: owners.enrollments, hasMore: owners.hasMore, now: now)
             try Task.checkCancellation()
             try await AuditRepository.recordDisclosureIntent(.init(
                 context: actor.auditContext,

@@ -169,6 +169,21 @@ struct StudyParticipantCollectionStatusTests {
         }
     }
 
+    /// The Linux clock reads nanoseconds. Rounded to the database's microseconds, this time is later than the time itself.
+    @Test
+    func providerWindowAcceptsATimeFinerThanTheDatabaseKeeps() async throws {
+        let anchor = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
+        let start = anchor.addingTimeInterval(-3600)
+        try await TestApp.withApp { app, _ in
+            let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
+            let fixture = try await ProviderIngestionFixture.prepare(
+                on: app, authorization: .init(), registration: registration, measurementStarts: [start, start]
+            )
+            let status = try await Self.collection(fixture.studyIDs[0], on: app, at: anchor.addingTimeInterval(60.000_000_6))
+            #expect(status.map(\.state) == [.noDataYet] && status.first?.acceptedThrough == nil)
+        }
+    }
+
     @Test
     func providerRequirementWithoutConnectionIsUnknown() async throws {
         try await TestApp.withApp { app, _ in
