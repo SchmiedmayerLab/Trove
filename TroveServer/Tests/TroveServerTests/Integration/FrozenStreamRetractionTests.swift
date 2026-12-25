@@ -33,7 +33,7 @@ struct FrozenStreamRetractionTests {
         let id = try await readyExport(study: study, app: app, bearer: bearer)
         let service = app.grove[StudyService.self]
         let body = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
-            try await service.downloadStudyExport(studyID: study, id: id)
+            try await service.openArchiveDownload(studyID: study, id: id).body
         }
         return (id, body)
     }
@@ -324,7 +324,7 @@ extension FrozenStreamRetractionTests {
                     try await Self.waitForLockChain(on: sql)
                     let task = Task {
                         try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
-                            try await app.grove[StudyService.self].downloadStudyExport(studyID: study, id: id)
+                            try await app.grove[StudyService.self].openArchiveDownload(studyID: study, id: id).body
                         }
                     }
                     downloading = task

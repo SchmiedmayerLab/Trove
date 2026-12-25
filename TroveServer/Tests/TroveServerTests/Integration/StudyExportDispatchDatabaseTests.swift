@@ -223,29 +223,6 @@ struct StudyExportDispatchDatabaseTests {
         }
     }
 
-    /// The failure waits for the request, so it cannot leave an uncommitted one due at once.
-    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
-    func aFailureCountsForARequestThatCommitsFirst() async throws {
-        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
-            let database = app.db
-            let sql = try #require(database as? any SQLDatabase)
-            let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
-            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
-            let failure = try await database.transaction { transaction in
-                let transactionSQL = try #require(transaction as? any SQLDatabase)
-                try await StudyExportExecution.readCommitted(on: transactionSQL)
-                try #require(try await StudyExportDispatch(sql: transactionSQL).enqueue(job, by: FrozenTaskExportTests.exportActor()))
-                let failure = Task { try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: database) }
-                try await Self.waitForBlockedSession(on: transactionSQL)
-                return failure
-            }
-            try await failure.value
-            let row = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
-            #expect(try row.decode(column: "failures", as: Int64.self) == 1)
-            #expect(try await StudyExportDispatch(sql: sql).next() == nil)
-        }
-    }
-
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") == nil, "Requires an isolated SQLite test database"))
     func sqliteDispatchRetainsIdentityAndAllowsReschedule() async throws {
         try await TestApp.withApp { app, _ in
@@ -283,6 +260,60 @@ struct StudyExportDispatchDatabaseTests {
             #expect(try row.decode(column: "requester_issuer", as: String.self) == TestApp.issuer)
             #expect(try row.decode(column: "requester_subject", as: String.self) == "synthetic-requester")
             #expect(try row.decode(column: "requester_client_id", as: String?.self) == nil)
+        }
+    }
+}
+
+
+extension StudyExportDispatchDatabaseTests {
+    /// The failure waits for the request, so it cannot leave an uncommitted one due at once.
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
+    func aFailureCountsForARequestThatCommitsFirst() async throws {
+        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
+            let database = app.db
+            let sql = try #require(database as? any SQLDatabase)
+            let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+            let failure = try await database.transaction { transaction in
+                let transactionSQL = try #require(transaction as? any SQLDatabase)
+                try await StudyExportExecution.readCommitted(on: transactionSQL)
+                try #require(try await StudyExportDispatch(sql: transactionSQL).enqueue(job, by: FrozenTaskExportTests.exportActor()))
+                let failure = Task { try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: database) }
+                try await Self.waitForBlockedSession(on: transactionSQL)
+                return failure
+            }
+            try await failure.value
+            let row = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
+            #expect(try row.decode(column: "failures", as: Int64.self) == 1)
+            #expect(try await StudyExportDispatch(sql: sql).next() == nil)
+        }
+    }
+
+    /// Without a request, a failure counts nowhere. A request that waited for it starts at once.
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
+    func aRequestAfterAFailureStartsWithoutIt() async throws {
+        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
+            let database = app.db
+            let sql = try #require(database as? any SQLDatabase)
+            let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+            let request = try await database.transaction { transaction in
+                let transactionSQL = try #require(transaction as? any SQLDatabase)
+                try #require(try await StudyExportExecution(sql: transactionSQL).release(lease))
+                let request = Task {
+                    try await database.transaction { transaction in
+                        let sql = try #require(transaction as? any SQLDatabase)
+                        try await StudyExportExecution.readCommitted(on: sql)
+                        return try await StudyExportDispatch(sql: sql).enqueue(job, by: FrozenTaskExportTests.exportActor())
+                    }
+                }
+                try await Self.waitForBlockedSession(on: transactionSQL)
+                return request
+            }
+            #expect(try await request.value)
+            let row = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
+            #expect(try row.decode(column: "failures", as: Int64.self) == 0)
+            #expect(try await StudyExportDispatch(sql: sql).next()?.jobID == job)
         }
     }
 }

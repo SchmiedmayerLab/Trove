@@ -56,7 +56,7 @@ extension Controller {
         guard case .json(let body) = input.body else { throw ServerError.jsonBodyRequired }
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let archive = try StudyExportBrowserDownloads.Archive(bytes: body.byteCount, sha256: body.sha256)
-        let grant = try await inBrowserSession { session in
+        let grant = try await inLiveSession { session in
             try await browserDownloads.verifySession(session)
             let descriptor = try await studyService.withStudyExport(
                 studyID: target.study, id: target.export, part: nil, readCommitted: true
@@ -110,7 +110,7 @@ extension Controller {
     ) async throws -> Operations.GetStudyExportBrowserDownload.Output {
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let id = try input.path.downloadId.requireId()
-        let progress = try await inBrowserSession { session in
+        let progress = try await inLiveSession { session in
             try await studyService.checkExportAccess(studyID: target.study)
             try await browserDownloads.verifySession(session)
             return try await browserDownloads.progress(target: target, id: id, session: session)
@@ -127,7 +127,7 @@ extension Controller {
     ) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output {
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let id = try input.path.downloadId.requireId()
-        try await inBrowserSession { try await release(target, id: id, session: $0) }
+        try await inLiveSession { try await release(target, id: id, session: $0) }
         return .noContent(.init())
     }
 
@@ -175,7 +175,7 @@ extension Controller {
 
     /// A request needs a valid token when it starts. From then on the live session and the live access decide, so a long check does
     /// not fail because its token expires meanwhile.
-    private func inBrowserSession<Value: Sendable>(
+    func inLiveSession<Value: Sendable>(
         _ operation: (StudyExportBrowserDownloads.Session) async throws -> Value
     ) async throws -> Value {
         let actor = try AuthContext.checkIsResearcher()

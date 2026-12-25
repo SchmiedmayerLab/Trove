@@ -363,7 +363,7 @@ extension StudyExportDisclosureAuthorityTests {
             return try await Self.browserArchive(study: study, id: id, manifest: manifest, on: app)
         }
         return try await AuthContext.$current.withValue(actor) {
-            try await service.downloadStudyExport(studyID: study, id: id)
+            try await service.openArchiveDownload(studyID: study, id: id).body
         }
     }
 

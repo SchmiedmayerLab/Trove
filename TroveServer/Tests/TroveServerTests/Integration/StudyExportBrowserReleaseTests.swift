@@ -25,6 +25,22 @@ extension StudyExportBrowserDownloadTests.Transfer {
 
 
 extension StudyExportBrowserDownloadTests {
+    /// The researcher as authenticated with a token that has expired since.
+    private static func authenticated(sessionID: String?) -> AuthContext {
+        AuthContext(
+            issuer: TestApp.issuer,
+            subject: "researcher-test-user",
+            email: "researcher@example.test",
+            roles: [TestApp.researcherRole],
+            groups: FrozenStudyExportTests.groups,
+            researcherRole: TestApp.researcherRole,
+            participantRole: TestApp.participantRole,
+            executingClientID: KeycloakClientPolicy.defaultDashboardClientID,
+            tokenExpiresAt: Date(timeIntervalSince1970: 1),
+            sessionID: sessionID
+        )
+    }
+
     /// Takes the first part of the attachment and returns the iterator that asks for the rest.
     private static func startedAttachment(
         _ transfer: Transfer, configuration: StudyExportBrowserDownloads.Configuration, on app: Application
@@ -75,40 +91,80 @@ extension StudyExportBrowserDownloadTests {
         }
     }
 
-    /// The token only has to be valid when a request starts. The release holds its transaction until the token has expired.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil))
-    func aDownloadOutlastsTheTokenThatStartedIt() async throws {
+    /// A token only has to be valid when its request is authenticated. From then on the live session decides.
+    @Test
+    func aBrowserDownloadDoesNotDependOnItsExpiredToken() async throws {
+        let configuration = try Self.configuration(Sessions())
+        try await PublicationWorkflowFixtures.withApp(
+            validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
+        ) { app, researcher in
+            let owner = try await Self.token(session: UUID())
+            let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
+            let (study, id) = (export.manifest.studyId, export.manifest.id)
+            let archive = try Components.Schemas.StudyExportBrowserArchive(
+                byteCount: String(export.data.count), sha256: #require(export.manifest.sha256)
+            )
+            let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
+            let controller = Controller(grove: app.grove, browserDownloads: downloads)
+            let actor = Self.authenticated(sessionID: UUID().uuidString)
+            let grant = try await AuthContext.$current.withValue(actor) {
+                try await controller.createStudyExportBrowserDownload(.init(
+                    path: .init(studyId: study, exportId: id), body: .json(archive)
+                )).ok.body.json
+            }
+            let transfer = try Transfer(
+                export: export, form: .init(capability: grant.capability), download: grant.downloadId.requireId(), owner: owner
+            )
+            let started = try await Self.startedAttachment(transfer, configuration: configuration, on: app)
+            let progress = try await AuthContext.$current.withValue(actor) {
+                try await controller.getStudyExportBrowserDownload(.init(
+                    path: .init(studyId: study, exportId: id, downloadId: grant.downloadId)
+                )).ok.body.json
+            }
+            #expect(progress.state == .streaming)
+            var chunks = started.rest
+            try await StudyExportBrowserDownloads.$waitForReleasePoll.withValue({
+                _ = try await AuthContext.$current.withValue(actor) {
+                    try await controller.releaseStudyExportBrowserDownload(.init(
+                        path: .init(studyId: study, exportId: id, downloadId: grant.downloadId)
+                    )).noContent
+                }
+            }) {
+                let tail = try #require(try await chunks.next())
+                #expect(Data(started.prefix) + Data(tail) == export.data)
+            }
+        }
+    }
+
+    /// The command line and the file dialog of the web app receive the archive as the answer to their own request.
+    @Test
+    func aDirectDownloadRequiresTheLiveSessionOrAValidToken() async throws {
         let sessions = Sessions()
         let configuration = try Self.configuration(sessions)
         try await PublicationWorkflowFixtures.withApp(
             validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
         ) { app, researcher in
-            let session = UUID()
-            let owner = try await Self.token(session: session)
+            let owner = try await Self.token(session: UUID())
             let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
-            let expiration = Date().addingTimeInterval(20)
-            let short = try await Self.token(session: session, expiration: expiration)
-            let transfer = try await Self.transfer(on: app, export: export, owner: short)
-            async let attachment = transfer.redeem(on: app)
-            try await transfer.checkBeforeRelease(on: app)
-            await sessions.pauseVerification()
-            async let release = transfer.release(on: app)
-            do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                try #require(await sessions.isWaiting)
-                try await Task.sleep(for: .seconds(max(0, expiration.timeIntervalSinceNow) + 1))
-            } catch {
-                await sessions.resumeVerification()
-                throw error
+            let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
+            let controller = Controller(grove: app.grove, browserDownloads: downloads)
+            let input = Operations.DownloadStudyExport.Input(
+                path: .init(studyId: export.manifest.studyId, exportId: export.manifest.id)
+            )
+            let (complete, stopped) = try await AuthContext.$current.withValue(Self.authenticated(sessionID: UUID().uuidString)) {
+                (try await controller.downloadStudyExport(input), try await controller.downloadStudyExport(input))
             }
-            await sessions.resumeVerification()
-            #expect(try await release.status == .noContent)
-            #expect(try await transfer.release(on: app).status == .unauthorized)
-            let saved = try await attachment
-            #expect(Data(saved.body.readableBytesView) == export.data)
+            #expect(try await Data(collecting: complete.ok.body.binary, upTo: export.data.count) == export.data)
+            await sessions.revoke()
+            await #expect {
+                _ = try await Data(collecting: stopped.ok.body.binary, upTo: export.data.count)
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+
+            await #expect {
+                try await AuthContext.$current.withValue(Self.authenticated(sessionID: nil)) {
+                    _ = try await controller.downloadStudyExport(input)
+                }
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
         }
     }
 

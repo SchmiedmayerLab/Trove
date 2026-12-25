@@ -46,7 +46,7 @@ struct StudyExportBrowserDownloads: Sendable {
 
         init(_ actor: AuthContext) throws {
             guard actor.clientAccess == .interactive, let client = actor.executingClientID, let id = actor.sessionID,
-                  KeycloakClientPolicy.acceptsSessionID(id), let expires = actor.tokenExpiresAt, expires > Date() else {
+                  KeycloakClientPolicy.acceptsSessionID(id) else {
                 throw ServerError.forbidden
             }
             self.issuer = actor.issuer

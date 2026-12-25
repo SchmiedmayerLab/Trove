@@ -102,12 +102,8 @@ extension StudyService {
         }
     }
 
-    func downloadStudyExport(studyID: UUID, id: UUID) async throws -> HTTPBody {
-        try await openArchiveDownload(studyID: studyID, id: id).body
-    }
-
-    /// A download ends with the token of its actor. A browser download has an actor without one, and `verifySession` confirms the
-    /// live session for each part instead.
+    /// `verifySession` confirms the live session for each part of a download whose actor no longer depends on its token.
+    /// A token without a session authorizes parts until it expires.
     func openArchiveDownload(
         studyID: UUID,
         id: UUID,

@@ -387,6 +387,34 @@ it("reclaims repeated successful targets only after the server accounts for the 
   ).toBe(false);
 });
 
+it("removes a released target although a progress request was refused as busy", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(() => Promise.resolve(undefined))
+    .mockImplementationOnce(unavailable);
+  const { frames, complete } = fixture(
+    "ready",
+    undefined,
+    undefined,
+    undefined,
+    progress,
+  );
+  const pending = saveStudyExport(
+    studyId,
+    job,
+    new AbortController().signal,
+    vi.fn(),
+  );
+  await vi.advanceTimersByTimeAsync(750);
+  await expect(pending).resolves.toBe("requested");
+  complete();
+  await vi.advanceTimersByTimeAsync(750);
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(frames.size).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(frames.size).toBe(0);
+});
+
 it("keeps a released target when its initiating session ends before completion is known", async () => {
   const { frame, fetchMock } = fixture();
   const pending = saveStudyExport(

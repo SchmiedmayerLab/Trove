@@ -58,7 +58,7 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         logger: Logger? = nil,
         repeatableReadDefault: Bool = false,
@@ -151,7 +151,7 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         repeatableReadDefault: Bool = false,
         postgresConnectionsPerEventLoop: Int = DatabaseConfiguration.ConnectionLimit.requests,
@@ -193,7 +193,7 @@ enum TestApp {
 
     static func configureTransport(
         for app: Application,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         inferenceConnections: InferenceConnectionHTTPRuntime? = nil
     ) async throws -> JWTKeyCollection {

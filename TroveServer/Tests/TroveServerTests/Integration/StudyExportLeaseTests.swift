@@ -296,4 +296,28 @@ extension StudyExportLeaseTests {
             })
         }
     }
+
+    /// The request ends the expired attempt and counts it as its own first failure.
+    @Test(arguments: [false, true])
+    func aRequestCountsTheExpiredAttemptItMeets(isDeniedRetry: Bool) async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let job = try await StudyExportExecutionTests.createJob(on: app.db, sql: sql)
+            let requester = FrozenTaskExportTests.exportActor()
+            if isDeniedRetry {
+                try #require(try await StudyExportDispatch(sql: sql).enqueue(job, by: requester))
+                try await sql.raw("UPDATE study_export_dispatch SET denied = TRUE, failures = 3 WHERE job_id = \(bind: job)").run()
+            }
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+            try await Self.setLease(of: job, to: -1, on: sql)
+            let wasQueued = try await app.db.transaction { database in
+                try await StudyExportDispatch(sql: #require(database as? any SQLDatabase)).enqueue(job, by: requester)
+            }
+            #expect(wasQueued)
+            #expect(try await Self.failures(of: job, on: sql) == .init(count: 1, denied: false, version: isDeniedRetry ? 3 : 2))
+            let remaining = try await StudyExportDispatchDatabaseTests.remainingWait(of: job, on: sql)
+            #expect(remaining > 0 && remaining <= 30)
+            #expect(try await StudyExportExecution(sql: sql).release(lease) == false)
+        }
+    }
 }

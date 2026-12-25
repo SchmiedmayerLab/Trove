@@ -79,32 +79,6 @@ const pollInterval = (signal: AbortSignal, pause: number) =>
     signal.addEventListener("abort", abort, { once: true });
   });
 
-const removeCompletedAttachment = async (
-  frame: HTMLIFrameElement,
-  path: { studyId: string; exportId: string; downloadId: string },
-  byteCount: bigint,
-  session: AbortSignal,
-) => {
-  // Release acknowledges authorization. The server records the full count
-  // after writing the tail. Wait for that signal before removing the target.
-  const signal = AbortSignal.any([session, AbortSignal.timeout(120_000)]);
-  for (let pause = firstProgressPause; ; pause = progressPause) {
-    await pollInterval(signal, pause);
-    const { data } = await getStudyExportBrowserDownload({
-      path,
-      signal,
-      cache: "no-store",
-      throwOnError: true,
-    });
-    signal.throwIfAborted();
-    const progress = zStudyExportBrowserProgress.parse(data);
-    if (progress.state !== "released") return;
-    const sent = BigInt(progress.bytesSent);
-    if (sent === byteCount) frame.remove();
-    if (sent >= byteCount) return;
-  }
-};
-
 /** The server authorizes every attempt completely and keeps the transfer between them. */
 const repeatWhileBusy = async <Result>(
   request: () => Promise<Result>,
@@ -122,6 +96,36 @@ const repeatWhileBusy = async <Result>(
         throw problem;
     }
     await pollInterval(signal, busyPause);
+  }
+};
+
+const removeCompletedAttachment = async (
+  frame: HTMLIFrameElement,
+  path: { studyId: string; exportId: string; downloadId: string },
+  byteCount: bigint,
+  session: AbortSignal,
+) => {
+  // Release acknowledges authorization. The server records the full count
+  // after writing the tail. Wait for that signal before removing the target.
+  const signal = AbortSignal.any([session, AbortSignal.timeout(120_000)]);
+  for (let pause = firstProgressPause; ; pause = progressPause) {
+    await pollInterval(signal, pause);
+    const { data } = await repeatWhileBusy(
+      () =>
+        getStudyExportBrowserDownload({
+          path,
+          signal,
+          cache: "no-store",
+          throwOnError: true,
+        }),
+      signal,
+    );
+    signal.throwIfAborted();
+    const progress = zStudyExportBrowserProgress.parse(data);
+    if (progress.state !== "released") return;
+    const sent = BigInt(progress.bytesSent);
+    if (sent === byteCount) frame.remove();
+    if (sent >= byteCount) return;
   }
 };
 

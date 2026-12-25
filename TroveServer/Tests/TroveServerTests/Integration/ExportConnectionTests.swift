@@ -168,7 +168,7 @@ struct ExportConnectionTests {
                 return (id, try #require(manifest.byteCount))
             }
             let download = try await AuthContext.$current.withValue(actor) {
-                try await service.downloadStudyExport(studyID: study, id: ready)
+                try await service.openArchiveDownload(studyID: study, id: ready).body
             }
             var parts = download.makeAsyncIterator()
             var received = try await parts.next()?.count ?? 0
