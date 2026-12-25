@@ -231,7 +231,8 @@ struct ExportConnectionTests {
                     await #expect(throws: RecordingTransferDrainer.Failure.rejected(statusCode: 503)) {
                         try await drainer.transfer(transfer.transferID)
                     }
-                    #expect(try await journal.recordingTransfer(for: transfer.transferID)?.receipt == nil)
+                    let pending = try await journal.recordingTransfer(for: transfer.transferID)
+                    #expect(pending?.receipt == nil)
                 }
                 let receipt = try await drainer.transfer(transfer.transferID)
                 try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: transfer.transferID)
@@ -294,7 +295,8 @@ extension ExportConnectionTests {
             #expect(try $0.content.decode([Components.Schemas.EventBatchResult].self).map(\.problemStatus) == [503])
         }
         let omission = CollectionOmissionTests.omission(source: fixture.source, consents: [fixture.consentIDs[0]])
-        #expect(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).map(\.status) == [503])
+        let results = try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app)
+        #expect(results.map(\.status) == [503])
     }
 
     /// Runs the body while the publication of an export of the participant holds its locks, and requires that it then completes.
