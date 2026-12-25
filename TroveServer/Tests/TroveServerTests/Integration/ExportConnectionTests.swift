@@ -70,7 +70,8 @@ struct ExportConnectionTests {
                 sessions.formUnion(used)
                 for (setting, value) in zip(["lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"], timeouts) {
                     let row = try #require(try await sql.raw("SELECT current_setting(\(bind: setting)) AS value").first())
-                    #expect(try row.decode(column: "value", as: String.self) == value, "\(setting)")
+                    let current = try row.decode(column: "value", as: String.self)
+                    #expect(current == value, "\(setting)")
                 }
             }
         }
@@ -207,7 +208,8 @@ struct ExportConnectionTests {
                 #expect(try await journal.receipt(for: id) != nil)
                 let sql = try #require(app.db as? any SQLDatabase)
                 let events = try await sql.raw("SELECT raw_bytes FROM clinical_events").all()
-                #expect(try events.map { try $0.decode(column: "raw_bytes", as: Data.self) } == [bytes])
+                let stored = try events.map { try $0.decode(column: "raw_bytes", as: Data.self) }
+                #expect(stored == [bytes])
             }
         }
     }
@@ -292,7 +294,8 @@ extension ExportConnectionTests {
             try $0.encodeJSONBody(Components.Schemas.EventBatchSubmission(events: [submission]))
         }) {
             #expect($0.status == .ok)
-            #expect(try $0.content.decode([Components.Schemas.EventBatchResult].self).map(\.problemStatus) == [503])
+            let results = try $0.content.decode([Components.Schemas.EventBatchResult].self)
+            #expect(results.map(\.problemStatus) == [503])
         }
         let omission = CollectionOmissionTests.omission(source: fixture.source, consents: [fixture.consentIDs[0]])
         let results = try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app)
