@@ -282,6 +282,41 @@ def generation_state(applied=True, **changes):
 NEW_GENERATION = ("--new-generation", GENERATION, "--generation-wait-seconds", "0")
 
 
+# What the roles of the service accounts in terraform/aws/identities.tf may create or change, by role and resource, and
+# whether the reset deletes it. The test compares the actions of the inline policies. It compares neither the key prefixes
+# and conditions of a statement nor the contents of the policies that AWS manages, and it does not cover roles in other
+# files, such as those of the nodes, the control plane and the deployment function. A name that derives from the
+# configuration, as those of the platform credentials do, must not outlive the database.
+WORKLOAD_WRITES = {
+    "server": {"aws_s3_bucket.artifacts": ("deleted", "s3:PutObject"),
+               "local.inference_platform_secrets": ("deleted", "secretsmanager:CreateSecret secretsmanager:PutSecretValue")},
+    "database-operator": {"local.inference_platform_secrets": ("deleted", "secretsmanager:CreateSecret")},
+    # The volumes of trove-db. Those of keycloak-db remain.
+    "ebs-csi": {"service-role/AmazonEBSCSIDriverPolicy": ("deleted", "managed")},
+    # The new generation archives under another name.
+    "trove-db-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
+    "keycloak-db-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
+    "artifact-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
+    # Belong to the account, the cluster and the site, which remain.
+    "vpc-cni": {"AmazonEKS_CNI_Policy": ("kept", "managed")},
+    "load-balancer-controller": {
+        "*": ("kept", """
+            iam:CreateServiceLinkedRole ec2:AuthorizeSecurityGroupIngress ec2:CreateSecurityGroup
+            elasticloadbalancing:CreateLoadBalancer elasticloadbalancing:CreateTargetGroup elasticloadbalancing:CreateListener
+            elasticloadbalancing:CreateRule elasticloadbalancing:ModifyListener elasticloadbalancing:AddListenerCertificates
+            elasticloadbalancing:ModifyRule elasticloadbalancing:SetRulePriorities
+            elasticloadbalancing:ModifyLoadBalancerAttributes elasticloadbalancing:SetIpAddressType
+            elasticloadbalancing:SetSecurityGroups elasticloadbalancing:SetSubnets elasticloadbalancing:ModifyTargetGroup
+            elasticloadbalancing:ModifyTargetGroupAttributes elasticloadbalancing:ModifyListenerAttributes
+            elasticloadbalancing:ModifyCapacityReservation elasticloadbalancing:ModifyIpPools"""),
+        "security-group": ("kept", "ec2:CreateTags"),
+        "local.elb_arn": ("kept", "elasticloadbalancing:AddTags elasticloadbalancing:RegisterTargets")},
+    "cert-manager": {"data.aws_route53_zone.this": ("kept", "route53:ChangeResourceRecordSets")},
+    "certificate-publisher": {"data.aws_secretsmanager_secret.certificate": (
+        "kept", "secretsmanager:PutSecretValue secretsmanager:UpdateSecretVersionStage")},
+}
+
+
 class ResetTests(unittest.TestCase):
     def run_reset(self, *extra, environment="dev", fake=None,
                   buckets=("trove-dev-artifacts-example", "trove-dev-backups-example")):
@@ -952,22 +987,24 @@ class ResetTests(unittest.TestCase):
         # A policy in another form would not be compared.
         counted = [policy for name, policy in policies.items() if name != "keycloak-db-backup"]
         self.assertEqual(sum(policy.count("Effect ") for policy in counted), text.count("Effect "))
-        reads = re.compile(r"(\w+:(Get|List|Describe|Delete|Abort|Deregister|Remove|Revoke|Validate)\w*\*?|iam:CreateServiceLinkedRole)")
+        other = re.compile(r"\w+:(Get|List|Describe|Validate|Delete|Abort|Deregister|Remove|Revoke)\w*\*?")
         for name, policy in policies.items():
             for statement in policy.split("Effect ")[1:]:
                 actions = re.search(r"(?s)Action += (\[.*?\]|\".*?\")", statement)[1]
                 resource = re.search(r"(?m)^ *Resource += (\[$(?s:.*?)^ *\]|.*)", statement)[1]
-                if all(reads.fullmatch(action) for action in re.findall(r'"([^"]+)"', actions)):
+                writes = {action for action in re.findall(r'"([^"]+)"', actions) if not other.fullmatch(action)}
+                if not writes:
                     continue
                 places = re.findall(r"(?:data\.)?aws_\w+\.\w+|local\.\w+", resource) or [
                     "security-group" if ":security-group/" in resource else resource.strip('"')]
-                statements.setdefault(name, set()).update(places)
+                for place in places:
+                    statements.setdefault(name, {}).setdefault(place, set()).update(writes)
         for name, managed in re.findall(r"(?ms)^    ([a-z-]+) = \{(?:(?!^    \}).)*?managed += (\[.*?\])", text):
             for policy in json.loads(managed):
-                statements.setdefault(name, set()).add(policy)
-        self.assertEqual(statements, {name: set(places) for name, places in reset_aws_database.WORKLOAD_WRITES.items()})
-        self.assertLessEqual({outcome for places in reset_aws_database.WORKLOAD_WRITES.values() for outcome in places.values()},
-                             {"deleted", "kept"})
+                statements.setdefault(name, {})[policy] = {"managed"}
+        self.assertEqual(statements, {name: {place: set(actions.split()) for place, (_, actions) in places.items()}
+                                      for name, places in WORKLOAD_WRITES.items()})
+        self.assertEqual({outcome for places in WORKLOAD_WRITES.values() for outcome, _ in places.values()}, {"deleted", "kept"})
 
     def test_uses_the_namespace_of_the_infrastructure(self):
         self.assertIn('inference_platform_namespace = "${local.name}-inference-platform"', (ROOT / "terraform/aws/secrets.tf").read_text())

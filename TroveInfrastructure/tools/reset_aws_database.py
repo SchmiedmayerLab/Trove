@@ -100,25 +100,6 @@ ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
 # and named archive generations.
 SERVER = rf"{CLUSTER}(-[0-9]+|-{archive_generation.GENERATION_PATTERN})?"
 
-# Every place in AWS where a workload may create or change something, by its policy in terraform/aws/identities.tf, and
-# whether the reset deletes it. A test compares this list with the policies. A name that derives from the configuration, as
-# those of the platform credentials do, must not outlive the database.
-WORKLOAD_WRITES = {
-    "server": {"aws_s3_bucket.artifacts": "deleted", "local.inference_platform_secrets": "deleted"},
-    "database-operator": {"local.inference_platform_secrets": "deleted"},
-    # The volumes of trove-db. Those of keycloak-db remain.
-    "ebs-csi": {"service-role/AmazonEBSCSIDriverPolicy": "deleted"},
-    # The new generation archives under another name.
-    "trove-db-backup": {"aws_s3_bucket.backups": "kept"},
-    "keycloak-db-backup": {"aws_s3_bucket.backups": "kept"},
-    "artifact-backup": {"aws_s3_bucket.backups": "kept"},
-    # Belong to the cluster and the site, which remain.
-    "vpc-cni": {"AmazonEKS_CNI_Policy": "kept"},
-    "load-balancer-controller": {"*": "kept", "security-group": "kept", "local.elb_arn": "kept"},
-    "cert-manager": {"data.aws_route53_zone.this": "kept"},
-    "certificate-publisher": {"data.aws_secretsmanager_secret.certificate": "kept"},
-}
-
 
 def aws(*arguments: str) -> str:
     result = subprocess.run(["aws", *arguments, "--output", "json"], capture_output=True, text=True)
