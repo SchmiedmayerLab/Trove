@@ -223,7 +223,8 @@ struct StudyExportLeaseTests {
                 for _ in 0..<2 {
                     #expect(try await StudyExportDispatchTests.leaseAdvances(for: id, tick: ticks.continuation, on: sql))
                 }
-                #expect(try await StudyExportDispatch(sql: sql).next() == nil)
+                let candidate = try await StudyExportDispatch(sql: sql).next()
+                #expect(candidate == nil)
                 #expect(try await StudyExportDispatch(sql: sql).preparation(for: id) == .preparing)
             })
             #expect(try export.get().status == .ready)

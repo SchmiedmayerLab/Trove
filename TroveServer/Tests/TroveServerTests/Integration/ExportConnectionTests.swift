@@ -84,7 +84,8 @@ struct ExportConnectionTests {
                         try await group.waitForAll()
                     }
                 }, while: {
-                    #expect(try await service.studyExportManifest(studyID: study, id: id).status == .queued)
+                    let manifest = try await service.studyExportManifest(studyID: study, id: id)
+                    #expect(manifest.status == .queued)
                     let refusal = await #expect(throws: (any Error).self) { try await service.executeStudyExport(studyID: study, id: id) }
                     #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
                 })
