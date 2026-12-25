@@ -35,6 +35,8 @@ struct StudyDataFence: Sendable {
     struct EnrollmentSnapshot: Sendable {
         let id: UUID
         let endsAt: Date?
+        /// Known where the enrollment is read for a capture.
+        var stateVersion: Int64?
     }
 
     let page: StudyDataQuery.Page
@@ -59,7 +61,7 @@ extension StudyDataQuery {
             }
             let selection = StudyDataQuery.captureOwnerSelection(studyID: studyID, scope: scope)
             let rows = try await sql.raw("""
-                SELECT e.id, e.participant_id, e.ends_at FROM enrollments e
+                SELECT e.id, e.participant_id, e.ends_at, e.state_version FROM enrollments e
                 WHERE \(selection) AND e.id IN (\(binds: Array(ids)))
                 """)
                 .all()
@@ -67,7 +69,8 @@ extension StudyDataQuery {
                 let id = try row.decode(column: "id", as: UUID.self)
                 let participant = try row.decode(column: "participant_id", as: UUID.self)
                 let end = try row.decode(column: "ends_at", as: Date?.self)
-                return (id, (participant, StudyDataFence.EnrollmentSnapshot(id: id, endsAt: end)))
+                let version = try row.decode(column: "state_version", as: Int64.self)
+                return (id, (participant, StudyDataFence.EnrollmentSnapshot(id: id, endsAt: end, stateVersion: version)))
             })
             guard members.allSatisfy({ owners[$0.enrollment]?.0 == $0.participant }) else {
                 throw ServerError.conflict("Study data changed; retry the same request")
@@ -133,7 +136,8 @@ extension StudyDataQuery {
             return .init(page: page, grants: [], enrollments: enrollments)
         }
         // Keyed by the page's nodes, so neither query computes the study's complete eligible set.
-        let eligible = Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "n.id IN (\(binds: ids))")
+        let selected = page.filter?.predicate(on: sql) ?? "TRUE"
+        let eligible = Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "\(selected) AND n.id IN (\(binds: ids))")
         let current = try await Self.outputs(eligible, on: sql)
         guard current == page.outputs else { throw Self.changedPage }
         let grants = try await exactGrants(studyID: studyID, matching: "g.node_id IN (\(binds: ids))", eligible: eligible, on: sql)
@@ -378,7 +382,7 @@ extension StudyDataQuery {
                   (outputsByEnrollment[id] ?? []).allSatisfy({ $0.participantID == enrollment.$participant.id }) else {
                 throw tasksByEnrollment[id] == nil ? Self.changedPage : ServerError.forbidden
             }
-            enrollments.append(.init(id: id, endsAt: enrollment.endsAt))
+            enrollments.append(.init(id: id, endsAt: enrollment.endsAt, stateVersion: enrollment.stateVersion))
         }
         return enrollments
     }

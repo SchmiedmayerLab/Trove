@@ -12,7 +12,7 @@ import TroveAPIServer
 
 
 extension Controller {
-    private static func evaluate(
+    static func evaluate(
         _ bytes: Data, scenarios: [Components.Schemas.QuestionnaireScenario]
     ) throws -> (graph: Components.Schemas.QuestionnaireGraph, results: [Components.Schemas.QuestionnaireScenarioResult]) {
         do {
@@ -69,9 +69,13 @@ extension StudyService {
         componentID: UUID,
         operation: DraftPermission,
         purpose: String,
-        stage: DelegationAuthority.Stage = .disclosure
+        stage: DelegationAuthority.Stage = .disclosure,
+        expectedRevision: UUID? = nil
     ) async throws -> (draftRevision: UUID, content: QuestionnaireContent) {
         try await readDraft(id: studyID, operation: operation, stage: stage) { study, transaction in
+            if let expectedRevision {
+                try study.requireDraftRevision(expectedRevision)
+            }
             guard let component = try await ComponentRepository(database: transaction).find(id: componentID, studyId: studyID) else {
                 throw ServerError.notFound(resource: "Component", identifier: componentID.uuidString)
             }

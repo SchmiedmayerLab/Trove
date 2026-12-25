@@ -51,21 +51,19 @@ extension ProviderRuntime {
             worker: configuration.worker,
             facts: configuration.acquisitionFacts,
             limits: limits,
-            client: client,
-            dormantRetention: configuration.dormantCredentialRetention
+            client: client
         )
         let service = workerService(
             configuration, registrationIDs: registrations.registrationIDs, workers: [client.provider: worker], on: database
         )
         application.lifecycle.use(ProviderWorkerLifecycle(loop: .init(service: service)))
-        return try .init(
+        return .init(
             registrations: registrations,
             connections: .init(
                 database: database,
                 vault: configuration.secrets.vault,
                 sourceKeyring: sourceKeyring,
-                authorization: credentialClient,
-                dormantRetention: configuration.dormantCredentialRetention
+                authorization: credentialClient
             )
         )
     }
@@ -97,13 +95,7 @@ extension ProviderRuntime {
                 registrationIDs: registrationIDs,
                 minimumDispatchInterval: configuration.minimumDispatchInterval
             ),
-            workers: workers,
-            retirement: .init(
-                database: database,
-                registrationIDs: Set(configuration.registrations.map(\.configuration.id)),
-                worker: configuration.worker,
-                retention: configuration.dormantCredentialRetention
-            )
+            workers: workers
         )
     }
 }

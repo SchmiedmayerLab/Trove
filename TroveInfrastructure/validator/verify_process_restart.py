@@ -52,6 +52,8 @@ STORAGE_IMAGE = "chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdca
 
 # The relay can reach only its fixed worker destination in this implementation.
 # The worker itself has only the internal network, without Internet egress.
+# The restart verifier and CI use the public validation routes. Trusted receipt
+# validation goes through a separate private bridge.
 RELAY = r'''
 import http.client,http.server,sys
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -344,7 +346,7 @@ class Checkpoint:
                 pass
             self.monitor_stop.wait(2)
 
-    def prepare_keycloak(self, *, participant_usernames=()):
+    def prepare_keycloak(self, *, participant_usernames=(), researchers=None):
         with tarfile.open(self.args.keycloak_archive) as archive:
             archive.extractall(self.evidence, filter="data")
         home = self.evidence / f"keycloak-{KEYCLOAK_VERSION}"
@@ -352,14 +354,16 @@ class Checkpoint:
         existing = {user["username"] for user in realm["users"]}
         require(len(set(participant_usernames)) == len(participant_usernames)
                 and not (existing | {"audit-reader@example.com"}).intersection(participant_usernames), "Duplicate synthetic participant")
-        # Only this owned verification realm receives a dedicated reader. The
+        # Only this owned verification realm receives dedicated readers. The
         # repository's ordinary administrator fixture remains without audit access.
-        require("audit-reader@example.com" not in existing, "Duplicate synthetic audit reader")
-        reader = copy.deepcopy(next(user for user in realm["users"] if user["username"] == "leland@example.com"))
-        reader.pop("id", None)
-        reader.update(username="audit-reader@example.com", email="audit-reader@example.com",
-                      groups=["/Schmiedmayer Lab/admin", "/Schmiedmayer Lab/researcher", "/Schmiedmayer Lab/audit-reader"])
-        realm["users"].append(reader)
+        researchers = {"audit-reader@example.com": ("admin", "researcher", "audit-reader"), **(researchers or {})}
+        require(not existing.intersection(researchers), "Duplicate synthetic researcher")
+        template = next(user for user in realm["users"] if user["username"] == "leland@example.com")
+        for username, roles in researchers.items():
+            researcher = copy.deepcopy(template)
+            researcher.pop("id", None)
+            researcher.update(username=username, email=username, groups=[f"/Schmiedmayer Lab/{role}" for role in roles])
+            realm["users"].append(researcher)
         template = next(user for user in realm["users"] if user["username"] == "alice@example.com")
         for username in participant_usernames:
             user = copy.deepcopy(template)

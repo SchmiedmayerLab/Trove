@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import html
+import io
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,18 +214,59 @@ def validate_publishable_study(cli, group, directory):
     return study, revision, str(UUID(report["candidate"]["id"]))
 
 
-def admit_measurements(cli, api, study, revision, candidate, participant, assets):
-    publication = json.loads(cli("study", "publish", study, "--revision", revision, "--validation", candidate))
-    if UUID(publication["id"]) != UUID(candidate) or publication["studyId"] != study or publication["revision"] != 1:
-        raise SystemExit("Study publication did not match the reviewed CLI candidate")
+def enroll(api, study, participant):
     if api("/participant/profile", credential=participant, expected=(200, 404)) is None:
         api("/participant/profile", credential=participant, method="POST", expected=201, body={
             "firstName": "Alice", "lastName": "Participant", "gender": "preferNotToState",
             "dateOfBirth": "1990-01-01", "region": "US", "language": "en-US", "phoneNumber": "+16505550123",
         })
-    enrollment = api(f"/participant/studies/{study}/enrollments", credential=participant,
-                     method="POST", body={}, expected=201)["id"]
-    path = f"/participant/enrollments/{enrollment}"
+    return api(f"/participant/studies/{study}/enrollments", credential=participant,
+               method="POST", body={}, expected=201)["id"]
+
+
+def check_publication(cli, api, http, participant, path):
+    """Compare a publication the browser recorded with what the restarted server returns."""
+    recorded = json.loads(path.read_bytes())
+    publication = recorded["publication"]
+    study = publication["studyId"]
+    [instrument] = publication["instruments"]
+    questionnaire = recorded["questionnaire"].encode()
+    draft = json.loads(cli("study", "get", study))
+    if (draft["draftRevision"] != recorded["draftRevision"]
+            or [value["content"] for value in draft["consent"].values()] != [recorded["consent"]]):
+        raise SystemExit("The draft revision or consent changed over the restart")
+    if (cli("questionnaire", "export", "--study", study, "--component", instrument["componentId"]) != questionnaire
+            or hashlib.sha256(questionnaire).hexdigest() != instrument["sha256"]):
+        raise SystemExit("The questionnaire edited in the browser changed over the restart")
+    # The candidate ID identifies the request, so a retry must not publish again.
+    retry = json.loads(cli("study", "publish", study, "--revision", recorded["draftRevision"],
+                           "--validation", publication["id"]))
+    if retry != publication or api(f"/studies/{study}/published") != [publication]:
+        raise SystemExit("A repeated publication request did not return the original publication")
+
+    enrollment = enroll(api, study, participant)
+    [locale] = draft["consent"]
+    presentation = api(f"/participant/enrollments/{enrollment}/consent-presentation?" + urlencode({"locale": locale}),
+                       credential=participant)
+    # The study collects no measurements and has no enrollment period, so the server adds only the front matter.
+    front_matter = f"---\ntitle: {draft['consent'][locale]['title']}\nversion: 1.0.0\n---\n"
+    if presentation["markdown"] != front_matter + recorded["consent"]:
+        raise SystemExit("The published consent differs from the text written in the browser")
+    _, archive = request(http, f"{SERVER}/participant/studies/{study}/{publication['revision']}/bundle", token=participant)
+    if hashlib.sha256(archive).hexdigest() != recorded["bundleSha256"]:
+        raise SystemExit("The published archive differs from the reviewed candidate")
+    with ZipFile(io.BytesIO(archive)) as bundle:
+        prefix = f"/questionnaire/{instrument['componentId'].lower()}+"
+        published = {bundle.read(name) for name in bundle.namelist() if prefix in name}
+    if published != {questionnaire}:
+        raise SystemExit("The published archive does not hold the questionnaire edited in the browser")
+
+
+def admit_measurements(cli, api, study, revision, candidate, participant, assets):
+    publication = json.loads(cli("study", "publish", study, "--revision", revision, "--validation", candidate))
+    if UUID(publication["id"]) != UUID(candidate) or publication["studyId"] != study or publication["revision"] != 1:
+        raise SystemExit("Study publication did not match the reviewed CLI candidate")
+    path = f"/participant/enrollments/{enroll(api, study, participant)}"
     review = api(path + "/consent-presentation?locale=en-US", credential=participant)
     boundary = "cli-smoke-" + uuid4().hex
     fields = (("presentation", json.dumps(review["presentation"]).encode(), "application/json"),
@@ -399,10 +442,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--stack", action="store_true")
+    parser.add_argument("--publications", type=Path,
+                        help="Only compare the publications the browser tests recorded in this directory with the running stack")
     validation = parser.add_mutually_exclusive_group()
     validation.add_argument("--validator-assets", type=Path, help="Prepared validator assets for positive study data pagination")
     validation.add_argument("--without-validator", action="store_true", help="Use the native CI stack without a validator worker")
     args = parser.parse_args()
+    if args.publications and (args.stack or args.validator_assets or args.without_validator):
+        parser.error("--publications runs alone")
     if args.stack != bool(args.validator_assets or args.without_validator):
         parser.error("--stack requires exactly one of --validator-assets or --without-validator")
     if args.validator_assets and not (args.validator_assets / "grove-fhir/Scripts/exchange_protocol.py").is_file():
@@ -434,7 +481,7 @@ def main():
         expected=64, error={"code": "invalid_arguments"})
     run(args.binary, ["study", "get", study, *connect], expected=64, error={"code": "invalid_credential"})
     check_terminal_download(args.binary, ["export", "download", study, "--study", study, *connect])
-    if not args.stack:
+    if not (args.stack or args.publications):
         return
 
     # Only the CI development realm on numeric loopback receives the fixture login.
@@ -454,6 +501,15 @@ def main():
 
     def cli(*arguments, credential=token, **options):
         return run(args.binary, [*arguments, *connect], credential=credential.encode(), **options)
+
+    if args.publications:
+        recorded = sorted(args.publications.glob("*.json"))
+        if not recorded:
+            raise SystemExit("The browser tests recorded no publication")
+        for path in recorded:
+            check_publication(cli, api, http, fixture_token("alice@example.com"), path)
+        print(f"ok: {len(recorded)} browser publications match after the restart")
+        return
 
     group = next(group["id"] for group in api("/groups") if group["name"] == GROUP)
 

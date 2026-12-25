@@ -27,7 +27,8 @@ swift run --package-path TroveAPI TroveAPIGenerator --package-path TroveAPI --ty
 ## Study Task Assignments
 
 `trove study tasks <study-id> --limit 50` reads one page of materialized questionnaire assignments
-for active enrollments. Pass the returned `nextAfter` to `--after` with the same study ID to continue.
+for enrollments without withdrawal, also after an enrollment ended. Closed data collection removes the assignments
+of an enrollment when its task stream next synchronizes. Pass the returned `nextAfter` to `--after` with the same study ID to continue.
 Each page reflects current assignments and requires interactive researcher membership and data-reader
 access in the study group. The server records a disclosure for every successful page, including empty pages.
 
@@ -38,6 +39,14 @@ Its records contain Base64-encoded derived FHIR Bundles to preserve clinical num
 tokens through JSON clients. Decode with a decimal-preserving FHIR reader; source
 profile names are lineage, not conformance claims for the derived representation.
 The endpoint requires explicit clinical-data access and committed disclosure audit.
+Use `observationsOnly=true` to read just Observations.
+Use `sourceRepository` to select the registered source, or supply both `codeSystem` and `code` to match the primary Observation coding.
+Each coding filter value is limited to 512 UTF-8 bytes after query decoding.
+Percent-encode non-ASCII characters in the absolute `codeSystem` URI.
+In Observation mode, each record includes its registered `sourceRepository`, including in an all-source query.
+The unfiltered view also identifies questionnaire-derived records by their registered source.
+Select a blood-pressure panel by its panel code to receive its systolic and diastolic components together.
+Start from the first page when changing filters.
 See [study data access](../TroveServer/README.md#study-data-access) for the full
 contract, limits and live-page semantics.
 
@@ -279,8 +288,9 @@ the registered CSV attachment. A route targets only consents that explicitly req
 routes; a study requesting workout summaries does not receive the recording.
 
 Clinical FHIR documents use the dates when HealthKit downloaded the record to the device;
-CDA documents use the document dates assigned by their creator. Accepted requirements retain
-that explicit `timeBasis`. Both carry those dates on the conversion Provenance source entity,
+CDA documents use the document's `effectiveTime` as stored by HealthKit. HealthKit interprets
+values without an offset as UTC and uses the dates supplied by the creating app if it cannot
+read the document time. Accepted requirements retain the explicit `timeBasis`. Both carry those dates on the conversion Provenance source entity,
 never as `DocumentReference.context.period`. Selection retains complete overlapping documents,
 which may describe care outside the selected source-date window. Embedded clinical dates are
 not guessed or substituted. Original FHIR release, JSON numeric tokens and CDA XML bytes are

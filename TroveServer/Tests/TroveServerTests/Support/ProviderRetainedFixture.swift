@@ -35,12 +35,17 @@ enum ProviderRetainedFixture {
         let worker = try ProviderIngestionFixture.worker(
             on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
         )
-        #expect(try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+        #expect(try await worker.run(connectionID: prepared.connection.id))
         return Collected(prepared: prepared, authorization: authorization, upstream: upstream, worker: worker)
     }
 
     static func addStudy(
-        on app: Application, prepared: ProviderIngestionFixture.Prepared, registrationID: UUID
+        on app: Application,
+        prepared: ProviderIngestionFixture.Prepared,
+        registrationID: UUID,
+        start: Date = Date().addingTimeInterval(-3600),
+        profile: CollectionObservationProfile = .bodyWeight,
+        token: String = "getmeas:1"
     ) async throws -> Consent {
         let original = try #require(try await Study.find(prepared.studyIDs[0], on: app.db))
         let studyID = try await AuthContext.$current.withValue(ClinicalEventStoreTests.researcher) {
@@ -48,15 +53,15 @@ enum ProviderRetainedFixture {
             study.consent = original.consent
             study.collectionRequirements = [
                 .init(
-                    profile: CollectionObservationProfile.bodyWeight.rawValue,
+                    profile: profile.rawValue,
                     sourceKind: .serverWorker,
                     measurementWindow: .init(
                         calendar: .gregorian,
                         timeZone: "UTC",
-                        start: .absolute(.init(_type: .absolute, date: Date().addingTimeInterval(-3600)))
+                        start: .absolute(.init(_type: .absolute, date: start))
                     ),
                     providerRegistrationID: registrationID,
-                    sourceTypeIdentifier: "getmeas:1"
+                    sourceTypeIdentifier: token
                 )
             ]
             try await study.save(on: app.db)

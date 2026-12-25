@@ -312,7 +312,7 @@ extension ConsentAdoptionIntegrationTests {
                 try await TestDatabase.rejectAuditInserts(on: app.db)
             }
             _ = try await Submission(presentation: review, reviewedBundleSha256: target.bundleDigest).send(
-                on: app, context: context, token: token, expecting: failure == "audit" ? .internalServerError : .conflict
+                on: app, context: context, token: token, expecting: failure == "audit" ? .internalServerError : .serviceUnavailable
             )
             try await Self.expectState(context, revision: 1, version: 1, consentCount: 0, on: app)
         }

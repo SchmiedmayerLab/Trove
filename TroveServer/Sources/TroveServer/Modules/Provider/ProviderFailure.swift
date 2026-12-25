@@ -13,6 +13,8 @@ enum ProviderFailure: Error, Equatable {
     case invalidConfiguration
     case invalidLink
     case unavailable
+    /// The provider could not be reached or asked for another attempt; its answer says nothing about the request.
+    case transient
     case scopeLost
     case ambiguousAccount
     case reauthorizationRequired

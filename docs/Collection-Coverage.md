@@ -9,15 +9,16 @@ SPDX-License-Identifier: MIT
 
 # Collection Coverage
 
-This page lists every row of the HealthKit, SensorKit and connected-provider inventories in Grove
-revision `d0f5068f7b77b365b5298a2ec7345302284fee31` with the coverage Trove provides. `CollectionCoverageTests` computes it
-from the capabilities the server enables and fails when this page differs. Regenerate it with:
+This page lists every row of the HealthKit, SensorKit and connected-provider inventories in Grove revision `4f45cd551533929e6a0bc2c45969b6b50e170a33` with the coverage Trove provides.
+`CollectionCoverageTests` computes it from the capabilities the server enables and fails when this page differs.
+Run the coverage test to regenerate the page.
 
 ```sh
 TROVE_WRITE_COLLECTION_COVERAGE=1 swift test --package-path TroveServer --filter CollectionCoverageTests
 ```
 
-Coverage states what Trove can collect. A missing sample does not establish refusal or non-adherence.
+Coverage states what Trove can collect.
+A missing sample does not establish refusal or non-adherence.
 
 ## Coverage States
 
@@ -312,7 +313,7 @@ Coverage states what Trove can collect. A missing sample does not establish refu
 - **Permission:** The participant's authorization of the provider account, limited to the registration's approved scopes and source tokens.
 - **Custody and export:** The server validates each record, stores it once and grants it to each study whose accepted requirement selects it. Researchers read records through study data pages and frozen exports, and original recordings and documents through recording downloads.
 - **Known losses:** A consented measure group the converter cannot carry is kept as an omission with Grove's reasons while the page continues.
-- **Evidence:** `ProviderRegistrationTests`, `ProviderIngestionTests`, `ProviderWorkerTests`, `ProviderFixtureAdmissionTests`, `ProviderOmissionTests`.
+- **Evidence:** `ProviderRegistrationTests`, `ProviderIngestionTests`, `ProviderWorkerTests`, `WithingsChangeFeedTests`, `ProviderFixtureAdmissionTests`, `ProviderOmissionTests`.
 
 | Source | Coverage | Collected outputs | Detail |
 | --- | --- | --- | --- |

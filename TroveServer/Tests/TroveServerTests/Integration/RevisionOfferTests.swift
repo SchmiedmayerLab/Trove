@@ -171,10 +171,10 @@ struct RevisionOfferTests {
                 let service = app.grove[ConsentService.self]
                 let session = try await Fixture.start(task, on: app)
                 let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment, on: app, revision: task.revision + 1)
-                let delta = try await service.taskPage(enrollmentID: enrollment, cursor: assignment.checkpoint, limit: 100)
+                let delta = try await Fixture.drain(service, enrollment: enrollment, from: assignment.checkpoint)
                 #expect(delta.invalidated.contains(task.id))
-                let replacement = try #require(delta.items.first { $0.scheduleId == task.scheduleId && $0.dueAt == task.dueAt })
-                #expect(replacement.revision == consent.revision && replacement.id != task.id)
+                #expect(consent.revision == task.revision + 1)
+                #expect(!delta.items.contains { $0.scheduleId == task.scheduleId && $0.dueAt == task.dueAt })
 
                 let confirmed = try await service.startTaskSession(
                     task: task.id,

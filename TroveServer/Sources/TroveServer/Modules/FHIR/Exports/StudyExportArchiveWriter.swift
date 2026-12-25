@@ -16,7 +16,7 @@ struct StudyExportArchiveWriter: ~Copyable {
     enum Member: Sendable {
         /// Part numbers start at one. The type is the canonical FHIR R4 resource name.
         case ndjson(type: String, part: UInt64)
-        /// A single filename for the original, immutable bytes of the published definition.
+        /// A single filename for study definitions or an original published instrument.
         case definition(filename: String)
         case clinicalMembership
         case omissionCounts

@@ -34,9 +34,9 @@ struct CollectionWindowEvidenceTests {
     }
 
     private static func provider(
-        covered: TimeInterval? = nil, failure: CollectionWindowEvidence.Failure? = nil, postponed: Bool = false
+        covered: TimeInterval? = nil, failure: CollectionWindowEvidence.Failure? = nil, history: ProviderHistoryState = .complete
     ) -> CollectionWindowEvidence.Source {
-        .provider(coveredThrough: covered.map { now.addingTimeInterval($0) }, failure: failure, postponed: postponed)
+        .provider(acceptedThrough: covered.map { now.addingTimeInterval($0) }, history: history, failure: failure)
     }
 
     @Test
@@ -62,7 +62,13 @@ struct CollectionWindowEvidenceTests {
         #expect(Self.window(until: -Self.hour, source: Self.app()) == (.delayed, nil))
         #expect(Self.window(until: -Self.hour, source: Self.app(synced: -1.5 * Self.hour)) == (.delayed, nil))
         #expect(Self.window(until: -Self.hour, source: Self.provider(covered: -1.5 * Self.hour)) == (.delayed, nil))
-        #expect(Self.window(source: Self.provider(covered: -Self.hour, postponed: true)) == (.delayed, nil))
+        // Data from before collection began can still be missing although current data is complete.
+        #expect(Self.window(until: -Self.hour, source: Self.provider(covered: -Self.hour, history: .loading)) == (.delayed, nil))
+        // Nothing is overdue once the study closed its data collection.
+        #expect(Self.window(until: -Self.hour, source: .collectionEnded) == (.noDataYet, nil))
+        #expect(Self.window(until: -Self.hour, delivered: -1.5 * Self.hour, source: .collectionEnded) == (.delivered, nil))
+        #expect(Self.window(until: -Self.hour, refused: 1, source: .collectionEnded) == (.knownFailure, .recordsRefused))
+        #expect(Self.window(until: -Self.hour, unattributed: true, source: .collectionEnded) == (.unknown, nil))
     }
 
     @Test

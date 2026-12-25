@@ -14,15 +14,37 @@ import TroveAPITypes
 
 /// Current, exact consent purposes for one account connection. Windows are never widened across gaps.
 struct ProviderDemand: Sendable {
+    /// One kind of measurement from one source token.
+    struct Stream: Hashable, Comparable {
+        let sourceToken: String
+        let profile: String
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.sourceToken, lhs.profile) < (rhs.sourceToken, rhs.profile)
+        }
+    }
+
     let consentID: UUID
+    let sourceToken: String
     let profile: String
     let start: Date
+    /// The consented end, or the latest representable time for an open window. `asOf` bounds what a query may accept.
     let end: Date
-    var asOf: Date = .distantFuture
+    var asOf: Date
 
-    init(consentID: UUID, profile: String, start: Date, end: Date, asOf: Date = .distantFuture) throws {
+    var stream: Stream { .init(sourceToken: sourceToken, profile: profile) }
+
+    init(
+        consentID: UUID,
+        sourceToken: String,
+        profile: String,
+        start: Date,
+        end: Date,
+        asOf: Date = .distantFuture
+    ) throws {
         let codec = TroveDateTranscoder()
         self.consentID = consentID
+        self.sourceToken = sourceToken
         self.profile = profile
         self.start = try codec.decode(codec.encode(start))
         self.end = try codec.decode(codec.encode(end))
@@ -31,38 +53,40 @@ struct ProviderDemand: Sendable {
     }
 
     func contains(_ output: ClinicalGrantStore.Output) throws -> Bool {
-        try output.profile == profile && output.measurementBounds.includes(windowStart: start, windowEnd: end, asOf: asOf)
+        try output.sourceTypeIdentifier == sourceToken && output.profile == profile
+            && output.measurementBounds.includes(windowStart: start, windowEnd: end, asOf: asOf)
+    }
+
+    /// Whether the consented window contains a measurement time, whatever the cutoff of the current query.
+    func covers(_ date: Date) -> Bool {
+        (start..<end).contains(date)
+    }
+
+    func narrowed(to window: Range<Date>) throws -> Self {
+        try .init(
+            consentID: consentID,
+            sourceToken: sourceToken,
+            profile: profile,
+            start: window.lowerBound,
+            end: window.upperBound,
+            asOf: asOf
+        )
     }
 }
 
 
 enum ProviderDemandStore {
-    enum Purpose: Equatable {
-        case acquisition
-        case retainedCustody
-        case closedWindowReconciliation
-
-        func permits(_ enrollment: Enrollment, asOf: Date) -> Bool {
-            guard enrollment.withdrawnAt == nil else {
-                return false
-            }
-            return self != .acquisition || (enrollment.endsAt.map { $0 > asOf } ?? true)
-        }
-    }
-
     static let maximumDemands = 2048
 
-    // Caller holds participant → registration locks before any enrollment lock.
-    // The authority kind remains explicit at both dispatch and commit-time checks.
-    // swiftlint:disable:next function_parameter_count
+    /// Every consented window of the registration's source tokens until the study closes its data collection or the
+    /// participant withdraws. An enrollment that ended keeps its windows, which end with it, so late data and corrections arrive.
+    /// The caller holds participant → registration locks before any enrollment lock. A consent can commit while this waits
+    /// for an enrollment lock, so each enrollment is read at a time taken under its lock, and never before `now`.
     static func load(
-        participantID: UUID, registration: ProviderRegistration, sourceToken: String, asOf: Date, purpose: Purpose, on database: any Database
+        participantID: UUID, registration: ProviderRegistration, now: Date, on database: any Database
     ) async throws -> [ProviderDemand] {
-        guard database.inTransaction, registration.sourceTokens.contains(sourceToken),
-              let capability = ProviderCapabilities.sources(for: registration.provider.converter).first(where: { $0.token == sourceToken }) else {
-            throw ProviderFailure.fenced
-        }
-        let profiles = Set(capability.outputProfiles.compactMap { $0.value?.url.absoluteString })
+        guard database.inTransaction else { throw ProviderFailure.fenced }
+        let profiles = profiles(registration)
         let rows = try await Enrollment.query(on: database)
             .filter(\.$participant.$id == participantID)
             .range(..<(maximumDemands + 1))
@@ -73,8 +97,8 @@ enum ProviderDemandStore {
         var result: [ProviderDemand] = []
         for id in ids {
             let enrollment = try await repository.lockEnrollment(id: id, on: database)
-            // Enrollment end stops new acquisition; its bounded consent timeline still governs retained records.
-            guard purpose.permits(enrollment, asOf: asOf),
+            let asOf = max(now, Date())
+            guard enrollment.withdrawnAt == nil,
                   try await StudyLifecycle.current(studyID: enrollment.$study.id, on: database).collectsData else { continue }
             let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: asOf)
             for window in timeline {
@@ -90,31 +114,36 @@ enum ProviderDemandStore {
                     scope: acceptance.collectionScope,
                     adoptionEnd: window.end
                 )
-                let selected = requirements.filter {
-                    $0.sourceKind == .serverWorker && $0.providerRegistrationID == registration.id && $0.sourceTypeIdentifier == sourceToken
+                for requirement in requirements
+                where requirement.sourceKind == .serverWorker && requirement.providerRegistrationID == registration.id
+                    && requirement.start < min(requirement.end ?? asOf, asOf) {
+                    guard let admitted = profiles[requirement.sourceTypeIdentifier] else { continue }
+                    guard admitted.contains(requirement.profile) else { throw ProviderFailure.scopeLost }
+                    result.append(try demand(requirement, consentID: acceptance.consentID, asOf: asOf))
                 }
-                result += try demands(for: selected, consentID: acceptance.consentID, profiles: profiles, purpose: purpose, asOf: asOf)
-                guard result.count <= maximumDemands else { throw ProviderFailure.capacityExceeded }
             }
+            guard result.count <= maximumDemands else { throw ProviderFailure.capacityExceeded }
         }
         return result
     }
 
-    /// Bounds each already selected requirement by the query instant; a reconciliation only considers closed windows.
-    private static func demands(
-        for requirements: [PublishedCollectionPolicy.ResolvedRequirement], consentID: UUID, profiles: Set<String>, purpose: Purpose, asOf: Date
-    ) throws -> [ProviderDemand] {
-        var result: [ProviderDemand] = []
-        for requirement in requirements {
-            guard profiles.contains(requirement.profile) else { throw ProviderFailure.scopeLost }
-            if purpose == .closedWindowReconciliation {
-                guard let end = requirement.end, end <= asOf else { continue }
-            }
-            let end = min(requirement.end ?? asOf, asOf)
-            guard requirement.start < end else { continue }
-            result.append(try .init(consentID: consentID, profile: requirement.profile, start: requirement.start, end: end, asOf: asOf))
-        }
-        return result
+    private static func profiles(_ registration: ProviderRegistration) -> [String: Set<String>] {
+        ProviderCapabilities.sources(for: registration.provider.converter)
+            .filter { registration.sourceTokens.contains($0.token) }
+            .reduce(into: [:]) { $0[$1.token] = Set($1.outputProfiles.compactMap { $0.value?.url.absoluteString }) }
+    }
+
+    static func demand(
+        _ requirement: PublishedCollectionPolicy.ResolvedRequirement, consentID: UUID, asOf: Date
+    ) throws -> ProviderDemand {
+        try .init(
+            consentID: consentID,
+            sourceToken: requirement.sourceTypeIdentifier,
+            profile: requirement.profile,
+            start: requirement.start,
+            end: requirement.end ?? CollectionMeasurementWindow.latest,
+            asOf: asOf
+        )
     }
 
     static func targets(for outputs: [ClinicalGrantStore.Output], demands: [ProviderDemand]) throws -> [ClinicalEventTarget] {

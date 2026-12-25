@@ -146,6 +146,20 @@ struct ProviderConnectionsModelTests {
         #expect(model.registrations == [Self.registration])
     }
 
+    @Test(arguments: [false, true])
+    func anActiveConnectionOffersToConnectOnlyWhenItsAuthorizationNeedsRenewal(requiresReauthorization: Bool) async throws {
+        let connection = Components.Schemas.ProviderConnection(
+            id: UUID().uuidString,
+            registrationId: Self.registration.id,
+            sourceId: UUID().uuidString,
+            state: .active,
+            generation: 1,
+            requiresReauthorization: requiresReauthorization
+        )
+        let model = try await refreshedModel(registrations: [Self.registration], connections: [connection])
+        #expect(model.offersConnection(to: Self.registration) == requiresReauthorization)
+    }
+
     @Test(arguments: ["getParticipantProviderRegistrations", "getParticipantProviderConnections"])
     func failureInConfiguredDeploymentIsReported(failingOperation: String) async throws {
         let model = try await refreshedModel(registrations: [Self.registration], connections: [], failingOperation: failingOperation)

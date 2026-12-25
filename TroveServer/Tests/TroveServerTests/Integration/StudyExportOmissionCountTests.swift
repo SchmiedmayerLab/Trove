@@ -61,14 +61,12 @@ struct StudyExportOmissionCountTests {
 
     @Test(arguments: Forgery.allCases)
     private func sealedCaptureRejectsForgedOrMissingEvidence(_ forgery: Forgery) async throws {
-        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, bearer in
+        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, _ in
             guard let job = try await Self.forgedSeal(forgery, on: app) else {
                 return
             }
-            let path = "\(apiBasePath)/studies/\(job.studyID)/exports/\(job.id)"
-            let download = try await app.sendRequest(.GET, path + "/download") { $0.bearerAuth(bearer) }
-            #expect(download.status == (forgery == .differentStudy ? .forbidden : .internalServerError))
-            #expect(!String(decoding: download.body.readableBytesView, as: UTF8.self).contains("omission-counts.ndjson"))
+            let refusal = try await FrozenCaptureIntegrityTests.refusal(study: job.studyID, job: job.id, app: app)
+            #expect(refusal == (forgery == .differentStudy ? .forbidden : .internalServerError))
         }
     }
 
@@ -162,7 +160,7 @@ struct StudyExportOmissionCountTests {
             #expect(try FrozenStudyExportTests.manifest(replay) == FrozenStudyExportTests.manifest(execution))
             if total > 0 {
                 let body = try await AuthContext.$current.withValue(Self.downloadResearcher) {
-                    try await app.grove[StudyService.self].downloadStudyExport(studyID: study, id: id)
+                    try await app.grove[StudyService.self].openArchiveDownload(studyID: study, id: id).body
                 }
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
@@ -193,7 +191,7 @@ struct StudyExportOmissionCountTests {
             let service = app.grove[StudyService.self]
             let request = Components.Schemas.FrozenExportRequest(requestId: UUID().uuidString, versions: .current)
             let captured = try await AuthContext.$current.withValue(Self.downloadResearcher) {
-                try await TaskClock.$now.withValue({ capturedAt }) {
+                try await TaskClock.$source.withValue({ capturedAt }) {
                     try await service.createStudyExport(studyID: study, input: request)
                 }
             }

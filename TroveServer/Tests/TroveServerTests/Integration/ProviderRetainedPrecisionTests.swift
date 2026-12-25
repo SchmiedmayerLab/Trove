@@ -40,6 +40,7 @@ struct ProviderRetainedPrecisionTests {
             let codec = TroveDateTranscoder()
             let demand = try ProviderDemand(
                 consentID: UUID(),
+                sourceToken: "getmeas:1",
                 profile: CollectionObservationProfile.bodyWeight.rawValue,
                 start: codec.decode("2026-01-01T00:00:00Z"),
                 end: codec.decode("2026-01-02T00:00:00Z"),

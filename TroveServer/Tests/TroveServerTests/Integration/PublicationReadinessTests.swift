@@ -25,8 +25,13 @@ struct PublicationReadinessTests {
         }
     }
 
-    private static func withApp(_ test: @escaping @Sendable (Application, String?) async throws -> Void) async throws {
-        try await TestApp.withApp(validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority, test)
+    private static func withApp(
+        storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
+        _ test: @escaping @Sendable (Application, String?) async throws -> Void
+    ) async throws {
+        try await TestApp.withApp(
+            storageProvider: storageProvider, validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority, test
+        )
     }
 
     @Test
@@ -192,15 +197,19 @@ struct PublicationReadinessTests {
         }
     }
 
-    @Test
-    func revokingAnApprovalAfterValidationPreventsPublication() async throws {
-        try await Self.withApp { app, token in
+    @Test(arguments: [false, true])
+    func revokingAnApprovalAfterValidationPreventsPublication(replaced: Bool) async throws {
+        let storage = PublicationStorage()
+        try await Self.withApp(storageProvider: storage) { app, token in
             let (study, component) = try await Self.bilingualStudy(app: app, token: token)
             let detail = try await Self.questionnaire(study, component, app: app, token: token)
-            let created = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
-            let approval = try created.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self)
+            let approval = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
+                .content.decode(Components.Schemas.QuestionnaireLanguageApproval.self)
             let report = try await Self.validate(study, app: app, token: token)
             let candidate = try #require(report.candidate)
+            let evidence = try await StudyPublicationCandidateTests.storedCandidate(candidate, app: app)
+            let approvalID = try #require(UUID(uuidString: approval.id))
+            try #require(evidence.snapshot.instruments.flatMap(\.administrationLanguages).contains { $0.approvalID == approvalID })
 
             let revoked = try await app.sendRequest(
                 .POST,
@@ -209,10 +218,22 @@ struct PublicationReadinessTests {
             )
             #expect(revoked.status == .ok)
             #expect(try revoked.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self).revokedAt != nil)
-            let published = try await Self.publish(study, revision: report.draftRevision, candidate: candidate.id, app: app, token: token)
-            #expect(published.status == .conflict)
-            #expect(try await PublishedStudy.query(on: app.db).count() == 0)
-            let row = try #require(try await QuestionnaireLanguageApproval.find(UUID(uuidString: approval.id), on: app.db))
+            if replaced {
+                let replacement = try await app.approveLanguage(study, component, sha256: detail.sha256, language: "en-US", token: token)
+                try #require(replacement.status == .created)
+                try #require(try replacement.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self).id != approval.id)
+            }
+            let unchanged = try await Self.questionnaire(study, component, app: app, token: token)
+            try #require(unchanged.sha256 == detail.sha256)
+            try #require(evidence.draftRevision == UUID(uuidString: report.draftRevision))
+            try await StudyPublicationCandidateTests.expectRefusedPublication(
+                evidence,
+                app: app,
+                token: token,
+                storage: storage,
+                detail: "A language approval changed after validation; validate the draft again"
+            )
+            let row = try #require(try await QuestionnaireLanguageApproval.find(approvalID, on: app.db))
             row.language = "de"
             await #expect(throws: (any Error).self) { try await row.update(on: app.db) }
             #expect(try await Self.auditActions(app: app).contains(AuditEvent.Action.studyLanguageApprovalRevoked.rawValue))

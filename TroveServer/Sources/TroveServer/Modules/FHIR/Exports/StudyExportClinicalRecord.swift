@@ -136,22 +136,38 @@ struct StudyExportClinicalRecord {
         let recordingURLs = StudyDataExportStore.recordingURLs(retained, studyID: header.studyID, versions: versions) { address in
             nodes[address].flatMap(recordingGrant(node:))
         }
+        let taskSource = try retained.frozenTaskLineage.map { try Self.taskSource(responseReference: $0.responseReference) }
         let result = try StudyPointExport.build(
             retained,
             associations: associations,
             context: context,
             receivesDeviceUnitIdentifiers: event.receivesDeviceUnits,
-            derivation: derivation,
+            derivation: { try derivation(addresses: $0, policies: $1, taskSource: taskSource) },
             recordingURLs: recordingURLs
         )
         return try StudyDataExportStore.record(result, outputs: event.outputs)
     }
 
-    private func derivation(addresses: [String], policies: [String]) throws -> StudyPointExport.Derivation {
+    private func derivation(addresses: [String], policies: [String], taskSource: StudyProjectionJSON?) throws -> StudyPointExport.Derivation {
         guard let provenance else {
-            return .entry(try StudyPointExport.derivation(addresses: addresses, grantIDs: grants, context: context, policies: policies))
+            return .entry(try StudyPointExport.derivation(
+                addresses: addresses, grantIDs: grants, context: context, policies: policies, taskSource: taskSource
+            ))
         }
         for address in addresses { try provenance.appendTarget(address) }
-        return .streamed(try provenance.finish(policies: policies).streamed)
+        return .streamed(try provenance.finish(policies: policies, taskSource: taskSource).streamed)
+    }
+}
+
+
+extension StudyExportClinicalRecord {
+    static func taskSource(responseReference: String?) throws -> StudyProjectionJSON {
+        var what = try ["type": StudyProjectionJSON.string("QuestionnaireResponse")]
+        if let responseReference {
+            what["reference"] = try .string(responseReference)
+        } else {
+            what["display"] = try .string("Questionnaire response")
+        }
+        return try .object(["role": .string("source"), "what": .object(what)])
     }
 }

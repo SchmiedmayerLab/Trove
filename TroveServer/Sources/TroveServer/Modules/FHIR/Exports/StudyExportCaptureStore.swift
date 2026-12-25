@@ -6,7 +6,7 @@ import SQLKit
 
 
 struct StudyExportCaptureStore: Sendable {
-    private enum Kind: String {
+    fileprivate enum Kind: String {
         case grantPage = "grant-page"
         case event, task
         case omissionEvidence = "omission-evidence"
@@ -16,6 +16,8 @@ struct StudyExportCaptureStore: Sendable {
         let outputs: [StudyDataQuery.Output]
         var grants: [ExportMembership.Grant]
         let enrollmentEnd: Date?
+        /// The state version of the enrollment at capture. Each later consent has a higher one.
+        let enrollmentVersion: Int64
         let receivesDeviceUnits: Bool
         var additionalGrantCount: Int?
     }
@@ -33,12 +35,24 @@ struct StudyExportCaptureStore: Sendable {
         fileprivate let omissionEvidenceRows: Int64
         fileprivate let omissionWatermark: Int64
         let outputCount: Int
+
+        var hasClinicalEvents: Bool { eventCount > 0 }
+    }
+
+    fileprivate struct Insertion {
+        let kind: Kind
+        let ordinal: Int64
+        let owner: Owner
+        let bytes: Data
+        var revision: Int?
+        var record: UUID?
     }
 
     private struct Row {
         let owner: Owner
         let bytes: Data
         let revision: Int?
+        let record: UUID?
     }
 
     fileprivate struct Owner {
@@ -102,6 +116,7 @@ struct StudyExportCaptureStore: Sendable {
         private var taskCount: Int64 = 0
         private var omissionEvidenceRows: Int64 = 0
         private(set) var outputCount = 0
+        private var pending: [Insertion] = []
 
         fileprivate init(store: StudyExportCaptureStore, header: ExportMembership.Header, omissionWatermark: Int64) {
             self.store = store
@@ -122,11 +137,15 @@ struct StudyExportCaptureStore: Sendable {
             next: (UUID?) async throws -> [StudyDataFence.Grant]
         ) async throws {
             guard let first = outputs.first, first.enrollmentID == enrollment.id, outputs.allSatisfy({
-                $0.enrollmentID == enrollment.id && $0.participantID == first.participantID && $0.eventID == first.eventID
+                $0.enrollmentID == enrollment.id && $0.participantID == first.participantID && $0.eventID == first.eventID &&
+                    $0.recordID == first.recordID
             }), StudyExportCaptureStore.descending(outputs) else { throw ServerError.unexpectedError }
             let owner = Owner(participant: first.participantID, enrollment: enrollment.id)
             let encoder = JSONEncoder()
-            var event = Event(outputs: outputs, grants: [], enrollmentEnd: enrollment.endsAt, receivesDeviceUnits: receiving)
+            guard let version = enrollment.stateVersion else { throw ServerError.unexpectedError }
+            var event = Event(
+                outputs: outputs, grants: [], enrollmentEnd: enrollment.endsAt, enrollmentVersion: version, receivesDeviceUnits: receiving
+            )
             var remaining = Set(outputs.map(\.nodeID))
             let nodes = remaining
             var cursor: UUID?
@@ -148,13 +167,13 @@ struct StudyExportCaptureStore: Sendable {
                 } else {
                     grantPageCount += 1
                     event.additionalGrantCount = (event.additionalGrantCount ?? 0) + grants.count
-                    try await store.insert(encoder.encode(grants), job: header.id, kind: .grantPage, ordinal: grantPageCount, owner: owner)
+                    try await insert(.init(kind: .grantPage, ordinal: grantPageCount, owner: owner, bytes: encoder.encode(grants)))
                 }
                 if page.count < StudyExportCaptureStore.grantsPerPage { break }
             } while true
             guard remaining.isEmpty else { throw ServerError.conflict("Study data changed; restart from the first page") }
             eventCount += 1
-            try await store.insert(encoder.encode(event), job: header.id, kind: .event, ordinal: eventCount, owner: owner)
+            try await insert(.init(kind: .event, ordinal: eventCount, owner: owner, bytes: encoder.encode(event), record: first.recordID))
             outputCount += outputs.count
         }
 
@@ -167,9 +186,9 @@ struct StudyExportCaptureStore: Sendable {
                 guard let enrollment = enrollments[task.enrollment] else { throw ServerError.unexpectedError }
                 let member = TaskMember(task: task, enrollmentEnd: enrollment.endsAt)
                 taskCount += 1
-                try await store.insert(
-                    encoder.encode(member), job: header.id, kind: .task, ordinal: taskCount, owner: owner, revision: task.instrument.revision
-                )
+                try await insert(.init(
+                    kind: .task, ordinal: taskCount, owner: owner, bytes: encoder.encode(member), revision: task.instrument.revision
+                ))
                 outputCount += task.completion == nil ? 1 : 2
             }
         }
@@ -180,14 +199,26 @@ struct StudyExportCaptureStore: Sendable {
                 try member.requireRegisteredReason()
                 let owner = Owner(participant: member.participantID, enrollment: member.enrollmentID)
                 omissionEvidenceRows += 1
-                try await store.insert(
-                    encoder.encode(member), job: header.id, kind: .omissionEvidence, ordinal: omissionEvidenceRows, owner: owner
-                )
+                try await insert(.init(kind: .omissionEvidence, ordinal: omissionEvidenceRows, owner: owner, bytes: encoder.encode(member)))
             }
         }
 
+        private mutating func insert(_ member: Insertion) async throws {
+            pending.append(member)
+            if pending.count == StudyExportCaptureStore.membersPerInsert { try await flush() }
+        }
+
+        private mutating func flush() async throws {
+            guard !pending.isEmpty else {
+                return
+            }
+            try await store.insert(pending, job: header.id)
+            pending = []
+        }
+
         /// The root insert seals the exact counts. The caller's transaction also owns audit and dispatch.
-        func seal(request: UUID) async throws {
+        mutating func seal(request: UUID) async throws {
+            try await flush()
             let bytes = try JSONEncoder().encode(header)
             guard let inserted = try await store.sql.raw("""
                 INSERT INTO study_export_jobs (id, study_id, request_id, membership, event_count, grant_page_count, task_count,
@@ -203,10 +234,10 @@ struct StudyExportCaptureStore: Sendable {
     }
 
     static let grantsPerPage = 128
+    static let checkedTasksPerPage = 512
+    static let membersPerInsert = 64
 
     let sql: any SQLDatabase
-    /// Publication reads every captured page again before it writes, after the heartbeat has stopped. Reading then renews this lease.
-    var lease: StudyExportExecution.Lease?
 
     private static func decode<Value: Decodable>(_ type: Value.Type, from bytes: Data, using decoder: JSONDecoder) throws -> Value {
         do {
@@ -221,12 +252,13 @@ struct StudyExportCaptureStore: Sendable {
     }
 
     /// The first page is inline. Only a full first page can precede sealed grant pages.
-    private static func validate(_ event: Event, owner: Owner) throws -> StudyDataQuery.Output {
+    private static func validate(_ event: Event, row: Row) throws -> StudyDataQuery.Output {
+        let owner = row.owner
         let nodes = Set(event.outputs.map(\.nodeID))
         let granted = Set(event.grants.map(\.nodeID))
         guard (1...512).contains(event.outputs.count), let first = event.outputs.first,
               event.outputs.allSatisfy({
-                  $0.eventID == first.eventID && $0.receivedAt == first.receivedAt &&
+                  $0.eventID == first.eventID && $0.receivedAt == first.receivedAt && $0.recordID == row.record &&
                       $0.enrollmentID == owner.enrollment && $0.participantID == owner.participant
               }),
               descending(event.outputs),
@@ -253,19 +285,25 @@ struct StudyExportCaptureStore: Sendable {
         try await sql.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: header.id))").run()
         return try await Writer(store: self, header: header, omissionWatermark: omissionWatermark(studyID: header.studyID))
     }
-
-    private func insert(_ bytes: Data, job: UUID, kind: Kind, ordinal: Int64, owner: Owner, revision: Int? = nil) async throws {
-        try await sql.raw("""
-            INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision)
-            VALUES (\(bind: job), \(bind: kind.rawValue), \(bind: ordinal), \(bind: owner.participant), \(bind: owner.enrollment),
-                \(bind: bytes), \(bind: revision))
-            """)
-            .run()
-    }
 }
 
 
 extension StudyExportCaptureStore {
+    fileprivate func insert(_ members: [Insertion], job: UUID) async throws {
+        let rows: [SQLQueryString] = members.map { member in
+            """
+            (\(bind: job), \(bind: member.kind.rawValue), \(bind: member.ordinal), \(bind: member.owner.participant),
+                \(bind: member.owner.enrollment), \(bind: member.bytes), \(bind: member.revision), \(bind: member.record))
+            """
+        }
+        try await sql.raw("""
+            INSERT INTO study_export_capture_members
+                (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision, record_id)
+            VALUES \(rows.joined(separator: ", "))
+            """)
+            .run()
+    }
+
     func receipt(studyID: UUID, id: UUID) async throws -> Receipt {
         guard let row = try await sql.raw("""
             SELECT membership, event_count, grant_page_count, task_count, omission_evidence_rows, omission_watermark, output_count
@@ -318,7 +356,7 @@ extension StudyExportCaptureStore {
         var grantCursor: Int64 = 0
         try await read(receipt, kind: .event) { rows in
             let events = try rows.map { row in try Self.decode(Event.self, from: row.bytes, using: JSONDecoder()) }
-            let first = try zip(rows, events).map { try Self.validate($0.1, owner: $0.0.owner) }
+            let first = try zip(rows, events).map { try Self.validate($0.1, row: $0.0) }
             try await checkEventOrder((previous.map { [$0] } ?? []) + first.map(\.eventID))
             previous = first.last?.eventID
             try await replay.validateEnds(zip(rows, events).map { ($0.0.owner.enrollment, $0.1.enrollmentEnd) })
@@ -403,21 +441,14 @@ extension StudyExportCaptureStore {
         case .task: receipt.taskCount
         case .omissionEvidence: receipt.omissionEvidenceRows
         }
-        let limit = kind == .event ? 16 : 64
+        // Rendering reads the tasks of one revision at a time with their responses. The check of all tasks reads fewer, larger pages.
+        let limit = kind == .event ? 16 : (kind == .task && revision == nil ? Self.checkedTasksPerPage : 64)
         let filter: SQLQueryString = revision.map { "AND task_revision = \(bind: $0)" } ?? ""
-        let clock = ContinuousClock()
-        var renewAfter = clock.now
         var cursor: Int64 = 0
         while cursor < count {
             try Task.checkCancellation()
-            if let lease, clock.now >= renewAfter {
-                guard try await StudyExportExecution(sql: sql).renew(lease) else {
-                    throw ServerError.conflict("Export execution lease expired or was replaced")
-                }
-                renewAfter = clock.now + .seconds(30)
-            }
             let rows = try await sql.raw("""
-                SELECT ordinal, participant_id, enrollment_id, member, task_revision FROM study_export_capture_members
+                SELECT ordinal, participant_id, enrollment_id, member, task_revision, record_id FROM study_export_capture_members
                 WHERE job_id = \(bind: receipt.header.id) AND kind = \(bind: kind.rawValue) AND ordinal > \(bind: cursor) \(filter)
                 ORDER BY ordinal LIMIT \(bind: limit)
                 """)
@@ -436,7 +467,8 @@ extension StudyExportCaptureStore {
                         enrollment: row.decode(column: "enrollment_id", as: UUID.self)
                     ),
                     bytes: row.decode(column: "member", as: Data.self),
-                    revision: row.decode(column: "task_revision", as: Int?.self)
+                    revision: row.decode(column: "task_revision", as: Int?.self),
+                    record: row.decode(column: "record_id", as: UUID?.self)
                 )
             }
             try await consume(page)

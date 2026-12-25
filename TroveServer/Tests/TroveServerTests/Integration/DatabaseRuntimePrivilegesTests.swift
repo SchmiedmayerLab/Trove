@@ -354,6 +354,7 @@ extension DatabaseRuntimePrivilegesTests {
                 public.enrollment_consents, public.source_bindings, public.source_installations,
                 public.source_identity_keys, public.source_identity_key_envelopes,
                 public.task_sessions, public.task_completions, public.task_failures, public.task_excusals,
+                public.task_observation_sources, public.task_observation_derivations,
                 public.clinical_events, public.clinical_event_representations,
                 public.clinical_event_nodes, public.clinical_point_facts, public.study_data_grants,
                 public.clinical_source_records, public.clinical_record_events, public.clinical_output_bindings,
@@ -370,6 +371,7 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("GRANT SELECT, INSERT ON public.study_lifecycle_transitions TO \(ident: role)").run()
         try await grantLanguageApprovals(role: role, on: sql)
         try await grantTaskOccurrences(role: role, on: sql)
+        try await sql.raw("GRANT UPDATE (source_id) ON public.task_observation_derivations TO \(ident: role)").run()
         try await sql.raw("""
             GRANT SELECT, INSERT ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets
                 TO \(ident: role)
@@ -467,7 +469,7 @@ extension DatabaseRuntimePrivilegesTests {
             let configuration = SQLPostgresConfiguration(
                 hostname: "127.0.0.1", port: port, username: role, password: password, database: databaseName, tls: .disable
             )
-            DatabaseConfiguration.configurePostgres(for: app, configuration: configuration, maxConnectionsPerEventLoop: 2)
+            DatabaseConfiguration.configurePostgres(for: app, configuration: configuration)
             try await body(app)
             try await app.asyncShutdown()
         } catch {

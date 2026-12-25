@@ -7,6 +7,7 @@
 //
 
 import Fluent
+import FluentSQL
 import SQLKit
 
 
@@ -18,6 +19,8 @@ struct CreateComponents: AsyncMigration {
             .field("data", .json, .required)
             .field("type", .string, .required)
             .field("name", .string, .required)
+            // A questionnaire without administration languages is reported as a publication blocker.
+            .field("administration", .json, .required, .sql(.default(SQLLiteral.string(#"{"languages":[]}"#))))
             .timestamps()
             .create()
 

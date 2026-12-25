@@ -184,7 +184,7 @@ struct CollectionOmissionStore: Sendable {
         guard !retainedTargets.isEmpty else {
             return .allTargetsClosed
         }
-        if !authorities.isEmpty {
+        if providerConnection == nil, !authorities.isEmpty {
             try ClinicalMeasurementBounds(start: entry.effectiveStart, end: entry.effectiveEnd).requireReached(at: receivedAt)
         }
         let originalTime: Date
@@ -397,7 +397,8 @@ extension CollectionOmissionStore {
                   publication.$study.id == enrollment.$study.id, publication.revision == acceptance.revision else {
                 throw ServerError.forbidden("Exact reviewed publication is required for study data")
             }
-            guard try bounds.endsWithinTolerance(of: receivedAt),
+            // A provider record can be omitted because its device dated it ahead; a participant app reports only the past.
+            guard try providerConnection != nil || bounds.endsWithinTolerance(of: receivedAt),
                   publication.collectionPolicy.permits(
                       studyID: enrollment.$study.id,
                       revision: acceptance.revision,

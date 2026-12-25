@@ -32,6 +32,11 @@ enum ConnectedProvider: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// The earliest measurement time requested from a provider. Withings documents measurement dates as UNIX timestamps,
+    /// and people can enter values by hand that are older than the service, so the floor is the start of UNIX time.
+    /// See https://developer.withings.com/api-reference/#operation/measure-getmeas.
+    var earliestMeasurement: Date { Date(timeIntervalSince1970: 0) }
+
     var authorizationURL: URL {
         switch self {
         case .withings: URL(string: "https://account.withings.com/oauth2_user/authorize2")!

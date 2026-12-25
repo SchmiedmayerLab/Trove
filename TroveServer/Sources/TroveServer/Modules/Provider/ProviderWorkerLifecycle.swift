@@ -23,7 +23,8 @@ actor ProviderWorkerLoop {
         task = Task {
             while !Task.isCancelled {
                 do {
-                    try await service.tick()
+                    // More work can be due at once. The provider's dispatch budget spaces the requests.
+                    if try await service.tick() { continue }
                 } catch is CancellationError {
                     break
                 } catch {

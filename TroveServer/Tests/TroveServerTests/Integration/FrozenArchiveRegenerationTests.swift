@@ -51,6 +51,7 @@ struct FrozenArchiveRegenerationTests {
                 try await file.renderOmissions(jobID: job, on: sql)
                 try await file.writeArchive(to: sink)
                 let descriptor = try await sink.finish()
+                try await file.insertIndex(under: lease, on: sql)
                 try await file.insert(content: descriptor, on: transaction)
                 // Roll back the lease, ready row and index while retaining the first sink's bytes.
                 let members = try await index(job: job, on: sql)
@@ -129,7 +130,7 @@ extension FrozenArchiveRegenerationTests {
                         versions: .current,
                         scope: .init(tasksAndQuestionnaires: false, allMeasurements: true, clinicalDocuments: false)
                     ))
-                    try await StudyService.$renderTransactionBegan.withValue({
+                    try await StudyService.$renderTransactionEnds.withValue({
                         signal.yield()
                         try await Task.sleep(for: .seconds(60))
                     }) {

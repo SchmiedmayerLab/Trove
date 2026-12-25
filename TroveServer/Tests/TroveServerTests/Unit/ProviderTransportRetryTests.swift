@@ -17,9 +17,9 @@ struct ProviderTransportRetryTests {
         let now = Date(timeIntervalSince1970: 0)
         #expect(ProviderTransportRetry.parse("120", now: now).notBefore == now.addingTimeInterval(120))
         #expect(ProviderTransportRetry.parse("Thu, 01 Jan 1970 00:02:00 GMT", now: now).notBefore == now.addingTimeInterval(120))
-        #expect(ProviderTransportRetry.parse("-1", now: now).notBefore == now.addingTimeInterval(3600))
-        #expect(ProviderTransportRetry.parse("nonsensical-provider-detail", now: now).notBefore == now.addingTimeInterval(3600))
-        #expect(ProviderTransportRetry.parse(nil, now: now).notBefore == now.addingTimeInterval(3600))
+        #expect(ProviderTransportRetry.parse("-1", now: now).notBefore == now.addingTimeInterval(60))
+        #expect(ProviderTransportRetry.parse("nonsensical-provider-detail", now: now).notBefore == now.addingTimeInterval(60))
+        #expect(ProviderTransportRetry.parse(nil, now: now).notBefore == now.addingTimeInterval(60))
         #expect(ProviderTransportRetry.parse("999999999999999999999999999999", now: now).notBefore == .distantFuture)
     }
 }

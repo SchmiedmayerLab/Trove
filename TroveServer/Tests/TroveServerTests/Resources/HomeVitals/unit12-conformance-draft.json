@@ -1,0 +1,147 @@
+{
+  "resourceType": "Questionnaire",
+  "id": "GroveHomeVitalsConformance",
+  "name": "GroveHomeVitalsConformance",
+  "title": "Home Vitals Conformance",
+  "url": "https://example.org/fhir/Questionnaire/GroveHomeVitalsConformance",
+  "version": "0.9.0",
+  "language": "en-US",
+  "status": "draft",
+  "meta": {
+    "profile": [
+      "https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire"
+    ]
+  },
+  "subjectType": [
+    "Patient"
+  ],
+  "extension": [
+    {
+      "url": "http://hl7.org/fhir/StructureDefinition/artifact-versionAlgorithm",
+      "valueCoding": {
+        "system": "http://hl7.org/fhir/version-algorithm",
+        "code": "semver"
+      }
+    }
+  ],
+  "item": [
+    {
+      "linkId": "question-1",
+      "type": "quantity",
+      "text": "Body weight",
+      "code": [
+        {
+          "system": "http://loinc.org",
+          "code": "29463-7"
+        }
+      ],
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+          "valueBoolean": true
+        },
+        {
+          "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observation-extract-category",
+          "valueCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        },
+        {
+          "url": "http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption",
+          "valueCoding": {
+            "system": "http://unitsofmeasure.org",
+            "code": "kg",
+            "display": "kg"
+          }
+        }
+      ]
+    },
+    {
+      "linkId": "group-1",
+      "type": "group",
+      "text": "Blood pressure panel",
+      "code": [
+        {
+          "system": "http://loinc.org",
+          "code": "85354-9"
+        }
+      ],
+      "extension": [
+        {
+          "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+          "valueBoolean": true
+        },
+        {
+          "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observation-extract-category",
+          "valueCodeableConcept": {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs",
+                "display": "Vital Signs"
+              }
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "linkId": "question-2",
+          "type": "quantity",
+          "text": "Systolic",
+          "code": [
+            {
+              "system": "http://loinc.org",
+              "code": "8480-6"
+            }
+          ],
+          "extension": [
+            {
+              "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+              "valueCode": "component"
+            },
+            {
+              "url": "http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption",
+              "valueCoding": {
+                "system": "http://unitsofmeasure.org",
+                "code": "mm[Hg]",
+                "display": "mm[Hg]"
+              }
+            }
+          ]
+        },
+        {
+          "linkId": "question-3",
+          "type": "quantity",
+          "text": "Diastolic",
+          "code": [
+            {
+              "system": "http://loinc.org",
+              "code": "8462-4"
+            }
+          ],
+          "extension": [
+            {
+              "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+              "valueCode": "component"
+            },
+            {
+              "url": "http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption",
+              "valueCoding": {
+                "system": "http://unitsofmeasure.org",
+                "code": "mm[Hg]",
+                "display": "mm[Hg]"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

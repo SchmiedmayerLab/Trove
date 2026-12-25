@@ -73,7 +73,7 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
         let participantID = owner.$participant.id
 
         let actor = try AuthContext.checkIsParticipant()
-        return try await enrollmentRepository.database.transaction { transaction in
+        return try await TaskClock.transaction(on: enrollmentRepository.database) { transaction in
             // Serialize withdrawal with disclosure in participant, then enrollment lock order.
             _ = try await self.consentRepository.lockParticipant(id: participantID, on: transaction)
             let enrollment = try await self.consentRepository.lockEnrollment(id: enrollmentId, on: transaction)
@@ -86,7 +86,7 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
             enrollment.stateVersion = try await self.consentRepository.advanceEnrollmentVersion(
                 id: enrollmentId, expectedVersion: enrollment.stateVersion, on: transaction
             )
-            enrollment.withdrawnAt = Date()
+            enrollment.withdrawnAt = TaskClock.now()
             try await enrollment.save(on: transaction)
             try await AuditRepository.recordMutation(AuditEvent(
                 context: actor.auditContext,

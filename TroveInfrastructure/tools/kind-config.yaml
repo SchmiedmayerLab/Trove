@@ -22,10 +22,15 @@ nodes:
     nodeRegistration:
       kubeletExtraArgs:
         node-labels: "ingress-ready=true"
+  # Publish on loopback only. The cluster stays off the network, and a listener on another
+  # loopback address, such as the egress proxy of hosted runners on 127.0.0.2:443
+  # (https://github.com/actions/runner-images/issues/15496), does not conflict.
   extraPortMappings:
   - containerPort: 30080
+    listenAddress: "127.0.0.1"
     hostPort: 80
     protocol: TCP
   - containerPort: 30443
+    listenAddress: "127.0.0.1"
     hostPort: 443
     protocol: TCP

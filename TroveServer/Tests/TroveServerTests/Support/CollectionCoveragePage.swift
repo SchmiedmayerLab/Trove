@@ -68,8 +68,8 @@ extension CollectionCoverageMatrix {
                 while the page continues.
                 """,
             evidence: [
-                "ProviderRegistrationTests", "ProviderIngestionTests", "ProviderWorkerTests", "ProviderFixtureAdmissionTests",
-                "ProviderOmissionTests"
+                "ProviderRegistrationTests", "ProviderIngestionTests", "ProviderWorkerTests", "WithingsChangeFeedTests",
+                "ProviderFixtureAdmissionTests", "ProviderOmissionTests"
             ]
         )
     ]
@@ -97,15 +97,19 @@ extension CollectionCoverageMatrix {
             "",
             "# Collection Coverage",
             "",
-            "This page lists every row of the HealthKit, SensorKit and connected-provider inventories in Grove",
-            "revision `\(groveRevision)` with the coverage Trove provides. `CollectionCoverageTests` computes it",
-            "from the capabilities the server enables and fails when this page differs. Regenerate it with:",
+            """
+            This page lists every row of the HealthKit, SensorKit and connected-provider inventories in Grove revision `\(groveRevision)` \
+            with the coverage Trove provides.
+            """,
+            "`CollectionCoverageTests` computes it from the capabilities the server enables and fails when this page differs.",
+            "Run the coverage test to regenerate the page.",
             "",
             "```sh",
             "TROVE_WRITE_COLLECTION_COVERAGE=1 swift test --package-path TroveServer --filter CollectionCoverageTests",
             "```",
             "",
-            "Coverage states what Trove can collect. A missing sample does not establish refusal or non-adherence.",
+            "Coverage states what Trove can collect.",
+            "A missing sample does not establish refusal or non-adherence.",
             "",
             "## Coverage States",
             "",

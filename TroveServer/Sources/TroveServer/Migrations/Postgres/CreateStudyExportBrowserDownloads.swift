@@ -80,7 +80,6 @@ struct CreateStudyExportBrowserDownloads: AsyncMigration {
                 subject TEXT NOT NULL,
                 client_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
-                token_expires_at DOUBLE PRECISION NOT NULL,
                 capability_hash TEXT NOT NULL UNIQUE CHECK (length(capability_hash) = 64),
                 descriptor \(blob) NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('awaiting', 'streaming', 'ready', 'released', 'failed', 'cancelled')),

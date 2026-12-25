@@ -98,7 +98,7 @@ struct OfflineTaskConsentTests {
     }
 
     @Test(arguments: [
-        (400, "Bad Request"), (403, "Forbidden"), (404, "Not Found"), (409, "Task Session Superseded")
+        (400, "Bad Request"), (403, "Forbidden"), (404, "Not Found"), (409, "Task Session Superseded"), (409, "Data Collection Closed")
     ])
     func sessionRefusedForGoodHoldsNothingBack(status: Int, title: String) async throws {
         try await DeliveryFixture.withJournal { journal, _ in

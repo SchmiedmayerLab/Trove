@@ -19,22 +19,21 @@ enum ProviderReconciliationFixture {
     actor Upstream {
         var interval: DateInterval?
         var requests = 0
-        var snapshots: [Date] = []
 
         func finish(_ interval: DateInterval) { self.interval = interval }
 
         func fetch(_ request: ProviderAcquisitionRequest) async throws -> ProviderAcquisitionPage {
             requests += 1
-            snapshots.append(request.queryAsOf)
+            let resumeFrom = Int64(request.queryAsOf.timeIntervalSince1970)
             guard let interval else {
-                return .init(records: [], nextCursor: nil, complete: true, excludedRows: 0)
+                return .init(records: [], nextCursor: nil, complete: true, excludedRows: 0, resumeFrom: resumeFrom)
             }
             let bounds = try ClinicalMeasurementBounds(start: interval.start, end: interval.end)
             guard try request.demands.contains(where: {
                 try bounds.includes(windowStart: $0.start, windowEnd: $0.end, asOf: $0.asOf)
-            }) else { return .init(records: [], nextCursor: nil, complete: true, excludedRows: 1) }
+            }) else { return .init(records: [], nextCursor: nil, complete: true, excludedRows: 1, resumeFrom: resumeFrom) }
             let evidence = try JSONEncoder().encode(interval)
-            let instant = try await request.conversionInstant("late-session", evidence)
+            let instant = try await request.conversions.instant(sourceToken: "getworkouts:interval", nativeID: "late-session", evidence: evidence)
             let context = ProviderConversionContext(
                 producer: request.producer,
                 scope: request.scope,
@@ -45,7 +44,7 @@ enum ProviderReconciliationFixture {
                 .workout(id: "late-session", interval: interval, activity: #require(.init(rawValue: "walking"))), context: context
             )
             let bytes = try #require(result.first?.record?.json)
-            return .init(records: [bytes], nextCursor: nil, complete: true, excludedRows: 0)
+            return .init(records: [bytes], nextCursor: nil, complete: true, excludedRows: 0, resumeFrom: resumeFrom)
         }
     }
 
@@ -93,7 +92,6 @@ enum ProviderReconciliationFixture {
             enrollment.endsAt = end
             try await enrollment.save(on: app.db)
         }
-        try await ProviderSQL.sql(app.db).raw("UPDATE provider_connections SET next_attempt = \(bind: end)").run()
         return end
     }
 }

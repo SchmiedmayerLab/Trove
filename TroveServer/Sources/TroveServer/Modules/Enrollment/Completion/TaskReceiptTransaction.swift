@@ -24,12 +24,9 @@ struct TaskReceiptTransaction: Sendable {
         return version + 1
     }
 
-    /// Called under the enrollment lock. Reading the watermark can outlast the enrollment.
+    /// Called under the enrollment lock.
     static func admitOutcome(store: TaskOccurrenceStore) async throws -> (version: Int64, admittedAt: Date) {
-        let version = try await nextVersion(after: store.watermark())
-        let now = TaskClock.now()
-        try requireUnexpiredEnrollment(store, at: now)
-        return (version, now)
+        try await (nextVersion(after: store.watermark()), TaskClock.now())
     }
 
     /// The enrollment and lifecycle locks also protect the time checks for device-recorded outcomes.
@@ -41,10 +38,6 @@ struct TaskReceiptTransaction: Sendable {
         try evidence.requireRecordedStart(at: admission.admittedAt)
         try TaskResultEvidence.requireReached(recorded, at: admission.admittedAt)
         return admission
-    }
-
-    static func requireUnexpiredEnrollment(_ store: TaskOccurrenceStore, at now: Date) throws {
-        guard store.enrollment.endsAt.map({ now < $0 }) ?? true else { throw ServerError.conflict("The enrollment is closed") }
     }
 
     static func session(for task: String, store: TaskOccurrenceStore) async throws -> (id: UUID, evidence: TaskAdmission)? {
@@ -59,8 +52,6 @@ struct TaskReceiptTransaction: Sendable {
     /// occurrence's session is refused.
     static func confirm(session: UUID, task: String, evidence: TaskAdmission, store: TaskOccurrenceStore) async throws {
         let json = String(decoding: try JSONEncoder().encode(evidence), as: UTF8.self)
-        // Evidence lookup can outlast the enrollment even while its lock is held.
-        try requireUnexpiredEnrollment(store, at: TaskClock.now())
         let inserted = try await store.sql.raw(
             """
             INSERT INTO task_sessions (id, task_id, evidence) VALUES (\(bind: session), \(bind: task), \(bind: json))
@@ -84,7 +75,7 @@ struct TaskReceiptTransaction: Sendable {
 
     static func requireSession(task: String, id: UUID, store: TaskOccurrenceStore) async throws -> (id: UUID, evidence: TaskAdmission) {
         guard let confirmed = try await session(for: task, store: store) else {
-            throw ServerError.preconditionFailed("The session of the task was not confirmed")
+            throw ServerError.taskSessionNotConfirmed
         }
         guard confirmed.id == id else { throw ServerError.taskSessionSuperseded }
         return confirmed
@@ -126,7 +117,6 @@ struct TaskReceiptTransaction: Sendable {
                 throw ServerError.conflict("The task already has a different completion")
             }
             try await Self.disclose(receipt.id.requireId(), store: store)
-            try Self.requireUnexpiredEnrollment(store, at: TaskClock.now())
             return .replay(receipt)
         }
         let now = TaskClock.now()
@@ -155,10 +145,15 @@ struct TaskReceiptTransaction: Sendable {
     }
 
     func commit(
-        evidence: TaskAdmission, authored: String, artifact: ArtifactReference, artifacts: ArtifactStore, store: TaskOccurrenceStore
+        admission: (evidence: TaskAdmission, authored: String),
+        artifact: ArtifactReference,
+        artifacts: ArtifactStore,
+        store: TaskOccurrenceStore,
+        queuesObservationDerivation: Bool
     ) async throws -> Receipt {
+        let (evidence, authored) = admission
         let id = UUID()
-        // The response was authored within the window; its upload may arrive after the cutoff while the enrollment is open.
+        // The response was authored within the window; its upload may arrive until the study closes data collection.
         let (version, now) = try await Self.admitOutcome(
             store: store, evidence: evidence, recorded: authored, ceilingRefusal: TaskResultEvidence.invalidOutput
         )
@@ -185,6 +180,10 @@ struct TaskReceiptTransaction: Sendable {
             """
         )
             .run()
+        try await store.removeRepeatedWork(of: task, now: now)
+        if queuesObservationDerivation {
+            try await TaskObservationDerivationStore.enqueue(completionID: id, store: store)
+        }
         try await AuditRepository.recordMutation(
             .init(context: store.audit, action: .taskCompletionAccepted, scope: store.scope, target: .init(id: id, version: "\(version)/\(task)")),
             on: store.database

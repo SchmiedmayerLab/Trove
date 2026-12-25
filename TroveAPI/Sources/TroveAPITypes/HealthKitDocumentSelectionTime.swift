@@ -19,7 +19,7 @@ public struct HealthKitDocumentSelectionTime: Sendable {
     public init(entities: [ProvenanceEntity], expectedBasis: CollectionTimeBasis) throws {
         let sourceBasis: HealthKitSourceDocumentTime.Basis = switch expectedBasis {
         case .clinicalRecordDownload: .clinicalRecordDownload
-        case .cdaSourceDocumentPeriod: .cdaDocumentAppSupplied
+        case .cdaSourceDocumentPeriod: .cdaDocumentEffectiveTime
         case .measurementTime: throw Failure.invalidSourceTime
         }
         let values = entities.flatMap { entity in

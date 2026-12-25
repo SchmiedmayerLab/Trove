@@ -33,6 +33,7 @@ const fixture = (
   release = () => Promise.resolve(new Response(null, { status: 204 })),
   byteCount = String(job.byteCount),
   bytesSent = "65000000",
+  progress = () => Promise.resolve<Response | undefined>(undefined),
 ) => {
   vi.useFakeTimers();
   vi.stubGlobal("window", {});
@@ -97,10 +98,13 @@ const fixture = (
         return Response.json({ downloadId: grantId, capability });
       }
       if (request.url === `${base}/${grantId}` && request.method === "GET")
-        return Response.json({
-          state: accepted ? "released" : state,
-          bytesSent: accepted && completed ? byteCount : bytesSent,
-        });
+        return (
+          (await progress()) ??
+          Response.json({
+            state: accepted ? "released" : state,
+            bytesSent: accepted && completed ? byteCount : bytesSent,
+          })
+        );
       if (
         request.url === `${base}/${grantId}/release` &&
         request.method === "POST"
@@ -210,6 +214,108 @@ it("cancels an in-flight release and leaves an already accepted attachment with 
   expect(frame.remove).not.toHaveBeenCalled();
 });
 
+const unavailable = () =>
+  Promise.resolve(
+    Response.json(
+      { title: "Service Busy", status: 503 },
+      {
+        status: 503,
+        headers: { "Content-Type": "application/problem+json" },
+      },
+    ),
+  );
+
+it("repeats a release that the server refused as busy and keeps the transfer", async () => {
+  const release = vi
+    .fn(() => Promise.resolve(new Response(null, { status: 204 })))
+    .mockImplementationOnce(unavailable)
+    .mockImplementationOnce(unavailable);
+  const { fetchMock, frame } = fixture("ready", release);
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).resolves.toBe("requested");
+  await vi.advanceTimersByTimeAsync(750 + 9_999);
+  expect(release).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(10_001);
+  await pending;
+  expect(release).toHaveBeenCalledTimes(3);
+  expect(fetchMock).not.toHaveBeenCalledWith(
+    base + "/cancel",
+    expect.anything(),
+  );
+  expect(frame.remove).not.toHaveBeenCalled();
+});
+
+it("asks for progress soon after the start and then every five seconds", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ state: "streaming", bytesSent: "1" })),
+    );
+  fixture("ready", undefined, undefined, undefined, progress);
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).resolves.toBe("requested");
+  await vi.advanceTimersByTimeAsync(750);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(progress).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the transfer while its progress is refused as busy", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(unavailable);
+  const { fetchMock } = fixture(
+    "ready",
+    undefined,
+    undefined,
+    undefined,
+    progress,
+  );
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).resolves.toBe("requested");
+  await vi.advanceTimersByTimeAsync(750 + 9_999);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(fetchMock).not.toHaveBeenCalledWith(
+    base + "/cancel",
+    expect.anything(),
+  );
+});
+
+it("cancels while it waits to repeat a release", async () => {
+  const release = vi.fn(unavailable);
+  const { fetchMock } = fixture("ready", release);
+  const controller = new AbortController();
+  const pending = expect(
+    saveStudyExport(studyId, job, controller.signal, vi.fn()),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await vi.advanceTimersByTimeAsync(5_750);
+  controller.abort();
+  await pending;
+  expect(release).toHaveBeenCalledOnce();
+  expect(fetchMock.mock.lastCall?.[0]).toBe(base + "/cancel");
+});
+
+it("cancels when the server stays busy", async () => {
+  const release = vi.fn(unavailable);
+  const { fetchMock } = fixture("ready", release);
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).rejects.toMatchObject({ status: 503 });
+  await vi.advanceTimersByTimeAsync(750 + 60 * 10_000);
+  await pending;
+  expect(release).toHaveBeenCalledTimes(61);
+  expect(fetchMock.mock.lastCall?.[0]).toBe(base + "/cancel");
+});
+
 it("releases a verified archive whose held byte would round away as a Number", async () => {
   const byteCount = 9007199254740993n;
   const { fetchMock } = fixture(
@@ -273,12 +379,40 @@ it("reclaims repeated successful targets only after the server accounts for the 
     await vi.advanceTimersByTimeAsync(750);
     expect(frames.size).toBe(1);
     complete();
-    await vi.advanceTimersByTimeAsync(750);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(frames.size).toBe(0);
   }
   expect(
     fetchMock.mock.calls.some(([request]) => request === base + "/cancel"),
   ).toBe(false);
+});
+
+it("removes a released target although a progress request was refused as busy", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(() => Promise.resolve(undefined))
+    .mockImplementationOnce(unavailable);
+  const { frames, complete } = fixture(
+    "ready",
+    undefined,
+    undefined,
+    undefined,
+    progress,
+  );
+  const pending = saveStudyExport(
+    studyId,
+    job,
+    new AbortController().signal,
+    vi.fn(),
+  );
+  await vi.advanceTimersByTimeAsync(750);
+  await expect(pending).resolves.toBe("requested");
+  complete();
+  await vi.advanceTimersByTimeAsync(750);
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(frames.size).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(frames.size).toBe(0);
 });
 
 it("keeps a released target when its initiating session ends before completion is known", async () => {

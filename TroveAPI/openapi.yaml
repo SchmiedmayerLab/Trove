@@ -380,7 +380,7 @@ paths:
       tags: [Studies]
       summary: Capture the membership of a frozen study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       requestBody:
@@ -409,7 +409,7 @@ paths:
       tags: [Studies]
       summary: Read the manifest of a study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. A withdrawn enrollment, a retracted record, a value derived from a questionnaire response that no longer gives the study access to it, or a revoked role denies the whole export. For an export whose preparation was requested and has not finished, these are the only checks, and they take no locks. Making its archive available, and reading any other export, checks the export under the participant and enrollment locks, and then a changed accepted result also denies the whole export.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -438,7 +438,7 @@ paths:
       summary: Prepare the archive of a captured study export
       description: >
         Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group.
-        Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record,
+        The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record,
         a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without
         writing again. With background preparation the server commits the request and returns before archive creation. Read the
         export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before
@@ -474,7 +474,7 @@ paths:
       tags: [Studies]
       summary: Page the line index of a ready study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -508,7 +508,7 @@ paths:
       tags: [Studies]
       summary: Download the tar archive of a ready study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. The export is checked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -707,6 +707,10 @@ paths:
         not an authorization token. Changed eligibility can require restarting from
         the first page. Newly attributed historical data also requires a fresh first
         page. This is a live view, not a frozen dataset snapshot.
+        Observation mode selects Observation resources. A source or coding filter also
+        enables Observation mode. Primary coding matches the exact system and code.
+        A component code does not select its parent panel. Start from the first page
+        when changing the filters.
         Device unit identifiers are withheld from a record unless every grant of this
         study for the record comes from a publication that receives them; the
         derivation Provenance then names the withholding policy.
@@ -728,6 +732,34 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/StudyDataVersions'
+        - name: observationsOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: sourceRepository
+          in: query
+          description: Match the server-registered repository of the Observation.
+          schema:
+            $ref: '#/components/schemas/StudyDataSourceRepository'
+        - name: codeSystem
+          in: query
+          description: >-
+            Exact primary Observation coding system. Requires code.
+            The decoded query value is limited to 512 UTF-8 bytes.
+            Percent-encode non-ASCII characters in the absolute URI.
+          schema:
+            type: string
+            format: uri
+            minLength: 1
+        - name: code
+          in: query
+          description: >-
+            Exact primary Observation code. Requires codeSystem.
+            The decoded query value is limited to 512 UTF-8 bytes.
+          schema:
+            type: string
+            minLength: 1
       responses:
         '200':
           description: Derived study data after committed disclosure intent
@@ -1260,6 +1292,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuestionnaireScenarioReport'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/components/{componentId}/observation-preview:
+    parameters:
+      - $ref: '#/components/parameters/DelegationId'
+    post:
+      operationId: previewQuestionnaireObservations
+      tags:
+        - Components
+      summary: Preview the measurements extracted from synthetic questionnaire answers
+      description: >
+        Applies Grove's Observation extraction rules to the exact stored Questionnaire and the
+        supplied synthetic answers. The response gives the codes, values, categories and panel
+        components that the instrument maps. Preview creates no participant records, draft
+        changes or publication evidence. A stale draft revision returns 412.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/ComponentId'
+        - $ref: '#/components/parameters/DraftIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionnaireObservationPreviewInput'
+      responses:
+        '200':
+          description: Measurement preview bound to the exact draft resource and active guide revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionnaireObservationPreviewReport'
+        '501':
+          description: >
+            The server cannot extract preview measurements because its Grove release provides no
+            questionnaire observation preview. Authorization, the draft revision and the answers were checked.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -2780,8 +2853,9 @@ paths:
       summary: Read current materialized questionnaire assignments for a study
       description: >
         Requires interactive researcher membership and data-reader access in the study group.
-        Returns assignments for active enrollments, ordered by occurrence ID. Each page
-        reflects current assignments. Pass nextAfter as after on the same study.
+        Returns the current assignments of enrollments without withdrawal, ordered by occurrence ID, also after an
+        enrollment ended. Closed data collection removes the assignments of an enrollment when its task stream next
+        synchronizes. Pass nextAfter as after on the same study.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: after
@@ -2811,6 +2885,8 @@ paths:
         Requires interactive researcher membership and data-reader access in the study group. Cancels the
         occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the
         participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+        Excusals are accepted until the study closes data collection, also after the enrollment ended, and refused
+        after withdrawal.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: taskId
@@ -2876,14 +2952,15 @@ paths:
         The device starts a session, also while offline, with its own session ID, the chosen administration
         language and its start time, and sends it at the next sync. The server confirms the first session of
         an assigned occurrence and returns it again for the same assignment tag, ID, language and start time
-        while the enrollment remains active. The session
+        until the study closes data collection. The session
         fixes the language, the start time, the accepted consent, the performance window and the subject
         identifier. The start time must lie within the performance window and at most five minutes after
         server time. A start ahead of server time within that tolerance receives 409 and can be retried
         unchanged once server time has reached it. The assignment must match the consent
         covering the reported start in the history available at confirmation. Confirmation may arrive after a
-        later revision adoption or after the performance window ends. The enrollment must still be active when
-        the server admits the first confirmation. Once
+        later revision adoption, after the performance window ends or after the enrollment ends. Withdrawal and
+        closed data collection refuse it with 409; closure has the title "Data Collection Closed". Event and omission
+        submissions use the same title with 410, because their refusal carries a final closure proof for the record. Once
         a session is confirmed, any other session ID of the occurrence receives 409 with the title "Task Session
         Superseded": another device started the occurrence first, and this device keeps its response as not
         accepted. A session ID already used for another occurrence receives 409. The language must have a
@@ -2934,14 +3011,15 @@ paths:
         exact identifier returned at session start. Authored must be an instant from the start of the performance
         window, and not before the whole second of the session start, until its exclusive cutoff, and at most five
         minutes after server time. The upload may arrive after the cutoff: a response authored within the window is
-        accepted while the enrollment remains active if the confirmed consent was in force at the recorded
-        session start, including after a later revision adoption. A new completion whose recorded start or authored
+        accepted until the study closes data collection, also after the enrollment ended, if the confirmed consent was
+        in force at the recorded session start, including after a later revision adoption. Withdrawal and closed data
+        collection refuse a new completion with 409; closure has the title "Data Collection Closed". A new completion whose recorded start or authored
         time is ahead of server time, within that tolerance, receives 409 and can be retried once both times have
         arrived. A window without an end has no deadline. A completion for a session other than the occurrence's
         confirmed session receives 409 "Task Session Superseded". Grove's pair rules check responses against the
         exact published Questionnaire bytes the occurrence pins. The pinned validator checks the response structure.
         The first accepted completion of an occurrence wins. Retrying the same bytes, session tag and command key returns the original
-        receipt while the enrollment is active; any other completion of the occurrence receives 409. The occurrence
+        receipt unless the participant withdrew; any other completion of the occurrence receives 409. The occurrence
         then appears as completed in the task stream.
       parameters:
         - name: taskId
@@ -2989,10 +3067,10 @@ paths:
         the session start, and at most five minutes after server time. The confirmed consent must have been in
         force at the recorded start, and the session uses the pinned publication's language approval. A new failure
         receives 409 while its recorded start or failure time is ahead of server time and can be retried once the
-        recorded time arrives. The report may arrive after a later revision adoption or after the cutoff while the
-        enrollment remains active. It is final. The occurrence then appears as failed in the task stream and accepts
+        recorded time arrives. The report may arrive after a later revision adoption, after the cutoff or after the
+        enrollment ended, until the study closes data collection. It is final. The occurrence then appears as failed in the task stream and accepts
         no completion or excusal. Retrying with the same session tag, command key and failedAt normalized to
-        microsecond precision returns the original receipt while the enrollment is active. A different failedAt
+        microsecond precision returns the original receipt unless the participant withdrew. A different failedAt
         with the same command key, or any other outcome of the occurrence, receives 409.
       parameters:
         - name: taskId
@@ -3039,11 +3117,11 @@ paths:
       tags: [Participant]
       summary: Read the accepted outcome receipt for an owned task session
       description: >
-        Returns the original completion or failure receipt for the given session and command key while the
-        owning enrollment is active. The request has no body. Clients can compare the returned response digest
+        Returns the original completion or failure receipt for the given session and command key unless the
+        participant withdrew. The request has no body. Clients can compare the returned response digest
         or normalized failure time with the retained command before acknowledging it. Successful reads are audited.
-        An unknown or unowned task, or a confirmed session with no participant receipt, returns 404.
-        An unconfirmed session returns 412. A different session or command key, or a closed enrollment, returns 409.
+        An unknown or unowned task returns 404. A confirmed session with no participant receipt returns 404 with the
+        title "Task Receipt Not Found". An unconfirmed session returns 412 with the title "Task Session Not Confirmed". A different session or command key, or a withdrawn enrollment, returns 409.
       parameters:
         - name: taskId
           in: path
@@ -3166,6 +3244,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -3214,6 +3294,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -4762,7 +4844,6 @@ components:
   schemas:
     ProviderRedirect:
       type: object
-      additionalProperties: false
       required:
         - id
         - uri
@@ -4778,7 +4859,6 @@ components:
           format: uri
     ProviderCollectionMeasurement:
       type: object
-      additionalProperties: false
       required:
         - profile
         - displayNameEnglish
@@ -4799,7 +4879,6 @@ components:
           maxLength: 512
     ProviderCollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - sourceTypeIdentifier
         - measurements
@@ -4823,7 +4902,6 @@ components:
             - point-or-interval
     ProviderRegistration:
       type: object
-      additionalProperties: false
       required:
         - id
         - provider
@@ -4880,7 +4958,6 @@ components:
           maxLength: 64
     ProviderLinkIntent:
       type: object
-      additionalProperties: false
       required:
         - id
         - authorizationUrl
@@ -4923,7 +5000,6 @@ components:
           maxLength: 4096
     ProviderConnection:
       type: object
-      additionalProperties: false
       required:
         - id
         - registrationId
@@ -4966,34 +5042,46 @@ components:
         acceptedThrough:
           type: string
           format: date-time
+          description: >
+            Everything the provider stored or changed up to this time is accepted for the participant's current consents,
+            counted from when collection for each began. What the provider had stored earlier is reported by `history`.
         requiresReauthorization:
           type: boolean
-        collectionAttempt:
-          $ref: '#/components/schemas/ProviderCollectionAttempt'
-    ProviderCollectionAttempt:
+          description: >
+            Whether the participant should authorize again. Also true while an `active` connection is still retried,
+            once the provider has refused its token or its data requests for three days.
+        history:
+          $ref: '#/components/schemas/ProviderHistoryState'
+        connectionAttempt:
+          $ref: '#/components/schemas/ProviderConnectionAttempt'
+    ProviderConnectionAttempt:
       type: object
-      additionalProperties: false
-      description: Most recent collection attempt for one exact source. This is not a completeness claim for every source on the connected account.
-      required: [sourceTypeIdentifier, outcome, nextAttempt]
+      description: The last outcome of current collection for the connected account. One request covers all of its sources.
+      required: [outcome, nextAttempt]
       properties:
-        sourceTypeIdentifier:
-          type: string
-          minLength: 1
-          maxLength: 256
         outcome:
           type: string
+          description: A failure stays reported until a later attempt fetches everything. Every failure is retried.
           enum:
-          - scheduled
-          - deferred
+          - waiting
           - accepted
           - no-current-demand
           - transient-failure
-          - capacity-blocked
-          - source-blocked
+          - capacity-exceeded
+          - source-failure
           - authorization-changed
         nextAttempt:
           type: string
           format: date-time
+    ProviderHistoryState:
+      type: string
+      description: >
+        Collection of what the provider had stored before current collection began. A failing part is retried and does not
+        hold back other parts or current data. Omitted while the connection cannot collect and when nothing is requested.
+      enum:
+      - loading
+      - complete
+      - failing
 
     # ── Shared ────────────────────────────────────────────────────────────
 
@@ -5062,7 +5150,6 @@ components:
 
     StudyDataOutput:
       type: object
-      additionalProperties: false
       required: [fullUrl, isCurrent, sourceProfiles]
       properties:
         fullUrl:
@@ -5076,9 +5163,14 @@ components:
           items:
             type: string
 
+    StudyDataSourceRepository:
+      type: string
+      description: Registered clinical repository kind.
+      enum: [healthkit, sensorkit, withings, oura, google-health-api, questionnaire-response]
+
     StudyDataRecord:
       type: object
-      additionalProperties: false
+      description: One derived FHIR Bundle. Live Observation responses also identify its registered source repository.
       required: [id, bundleBase64, outputs]
       properties:
         id:
@@ -5089,6 +5181,8 @@ components:
           type: string
           maxLength: 89478488
           description: Base64 encoded FHIR R4 collection Bundle. The configured decoded budget defaults to 16 MiB and cannot exceed 64 MiB.
+        sourceRepository:
+          $ref: '#/components/schemas/StudyDataSourceRepository'
         outputs:
           type: array
           minItems: 1
@@ -5195,7 +5289,6 @@ components:
           description: Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
     FrozenExport:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, capturedAt, status, outputCount, codebook, exclusions]
       properties:
         id: {type: string, format: uuid}
@@ -5225,7 +5318,6 @@ components:
         no longer permits preparation. The original requester can retry when authorization permits.
     FrozenExportMember:
       type: object
-      additionalProperties: false
       description: One logical record of a ready export. Clinical records and tasks name their study-scoped subject. The embedded archive manifest describes the downloadable files.
       required: [line, kind, bundleId, versions, outputs, sha256, byteCount, publicationRevisions]
       properties:
@@ -5245,7 +5337,6 @@ components:
         publicationRevisions: {type: array, items: {type: integer}}
     FrozenExportPage:
       type: object
-      additionalProperties: false
       required: [exportId, members]
       properties:
         exportId: {type: string, format: uuid}
@@ -5255,7 +5346,6 @@ components:
         nextOffset: {type: integer}
     StudyDataPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, policy, records]
       properties:
         id:
@@ -5338,7 +5428,6 @@ components:
       enum: [biologicalSex, bloodType, dateOfBirth, fitzpatrickSkinType, wheelchairUse]
     AccountAttributeValue:
       type: object
-      additionalProperties: false
       required: [value, observedAt]
       properties:
         value:
@@ -5382,7 +5471,6 @@ components:
 
     ValidationDiagnostic:
       type: object
-      additionalProperties: false
       required: [severity, source, rule, path, message]
       properties:
         severity:
@@ -5422,7 +5510,6 @@ components:
 
     QuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, status, sha256, translationLanguages, contractVersion, contractRevision, executionCapability, diagnostics]
       properties:
         componentId:
@@ -5464,7 +5551,6 @@ components:
 
     StudyDraftValidation:
       type: object
-      additionalProperties: false
       required: [draftRevision, status, blockers, advisories, questionnaires, routes]
       properties:
         draftRevision:
@@ -5496,7 +5582,6 @@ components:
 
     StudyRouteValidation:
       type: object
-      additionalProperties: false
       required: [index, profile, sourceKind, requirement, availability]
       properties:
         index:
@@ -5526,7 +5611,6 @@ components:
 
     StudyAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, translationComplete, approved]
       properties:
         language:
@@ -5545,7 +5629,6 @@ components:
 
     StudyPublicationCandidate:
       type: object
-      additionalProperties: false
       description: Present only when the status is `valid`.
       required: [id, publicationRevision, bundleSha256, validatorIdentity, contractRevision, executionCapability, createdAt, expiresAt]
       properties:
@@ -5574,7 +5657,6 @@ components:
 
     StudyQuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, status, sha256, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -5756,7 +5838,6 @@ components:
 
     QuestionnaireScenarioReport:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, sha256, evaluator, graph, scenarios]
       properties:
         componentId:
@@ -5781,9 +5862,83 @@ components:
           items:
             $ref: '#/components/schemas/QuestionnaireScenarioResult'
 
-    QuestionnaireGraph:
+    QuestionnaireObservationPreviewInput:
       type: object
       additionalProperties: false
+      required: [item]
+      properties:
+        item:
+          type: array
+          maxItems: 512
+          description: Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioItem'
+
+    QuestionnaireObservationPreviewReport:
+      type: object
+      required: [componentId, draftRevision, sha256, guideRevision, observations]
+      properties:
+        componentId:
+          type: string
+          format: uuid
+        draftRevision:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 of the exact stored Questionnaire.
+        guideRevision:
+          type: string
+          description: Source revision of the pinned Grove FHIR guide.
+        observations:
+          type: array
+          description: One preview per extractable measurement, including panel components where declared.
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewReading'
+
+    QuestionnaireObservationPreviewReading:
+      type: object
+      required: [code]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        category:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+        valueBoolean:
+          type: boolean
+        valueCodeableConcept:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        component:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewComponent'
+
+    QuestionnaireObservationPreviewComponent:
+      type: object
+      required: [code, valueQuantity]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+
+    QuestionnaireObservationPreviewConcept:
+      type: object
+      properties:
+        coding:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioCoding'
+        text:
+          type: string
+
+    QuestionnaireGraph:
+      type: object
       required: [complete, nodes, edges, diagnostics]
       properties:
         complete:
@@ -5813,7 +5968,6 @@ components:
 
     QuestionnaireGraphNode:
       type: object
-      additionalProperties: false
       required: [path, repeats, required]
       properties:
         path:
@@ -5838,7 +5992,6 @@ components:
 
     QuestionnaireGraphEdge:
       type: object
-      additionalProperties: false
       required: [kind, from, to]
       properties:
         kind:
@@ -5855,7 +6008,6 @@ components:
 
     QuestionnaireCondition:
       type: object
-      additionalProperties: false
       required: [index, question]
       properties:
         index:
@@ -5871,7 +6023,6 @@ components:
 
     QuestionnaireScenarioResult:
       type: object
-      additionalProperties: false
       required: [name, complete, items, response, diagnostics]
       properties:
         name:
@@ -5903,7 +6054,6 @@ components:
 
     QuestionnaireScenarioItemState:
       type: object
-      additionalProperties: false
       required: [path, instance, state, reason, conditions]
       properties:
         path:
@@ -5960,7 +6110,6 @@ components:
 
     QuestionnaireScenarioConditionResult:
       type: object
-      additionalProperties: false
       required: [index, outcome, answers]
       properties:
         index:
@@ -6016,7 +6165,6 @@ components:
 
     StudyDelegation:
       type: object
-      additionalProperties: false
       required: [id, studyId, clientId, preset, operations, createdAt, expiresAt]
       properties:
         id:
@@ -6048,7 +6196,6 @@ components:
 
     StudyDelegationPage:
       type: object
-      additionalProperties: false
       required: [items]
       properties:
         items:
@@ -6062,7 +6209,6 @@ components:
 
     AuditActor:
       type: object
-      additionalProperties: false
       required: [issuer, subject]
       properties:
         issuer:
@@ -6072,7 +6218,6 @@ components:
 
     StudyAuditRecord:
       type: object
-      additionalProperties: false
       required: [id, occurredAt, actor, action, targetId, outcome, correlationId]
       properties:
         id:
@@ -6110,7 +6255,6 @@ components:
 
     StudyAuditPage:
       type: object
-      additionalProperties: false
       required: [studyId, records]
       properties:
         studyId:
@@ -6272,7 +6416,6 @@ components:
         the clinical attachment.
     RecordingTransferRegistration:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6300,7 +6443,6 @@ components:
           pattern: ^[0-9a-f]{64}$
     RecordingTransferReceipt:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6522,6 +6664,7 @@ components:
 
     CollectionOmissionReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Retention acknowledgement for one omission entry and its exact submitted targets.
@@ -6569,7 +6712,6 @@ components:
 
     StudyOmissionCount:
       type: object
-      additionalProperties: false
       required: [profile, sourceTypeIdentifier, kind, code, count]
       properties:
         profile:
@@ -6587,7 +6729,6 @@ components:
 
     StudyOmission:
       type: object
-      additionalProperties: false
       required: [omissionId, subject, origin, record, receivedAt]
       properties:
         omissionId:
@@ -6609,7 +6750,6 @@ components:
 
     StudyOmissionPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, total, counts, omissions]
       properties:
         id:
@@ -6676,6 +6816,7 @@ components:
 
     EventReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Durable custody acknowledgement for one source-record version or retraction, not a
@@ -6737,7 +6878,6 @@ components:
 
     StudyParticipantStatusPage:
       type: object
-      additionalProperties: false
       required: [studyId, computedAt, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6753,7 +6893,6 @@ components:
 
     StudyParticipantStatus:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, latestPublishedRevision, state]
       description: >
         Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
@@ -6774,7 +6913,6 @@ components:
 
     StudyParticipantConsentStatus:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, acceptedAt]
       properties:
         consentId: {type: string, format: uuid}
@@ -6783,7 +6921,6 @@ components:
 
     StudyParticipantTaskStatus:
       type: object
-      additionalProperties: false
       required: [watermark, computedThrough, due, completedDue, completed, completedOnTime, completedLate, missed, open, failed, excused, cancelled, upcoming]
       description: >
         Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment
@@ -6829,11 +6966,10 @@ components:
         cancelled: {type: integer}
         upcoming:
           type: integer
-          description: Assignments without outcome that are not yet due while the enrollment is open.
+          description: Assignments without outcome that are not yet due. After the enrollment ended or data collection closed, they count as cancelled.
 
     StudyParticipantCollectionStatus:
       type: object
-      additionalProperties: false
       required: [sourceKind, profile, requirement, expectedFrom, state, refusedRecords]
       description: >
         Delivery status of one expected data window. It describes what reached the study, not whether the
@@ -6856,10 +6992,10 @@ components:
           description: >
             `notExpected`: the window has not started or is empty, so no data is expected.
             `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure.
-            For an ended window, the participant app synchronized after its end or the provider was checked through it.
-            `delayed`: nothing was accepted, and either the window ended before the source synchronized or was
-            checked past its end, or the provider postponed collection of the stream. An open window becomes
-            delayed only through provider postponement.
+            For an ended window, the participant app synchronized after its end, the provider was checked through it,
+            or the study closed its data collection.
+            `delayed`: nothing was accepted, and the window ended before the source synchronized or was checked past
+            its end. An open window is never delayed.
             `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence
             over delivery while the window is not complete.
             `delivered`: at least one output of the window reached the study.
@@ -6872,7 +7008,7 @@ components:
             Present only with knownFailure. `sourceRevoked`: every participant app source of the window's
             repository was revoked before the window ended, or before the app synchronized past its end.
             `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot
-            collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`:
+            collect. `providerError`: the last attempt to collect from the connected account failed. `recordsRefused`:
             collection refused records of the window and none was accepted.
         lastDeliveryAt:
           type: string
@@ -6882,15 +7018,17 @@ components:
           type: string
           format: date-time
           description: >
-            Provider sources only. End of contiguous completed provider scan coverage of the window, measuring
-            scan progress, not proof that every expected sample exists.
+            Provider sources only. Everything the provider stored or changed for the window up to this time is accepted,
+            counted from when its collection began. It does not prove that every expected sample exists. Omitted once
+            the study closed its data collection.
+        history:
+          $ref: '#/components/schemas/ProviderHistoryState'
         refusedRecords:
           type: integer
           description: Records of the window that collection refused for this study's consent.
 
     StudyTaskPage:
       type: object
-      additionalProperties: false
       required: [studyId, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6902,7 +7040,6 @@ components:
 
     ParticipantTaskPage:
       type: object
-      additionalProperties: false
       required: [snapshotVersion, items, invalidated]
       properties:
         snapshotVersion: {type: integer, format: int64}
@@ -6919,7 +7056,6 @@ components:
 
     ParticipantTaskOccurrence:
       type: object
-      additionalProperties: false
       required: [id, enrollmentId, publicationId, revision, artifactId, bundleSha256, componentId, scheduleId, sha256, questionnaireCanonical, language, administrationLanguages, opensAt, dueAt, timeZone, notification, state, version, assignedAt, resultReferences]
       properties:
         id: {type: string, pattern: '^[0-9a-f]{64}$'}
@@ -6978,7 +7114,7 @@ components:
           enum: [assigned, completed, failed, cancelled]
           description: >
             An assigned occurrence whose cutoffAt has passed is missed. A response authored or a failure recorded
-            within the window may still arrive while the enrollment is open, and the occurrence then becomes
+            within the window may still arrive until the study closes data collection, and the occurrence then becomes
             completed or failed. An occurrence without cutoffAt has no deadline and is never missed. Completed occurrences carry the accepted receipt. A failed occurrence
             was attempted in its session but could not be completed. A cancelled occurrence remains in the
             stream with its statusReason.
@@ -6996,7 +7132,6 @@ components:
 
     TaskPerformanceWindow:
       type: object
-      additionalProperties: false
       required: [start]
       description: Performance period of the occurrence. Without an end, the occurrence has no deadline.
       properties:
@@ -7005,7 +7140,6 @@ components:
 
     TaskSession:
       type: object
-      additionalProperties: false
       required: [id, taskId, consentId, language, startedAt, subjectIdentifier, performanceWindow]
       properties:
         id: {type: string, format: uuid}
@@ -7018,7 +7152,6 @@ components:
 
     TaskSubjectIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       description: Study-scoped enrollment identifier for the Patient reference on the assignment and its result.
       properties:
@@ -7027,7 +7160,6 @@ components:
 
     TaskCompletionReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, consentId, revision, questionnaireSHA256, responseSHA256, language, authored, acceptedAt, performanceWindow, subjectIdentifier]
       properties:
         id: {type: string, format: uuid}
@@ -7047,7 +7179,6 @@ components:
 
     TaskFailureReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, version, failedAt]
       properties:
         id: {type: string, format: uuid}
@@ -7066,7 +7197,6 @@ components:
 
     ParticipantCollectionPlan:
       type: object
-      additionalProperties: false
       required: [enrollmentId, studyId, title, stateVersion, asOf, windows, studyExecution]
       properties:
         enrollmentId:
@@ -7111,7 +7241,6 @@ components:
 
     NativeCollectionReconciliationResponse:
       type: object
-      additionalProperties: false
       required: [instructions]
       properties:
         instructions:
@@ -7122,7 +7251,6 @@ components:
 
     NativeCollectionReconciliationInstruction:
       type: object
-      additionalProperties: false
       description: >
         Current online authority for one finite sweep of an ended, originally accepted
         window. It does not extend the enrollment's cached collection plan. Renewal
@@ -7202,7 +7330,6 @@ components:
 
     ConsentCollectionWindow:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, revision, start, requirements]
       properties:
         consentId:
@@ -7285,7 +7412,6 @@ components:
 
     CollectionPlanRequirement:
       type: object
-      additionalProperties: false
       description: Exact measurement scope retained for an accepted publication.
       required: [profile, sourceKind, sourceTypeIdentifier, start]
       properties:
@@ -7322,7 +7448,6 @@ components:
 
     CollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - profile
         - repositoryKind
@@ -7444,7 +7569,6 @@ components:
 
     SourceBusinessIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       properties:
         system:
@@ -7458,7 +7582,6 @@ components:
 
     ParticipantSource:
       type: object
-      additionalProperties: false
       description: >
         Server-assigned logical source shared by a participant's authorized
         installations for one native repository. Identifiers are not credentials
@@ -7499,7 +7622,6 @@ components:
             conversions and retain exact staged record bytes across retries.
         participantIdentifier:
           type: object
-          additionalProperties: false
           description: Complete FHIR Patient business identifier assigned to this participant within this deployment.
           required: [system, value]
           properties:
@@ -7518,7 +7640,6 @@ components:
 
     ParticipantSourceInstallation:
       type: object
-      additionalProperties: false
       required: [registrationID, sourceID, createdAt]
       properties:
         registrationID:
@@ -7537,7 +7658,6 @@ components:
 
     ParticipantSourceRegistration:
       type: object
-      additionalProperties: false
       required: [source, installation]
       properties:
         source:
@@ -7547,7 +7667,6 @@ components:
 
     ParticipantSourceIdentityRecovery:
       type: object
-      additionalProperties: false
       required: [registration, identityKeyBase64]
       properties:
         registration:
@@ -7639,7 +7758,7 @@ components:
 
     StudyDetailContent:
       type: object
-      description: Study detail fields in one language
+      description: Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
       properties:
@@ -7915,6 +8034,7 @@ components:
 
     StudyCreateInput:
       type: object
+      additionalProperties: false
       description: Request body for creating a new study
       required:
         - title
@@ -7936,6 +8056,7 @@ components:
 
     StudyPatchInput:
       type: object
+      additionalProperties: false
       description: Partial update for a study. All fields are optional.
       properties:
         enrollmentPeriod:
@@ -8131,7 +8252,6 @@ components:
 
     PublishedInstrument:
       type: object
-      additionalProperties: false
       required: [componentId, sha256, language, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -8155,7 +8275,6 @@ components:
 
     PublishedAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, approvalId, approvedAt]
       properties:
         language:
@@ -8195,6 +8314,7 @@ components:
 
     ComponentScheduleInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a component schedule
       required:
         - scheduleDefinition
@@ -8564,7 +8684,7 @@ components:
 
     InformationalContent:
       type: object
-      description: Content for a single locale in an informational component
+      description: Content for a single locale in an informational component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -8596,6 +8716,7 @@ components:
 
     InformationalComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating an informational component
       required:
         - name
@@ -8644,7 +8765,7 @@ components:
 
     QuestionnaireComponentInput:
       type: object
-      description: Request body for creating or updating a questionnaire component
+      description: Request body for creating or updating a questionnaire component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - name
         - data
@@ -8689,7 +8810,6 @@ components:
 
     QuestionnaireLanguageApproval:
       type: object
-      additionalProperties: false
       required: [id, componentId, sha256, language, approvedAt]
       properties:
         id:
@@ -8819,7 +8939,7 @@ components:
 
     HealthDataComponentData:
       type: object
-      description: A health data component for collecting health metrics
+      description: A health data component for collecting health metrics. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - sampleTypes
       properties:
@@ -8837,6 +8957,7 @@ components:
 
     HealthDataComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a health data component
       required:
         - name
@@ -8967,7 +9088,6 @@ components:
 
     StudyLifecycleState:
       type: object
-      additionalProperties: false
       required: [studyId, version, stateTag, recruitment, execution, archived]
       properties:
         studyId:
@@ -9021,7 +9141,6 @@ components:
 
     StudyLifecycleTransition:
       type: object
-      additionalProperties: false
       required: [id, version, command, reason, occurredAt]
       properties:
         id:
@@ -9044,7 +9163,6 @@ components:
 
     StudyLifecycleTransitionReceipt:
       type: object
-      additionalProperties: false
       required: [transition, state]
       properties:
         transition:
@@ -9054,7 +9172,6 @@ components:
 
     StudyLifecycleHistory:
       type: object
-      additionalProperties: false
       required: [state, transitions]
       properties:
         state:
@@ -9119,7 +9236,7 @@ components:
 
     ConsentContent:
       type: object
-      description: Localized consent form content (title and markdown body)
+      description: Localized consent form content (title and markdown body). Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -9209,7 +9326,6 @@ components:
 
     RevisionOffer:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, currentBundleSha256, enrollmentStateVersion, enrollmentETag, reconsentRequired]
       properties:
         enrollmentId:
@@ -9278,7 +9394,6 @@ components:
 
     RevisionCapabilities:
       type: object
-      additionalProperties: false
       required: [definitionSchemaVersion, executionCapability]
       properties:
         definitionSchemaVersion:
@@ -9432,7 +9547,6 @@ components:
           maxLength: 30
     GroupInferenceRoute:
       type: object
-      additionalProperties: false
       required: [routeId, model, routeGeneration, evidenceSHA256]
       properties:
         routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9454,7 +9568,6 @@ components:
 
     PlatformInferenceRoutes:
       type: object
-      additionalProperties: false
       required: [routes, defaultSettings]
       properties:
         defaultSettings: {$ref: '#/components/schemas/PlatformInferenceDefault'}
@@ -9462,7 +9575,6 @@ components:
           type: array
           items:
             type: object
-            additionalProperties: false
             required: [routeId, routeGeneration, routeRevision, evidenceSHA256, model, active]
             properties:
               routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9506,7 +9618,6 @@ components:
 
     PlatformInferenceCredentialMetadata:
       type: object
-      additionalProperties: false
       required: [id, label, route, revoked]
       properties:
         id: {type: string, format: uuid}
@@ -9552,7 +9663,6 @@ components:
 
     PlatformInferenceCredentialAssignmentMetadata:
       type: object
-      additionalProperties: false
       required: [id, groupId]
       properties:
         id: {type: string, format: uuid}
@@ -9560,7 +9670,6 @@ components:
 
     PlatformInferenceDefault:
       type: object
-      additionalProperties: false
       required: [revision]
       properties:
         revision: {type: string, format: uuid}
@@ -9577,7 +9686,6 @@ components:
 
     PlatformInferenceDefaultTeamPage:
       type: object
-      additionalProperties: false
       required: [defaultRevision, teams]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9593,7 +9701,6 @@ components:
 
     PlatformInferenceDefaultTeam:
       type: object
-      additionalProperties: false
       required: [groupId, name, grantSequence, eligible]
       properties:
         groupId: {type: string, format: uuid}
@@ -9612,7 +9719,6 @@ components:
 
     PlatformInferenceDefaultEligibility:
       type: object
-      additionalProperties: false
       required: [defaultRevision, grantSequence, eligible]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9686,7 +9792,6 @@ components:
 
     GroupInferenceCredentialAssignment:
       type: object
-      additionalProperties: false
       required: [id, versionId, label]
       properties:
         id: {type: string, format: uuid}
@@ -9695,7 +9800,6 @@ components:
 
     InferenceCredentialSelection:
       type: object
-      additionalProperties: false
       required: [supportsTeamOwnedCredential, choices]
       properties:
         supportsTeamOwnedCredential:
@@ -9718,13 +9822,11 @@ components:
 
     InferenceCredentialSelectionEpoch:
       type: object
-      additionalProperties: false
       properties:
         credentialSelectionId: {type: string, format: uuid}
 
     InferenceConnectionMetadata:
       type: object
-      additionalProperties: false
       required: [connectionId, routeId, label, status]
       properties:
         connectionId: {type: string, format: uuid}
@@ -9813,7 +9915,6 @@ components:
 
     InferencePolicyApproval:
       type: object
-      additionalProperties: false
       required: [approvalId, purpose, routeGeneration, routeRevision, evidenceSHA256, validFrom, validUntil]
       properties:
         approvalId: {type: string, format: uuid}
@@ -9826,7 +9927,6 @@ components:
 
     InferenceConnectionCheckResult:
       type: object
-      additionalProperties: false
       required: [outcome]
       properties:
         outcome:
@@ -9902,6 +10002,8 @@ components:
       description: >
         A proposed questionnaire with its citations and synthetic scenarios. The request body is at
         most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        A request that adds members to the proposal, its citations or scenarios is rejected; stored and
+        response proposals may carry members a later version adds.
       required: [componentId, instrument, citations, unresolved, scenarios]
       properties:
         componentId: {type: string, format: uuid}
@@ -9913,9 +10015,14 @@ components:
           maxItems: 256
           items:
             type: object
-            required: [linkId, language, location, quote]
+            required: [language, location, quote]
             properties:
-              linkId: {type: string}
+              linkId:
+                type: string
+                description: Item linkId for an item or option citation. Omit when supplying a path.
+              path:
+                type: string
+                description: Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
               option:
                 type: string
                 description: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
@@ -9924,7 +10031,7 @@ components:
               quote:
                 type: string
                 description: >
-                  The item's text or the option's display in this language, byte for byte, as it appears in the
+                  The cited wording in this language, byte for byte, as it appears in the
                   passage at `location`.
         unresolved:
           type: array

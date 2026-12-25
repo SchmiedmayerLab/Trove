@@ -14,6 +14,7 @@ struct ParticipantTaskList: View {
 
     @Environment(TroveAPIModule.self) private var api
     @State private var snapshot: TroveAPIModule.ParticipantTaskSnapshot?
+    @State private var unsent: [Components.Schemas.ParticipantTaskOccurrence] = []
     @State private var isRefreshing = false
     @State private var refreshFailed = false
 
@@ -27,18 +28,11 @@ struct ParticipantTaskList: View {
                 if items.isEmpty {
                     ContentUnavailableView("No Tasks", systemImage: "checklist")
                 }
-                ForEach(items, id: \.id) { assignment in
-                    NavigationLink {
-                        ParticipantQuestionnaireTask(assignment: assignment, study: study.study)
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text("Questionnaire")
-                            Text(assignment.dueAt, format: .dateTime)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                rows(items)
+            } else if !unsent.isEmpty {
+                Text("Collection for this study stopped. No receipt is saved for these responses.")
+                    .foregroundStyle(.secondary)
+                rows(unsent)
             } else if isRefreshing {
                 ProgressView()
             } else {
@@ -48,6 +42,7 @@ struct ParticipantTaskList: View {
         .navigationTitle("Study Tasks")
         .task(id: api.sessionSnapshot) {
             snapshot = nil
+            unsent = []
             refreshFailed = false
             await loadCachedTasks()
             await refresh()
@@ -58,12 +53,31 @@ struct ParticipantTaskList: View {
         }
     }
 
+    private func rows(_ items: [Components.Schemas.ParticipantTaskOccurrence]) -> some View {
+        ForEach(items, id: \.id) { assignment in
+            NavigationLink {
+                ParticipantQuestionnaireTask(assignment: assignment, study: study.study)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text("Questionnaire")
+                    Text("Due \(assignment.dueAt, format: .dateTime)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private func loadCachedTasks() async {
         guard let session = api.sessionSnapshot else {
             return
         }
         let cached = try? await api.cachedParticipantTasks(enrollment: study.enrollment, for: session)
-        if !Task.isCancelled, api.sessionSnapshot == session { snapshot = cached }
+        let notSent = cached == nil ? (try? await api.unsentParticipantTasks(enrollment: study.enrollment, for: session)) ?? [] : []
+        if !Task.isCancelled, api.sessionSnapshot == session {
+            snapshot = cached
+            unsent = notSent
+        }
     }
 
     private func refresh() async {
@@ -86,8 +100,10 @@ struct ParticipantTaskList: View {
                 return
             }
             switch error {
+            case DeliveryJournalError.sourceRevoked:
+                await loadCachedTasks()
             case TroveAPIModule.ParticipantTasksError.rejected(401), TroveAPIModule.ParticipantTasksError.rejected(403),
-                 TroveAPIModule.ParticipantTasksError.rejected(404), DeliveryJournalError.sourceRevoked:
+                 TroveAPIModule.ParticipantTasksError.rejected(404):
                 snapshot = nil
             default:
                 break

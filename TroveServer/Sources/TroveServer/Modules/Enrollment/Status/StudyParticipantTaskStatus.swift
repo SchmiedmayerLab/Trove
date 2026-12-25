@@ -52,7 +52,7 @@ extension StudyParticipantStatusProjection {
             let consent = acceptance.consentID.uuidString.lowercased()
             return "(CAST(\(bind: publication) AS TEXT), CAST(\(bind: consent) AS TEXT), CAST(\(bind: acceptance.revision) AS INTEGER))"
         }
-        // Enrollment end and closed data collection both end the task stream; closure stamps its removals without a version.
+        // The enrollment end and closed data collection both end the counted period. Only closure removes the work, without a version.
         let endedAt = [enrollment.endsAt, lifecycle.collectionClosedAt].compactMap(\.self).filter { $0 <= now }.min()
         let asOf = endedAt ?? now
         // Work scheduled at or after the end is never due.
@@ -98,7 +98,7 @@ extension StudyParticipantStatusProjection {
         )
     }
 
-    /// Counts normalized assignment columns and immutable outcomes in one set-based pass. Enrollment closure stamps
+    /// Counts normalized assignment columns and immutable outcomes in one set-based pass. Study closure stamps
     /// removal time without assigning removal versions. Only a versioned removal can supersede an earlier terminal outcome.
     private func taskAggregate(
         adoptionRows: [SQLQueryString],

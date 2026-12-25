@@ -21,6 +21,31 @@ struct StudyDataQuery: Sendable {
         case history
     }
 
+    struct ObservationFilter: Sendable {
+        struct Coding: Sendable {
+            let system: String
+            let code: String
+        }
+
+        var repository: SourceRepositoryKind?
+        var coding: Coding?
+
+        func predicate(on sql: any SQLDatabase) -> SQLQueryString {
+            let collation = sql.dialect.name == "sqlite" ? "BINARY" : "C"
+            var predicate: SQLQueryString = "n.resource_type = 'Observation'"
+            if let repository {
+                predicate = "\(predicate) AND s.repository_kind = \(bind: repository.rawValue)"
+            }
+            if let coding {
+                predicate = """
+                    \(predicate) AND f.code_system COLLATE \(ident: collation) = \(bind: coding.system)
+                    AND f.code COLLATE \(ident: collation) = \(bind: coding.code)
+                    """
+            }
+            return predicate
+        }
+    }
+
     struct Output: Codable, Sendable, Equatable {
         let nodeID: UUID
         let eventID: UUID
@@ -50,6 +75,13 @@ struct StudyDataQuery: Sendable {
     struct Page: Sendable {
         let outputs: [Output]
         let nextBefore: UUID?
+        let filter: ObservationFilter?
+
+        init(outputs: [Output], nextBefore: UUID?, filter: ObservationFilter? = nil) {
+            self.outputs = outputs
+            self.nextBefore = nextBefore
+            self.filter = filter
+        }
     }
 
     static let maximumPageOutputs = 1024
@@ -60,12 +92,17 @@ struct StudyDataQuery: Sendable {
     /// exact study/version view; withdrawal, retraction or supersession can require a fresh page.
     /// Newly attributed old events may also require restarting from the first page.
     /// Page limits count records; a complete workout is never split across pages.
-    func page(studyID: UUID, versions: Versions = .current, before: UUID? = nil, limit: Int = 50) async throws -> Page {
+    func page(
+        studyID: UUID, versions: Versions = .current, before: UUID? = nil, limit: Int = 50, filter: ObservationFilter? = nil
+    ) async throws -> Page {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Study data page limit must be between 1 and 100") }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let selected = filter?.predicate(on: sql) ?? "TRUE"
         var boundary: SQLQueryString = ""
         if let before {
-            let anchor = try await sql.raw(Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "n.id = \(bind: before)"))
+            let anchor = try await sql.raw(Self.eligibleOutputs(
+                studyID: studyID, versions: versions, on: sql, matching: "\(selected) AND n.id = \(bind: before)"
+            ))
                 .first()
             guard anchor != nil else { throw ServerError.badRequest("Invalid study data page cursor") }
             // Compare stored timestamps in SQL; converting the cursor timestamp to Date can lose precision.
@@ -76,7 +113,10 @@ struct StudyDataQuery: Sendable {
         // runs of retracted or superseded outputs, not to the study's eligible set. Grouping in the same query as the
         // ordering lets PostgreSQL group in index order instead of sorting every group first.
         let perEvent = Self.eligibleOutputs(
-            studyID: studyID, versions: versions, on: sql, matching: "g.received_at = walk.received_at AND g.event_id = walk.event_id"
+            studyID: studyID,
+            versions: versions,
+            on: sql,
+            matching: "\(selected) AND g.received_at = walk.received_at AND g.event_id = walk.event_id"
         )
         let count: SQLQueryString = "(SELECT COUNT(*) FROM (\(perEvent)) outputs)"
         let groups = try await sql.raw("""
@@ -97,13 +137,14 @@ struct StudyDataQuery: Sendable {
             eventIDs.append(try group.decode(column: "event_id", as: UUID.self))
         }
         guard !eventIDs.isEmpty else {
-            return .init(outputs: [], nextBefore: nil)
+            return .init(outputs: [], nextBefore: nil, filter: filter)
         }
         let outputs = try await Self.outputs(
-            Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "n.event_id IN (\(binds: eventIDs))"), on: sql
+            Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "\(selected) AND n.event_id IN (\(binds: eventIDs))"),
+            on: sql
         )
         guard outputs.count == outputCount else { throw ServerError.conflict("Study data changed; restart from the first page") }
-        return .init(outputs: outputs, nextBefore: groups.count > eventIDs.count ? outputs.last?.nodeID : nil)
+        return .init(outputs: outputs, nextBefore: groups.count > eventIDs.count ? outputs.last?.nodeID : nil, filter: filter)
     }
 
     /// The outputs of capture events in capture order, as eligible in the transaction's current view.

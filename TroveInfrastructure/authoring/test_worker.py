@@ -190,6 +190,58 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(worker.extract("docx", source), expected)
         self.check_linux_child("docx", source, expected)
 
+    def test_docx_repeated_group_keeps_every_repetition_in_order(self):
+        def paragraph(text):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        def row(*cells):
+            return "<w:tr>" + "".join(f"<w:tc>{paragraph(cell)}</w:tc>" for cell in cells) + "</w:tr>"
+
+        questions = ("Age? / Alter?", "Relationship to you? / Beziehung zu Ihnen?")
+        medication = ("Name of the medication? / Name des Medikaments?",
+                      "Doses per day? Once or Twice / Dosen pro Tag? Einmal oder Zweimal")
+        source = document(body(
+            paragraph("Household members / Haushaltsmitglieder")
+            + paragraph("Repeat for each person. / Für jede Person wiederholen.")
+            + "<w:tbl>" + row("Person 1", *questions) + row("Person 2", *questions) + "</w:tbl>"
+            + paragraph("Medication 1 / Medikament 1") + "".join(paragraph(text) for text in medication) + "<w:p/>"
+            + paragraph("Medication 2 / Medikament 2") + "".join(paragraph(text) for text in medication)))
+        expected = [{"location": f"word/document.xml#p{index}", "text": text} for index, text in (
+            (1, "Household members / Haushaltsmitglieder"),
+            (2, "Repeat for each person. / Für jede Person wiederholen."),
+            (3, "Person 1"), (4, questions[0]), (5, questions[1]),
+            (6, "Person 2"), (7, questions[0]), (8, questions[1]),
+            (9, "Medication 1 / Medikament 1"), (10, medication[0]), (11, medication[1]),
+            (13, "Medication 2 / Medikament 2"), (14, medication[0]), (15, medication[1]),
+        )]
+        self.assertEqual(worker.extract("docx", source), expected)
+        self.check_linux_child("docx", source, expected)
+        if sys.platform == "linux":
+            status, payload = request("docx", source)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload), expected)
+
+    def test_pdf_repeated_group_keeps_every_repetition_in_order(self):
+        def page(label):
+            return b"".join(b"BT /F1 12 Tf 20 %d Td (%s) Tj ET " % (y, text) for y, text in (
+                (170, label), (110, b"Age? / Alter?"), (50, b"Sex? / Geschlecht?")))
+
+        source = pdf(page(b"Member 1 / Mitglied 1"), page(b"Member 2 / Mitglied 2"))
+        passages = worker.extract("pdf", source)
+        self.assertEqual([(p["location"].split(":bbox:")[0], p["text"]) for p in passages], [
+            ("page:1:block:1", "Member 1 / Mitglied 1"), ("page:1:block:2", "Age? / Alter?"),
+            ("page:1:block:3", "Sex? / Geschlecht?"),
+            ("page:2:block:1", "Member 2 / Mitglied 2"), ("page:2:block:2", "Age? / Alter?"),
+            ("page:2:block:3", "Sex? / Geschlecht?"),
+        ])
+        self.assertEqual(len({p["location"] for p in passages}), len(passages))
+        self.assertEqual(worker.extract("pdf", source), passages)
+        self.check_linux_child("pdf", source, passages)
+        if sys.platform == "linux":
+            status, payload = request("pdf", source)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload), passages)
+
     def test_docx_rejects_malformed_package_relationships(self):
         duplicate = MAIN_RELATIONSHIP.replace("rId1", "rId2")
         cases = {

@@ -19,10 +19,44 @@ import ZIPFoundation
 
 
 actor PublicationStorage: BufferedTestObjectStorageProvider {
+    enum Operation: Equatable, Sendable {
+        case upload(String)
+        case download(String)
+        case delete(String)
+        case list(String)
+        case ensureBucket
+        case shutdown
+    }
+
+    struct Snapshot: Equatable, Sendable {
+        let keys: Set<String>
+        let operations: [Operation]
+    }
+
     private var objects: [String: Data] = [:]
     private var nextUpload: (@Sendable () async throws -> Void)?
-    private(set) var uploads: [String] = []
-    private(set) var downloads: [String] = []
+    private var operations: [Operation] = []
+    var uploads: [String] {
+        operations.compactMap {
+            guard case .upload(let key) = $0 else {
+                return nil
+            }
+            return key
+        }
+    }
+
+    var downloads: [String] {
+        operations.compactMap {
+            guard case .download(let key) = $0 else {
+                return nil
+            }
+            return key
+        }
+    }
+
+    func snapshot() -> Snapshot {
+        .init(keys: Set(objects.keys), operations: operations)
+    }
 
     func afterNextUpload(_ action: @escaping @Sendable () async throws -> Void) {
         nextUpload = action
@@ -30,22 +64,30 @@ actor PublicationStorage: BufferedTestObjectStorageProvider {
 
     func uploadBuffered(data: Data, key: String, contentType: String) async throws {
         objects[key] = data
-        uploads.append(key)
+        operations.append(.upload(key))
         let action = nextUpload
         nextUpload = nil
         try await action?()
     }
 
     func downloadBuffered(key: String, maximumBytes: Int = 50 * 1024 * 1024) throws -> Data {
-        downloads.append(key)
+        operations.append(.download(key))
         guard let data = objects[key] else { throw ServerError.notFound("Synthetic object not found") }
         return data
     }
 
-    func ensureBucketExists() {}
-    func delete(key: String) { objects.removeValue(forKey: key) }
-    func keys(prefix: String) async throws -> [String] { objects.keys.filter { $0.hasPrefix(prefix) } }
-    func shutdown() {}
+    func ensureBucketExists() { operations.append(.ensureBucket) }
+    func delete(key: String) {
+        operations.append(.delete(key))
+        objects.removeValue(forKey: key)
+    }
+
+    func keys(prefix: String) async throws -> [String] {
+        operations.append(.list(prefix))
+        return objects.keys.filter { $0.hasPrefix(prefix) }
+    }
+
+    func shutdown() { operations.append(.shutdown) }
 }
 
 
@@ -238,14 +280,19 @@ struct PublicationSnapshotIntegrationTests {
         }
     }
 
-    @Test
-    func failedStorageDoesNotPublishRevision() async throws {
-        let storage = PublicationStorage()
-        try await PublicationWorkflowFixtures.withApp(storageProvider: storage) { app, token in
+    @Test(arguments: StorageFault.allCases)
+    func aPublicationTheStorageDidNotKeepCanBeRepeated(fault: StorageFault) async throws {
+        try await PublicationWorkflowFixtures.withApp(storageProvider: ConsentEvidenceStorage(fault: fault)) { app, token in
             let study = try await Self.study(on: app)
-            await storage.afterNextUpload { throw ServerError.internalServerError("Synthetic storage interruption") }
-            #expect(try await PublicationWorkflowFixtures.validate(study.requireId(), app: app, token: token).status == .internalServerError)
+            let studyID = try study.requireId()
+            #expect(try await PublicationWorkflowFixtures.validate(studyID, app: app, token: token).status == .serviceUnavailable)
+            // The repeat states the same draft revision.
+            #expect(try await Study.find(studyID, on: app.db)?.draftRevision == study.draftRevision)
+            #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)
+
+            #expect(try await PublicationWorkflowFixtures.publish(studyID, app: app, token: token).status == .created)
+            #expect(try await PublishedStudy.query(on: app.db).count() == 1)
         }
     }
 
@@ -323,6 +370,8 @@ extension PublicationSnapshotIntegrationTests {
             let published = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 1)
             let language = try #require(LanguageTag(rawValue: "en-US"))
             let service = app.grove[PublishedStudyService.self]
+            let boundSubject = try StudyDataIdentifiers(studyID: studyID).subject(enrollmentID: UUID())
+            let subject = Components.Schemas.TaskSubjectIdentifier(system: boundSubject.system.rawValue, value: boundSubject.value)
             for (publicationID, artifactID) in [(UUID(), published.artifactID), (try published.requireId(), UUID())] {
                 let instrument = PublishedStudyService.TaskInstrument(
                     studyID: studyID,
@@ -334,11 +383,11 @@ extension PublicationSnapshotIntegrationTests {
                     sha256: FHIRValidationClient.digest(Data())
                 )
                 await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: Data())
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, subject: subject, response: Data())
                 } throws: { ($0 as? ServerError)?.status == .internalServerError }
                 let oversized = Data(repeating: 0, count: FHIRValidationClient.maximumBytes + 1)
                 await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: oversized)
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, subject: subject, response: oversized)
                 } throws: { ($0 as? ServerError)?.status == .contentTooLarge }
             }
             #expect(await storage.downloads.isEmpty)

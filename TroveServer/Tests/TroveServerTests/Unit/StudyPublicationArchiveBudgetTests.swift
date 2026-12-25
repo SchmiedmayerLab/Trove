@@ -6,22 +6,20 @@
 // SPDX-License-Identifier: MIT
 //
 
-#if TROVE_TEST_PARTICIPANT_ARCHIVE
 import Fluent
 import Foundation
 import GroveLocalization
 import Testing
 import TroveAPIServer
-import TroveParticipant
 @testable import TroveServer
 import ZIPFoundation
 
 
+/// The participant package tests the same limit when it opens an archive, in `StudyBundleStoreTests`.
 struct StudyPublicationArchiveBudgetTests {
-    @Test("The participant cache opens a server archive at the expanded limit")
-    func publicationArchiveBudgetRoundTrip() async throws {
+    @Test
+    func publicationArchiveIsLimitedByItsExpandedSize() throws {
         let study = try makeStudy()
-        let studyID = try study.requireId()
 
         func publish(explanationBytes: Int) throws -> StudyBundleService.Publication {
             var details = study.details.source
@@ -40,18 +38,6 @@ struct StudyPublicationArchiveBudgetTests {
         let publication = try publish(explanationBytes: explanationBytes)
         #expect(try expandedBytes(publication.bundle) == PublicationArchiveBudget.maximumExpandedBytes)
         #expect(publication.bundle.count < PublicationArchiveBudget.maximumZIPBytes)
-
-        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let bytes = publication.bundle
-        let account = StudyBundleStore.Account(issuer: try #require(URL(string: "https://identity.example.test")), subject: "participant")
-        let acknowledgment = try StudyBundleStore.Acknowledgment(
-            studyID: studyID, revision: 1, bundleSHA256: ArtifactStore.digest(bytes)
-        )
-        let store = StudyBundleStore(root: root, deploymentNamespace: UUID()) { _, _ in bytes }
-        let installed = try await store.install(for: account, acknowledgment: acknowledgment)
-        let savedZIP = installed.bundleUrl.deletingLastPathComponent().appending(component: "bundle.zip")
-        #expect(try Data(contentsOf: savedZIP) == bytes)
 
         #expect {
             try publish(explanationBytes: explanationBytes + 1)
@@ -87,4 +73,3 @@ struct StudyPublicationArchiveBudgetTests {
         return study
     }
 }
-#endif

@@ -13,6 +13,10 @@ public struct ParticipantTaskForm: View {
         case uploadAvailable
         case outcomeRecorded
         case closed
+        /// The study closed data collection without receiving the response.
+        case notSent
+        /// Collection stopped, and it is unknown whether the study received the response.
+        case unconfirmed
     }
 
     public enum Status {
@@ -100,7 +104,14 @@ public struct ParticipantTaskForm: View {
 
     @ViewBuilder
     private func pendingOutcome(_ pending: PendingStatus) -> some View {
-        statusLabel("Saved on this device", image: "checkmark.circle")
+        switch pending {
+        case .uploadAvailable, .outcomeRecorded, .closed:
+            statusLabel("Saved on this device", image: "checkmark.circle")
+        case .notSent:
+            statusLabel("Not sent", image: "exclamationmark.circle")
+        case .unconfirmed:
+            statusLabel("Receipt couldn’t be confirmed", image: "questionmark.circle")
+        }
         switch pending {
         case .uploadAvailable:
             Button { onAction(.upload) } label: { Text("Upload Now", bundle: .module) }
@@ -109,6 +120,10 @@ public struct ParticipantTaskForm: View {
             Text("The study has recorded an outcome.", bundle: .module)
         case .closed:
             Text("This task is closed.", bundle: .module)
+        case .notSent:
+            Text("The study closed this task or its data collection before it received this response.", bundle: .module)
+        case .unconfirmed:
+            Text("Collection for this study stopped before the app could confirm whether the study received this response.", bundle: .module)
         }
     }
 

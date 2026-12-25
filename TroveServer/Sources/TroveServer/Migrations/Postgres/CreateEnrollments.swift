@@ -81,6 +81,7 @@ struct CreateEnrollments: AsyncMigration {
                 .field("ends_at", .datetime)
                 .field("withdrawn_at", .datetime)
                 .field("participation_data", .json, .required)
+                .field("task_closure_base", .int64)
                 .timestamps()
                 .unique(on: "participant_id", "study_id")
                 .unique(on: "invitation_code_id")

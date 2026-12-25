@@ -14,7 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 class IngestionVerifierTests(unittest.TestCase):
     def test_authority_schema_matches_registered_migrations(self):
         registration = (ROOT / "TroveServer/Sources/TroveServer/Migrations/Postgres/PostgresMigrations.swift").read_text()
-        expected = re.findall(r"app\.migrations\.add\((\w+)\(\)\)", registration)
+        # The default Compose schema excludes the opt-in finalization migration.
+        optional = re.search(
+            r"if taskObservationFinalization \{\s*app\.migrations\.add\(CreateTaskObservationFinalization\(\)\)\s*\}",
+            registration,
+        )
+        self.assertIsNotNone(optional)
+        default_registration = registration.replace(optional.group(), "", 1)
+        expected = re.findall(r"app\.migrations\.add\((\w+)\(", default_registration)
         self.assertTrue(expected)
         script = (ROOT / "TroveInfrastructure/docker/verify-timescale.sh").read_text()
         names = re.findall(r"'TroveServer\.(\w+)'", script)

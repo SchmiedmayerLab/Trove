@@ -18,6 +18,9 @@ struct CreateAuditEvents: AsyncMigration {
         case retainedHistory
     }
 
+    /// Reserves task observation accept and grant audits to the PostgreSQL finalization writer.
+    var taskObservationFinalization = false
+
     func prepare(on database: any Database) async throws {
         // Fluent does not supply an outer migration transaction. Never leave a
         // partially created table without its append-only guards after failure.
@@ -40,7 +43,11 @@ struct CreateAuditEvents: AsyncMigration {
                 .run()
             if isPostgres {
                 try await preparePostgresGuards(on: sql)
+                if taskObservationFinalization {
+                    try await Self.fenceTaskObservationAudits(on: sql)
+                }
             } else {
+                guard !taskObservationFinalization else { throw AuditError.unsupportedDatabase }
                 try await prepareSQLiteGuards(on: sql)
             }
         }
@@ -138,6 +145,9 @@ struct CreateAuditEvents: AsyncMigration {
             try await transaction.schema("audit_events").delete()
             if transaction is any PostgresDatabase {
                 try await sql.raw("DROP FUNCTION trove_reject_audit_mutation()").run()
+                if taskObservationFinalization {
+                    try await sql.raw("DROP FUNCTION public.trove_fence_task_observation_audit()").run()
+                }
             }
         }
     }
@@ -212,4 +222,45 @@ struct CreateAuditEvents: AsyncMigration {
             """)
             .run()
     }
+}
+
+
+extension CreateAuditEvents {
+    private static func fenceTaskObservationAudits(on sql: any SQLDatabase) async throws {
+        try await sql.raw(fenceAudit).run()
+        try await sql.raw("REVOKE ALL ON FUNCTION public.trove_fence_task_observation_audit() FROM PUBLIC").run()
+        try await sql.raw("""
+            CREATE TRIGGER task_observation_audit_admission BEFORE INSERT ON public.audit_events FOR EACH ROW
+            WHEN (NEW.action IN ('clinical.event.accepted', 'study.data.granted'))
+            EXECUTE FUNCTION public.trove_fence_task_observation_audit()
+            """)
+            .run()
+        try await sql.raw("ALTER TABLE public.audit_events ENABLE ALWAYS TRIGGER task_observation_audit_admission").run()
+    }
+}
+
+
+extension CreateAuditEvents {
+    private static let fenceAudit: SQLQueryString = """
+        CREATE FUNCTION public.trove_fence_task_observation_audit() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+        BEGIN
+            IF current_user = 'trove_task_finalization_owner_draft' AND session_user = 'trove_task_finalization_worker_draft' THEN
+                RETURN NEW;
+            END IF;
+            IF (NEW.action = 'clinical.event.accepted' AND (
+                EXISTS (
+                    SELECT 1 FROM public.source_bindings s WHERE s.id = NEW.source_binding_id AND s.kind = 'task-response-worker'
+                ) OR EXISTS (
+                    SELECT 1 FROM public.clinical_events h JOIN public.source_bindings s ON s.id = h.source_id
+                    WHERE h.id = NEW.target_id AND s.kind = 'task-response-worker'
+                )
+            )) OR (NEW.action = 'study.data.granted' AND EXISTS (
+                SELECT 1 FROM public.study_data_grants g JOIN public.source_bindings s ON s.id = g.source_id
+                WHERE g.id = NEW.target_id AND s.kind = 'task-response-worker'
+            )) THEN RAISE EXCEPTION 'Task observation audit requires the bound writer' USING ERRCODE = '23514'; END IF;
+            RETURN NEW;
+        END;
+        $$
+        """
 }

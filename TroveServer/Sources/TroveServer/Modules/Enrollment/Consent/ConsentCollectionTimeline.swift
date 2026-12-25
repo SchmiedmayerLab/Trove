@@ -31,18 +31,38 @@ enum ConsentCollectionTimeline {
 
     /// Caller holds the enrollment lock until it finishes using this snapshot.
     static func load(enrollment: Enrollment, on database: any Database, asOf: Date) async throws -> [Window] {
+        let records = try await records(of: [enrollment.requireID()], limit: maximumAcceptances + 1, on: database)
+        return try windows(records, of: enrollment, asOf: asOf)
+    }
+
+    /// Reads the histories of several enrollments with one statement, under the same condition.
+    static func load(enrollments: [Enrollment], on database: any Database, asOf: Date) async throws -> [UUID: [Window]] {
+        let limit = enrollments.count * (maximumAcceptances + 1)
+        let records = try await records(of: enrollments.map { try $0.requireID() }, limit: limit, on: database)
+        let histories = Dictionary(grouping: records, by: \.$enrollment.id)
+        return try Dictionary(uniqueKeysWithValues: enrollments.map { enrollment in
+            let id = try enrollment.requireID()
+            return try (id, windows(histories[id] ?? [], of: enrollment, asOf: asOf))
+        })
+    }
+
+    private static func records(of enrollments: [UUID], limit: Int, on database: any Database) async throws -> [EnrollmentConsent] {
         guard database.inTransaction else { throw ServerError.unexpectedError }
-        let records = try await EnrollmentConsent.query(on: database)
-            .filter(\.$enrollment.$id == enrollment.requireID())
+        return try await EnrollmentConsent.query(on: database)
+            .filter(\.$enrollment.$id ~~ enrollments)
             .field(\.$id)
+            .field(\.$enrollment.$id)
             .field(\.$revision)
             .field(\.$acceptedEnrollmentVersion)
             .field(\.$createdAt)
             .field(\.$presentationProof)
             .field(\.$collectionScope)
             .sort(\.$acceptedEnrollmentVersion, .ascending)
-            .range(..<(maximumAcceptances + 1))
+            .range(..<limit)
             .all()
+    }
+
+    private static func windows(_ records: [EnrollmentConsent], of enrollment: Enrollment, asOf: Date) throws -> [Window] {
         let acceptances = try records.map { record in
             guard let acceptedAt = record.createdAt else { throw inconsistent }
             return Acceptance(

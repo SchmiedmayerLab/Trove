@@ -35,7 +35,8 @@ final class StudyExportRecordIndex: Sendable {
 
     func insert(count: Int, under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
         let execution = StudyExportExecution(sql: sql)
-        guard try await execution.renew(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
+        // The heartbeat renews the lease on its own connection while this index is written, so nothing here locks the execution.
+        guard try await execution.holds(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
         try await sql.raw("""
             INSERT INTO study_export_index_builds (job_id, attempt_id) VALUES (\(bind: lease.jobID), \(bind: lease.attemptID))
             """)
@@ -45,18 +46,11 @@ final class StudyExportRecordIndex: Sendable {
         let encoder = JSONEncoder()
         // Match the compact API JSON. Members and their outputs contain no Date fields.
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let clock = ContinuousClock()
-        var renewAfter = clock.now + .seconds(30)
         var batch: SQLQueryString = ""
         var batchRows = 0
         var batchBytes = 0
         for ordinal in 0..<count {
             try Task.checkCancellation()
-            // The first renewal acquired this job's write lock until the transaction ends.
-            if clock.now >= renewAfter {
-                guard try await execution.renew(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
-                renewAfter = clock.now + .seconds(30)
-            }
             guard let entry = try records.next(), entry.member.line == ordinal + 1 else { throw ServerError.unexpectedError }
             let member = try encoder.encode(entry.member)
             if batchRows > 0 && (batchRows == 64 || member.count > 1_048_576 - batchBytes) {
@@ -75,8 +69,7 @@ final class StudyExportRecordIndex: Sendable {
             try await insertBatch(batch, on: sql)
         }
         try Task.checkCancellation()
-        // Give the final ordinal scan a fresh lease on the same locked execution.
-        guard try await execution.renew(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
+        guard try await execution.sealIndex(lease) == Int64(count) else { throw ServerError.unexpectedError }
     }
 
     private func insertBatch(_ values: SQLQueryString, on sql: any SQLDatabase) async throws {

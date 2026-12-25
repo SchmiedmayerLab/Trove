@@ -21,7 +21,6 @@ struct ProviderConnectionsSection: View {
 
     @Environment(ProviderConnectionsModel.self) private var model
     @Environment(\.webAuthenticationSession) private var authentication
-    @Environment(\.locale) private var locale
     @State private var selection: Selection?
     @State private var disconnecting: Components.Schemas.ProviderConnection?
 
@@ -38,7 +37,7 @@ struct ProviderConnectionsSection: View {
                 connectionRow(connection)
             }
             ForEach(model.registrations, id: \.id) { registration in
-                if !model.connections.contains(where: { $0.registrationId == registration.id && $0.state == .active }) {
+                if model.offersConnection(to: registration) {
                     VStack(alignment: .leading) {
                         Button {
                             select(.connect(registration.id))
@@ -63,7 +62,11 @@ struct ProviderConnectionsSection: View {
         } header: {
             Text("Wearable Services")
         } footer: {
-            Text("Connecting a service does not enroll you in a study. Only data covered by your accepted study settings is collected.")
+            Text("""
+                Connecting a service does not enroll you in a study. Your account stays connected until you disconnect it. Trove only \
+                reads data for studies you take part in. After your enrollment ends, it still reads measurements covered by your study \
+                settings until the study closes its data collection. A later study can use the connection after you agree to it.
+                """)
         }
         .disabled(model.isBusy || model.sessionSnapshot == nil)
         .task(id: model.sessionSnapshot) {
@@ -106,7 +109,10 @@ struct ProviderConnectionsSection: View {
             }
             Button("Cancel", role: .cancel) { disconnecting = nil }
         } message: {
-            Text("New data collection from this connection will stop. Previously accepted study data follows the study retention settings.")
+            Text("""
+                New data collection from this connection will stop. If you connect again before the study closes its data collection, \
+                measurements from the time in between are also collected. Previously accepted study data follows the study retention settings.
+                """)
         }
     }
 
@@ -115,49 +121,44 @@ struct ProviderConnectionsSection: View {
             Text(model.registrations.first { $0.id == connection.registrationId }?.displayName ?? String(localized: "Previously Connected Service"))
                 .font(.headline)
             switch connection.state {
-            case .active: Text("Connected")
+            case .active where !connection.requiresReauthorization: Text("Connected")
             case .disconnected: Text("Disconnected")
-            case .reauthorizationRequired: Text("Authorization needs to be renewed.")
+            case .active, .reauthorizationRequired: Text("Authorization needs to be renewed.")
             }
             if let successful = connection.lastSuccessfulFetch { LabeledContent("Last successful check", value: successful, format: .dateTime) }
             if let accepted = connection.acceptedThrough { LabeledContent("Data accepted through", value: accepted, format: .dateTime) }
-            if connection.state == .active, let attempt = connection.collectionAttempt {
-                collectionAttempt(attempt, registrationID: connection.registrationId)
-            }
+            if let history = connection.history { historyState(history) }
+            if connection.state == .active, let attempt = connection.connectionAttempt { connectionAttempt(attempt) }
             if connection.state != .disconnected {
                 Button("Disconnect", role: .destructive) { disconnecting = connection }
             }
         }
     }
 
-    private func collectionAttempt(_ attempt: Components.Schemas.ProviderCollectionAttempt, registrationID: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Latest collection attempt").font(.subheadline)
-            LabeledContent("Data source", value: sourceTitle(attempt.sourceTypeIdentifier, registrationID: registrationID))
-            switch attempt.outcome {
-            case .scheduled: Text("Collection is scheduled.")
-            case .deferred: Text("Collection is waiting for its next opportunity.")
-            case .accepted: Text("Data from this attempt was accepted.")
-            case .noCurrentDemand: Text("No current study collection is requested for this source.")
-            case .transientFailure: Text("The service could not be reached. Collection will retry.")
-            case .capacityBlocked: Text("Collection is paused because a capacity limit was reached. Contact the study team.")
-            case .sourceBlocked: Text("This source could not be collected. Contact the study team.")
-            case .authorizationChanged: Text("Collection permissions changed. Refresh to review the connection.")
-            }
-            LabeledContent("Next check", value: attempt.nextAttempt, format: .dateTime)
-            Text("This status applies to the named source, not every source on your account.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    @ViewBuilder
+    private func historyState(_ history: Components.Schemas.ProviderHistoryState) -> some View {
+        switch history {
+        case .loading: Text("Earlier data is still loading.")
+        case .failing: Text("Some earlier data could not be loaded. Collection will retry.")
+        case .complete: Text("Earlier data is complete.")
         }
     }
 
-    private func sourceTitle(_ token: String, registrationID: String) -> String {
-        let capability = model.registrations.first { $0.id == registrationID }?.capabilities.first { $0.sourceTypeIdentifier == token }
-        guard let measurements = capability?.measurements, !measurements.isEmpty else {
-            return String(localized: "Previously selected data")
+    private func connectionAttempt(_ attempt: Components.Schemas.ProviderConnectionAttempt) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Latest collection attempt").font(.subheadline)
+            switch attempt.outcome {
+            case .waiting: Text("Collection is waiting for its next opportunity.")
+            case .accepted: Text("Data from this attempt was accepted.")
+            case .noCurrentDemand: Text("No current study collection is requested for this connection.")
+            case .transientFailure: Text("The service could not be reached. Collection will retry.")
+            case .capacityExceeded: Text("A capacity limit was reached. Collection will retry. Contact the study team if this continues.")
+            case .sourceFailure:
+                Text("Data from this service could not be processed. Collection will retry. Contact the study team if this continues.")
+            case .authorizationChanged: Text("Collection permissions changed. Refresh to review the connection.")
+            }
+            if attempt.outcome != .noCurrentDemand { LabeledContent("Next check", value: attempt.nextAttempt, format: .dateTime) }
         }
-        return measurements.map { locale.language.languageCode?.identifier == "de" ? $0.displayNameGerman : $0.displayNameEnglish }
-            .joined(separator: ", ")
     }
 
     private func redirect(for registration: Components.Schemas.ProviderRegistration) -> Components.Schemas.ProviderRedirect? {

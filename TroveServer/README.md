@@ -55,6 +55,12 @@ This command is not an upgrade path or a schema-equivalence check for older deve
 versions. Recreate an identified disposable database when the schema changes;
 `--revert` is unsupported. Audit history remains append-only within a database's lifetime.
 
+Task observation finalization is chosen when the schema is created.
+Set `TASK_OBSERVATION_FINALIZATION_ENABLED=true` for `migrate --yes` to create the tables with the finalization triggers and install the finalization routines.
+This requires the `trove_task_finalization_owner_draft` role without login, the `trove_task_finalization_worker_draft` login role and a superuser operator login.
+A database created without finalization keeps task observation events closed and must be recreated to enable it.
+Serving, the drain and the grant step must use the setting the schema was created with.
+
 ## Artifact storage
 
 The S3 provider uploads and reads asynchronous byte chunks with backpressure. Its
@@ -66,7 +72,8 @@ staging requires a known byte count and SHA-256 digest within the purpose's limi
 before upload. The stored object is read back and checked incrementally for exact
 length and digest before becoming ready; domain acceptance retains it in the same
 transaction as its referencing record. Interrupted or inconsistent transfers remain
-unaccepted and eligible for cleanup.
+unaccepted and eligible for cleanup. If the storage does not keep a consent, a task response or a
+publication, the request is answered with 503 and can be repeated unchanged.
 
 Raw storage streams contain unverified bytes. Authorization, audit and integrity
 checks belong to the domain service before disclosure. The small-artifact `Data`
@@ -324,16 +331,83 @@ audit intent; request fewer outputs to reduce page size.
 `POST /studies/{studyId}/exports` captures eligible clinical outputs and task
 occurrences for participants whose enrollment has not been withdrawn. It includes
 occurrences whose performance windows open at or before `capturedAt`, with the state
-each had at capture. Creation, execution, every manifest and index read,
-and every download require a researcher in the study group's `data-reader` and
-`principal-investigator` subgroups, recheck every member under the participant and
-enrollment locks, and record audit intent before returning anything. The development
+each had at capture. Every request requires a researcher in the study group's
+`data-reader` and `principal-investigator` subgroups, and a disclosure records its audit
+intent before it returns anything. The development
 realm templates include an empty `principal-investigator` subgroup; existing realms
 need the same explicit identity-administrator setup, and no user is assigned to it
-automatically. A withdrawn enrollment, a retracted record or a changed accepted
-result denies the whole export. Execution writes one NDJSON file once; later
-downloads return the same bytes. The executed file, at most the configured page byte
-limit, stays stored with its export job.
+automatically. A withdrawn enrollment or a retracted record denies the whole export.
+Execution writes one tar archive with NDJSON files to object storage once; later downloads
+return the same bytes. The archive stays stored with its export job and has no size limit.
+
+Export transactions use their own database connections: three for preparation and three for
+disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends no statement
+for five minutes or runs one statement for 15 minutes. Rendering locks no participant. These steps
+lock the study and the participants of the export while they check its members and ask Keycloak
+for the current access: creation, publication, the request to prepare the export, its index pages,
+the start and the release of its download, and its manifest except between the request to prepare the
+export and its publication. Creation, publication and an execution with `background=false` wait up to ten minutes for
+each of these locks. The other export requests, uploads of these participants, new enrollments, and
+the status, data and draft requests of the study wait for five seconds. They are then answered with
+503 and can be repeated. An export request that finds no free connection within ten seconds is also
+answered with 503. A statement that waits for several locks and reaches its limit of 15 minutes is
+answered with 500.
+
+Creation compares every task with its accepted result, but it does not decode the clinical records.
+Preparation decodes every record and compares every member with the stored data before the archive is
+published. A record that it refuses is reported by the preparation. The later steps that hold locks
+compare every task again. They refuse the export if a participant withdrew, a captured record was
+retracted, or a captured value was derived from a questionnaire response that no longer gives the
+study access to it. They compare every clinical record again if a change could refuse one: a consent
+of a participant with captured recording batches that was accepted after the capture or is ahead of
+the server's clock, a grant that withholds device units from a captured record, or a stored recording
+that is no longer available. Such a comparison can also find that the captured records are
+unaffected. All other data of a record is in tables to which the server only adds rows, so the
+export does not promise to detect a change that a database owner made there after the preparation.
+The archive was rendered before such a change, and its digest covers its content.
+
+The manifest between the request to prepare an export and its publication, and each further part of a
+download, are checked without locks: the participants first, then retractions and derived values, then
+the researcher's access. They do not compare the tasks or look for the other changes. A change during
+this check takes effect from the next part, so a change during the check of the last part does not stop
+a direct download. A part waits up to a minute for a free connection, and then the download ends.
+
+An attempt to prepare an export renews its lease of five minutes every minute until its file is
+published. After a failed attempt, the worker repeats a requested preparation after 30 seconds, and
+after each further failure the wait doubles up to 15 minutes. A failed execution with
+`background=false` counts too, but an export that was only prepared this way is not repeated
+automatically. An attempt whose process stopped is counted as failed by the first worker or request
+that finds its expired lease. A worker then waits, and an execution with `background=false` starts
+the next attempt at once. An attempt that could not start, for example because Keycloak or a
+connection was unavailable, is repeated after 30 seconds and does not count. If a worker's attempt is
+refused because the requester lost access, or because a member is not allowed in the export, the
+preparation is not repeated until the requester asks for it again.
+
+While they follow a preparation, the web app and the CLI repeat a status request that is answered
+with 503. The web app repeats it up to 90 times in a row and stops at the next such answer. The CLI
+counts every request toward its limit, also those that succeeded. When the progress or the release
+of a browser download is answered with 503, the web app repeats the request up to 60 times, ten
+seconds after each answer. Each of these requests checks the session and the current access to the
+study, and the release authorizes the export completely. A ready download expires 90 seconds after
+it became ready, or 15 minutes after the last request to release it. The authorization of a release
+has to end within these 15 minutes, also when its access token expires meanwhile. If no request gets
+a connection for 90 seconds, a ready download ends and has to be started again. After a release, the
+web app follows the rest of the download for at most 120 seconds, and the download itself continues
+after that. If the server process that sends a browser download stops, the web app shows the
+download as running until the researcher cancels it or closes the page.
+
+A download needs a valid token when it starts. From then on each part asks Keycloak whether the
+session of that token is active and the researcher still has access to the study, so a download can
+take longer than the token lasts and ends at the next part after a logout. A session counts as
+active for at most 24 hours after its sign-in. This applies to the web app and the command line. The
+progress and the release of a browser download follow the same rule. A token without a session
+authorizes parts only until it expires. While Keycloak does not answer, a part of a download with a
+session is asked for again up to five times, ten seconds apart, and then the download ends. If
+Keycloak does not answer while a download is created or started, the request is answered with 503,
+and the researcher starts the download again.
+
+SQLite serves only tests and the iOS UI tests. It allows one writer, so a lease is not renewed while
+a publication writes, and a publication there has to finish within five minutes.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On
@@ -352,8 +426,8 @@ version. An occurrence the participant attempted but could not complete is
 time the server accepted the response, which can follow the window end when the
 response was authored within it and can precede the authored time by up to five
 minutes when the device clock runs ahead; a `ready` Task whose window ended counts as missed
-at capture and can still become `completed` or `failed` while the enrollment is
-open. The study package profile binds only `ready`,
+at capture and can still become `completed` or `failed` until the study closes
+data collection. The study package profile binds only `ready`,
 `completed` and `cancelled`, so a `failed` Task does not conform to it.
 An occurrence the study excused is `cancelled` with the status reason
 `excused`, and one a later revision adoption removed is `cancelled` at that
@@ -817,9 +891,9 @@ crossing participant, study, enrollment, consent, or publication identities.
 A request that depends on a consent recorded up to 300 seconds ahead of the server's
 clock, for example by another replica, fails with status 503 and admits or discloses nothing.
 A single request also carries `Retry-After` with the seconds until the recorded time; a
-batch member reports the status inside the HTTP 200 batch result. The participant app
-retries the unchanged record, omission or task outcome, and the export worker retries
-the job. A researcher
+batch member reports the status and these seconds as `retryAfter` inside the HTTP 200 batch result. The participant app
+retries the unchanged record, omission or task outcome, the export worker retries the job,
+and the provider worker postpones its checkpoint without counting a failure. A researcher
 request for a data page or status page fails and can be repeated. A consent recorded more
 than 300 seconds ahead returns HTTP 403.
 Accepting another revision waits for the previous consent in the same way; the app keeps the
@@ -828,6 +902,8 @@ signed consent and offers a retry.
 A record, an omission or a recording transfer whose measurement ends ahead of the server's clock
 follows the same rule: status 503 up to 300 seconds ahead, HTTP 403 beyond. The consent and
 enrollment at the time of the retry decide, so a withdrawal in between refuses the record.
+Omissions that the provider worker retains do not wait, because a provider device can date a
+measurement ahead.
 
 A requirement may declare `measurementWindow` with the Gregorian calendar, an
 explicit IANA time zone (or UTC), an existing `ExportSessionStartDate` strategy,
@@ -932,9 +1008,8 @@ SQLite lane needs no Docker services. The PostgreSQL/Timescale lane creates a fr
 database per invocation on the explicitly configured loopback test service; it never
 uses deployment credentials. Run the shared `bash scripts/check swift TroveServer`
 entry point from the repository root for the same build, test and coverage steps as CI.
-Each helper-created application uses one shared event loop and up to two PostgreSQL
-data connections plus one setup/cleanup connection. This bounds per-application pools
-independently of host CPU count while preserving concurrent transaction tests. The shared
+Each helper-created application uses the single event loop and the connection limits of a
+server process, plus one setup/cleanup connection. The shared
 entry point runs suites sequentially; a dedicated test exercises eight isolated
 applications concurrently.
 

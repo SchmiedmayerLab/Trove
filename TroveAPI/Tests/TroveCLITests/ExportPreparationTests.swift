@@ -10,11 +10,14 @@ import TroveAPIClient
 
 
 private actor PreparationTransport: ClientTransport {
+    private let busy: Set<Int>
     private var replies: ArraySlice<Components.Schemas.FrozenExport>
     private(set) var operations: [String] = []
     private(set) var authorization: [String?] = []
 
-    init(_ replies: [Components.Schemas.FrozenExport]) {
+    /// Requests at the `busy` positions are refused with 503 and take no reply.
+    init(_ replies: [Components.Schemas.FrozenExport], busy: Set<Int> = []) {
+        self.busy = busy
         self.replies = replies[...]
     }
 
@@ -23,6 +26,9 @@ private actor PreparationTransport: ClientTransport {
     ) async throws -> (HTTPResponse, HTTPBody?) {
         operations.append(operationID)
         authorization.append(request.headerFields[.authorization])
+        if busy.contains(operations.count - 1) {
+            return (.init(status: .serviceUnavailable), nil)
+        }
         let reply = replies.popFirst()
         let manifest = try #require(reply)
         let path = "/studies/\(manifest.studyId)/exports"
@@ -154,6 +160,32 @@ struct ExportPreparationTests {
             )
         }
         #expect(waits == 2)
+        #expect(await transport.operations.count == 3)
+    }
+
+    @Test
+    func repeatsBusyReadsWithinTheAllowedNumber() async throws {
+        let receipt = Self.receipt()
+        var preparing = receipt
+        preparing.preparation = .preparing
+        var ready = receipt
+        ready.preparation = nil
+        ready.status = .ready
+        let study = try CLIInput.uuid(receipt.studyId)
+        let export = try CLIInput.uuid(receipt.id)
+        let session = try Self.session(PreparationTransport([preparing, ready], busy: [1, 2]))
+        let result = try await session.prepareStudyExport(
+            study, export: export, captured: receipt, maximumReads: 3, wait: {}, report: { _ in }
+        )
+        #expect(result == ready)
+
+        let transport = PreparationTransport([preparing], busy: [1, 2])
+        let refused = try Self.session(transport)
+        await #expect(throws: CLIError.exportPreparationFailed(export, .exportPreparationPending)) {
+            try await refused.prepareStudyExport(
+                study, export: export, captured: receipt, maximumReads: 2, wait: {}, report: { _ in }
+            )
+        }
         #expect(await transport.operations.count == 3)
     }
 

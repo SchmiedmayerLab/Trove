@@ -21,9 +21,10 @@ enum DatabaseRuntimePrivileges {
     enum Mode: Sendable {
         case serving
         case cleanup
+        case taskObservationWorkerDraft
     }
 
-    private static var unavailable: Abort {
+    static var unavailable: Abort {
         Abort(.internalServerError, reason: "Restricted database credentials and protected schemas are required")
     }
 
@@ -59,6 +60,7 @@ enum DatabaseRuntimePrivileges {
                 WHERE c.relkind IN ('r', 'p') AND n.nspname = 'public'
                     AND c.relname IN ('audit_events', '_fluent_migrations', 'published_studies', 'enrollment_consents', 'enrollments',
                         'task_sessions', 'task_completions', 'task_failures', 'task_excusals', 'task_outcome_claims',
+                        'task_observation_sources', 'task_observation_derivations',
                         'study_lifecycle_transitions', 'source_bindings',
                         'source_installations', 'study_delegations', 'study_publication_candidates', 'questionnaire_language_approvals',
                         'authoring_jobs', 'source_identity_keys', 'source_identity_key_envelopes', 'task_occurrences',
@@ -68,12 +70,12 @@ enum DatabaseRuntimePrivileges {
                         'clinical_questionnaire_contexts', 'clinical_point_derivations',
                         'clinical_event_nodes', 'clinical_point_facts', 'study_data_grants', 'clinical_attribution_commands',
                         'recording_transfers', 'recording_transfer_attempts', 'recording_transfer_receipts', 'clinical_recording_attachments',
-                        'provider_global_scopes', 'provider_query_coverage', 'provider_conversion_instants',
+                        'provider_global_scopes', 'provider_conversion_instants',
                         'collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
                         'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy')
             )
             SELECT
-                (SELECT count(*) FROM protected_relations) = 46
+                (SELECT count(*) FROM protected_relations) = 47
                 AND current_user = session_user
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger t
@@ -124,11 +126,11 @@ enum DatabaseRuntimePrivileges {
                         OR pg_catalog.has_any_column_privilege(r.oid, p.oid,
                             CASE WHEN p.relname IN ('_fluent_migrations', 'task_outcome_claims') THEN 'SELECT,INSERT,UPDATE,REFERENCES'
                                 WHEN p.relname IN ('enrollments', 'source_bindings', 'source_installations', 'study_delegations',
-                                    'questionnaire_language_approvals', 'task_occurrences', 'authoring_jobs')
+                                    'questionnaire_language_approvals', 'task_occurrences', 'authoring_jobs', 'task_observation_derivations')
                                 THEN 'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'
                                 ELSE 'UPDATE,REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION' END)
                         OR (p.relname IN ('enrollments', 'source_bindings', 'source_installations', 'study_delegations',
-                            'questionnaire_language_approvals', 'task_occurrences') AND EXISTS (
+                            'questionnaire_language_approvals', 'task_occurrences', 'task_observation_derivations') AND EXISTS (
                             SELECT 1 FROM pg_catalog.pg_attribute column_info
                             WHERE column_info.attrelid = p.oid AND column_info.attnum > 0 AND NOT column_info.attisdropped
                                 AND pg_catalog.has_column_privilege(r.oid, p.oid, column_info.attnum, 'UPDATE')
@@ -138,6 +140,8 @@ enum DatabaseRuntimePrivileges {
                                         'updated_at', 'task_closure_base']::name[]
                                     WHEN 'task_occurrences'
                                     THEN ARRAY['invalidated_version', 'invalidated_at']::name[]
+                                    WHEN 'task_observation_derivations'
+                                    THEN ARRAY['source_id']::name[]
                                     WHEN 'questionnaire_language_approvals'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
                                     ELSE ARRAY['revoked_at']::name[] END))
@@ -159,6 +163,19 @@ enum DatabaseRuntimePrivileges {
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')
                 AND (\(accountAttributePrivilegeQuery))
                 AND (\(exportPrivilegeQuery))
+                AND (\(taskObservationPrivilegeQuery))
+                AND NOT EXISTS (
+                    SELECT 1 FROM (VALUES
+                        ('public.trove_require_task_observation_receipt(uuid, uuid, bigint, text)'),
+                        ('public.trove_guard_task_observation_child()')
+                    ) finalization(signature)
+                    JOIN pg_catalog.pg_proc f ON f.oid = pg_catalog.to_regprocedure(finalization.signature)
+                    WHERE f.prosecdef OR pg_catalog.has_function_privilege(current_user, f.oid, 'EXECUTE')
+                        OR EXISTS (
+                            SELECT 1 FROM pg_catalog.aclexplode(f.proacl) acl
+                            WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+                        )
+                )
                 AND pg_catalog.has_table_privilege(current_user, 'public.authoring_jobs', 'SELECT') = (NOT cleanup)
                 AND pg_catalog.has_table_privilege(current_user, 'public.authoring_jobs', 'INSERT') = (NOT cleanup)
                 -- The runtime role's effective privileges cannot distinguish its own grants from PUBLIC (grantee 0).
@@ -389,15 +406,34 @@ extension DatabaseRuntimePrivileges {
 }
 
 extension DatabaseRuntimePrivileges {
-    static func validate(on database: any Database, mode: Mode = .serving) async throws {
+    static func validate(
+        on database: any Database, mode: Mode = .serving, taskObservationFinalization: Bool = false
+    ) async throws {
         guard let sql = database as? any SQLDatabase else { throw unavailable }
         if sql.dialect.name == "sqlite" {
+            guard mode != .taskObservationWorkerDraft, !taskObservationFinalization else { throw unavailable }
             return // Explicit test fixture, never the production configuration.
         }
         guard database is any PostgresDatabase else { throw unavailable }
         do {
+            let worker = mode == .taskObservationWorkerDraft
+            let finalization = taskObservationFinalization || worker
+            if finalization {
+                try await requireTaskObservationFinalization(on: sql)
+                let contract = try await sql.raw("""
+                    SELECT current_user = session_user
+                        AND ((current_user = 'trove_task_finalization_worker_draft') = \(bind: worker)) AS allowed
+                    """)
+                    .first()
+                guard let contract, try contract.decode(column: "allowed", as: Bool.self) else { throw unavailable }
+                if worker {
+                    return
+                }
+            }
             let row = try await sql.raw("""
-                WITH command_role AS (SELECT \(bind: mode == .cleanup)::boolean AS cleanup), \(corePrivilegeQuery)
+                WITH command_role AS (
+                    SELECT \(bind: mode == .cleanup)::boolean AS cleanup, \(bind: finalization)::boolean AS finalization
+                ), \(corePrivilegeQuery)
                 """)
                 .first()
             guard let row, try row.decode(column: "allowed", as: Bool.self) else { throw unavailable }

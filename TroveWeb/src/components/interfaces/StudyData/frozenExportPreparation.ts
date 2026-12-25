@@ -11,6 +11,12 @@ import { confirmExportCapture } from "./frozenExportScope";
 
 const pollInterval = 10_000;
 
+/**
+ * A status request is refused with 503 when the server has no free connection, cannot reach the
+ * identity provider, or cannot lock the records of an export that has just finished.
+ */
+const maximumBusyPolls = 90;
+
 const waitForPoll = (signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
@@ -131,9 +137,23 @@ export const followExportPreparation = async (
       ).data,
     );
   }
+  let busyPolls = 0;
   while (isPreparingExport(next)) {
     await waitForPoll(signal);
     signal.throwIfAborted();
-    next = accept((await getStudyExport(options)).data);
+    let data: unknown;
+    try {
+      ({ data } = await getStudyExport(options));
+    } catch (problem) {
+      busyPolls += 1;
+      if (
+        !(problem instanceof ApiError && problem.status === 503) ||
+        busyPolls > maximumBusyPolls
+      )
+        throw problem;
+      continue;
+    }
+    busyPolls = 0;
+    next = accept(data);
   }
 };

@@ -19,7 +19,7 @@ struct CollectionSourceEvidence {
     private struct Connection {
         let id: UUID
         let failure: CollectionWindowEvidence.Failure?
-        let attempt: ProviderConnectionService.CollectionAttempt?
+        let attempt: ProviderConnectionService.Attempt?
     }
 
     let database: any Database
@@ -27,16 +27,21 @@ struct CollectionSourceEvidence {
     let participantID: UUID
     let enrollmentID: UUID
     let studyID: UUID
+    /// Whether the study still collects data. A withdrawn enrollment has no collection status.
+    let isCollected: Bool
     let now: Date
     private var apps: [String: CollectionWindowEvidence.Source] = [:]
     private var connections: [UUID: Connection?] = [:]
 
-    init(database: any Database, sql: any SQLDatabase, participantID: UUID, enrollmentID: UUID, studyID: UUID, now: Date) {
+    init(
+        database: any Database, sql: any SQLDatabase, participantID: UUID, enrollmentID: UUID, studyID: UUID, isCollected: Bool, now: Date
+    ) {
         self.database = database
         self.sql = sql
         self.participantID = participantID
         self.enrollmentID = enrollmentID
         self.studyID = studyID
+        self.isCollected = isCollected
         self.now = now
     }
 
@@ -48,10 +53,10 @@ struct CollectionSourceEvidence {
     }
 
     mutating func evidence(
-        for requirement: PublishedCollectionPolicy.ResolvedRequirement, scanEnd: Date
+        for requirement: PublishedCollectionPolicy.ResolvedRequirement
     ) async throws -> CollectionWindowEvidence.Source {
         if let registrationID = requirement.providerRegistrationID {
-            return try await provider(registrationID: registrationID, requirement: requirement, scanEnd: scanEnd)
+            return try await provider(registrationID: registrationID, requirement: requirement)
         }
         let repository = Self.repositoryKind(requirement)
         if let known = apps[repository] {
@@ -89,7 +94,7 @@ struct CollectionSourceEvidence {
     }
 
     private mutating func provider(
-        registrationID: UUID, requirement: PublishedCollectionPolicy.ResolvedRequirement, scanEnd: Date
+        registrationID: UUID, requirement: PublishedCollectionPolicy.ResolvedRequirement
     ) async throws -> CollectionWindowEvidence.Source {
         let connection: Connection?
         if let known = connections[registrationID] {
@@ -101,27 +106,32 @@ struct CollectionSourceEvidence {
         guard let connection else {
             return .unknown
         }
-        let token = requirement.sourceTypeIdentifier
-        let covered = try await ProviderCoverageStore(connectionID: connection.id, sourceToken: token, sql: sql)
-            .coveredThrough(profile: requirement.profile, window: requirement.start..<scanEnd, purpose: .ordinary)
+        // The connection can serve other studies or be retired, so its present state says nothing about this window.
+        guard isCollected else {
+            return .collectionEnded
+        }
+        let store = ProviderCheckpointStore(connectionID: connection.id, sql: sql)
+        let window = [try ProviderDemandStore.demand(requirement, consentID: enrollmentID, asOf: now)]
+        let accepted = try await store.acceptedThrough(window)
+        var history = try await store.history(window)
         var failure = connection.failure
-        var postponed = false
-        // The worker reports one stream's latest attempt; it says nothing about the account's other streams.
-        if failure == nil, let attempt = connection.attempt, attempt.sourceTypeIdentifier == token {
-            switch attempt.outcome {
-            case .transientFailure, .sourceBlocked: failure = .providerError
+        // Nothing loads or retries until the participant connects or authorizes again.
+        if failure != nil, history != .complete { history = nil }
+        if failure == nil {
+            // One feed serves every source of the account, so its failure concerns each of them.
+            switch connection.attempt?.outcome {
+            case .transientFailure, .capacityExceeded, .sourceFailure: failure = .providerError
             case .authorizationChanged: failure = .reauthorizationRequired
-            case .deferred, .capacityBlocked: postponed = true
-            case .scheduled, .accepted, .noCurrentDemand: break
+            case .waiting, .accepted, .noCurrentDemand, nil: failure = history == .failing ? .providerError : nil
             }
         }
-        return .provider(coveredThrough: covered, failure: failure, postponed: postponed)
+        return .provider(acceptedThrough: accepted, history: history, failure: failure)
     }
 
     private func connection(registrationID: UUID) async throws -> Connection? {
         // A participant has at most one connection per registration that is not disconnected. Credentials are not read.
         let row = try await sql.raw("""
-            SELECT id, status, refresh_state, next_attempt FROM provider_connections
+            SELECT id, status, refresh_state FROM provider_connections
             WHERE participant_id = \(bind: participantID) AND registration_id = \(bind: registrationID) AND created_at <= \(bind: now)
             ORDER BY CASE WHEN status = 'disconnected' THEN 1 ELSE 0 END, created_at DESC, id
             LIMIT 1
@@ -140,9 +150,6 @@ struct CollectionSourceEvidence {
         case .reauthorizationRequired: .reauthorizationRequired
         case .active: refresh == .uncertain ? .reauthorizationRequired : nil
         }
-        let attempt = try await ProviderConnectionService.collectionAttempt(
-            connectionID: id, nextAttempt: row.decode(column: "next_attempt", as: Date.self), on: database
-        )
-        return .init(id: id, failure: failure, attempt: attempt)
+        return .init(id: id, failure: failure, attempt: try await ProviderConnectionService.attempt(connectionID: id, on: database))
     }
 }

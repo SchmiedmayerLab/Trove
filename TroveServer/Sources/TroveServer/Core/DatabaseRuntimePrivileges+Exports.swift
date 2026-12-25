@@ -16,15 +16,15 @@ extension DatabaseRuntimePrivileges {
                 ('study_export_jobs', TRUE, TRUE, FALSE, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]),
                 ('study_export_files', TRUE, TRUE, FALSE, '{}', '{}', ARRAY['id', 'attempt_id'], '{}'),
                 ('study_export_file_members', TRUE, TRUE, FALSE, '{}', '{}', '{}', '{}'),
-                ('study_export_index_builds', FALSE, TRUE, FALSE, '{}', '{}', '{}', '{}'),
+                ('study_export_index_builds', FALSE, FALSE, FALSE, ARRAY['job_id', 'attempt_id'], '{}', '{}', '{}'),
                 ('study_export_capture_builds', FALSE, TRUE, FALSE, '{}', '{}', '{}', '{}'),
                 ('study_export_capture_members', TRUE, TRUE, FALSE, '{}', '{}', '{}', '{}'),
                 ('study_export_executions', TRUE, FALSE, FALSE, ARRAY['id'], '{}', ARRAY['id', 'attempt_id', 'lease_expires_at'], '{}'),
                 ('study_export_attempts', FALSE, FALSE, FALSE, '{}', '{}', ARRAY['job_id', 'attempt_id', 'cleanup_after'], '{}'),
-                ('study_export_dispatch', TRUE, TRUE, FALSE, '{}', ARRAY['not_before', 'denied', 'dispatch_version'], '{}', '{}'),
+                ('study_export_dispatch', TRUE, TRUE, FALSE, '{}', ARRAY['not_before', 'denied', 'dispatch_version', 'failures'], '{}', '{}'),
                 ('browser_export_transfers', TRUE, TRUE, TRUE, '{}', ARRAY['state', 'bytes_sent', 'expires_at'], '{}', ARRAY[
                     'id', 'study_id', 'export_id', 'session_key', 'issuer', 'subject', 'client_id', 'session_id',
-                    'token_expires_at', 'capability_hash', 'descriptor', 'state', 'bytes_sent', 'expires_at'
+                    'capability_hash', 'descriptor', 'state', 'bytes_sent', 'expires_at'
                 ]),
                 ('browser_export_session_fences', TRUE, TRUE, TRUE, '{}', ARRAY['closed', 'expires_at'], '{}',
                     ARRAY['session_key', 'closed', 'expires_at'])
@@ -50,7 +50,8 @@ extension DatabaseRuntimePrivileges {
                 ('public.trove_claim_study_export(uuid)', NOT cleanup),
                 ('public.trove_release_study_export(uuid, uuid)', NOT cleanup),
                 ('public.trove_renew_study_export(uuid, uuid)', NOT cleanup),
-                ('public.trove_lock_study_export_execution(uuid)', NOT cleanup),
+                ('public.trove_expire_study_export(uuid)', NOT cleanup),
+                ('public.trove_seal_study_export_index(uuid, uuid)', NOT cleanup),
                 ('public.trove_claim_study_export_cleanup(uuid, uuid)', cleanup),
                 ('public.trove_guard_study_export_file()', FALSE),
                 ('public.trove_guard_study_export_file_member()', FALSE),

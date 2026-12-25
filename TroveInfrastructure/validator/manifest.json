@@ -1,11 +1,11 @@
 {
-  "contractRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
-  "sourceArchiveSHA256": "fa201a7c58c9311efe5a7ad18d64218b4c6345bfc3a80ebce56aa83474f3d3af",
+  "contractRevision": "9c640937afaae15933bd40e08262b739cd663ceb",
+  "sourceArchiveSHA256": "97c8d2a77603c1fed0526d591bef2db4a7ecee43b288594eb9565cdfef1d46c6",
   "guideRelease": {
     "repository": "SchmiedmayerLab/grove-fhir",
-    "tag": "0.9.0",
-    "sourceRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
-    "releaseID": 461904228
+    "tag": "0.10.0",
+    "sourceRevision": "9c640937afaae15933bd40e08262b739cd663ceb",
+    "releaseID": 489554231
   },
   "validatorVersion": "7.0.6",
   "validatorSHA256": "2686590539f0b3ba7683149b25d78249f6886c04e2c326e884c5049d8947df89",
@@ -127,71 +127,77 @@
     {
       "source": "mobile",
       "packageId": "org.grovealliance.fhir.mobile",
-      "file": "mobile-0.9.0.tgz",
-      "sha256": "31f3842a8a660728355b795c574b6bb36481934bf9c86e7b6c7e2a3279db6e6e"
+      "file": "mobile-0.10.0.tgz",
+      "sha256": "7fe41b6cabb711196749bad18bed23199d4cfdd00601f71a1a9162f1de39a336"
     },
     {
       "source": "questionnaire",
       "packageId": "org.grovealliance.fhir.questionnaire",
-      "file": "questionnaire-0.9.0.tgz",
-      "sha256": "f769a0995153cba574f8985d1ce8877a599cabe0b1000f88bcd71b2c131ada7a"
+      "file": "questionnaire-0.10.0.tgz",
+      "sha256": "f1967e2a19041f3943f3aa7c0dfa55e931e5adf14914d8c00db03de06cb06dc4"
     },
     {
       "source": "sensor",
       "packageId": "org.grovealliance.fhir.sensor",
-      "file": "sensor-0.9.0.tgz",
-      "sha256": "f6cd8c46879a477d612ce05cce1a31b64195160d841194a1424749e40f845260"
+      "file": "sensor-0.10.0.tgz",
+      "sha256": "be3914838ffa28b935bac99b97478f41bacc716eb86afc7b65ba2477ba6898d7"
     },
     {
       "source": "clinical-records",
       "packageId": "org.grovealliance.fhir.clinical-records",
-      "file": "clinical-records-0.9.0.tgz",
-      "sha256": "ceea92cbacab4e2d7d0403aa95a5bfa77d7a1f11218546163b87743890edbd0e"
+      "file": "clinical-records-0.10.0.tgz",
+      "sha256": "e1038eeb5a01e3da191da1af1ef6ed03903a58e1fb96fef680c570f5ebdd6da0"
     },
     {
       "source": "sensorkit",
       "packageId": "org.grovealliance.fhir.sensorkit",
-      "file": "sensorkit-0.9.0.tgz",
-      "sha256": "852789af3a54dc296836c5c6c0bc9c3d0fcd4338aef81f63a3ca42991d59a06d"
+      "file": "sensorkit-0.10.0.tgz",
+      "sha256": "9bc91892c400b23c3e459d583132cd42bd92be1811146eed43d6de4301b00f35"
     },
     {
       "source": "healthkit",
       "packageId": "org.grovealliance.fhir.healthkit",
-      "file": "healthkit-0.9.0.tgz",
-      "sha256": "0aa7e495a01f3de32e68532c5e3d62b85aaafb3eefc6a6286e918a7f04abf511"
+      "file": "healthkit-0.10.0.tgz",
+      "sha256": "95db94a5324a13b7c42d9173d4da3f11287ba6cd0b52cbe447f68d40d03afe02"
     },
     {
       "source": "health-connect",
       "packageId": "org.grovealliance.fhir.health-connect",
-      "file": "health-connect-0.9.0.tgz",
-      "sha256": "1101d679d3b5564334f8af802005a6a53380aea715094a4408fe087636ec7795"
+      "file": "health-connect-0.10.0.tgz",
+      "sha256": "7789fd9c1d8abca03e5b38e4baec2be953a644ed82a35bb36adc4aae572e9ad5"
     },
     {
       "source": "providers",
       "packageId": "org.grovealliance.fhir.providers",
-      "file": "providers-0.9.0.tgz",
-      "sha256": "2e977b631250387af39f59dc86458b53f32f3f8ff57bcd79a8265a62896d588f"
+      "file": "providers-0.10.0.tgz",
+      "sha256": "d3e99e0b683d5624a94a519f5ef8c0e392cee7be5452b6a7c250866761375b1f"
     },
     {
       "source": "withings",
       "packageId": "org.grovealliance.fhir.withings",
-      "file": "withings-0.9.0.tgz",
-      "sha256": "9b038c863023285900cb93069b7e20f16a885ba06fba50e6d9449ef56b0cc847"
+      "file": "withings-0.10.0.tgz",
+      "sha256": "0b274628096900575afa01c9340ba264adf6de899dc7ff22c8cd7f758d0ac16d"
     },
     {
       "source": "oura",
       "packageId": "org.grovealliance.fhir.oura",
-      "file": "oura-0.9.0.tgz",
-      "sha256": "b7d305603dcbc670ab0611ecb284e68262f9cb19b09961288476dc5199cddcb0"
+      "file": "oura-0.10.0.tgz",
+      "sha256": "ad3c19b9c48a9841503b971e42eb8d9c1883488ddb3655e0dfaac3e01c6044e0"
     },
     {
       "source": "google-health",
       "packageId": "org.grovealliance.fhir.google-health",
-      "file": "google-health-0.9.0.tgz",
-      "sha256": "1e6b4ea35b05cfcf46598eef2c408c129187304de80fa0995d5b9e5bca6efb76"
+      "file": "google-health-0.10.0.tgz",
+      "sha256": "bb6d640da06c062aad4f77d73f473627e99fc4f8927b39db999b920845e68cab"
+    },
+    {
+      "source": "study",
+      "packageId": "org.grovealliance.fhir.study",
+      "file": "study-0.10.0.tgz",
+      "sha256": "08f36c1f412ddd7294e273c7f68c8ba2128379f6912a5f82dad1c6777d8cf396"
     }
   ],
-  "workerSHA256": "b0021c9bb260da537e654b1ba037c05c17a81c7b931f5efcb79ad9ccb2374727",
+  "workerSHA256": "7d5b5349076f92d17079688d6b7c5ea7d7bc90fbf582f9e0c2c44acf0a81d3d0",
   "runtimeImages": {
     "base": "cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc",
     "packages": [

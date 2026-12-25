@@ -61,7 +61,9 @@ struct ArtifactStore: Sendable {
         guard !data.isEmpty, data.count <= purpose.maximumBytes else {
             throw ServerError.badRequest("Artifact exceeds the supported size limit")
         }
-        return try await stage(HTTPBody(data), digest: Self.digest(data), purpose: purpose, ownerID: ownerID, scope: scope, now: now)
+        let reference = try Self.studyReference(HTTPBody(data), digest: Self.digest(data), purpose: purpose, ownerID: ownerID, scope: scope)
+        try await saveReservation(reference, now: now)
+        return try await uploadReserved(data, reference: reference)
     }
 
     func stage(
@@ -126,7 +128,7 @@ struct ArtifactStore: Sendable {
               try await hasReservation(for: reference) else {
             throw ServerError.conflict("Study artifact upload reservation is unavailable")
         }
-        _ = try await uploadReserved(HTTPBody(data), reference: reference)
+        _ = try await uploadReserved(data, reference: reference)
     }
 
     /// The recording transfer transaction commits this exact recovery row before streaming begins.
@@ -149,11 +151,34 @@ struct ArtifactStore: Sendable {
         return try record.reference().scope == reference.scope
     }
 
+    /// Uploads bytes whose length and digest the server took itself, so every failure is one of the storage, also when it returns
+    /// other bytes. The client can send the same request again. A conflict would tell the app to discard a signed consent.
+    private func uploadReserved(_ data: Data, reference: ArtifactReference) async throws -> ArtifactReference {
+        do {
+            try await store(HTTPBody(data), reference: reference)
+        } catch {
+            try Task.checkCancellation()
+            database.logger.error("Artifact not stored", metadata: [
+                "purpose": .string(reference.purpose.rawValue), "errorType": .string(String(reflecting: type(of: error)))
+            ])
+            throw ServerError(status: .serviceUnavailable, title: "Upload Interrupted", detail: "The artifact could not be stored")
+        }
+        return try await makeReady(reference)
+    }
+
     private func uploadReserved(_ body: HTTPBody, reference: ArtifactReference) async throws -> ArtifactReference {
+        try await store(body, reference: reference)
+        return try await makeReady(reference)
+    }
+
+    private func store(_ body: HTTPBody, reference: ArtifactReference) async throws {
         try Task.checkCancellation()
         let bounded = try BoundedObjectStorageBody.wrap(body, maximumBytes: reference.byteCount)
         try await storage.upload(body: bounded, key: reference.key, contentType: reference.purpose.contentType)
         try await storage.verify(key: reference.key, byteCount: reference.byteCount, digest: reference.digest)
+    }
+
+    private func makeReady(_ reference: ArtifactReference) async throws -> ArtifactReference {
         guard let sql = database as? any SQLDatabase else { throw Failure.unsupportedDatabase }
         let ready = try await sql.raw("""
             UPDATE stored_artifacts SET state = 'ready'
@@ -179,7 +204,13 @@ struct ArtifactStore: Sendable {
             RETURNING id
             """)
             .first()
-        guard retained != nil else { throw ServerError.conflict("Artifact is not available for acceptance") }
+        guard retained != nil else {
+            // A publication candidate has to be validated again. A consent or a response is stored again when the client repeats it.
+            guard reference.purpose == .publication else {
+                throw ServerError(status: .serviceUnavailable, title: "Upload Interrupted", detail: "Artifact staging has expired")
+            }
+            throw ServerError.conflict("Artifact is not available for acceptance")
+        }
     }
 
     /// Release the bytes only after domain authorization and the corresponding disclosure audit gate.

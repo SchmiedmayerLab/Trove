@@ -28,11 +28,17 @@ struct ServerError: Error, Sendable {
         "A stored provider registration cannot be read; an operator must configure it again",
         title: "Provider Registration Unreadable"
     )
+    static let enrollmentWithdrawn = conflict("The participant has withdrawn from the study")
     /// Another session of the task occurrence was confirmed first; the device keeps its own response as not accepted.
     static let taskSessionSuperseded = Self(
         status: .conflict,
         title: "Task Session Superseded",
         detail: "Another session of this task was accepted first; this session's outcome is not accepted"
+    )
+    /// The device distinguishes these two from any other 404 or 412 before it removes an answer that was never accepted.
+    static let taskReceiptNotFound = Self(status: .notFound, title: "Task Receipt Not Found", detail: "The session has no accepted outcome")
+    static let taskSessionNotConfirmed = Self(
+        status: .init(code: 412), title: "Task Session Not Confirmed", detail: "The session of the task was not confirmed"
     )
     static let endpointNotImplemented = Self(status: .notImplemented, title: "Not Implemented", detail: "Endpoint not implemented")
 

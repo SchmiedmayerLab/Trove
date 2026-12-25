@@ -10,14 +10,19 @@ import Crypto
 import Fluent
 import JWTKit
 import Logging
-import NIOPosix
 import OpenAPIRuntime
+import PostgresNIO
 @testable import TroveServer
 import Vapor
 import VaporTesting
 
 
 enum TestApp {
+    /// PostgreSQL errors leave their details out of their description. Test databases hold only synthetic data, so a failed test shows them.
+    struct DatabaseFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
     enum Token: Sendable {
         /// No token — unauthenticated request.
         case none
@@ -59,11 +64,11 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         logger: Logger? = nil,
         repeatableReadDefault: Bool = false,
-        postgresConnectionsPerEventLoop: Int = 2,
+        postgresConnectionsPerEventLoop: Int = DatabaseConfiguration.ConnectionLimit.requests,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
@@ -109,6 +114,9 @@ enum TestApp {
             } catch {
                 app.logger.error("Isolated test database cleanup failed; disposable test databases may remain")
             }
+            if let error = error as? PSQLError {
+                throw DatabaseFailure(description: String(reflecting: error))
+            }
             throw error
         }
         // Each invocation owns its complete database. Dispose it rather than
@@ -116,10 +124,9 @@ enum TestApp {
         try await TestDatabase.shutdown(app)
     }
 
-    /// Each application uses one existing loop so database pools do not grow with host CPU count.
-    /// The shared NIO group owns the loop; application shutdown must not stop it.
+    /// Uses the single loop of a server process. The shared NIO group owns the loop; application shutdown must not stop it.
     static func makeApplication() async throws -> Application {
-        let app = try await Application.make(.testing, .shared(MultiThreadedEventLoopGroup.singleton.next()))
+        let app = try await Application.server(.testing)
         try OutboundTransportConfiguration(environment: .development).configure(app)
         return app
     }
@@ -153,10 +160,10 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         repeatableReadDefault: Bool = false,
-        postgresConnectionsPerEventLoop: Int = 2,
+        postgresConnectionsPerEventLoop: Int = DatabaseConfiguration.ConnectionLimit.requests,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
@@ -195,7 +202,7 @@ enum TestApp {
 
     static func configureTransport(
         for app: Application,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         clientPolicy: KeycloakClientPolicy = .production,
         inferenceConnections: InferenceConnectionHTTPRuntime? = nil
     ) async throws -> JWTKeyCollection {

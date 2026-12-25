@@ -9,12 +9,6 @@ import TroveAPIServer
 
 
 extension ConsentService {
-    enum TaskAccess: Sendable {
-        case session
-        case outcome
-        case disclosure
-    }
-
     struct TaskOwner: Sendable {
         let task: String
         let enrollment: UUID
@@ -55,14 +49,16 @@ extension ConsentService {
         return .init(task: task, enrollment: id, participant: participant, scope: context.scope, audit: context.audit)
     }
 
+    /// Withdrawal ends access at once. The enrollment end does not: the recorded times of a session and its outcome
+    /// decide whether they belong to the enrollment, and each write checks that the study still collects data.
     func withTask<Result: Sendable>(
         _ owner: TaskOwner,
-        access: TaskAccess = .session,
+        disclosing: Bool = false,
         perform: @escaping @Sendable (TaskOccurrenceStore) async throws -> Result
     ) async throws -> Result {
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await TaskClock.transaction(on: repository.database) { transaction in
-            let enrollment = if access == .disclosure {
+            let enrollment = if disclosing {
                 try await self.repository.enrollmentForDisclosure(id: owner.enrollment, on: transaction)
             } else {
                 try await self.repository.lockEnrollment(id: owner.enrollment, on: transaction)
@@ -70,17 +66,7 @@ extension ConsentService {
             guard enrollment.$participant.id == owner.participant, enrollment.$study.id == owner.scope.studyID else {
                 throw ServerError.notFound("Task not found")
             }
-            guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
-                throw ServerError.conflict("The enrollment is closed")
-            }
-            if access == .disclosure || enrollment.taskClosureBase != nil {
-                // Study closure can seal the task stream while accepted receipts remain accessible.
-                guard access != .session else { throw ServerError.conflict("The enrollment is closed") }
-                let lifecycle = try await StudyLifecycle.current(studyID: owner.scope.studyID, on: transaction, requireStored: true)
-                guard enrollment.taskClosureBase == nil || !lifecycle.collectsData else {
-                    throw ServerError.conflict("The enrollment is closed")
-                }
-            }
+            guard enrollment.withdrawnAt == nil else { throw ServerError.enrollmentWithdrawn }
             return try await perform(
                 TaskOccurrenceStore(
                     on: transaction,
@@ -117,6 +103,7 @@ extension ConsentService {
             }
             if confirmed == nil {
                 try await TaskReceiptTransaction.confirm(session: session, task: task, evidence: evidence, store: store)
+                try await store.removeRepeatedWork(of: task, now: TaskClock.now())
             }
             try await TaskReceiptTransaction.disclose(session, store: store, action: .taskSessionDisclosure)
             return .init(
@@ -142,7 +129,7 @@ extension ConsentService {
         let response = try await Self.responseBytes(body)
         let digest = FHIRValidationClient.digest(response)
         let command = TaskReceiptTransaction(task: task, sessionID: session, commandID: command, digest: digest)
-        let initial = try await withTask(owner, access: .outcome) { try await command.prepare(store: $0, response: response) }
+        let initial = try await withTask(owner) { try await command.prepare(store: $0, response: response) }
         switch initial {
         case .replay(let receipt):
             return receipt
@@ -150,9 +137,12 @@ extension ConsentService {
             let check = try await publications.checkTaskResponse(
                 instrument: evidence.instrument,
                 sessionLanguage: evidence.language,
+                subject: evidence.subjectIdentifier,
                 response: response
             )
-            guard check.status == .valid, check.questionnaireSHA256 == evidence.instrument.sha256, check.responseSHA256 == digest else {
+            let validation = check.validation
+            guard validation.status == .valid, validation.questionnaireSHA256 == evidence.instrument.sha256,
+                  validation.responseSHA256 == digest else {
                 throw ServerError(
                     status: .unprocessableContent,
                     title: "Invalid task response",
@@ -163,7 +153,7 @@ extension ConsentService {
             let artifact = try await artifacts.stage(
                 response, purpose: .taskResponse, ownerID: owner.enrollment, scope: owner.scope, now: TaskClock.now()
             )
-            return try await withTask(owner, access: .outcome) { store in
+            return try await withTask(owner) { store in
                 switch try await command.prepare(store: store, response: response, checkedAuthored: authored) {
                 case .replay(let receipt): return receipt
                 case let .pending(current, _):
@@ -171,7 +161,11 @@ extension ConsentService {
                         throw ServerError.conflict("The task changed during validation")
                     }
                     return try await command.commit(
-                        evidence: current, authored: authored, artifact: artifact, artifacts: artifacts, store: store
+                        admission: (current, authored),
+                        artifact: artifact,
+                        artifacts: artifacts,
+                        store: store,
+                        queuesObservationDerivation: check.queuesObservationDerivation
                     )
                 }
             }

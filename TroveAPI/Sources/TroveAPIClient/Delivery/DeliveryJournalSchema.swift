@@ -40,7 +40,7 @@ enum DeliveryJournalSchema {
     static let collectionRevisionSQL = """
         coalesce(CAST(nullif(substr(collection_stop.content, 1, 36), zeroblob(36)) AS TEXT), collection_state.revision)
         """
-    static let version: Int64 = 29
+    static let version: Int64 = 30
     /// Encoding may escape every slash of the Base64 signatures, which doubles their size.
     static let maximumConsentMetadataBytes = 1_048_576
         + 2 * PendingConsentCommand.maximumSignatures * PendingConsentCommand.maximumSignatureLength
@@ -341,6 +341,7 @@ extension DeliveryJournalSchema {
                 CHECK (length(confirmation) = \(taskConfirmationBytes)),
             acknowledgement BLOB NOT NULL DEFAULT (zeroblob(68)) CHECK (length(acknowledgement) = 68),
             superseded INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1)),
+            discarded INTEGER NOT NULL DEFAULT 0 CHECK (discarded = 0 OR (discarded IN (1, 2) AND acknowledgement = zeroblob(68))),
             CHECK (acknowledgement = zeroblob(68) OR (superseded = 0 AND confirmation <> zeroblob(\(taskConfirmationBytes))))
         ) STRICT
         """,

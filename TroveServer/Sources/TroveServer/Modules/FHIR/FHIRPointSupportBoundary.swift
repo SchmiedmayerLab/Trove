@@ -19,17 +19,24 @@ enum FHIRPointSupportBoundary {
     private static let researchStudy = "http://hl7.org/fhir/StructureDefinition/workflow-researchStudy"
     private static let completionMode = "http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode"
 
-    static func validate(resources: [String: ResourceProxy]) throws {
+    static func validate(resources: [String: ResourceProxy], receiptBacked: Bool = false) throws {
         for resource in resources.values {
             guard let domain = resource.get() as? any DomainResource,
                   domain.contained?.isEmpty != false, domain.modifierExtension?.isEmpty != false,
                   domain.implicitRules == nil else { throw FHIRValidationClient.invalid }
-            try extensions(domain.extension ?? [], resourceType: resource.resourceType, resources: resources)
-            try supporting(resource, resources: resources)
+            var values = domain.extension ?? []
+            if receiptBacked, case .questionnaireResponse = resource {
+                // The exact-byte location check already verified the one root writer extension's shape.
+                values.removeAll { $0.url.value?.url.absoluteString == TaskResponseAttribution.writerContextURL }
+            }
+            try extensions(values, resourceType: resource.resourceType, resources: resources)
+            try supporting(resource, resources: resources, receiptBacked: receiptBacked)
         }
     }
 
-    private static func supporting(_ resource: ResourceProxy, resources: [String: ResourceProxy]) throws {
+    private static func supporting(
+        _ resource: ResourceProxy, resources: [String: ResourceProxy], receiptBacked: Bool
+    ) throws {
         switch resource {
         case .patient(let patient):
             try patientContext(patient)
@@ -38,7 +45,7 @@ enum FHIRPointSupportBoundary {
         case .documentReference(let document):
             try recordingContext(document, resources: resources)
         case .questionnaireResponse(let response):
-            try questionnaire(response)
+            try questionnaire(response, resources: resources, receiptBacked: receiptBacked)
         case .device(let device):
             try deviceContext(device, resources: resources)
         case .researchSubject(let subject):
@@ -174,9 +181,19 @@ enum FHIRPointSupportBoundary {
         try literal(agent.who, type: "Device", resources: resources)
     }
 
-    private static func questionnaire(_ response: QuestionnaireResponse) throws {
-        guard response.author == nil, response.source == nil, response.encounter == nil,
+    private static func questionnaire(
+        _ response: QuestionnaireResponse, resources: [String: ResourceProxy], receiptBacked: Bool
+    ) throws {
+        guard response.source == nil, response.encounter == nil,
               response.basedOn?.isEmpty != false, response.partOf?.isEmpty != false else { throw FHIRValidationClient.invalid }
+        if receiptBacked {
+            guard let author = response.author,
+                  author.reference != nil,
+                  author.reference == response.subject?.reference else { throw FHIRValidationClient.invalid }
+            try literal(author, type: "Patient", resources: resources)
+        } else if response.author != nil {
+            throw FHIRValidationClient.invalid
+        }
         try items(response.item ?? [], depth: 0)
     }
 

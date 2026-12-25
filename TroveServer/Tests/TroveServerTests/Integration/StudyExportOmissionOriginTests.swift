@@ -35,7 +35,7 @@ struct StudyExportOmissionOriginTests {
                 }
             }
         )
-        try #require(try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+        try #require(try await worker.run(connectionID: prepared.connection.id))
     }
 
     private static func connectAnotherAccount(

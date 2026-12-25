@@ -1,0 +1,6 @@
+SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+SPDX-License-Identifier: MIT
+
+Source: grove-fhir 9c640937afaae15933bd40e08262b739cd663ceb
+Path: questionnaire/fixtures/extraction/questionnaire-response.json
+Copyright and license: REUSE.toml and LICENSES/MIT.txt at the source revision.

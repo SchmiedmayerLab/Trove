@@ -57,13 +57,14 @@ enum StudyDataFixture {
         return try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
+    @discardableResult
     static func retract(
         _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, on app: Application, sequence: UInt64 = 43
-    ) async throws {
+    ) async throws -> ClinicalEventReceipt {
         let raw = try RetractionEventFixture.bytes(activeBytes: event.rawBytes, sequence: sequence)
         let retraction = try FHIRPointProjection.project(validatedBytes: raw, validatorIdentity: "test-only")
-        try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            _ = try await ClinicalEventStore(database: app.db).accept(
+        return try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            try await ClinicalEventStore(database: app.db).accept(
                 retraction, sourceID: fixture.source.id, targets: [], installation: fixture.installation
             )
         }

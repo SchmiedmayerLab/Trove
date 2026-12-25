@@ -17,6 +17,15 @@ import TroveAPITypes
 struct TaskOccurrenceStore {
     typealias Item = Components.Schemas.ParticipantTaskOccurrence
 
+    /// A scheduled occurrence that has no row yet.
+    private struct Unassigned {
+        let plan: PublishedTaskSchedule
+        let id: String
+        let due: Date
+        let work: TaskWork
+        let backdated: Bool
+    }
+
     let sql: any SQLDatabase
     let database: any Database
     let enrollmentID: UUID
@@ -116,14 +125,50 @@ struct TaskOccurrenceStore {
     func assign(
         publication: PublishedStudy,
         adoption: ConsentCollectionTimeline.Acceptance,
-        firstAdoption: Bool,
+        timeline: [ConsentCollectionTimeline.Window],
         now: Date,
         skipping pauses: [Range<Date>],
         version: inout Int64
     ) async throws {
-        guard let enrolledAt = enrollment.createdAt,
-            let calendar = try? PublishedTaskPlan.calendar(timeZone: publication.collectionPolicy.enrollmentPeriod.timeZone)
-        else {
+        guard let calendar = try? PublishedTaskPlan.calendar(timeZone: publication.collectionPolicy.enrollmentPeriod.timeZone) else {
+            throw ServerError.conflict("The adopted publication has no executable schedule evidence")
+        }
+        let assignments = try await unassigned(
+            publication: publication, adoption: adoption, firstAdoption: timeline.count == 1, now: now, calendar: calendar
+        ) { due in pauses.contains { $0.contains(due) } }
+        let settled = try await settledWork(
+            of: assignments.map { ($0.work, $0.due) }, besides: adoption.publicationID, timeline: timeline, now: now
+        )
+        for assignment in assignments where !settled.contains(assignment.work) {
+            guard version < Int64.max / 2 else { throw ServerError.unexpectedError }
+            let item = try occurrence(
+                assignment.plan,
+                publication: publication,
+                id: assignment.id,
+                due: assignment.due,
+                version: version + 1,
+                now: now,
+                calendar: calendar,
+                adoption: adoption
+            )
+            if assignment.backdated, let cutoff = item.cutoffAt, cutoff <= now {
+                continue
+            }
+            version += 1
+            try await insert(item)
+        }
+    }
+
+    /// The occurrences the accepted publication schedules within the horizon that this enrollment does not have yet.
+    private func unassigned( // swiftlint:disable:this function_parameter_count
+        publication: PublishedStudy,
+        adoption: ConsentCollectionTimeline.Acceptance,
+        firstAdoption: Bool,
+        now: Date,
+        calendar: Calendar,
+        fallsInPause: (Date) -> Bool
+    ) async throws -> [Unassigned] {
+        guard let enrolledAt = enrollment.createdAt else {
             throw ServerError.conflict("The adopted publication has no executable schedule evidence")
         }
         let today = calendar.startOfDay(for: now)
@@ -132,11 +177,12 @@ struct TaskOccurrenceStore {
         // The first consent can activate today's enrollment-triggered task. A later adoption starts a new window.
         let lower = max(today, firstAdoption ? enrolledAt : adoption.acceptedAt)
         guard lower < end else {
-            return
+            return []
         }
         let rows = try await sql.raw(Self.assignmentWindow(enrollmentID: enrollmentID, from: lower, until: end)).all()
         var known = Set(try rows.map { try $0.decode(column: "id", as: String.self) })
         let enrollmentDay = calendar.startOfDay(for: enrolledAt)
+        var assignments: [Unassigned] = []
         for plan in publication.taskPlan.schedules.sorted(by: { $0.schedule.id.uuidString < $1.schedule.id.uuidString }) {
             let start = max(lower, plan.eligibleFrom(enrolledAt: enrolledAt, acceptedAt: adoption.acceptedAt, firstAdoption: firstAdoption))
             guard start < end else { continue }
@@ -148,28 +194,18 @@ struct TaskOccurrenceStore {
                 backdated = true
                 dates = [due]
             }
-            for due in try dates.map(Self.microseconds) where due < end && !pauses.contains(where: { $0.contains(due) }) {
+            for due in try dates.map(Self.microseconds) where due < end && !fallsInPause(due) {
                 let id = TaskOccurrenceID.make(
-                    enrollment: enrollmentID,
-                    publication: adoption.publicationID,
-                    schedule: plan.schedule.id,
-                    due: due
+                    enrollment: enrollmentID, publication: adoption.publicationID, schedule: plan.schedule.id, due: due
                 )
                 guard known.insert(id).inserted else { continue }
                 if backdated, !(try await sql.raw("SELECT id FROM task_occurrences WHERE id = \(bind: id)").all()).isEmpty {
                     continue
                 }
-                guard version < Int64.max / 2 else { throw ServerError.unexpectedError }
-                let item = try occurrence(
-                    plan, publication: publication, id: id, due: due, version: version + 1, now: now, calendar: calendar, adoption: adoption
-                )
-                if backdated, let cutoff = item.cutoffAt, cutoff <= now {
-                    continue
-                }
-                version += 1
-                try await insert(item)
+                assignments.append(.init(plan: plan, id: id, due: due, work: .init(plan: plan, due: due, calendar: calendar), backdated: backdated))
             }
         }
+        return assignments
     }
 
     private func insert(_ assigned: Item) async throws {
@@ -253,7 +289,8 @@ extension TaskOccurrenceStore {
         }
         var version = try await watermark()
         let lifecycle = try await StudyLifecycle.current(studyID: enrollment.$study.id, on: database)
-        guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ now < $0 }) ?? true, lifecycle.collectsData else {
+        // The enrollment end stops new assignments. Its last work can still receive an outcome until the study closes.
+        guard enrollment.withdrawnAt == nil, lifecycle.collectsData else {
             return try await close(now: now, version: version)
         }
         let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: now)
@@ -265,15 +302,19 @@ extension TaskOccurrenceStore {
         else {
             throw ConsentCollectionTimeline.inconsistent
         }
+        // Work that fell due while the study was paused is not kept or assigned later.
+        let pauses = try await StudyLifecycle.completedPauses(studyID: enrollment.$study.id, on: database)
         if adoptingRevision && timeline.count > 1 {
+            let earlier = version
             try await invalidate(
                 "publication_id <> \(bind: adoption.publicationID) AND (cutoff_at IS NULL OR cutoff_at > \(bind: adoption.acceptedAt))",
                 now: now,
                 version: &version
             )
+            try await reissue(removedAfter: earlier, publication: publication, timeline: timeline, now: now, version: &version) { due in
+                !pauses.contains { $0.contains(due) } && (lifecycle.pausedAt.map { due < $0 } ?? true)
+            }
         }
-        // Work that fell due while the study was paused is not kept or assigned later.
-        let pauses = try await StudyLifecycle.completedPauses(studyID: enrollment.$study.id, on: database)
         for pause in pauses {
             let dueWhilePaused: SQLQueryString = """
                 due_at >= \(bind: pause.lowerBound) AND due_at < \(bind: pause.upperBound)
@@ -282,13 +323,13 @@ extension TaskOccurrenceStore {
             // Store the effective cancellation, independent of the reconciliation clock and any later offline session.
             try await invalidate(dueWhilePaused, now: pause.lowerBound, version: &version)
         }
-        guard !lifecycle.isPaused else {
+        guard !lifecycle.isPaused, enrollment.endsAt.map({ now < $0 }) ?? true else {
             return version
         }
         try await assign(
             publication: publication,
             adoption: adoption,
-            firstAdoption: timeline.count == 1,
+            timeline: timeline,
             now: now,
             skipping: pauses,
             version: &version
@@ -296,9 +337,77 @@ extension TaskOccurrenceStore {
         return version
     }
 
+    /// Assigns the work this adoption removed again under the accepted publication, while its window is open.
+    ///
+    /// Settled work and work that the accepted revision makes due after the acceptance are left out. The due time and the
+    /// end of the window stay as first assigned. Repeated work of later days belongs to the accepted revision alone.
+    /// A schedule that changed between one-time and repeated keeps its open work in the same way.
+    private func reissue( // swiftlint:disable:this function_parameter_count
+        removedAfter earlier: Int64,
+        publication: PublishedStudy,
+        timeline: [ConsentCollectionTimeline.Window],
+        now: Date,
+        version: inout Int64,
+        where outsidePauses: (Date) -> Bool
+    ) async throws {
+        guard let enrolledAt = enrollment.createdAt, let adoption = timeline.last?.acceptance else { throw ServerError.unexpectedError }
+        let calendar = try PublishedTaskPlan.calendar(timeZone: publication.collectionPolicy.enrollmentPeriod.timeZone)
+        let removed = try await workOccurrences(where: "t.invalidated_version > \(bind: earlier)", timeline: timeline, now: now)
+        let settled = try await settledWork(
+            of: removed.map { ($0.work, $0.item.dueAt) }, besides: adoption.publicationID, timeline: timeline, now: now
+        )
+        for (item, work) in removed.map({ ($0.item, $0.work) }) where !settled.contains(work) {
+            guard let plan = publication.taskPlan.schedules.first(where: { $0.schedule.id == work.schedule }),
+                  item.cutoffAt.map({ now < $0 }) ?? true, outsidePauses(item.dueAt) else {
+                continue
+            }
+            if let due = try plan.due(for: work, enrolledAt: enrolledAt, calendar: calendar), enrollment.endsAt.map({ due < $0 }) ?? true {
+                guard due < adoption.acceptedAt else { continue }
+            } else if work.day != nil {
+                let day = try PublishedTaskPlan.calendar(timeZone: item.timeZone).startOfDay(for: item.dueAt)
+                guard day <= adoption.acceptedAt else { continue }
+            }
+            guard version < Int64.max / 2 else { throw ServerError.unexpectedError }
+            let id = TaskOccurrenceID.make(
+                enrollment: enrollmentID, publication: adoption.publicationID, schedule: work.schedule, due: item.dueAt
+            )
+            var repeated = try occurrence(
+                plan, publication: publication, id: id, due: item.dueAt, version: version + 1, now: now, calendar: calendar, adoption: adoption
+            )
+            repeated.opensAt = max(item.opensAt, adoption.acceptedAt)
+            repeated.cutoffAt = item.cutoffAt
+            repeated.timeZone = item.timeZone
+            version += 1
+            try await insert(repeated)
+        }
+    }
+
+    /// Removes the unstarted occurrence of the same work under the accepted revision once an earlier revision's `task`
+    /// settles it. A session started before the adoption does so while its window is open, and its outcome at any time.
+    func removeRepeatedWork(of task: String, now: Date) async throws {
+        let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: now)
+        guard let adoption = timeline.last?.acceptance, let confirmed = try await workOccurrences(
+            where: "t.id = \(bind: task) AND t.publication_id <> \(bind: adoption.publicationID)", timeline: timeline, now: now
+        ).first, confirmed.isSettled else {
+            return
+        }
+        let repeated = try await workOccurrences(
+            where: """
+                t.publication_id = \(bind: adoption.publicationID) AND t.invalidated_at IS NULL AND s.id IS NULL
+                AND \(TaskOutcomeProjection.version) IS NULL AND \(Self.candidates(for: [(confirmed.work, confirmed.item.dueAt)]))
+                """,
+            timeline: timeline,
+            now: now
+        )
+        var version = try await watermark()
+        for occurrence in repeated where occurrence.work == confirmed.work {
+            try await invalidate("id = \(bind: occurrence.item.id)", now: now, version: &version)
+        }
+    }
+
     private func close(now: Date, version: Int64) async throws -> Int64 {
         // One terminal mutation covers every still-active assignment. Its removal version
-        // is the stored base plus the occurrence's last change version, which no longer moves once the enrollment closes.
+        // is the stored base plus the occurrence's last change version, which no longer moves after withdrawal or study closure.
         guard version <= Int64.max / 2 else { throw ServerError.unexpectedError }
         enrollment.taskClosureBase = version
         try await sql.raw("UPDATE enrollments SET task_closure_base = \(bind: version) WHERE id = \(bind: enrollmentID)").run()

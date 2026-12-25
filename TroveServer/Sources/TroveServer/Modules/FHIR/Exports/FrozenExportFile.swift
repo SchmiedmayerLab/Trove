@@ -66,6 +66,7 @@ struct FrozenExportFile: Sendable {
     /// Each record output's encoded publication revisions, in record and output order.
     private let revisions: PayloadSpool
     private var omissionCounts: PayloadSpool?
+    private var taskEnrollments: PayloadSpool?
     private var distinctOmittedRecordCount: Int64 = 0
 
     init(snapshot: ExportMembership.Header, outputCount: Int) throws {
@@ -285,6 +286,30 @@ extension FrozenExportFile {
         return overflow ? .max : budget
     }
 
+    /// The task renderer supplies a replay populated exclusively by its frozen task pages.
+    nonisolated(nonsending) mutating func renderTaskEnrollments(
+        from replay: StudyExportCaptureStore.Replay, header: ExportMembership.Header
+    ) async throws {
+        let spool = try PayloadSpool()
+        let file = spool.file
+        try file.write(contentsOf: Data(#"{"entry":["#.utf8))
+        var hasEntry = false
+        try await replay.forEachEnrollment { id, end in
+            if hasEntry { try file.write(contentsOf: Data([0x2C])) }
+            let entry = try StudyTaskProjection.enrollmentEntry(study: header.studyID, enrollment: id, endsAt: end, capturedAt: header.capturedAt)
+            try file.write(contentsOf: entry.encoded(maximumBytes: StudyExportLimits.standard.bundleBytes))
+            hasEntry = true
+        }
+        guard hasEntry else { throw ServerError.unexpectedError }
+        try file.write(contentsOf: Data(#"],"resourceType":"Bundle","type":"collection"}"#.utf8))
+        taskEnrollments = spool
+        manifest.codebook.append(
+            "Use task-enrollments.json with the publication definitions to resolve Task enrollment references. " +
+                "It contains one ResearchSubject per enrollment represented by an exported Task. " +
+                "Clinical ResearchSubject snapshots describe their individual events."
+        )
+    }
+
     nonisolated(nonsending) mutating func writeArchive(to sink: StudyExportArchiveSink) async throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -306,6 +331,7 @@ extension FrozenExportFile {
             try await sink.write(chunk)
         }
         try await writeMembers(to: &archive, encoder: encoder)
+        try await writeTaskEnrollments(to: &archive)
         if let counts = omissionCounts?.file {
             let byteCount = try counts.offset()
             try counts.seek(toOffset: 0)
@@ -328,6 +354,17 @@ extension FrozenExportFile {
         manifest.recordCount = recordCount
         manifest.byteCount = byteCount
         manifest.sha256 = receipt.sha256
+    }
+
+    nonisolated(nonsending) private func writeTaskEnrollments(to archive: inout StudyExportArchiveContents) async throws {
+        guard let enrollments = taskEnrollments?.file else {
+            return
+        }
+        let byteCount = try enrollments.seekToEnd()
+        try enrollments.seek(toOffset: 0)
+        try await archive.append(.definition(filename: "task-enrollments.json"), byteCount: byteCount) { limit in
+            try enrollments.read(upToCount: limit) ?? Data()
+        }
     }
 
     nonisolated(nonsending) private func writeMembers(
@@ -436,6 +473,12 @@ extension FrozenExportFile {
         }
     }
 
+    /// Writes and checks the index. This can take long and leaves the execution to the heartbeat.
+    func insertIndex(under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
+        try await recordIndex.insert(count: recordCount, under: lease, on: sql)
+    }
+
+    /// Ends the attempt with its ready file. This locks the execution, so only the commit may follow.
     func insert(content: StudyExportArchiveStorage.Descriptor, on database: any Database) async throws {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
         guard let count = manifest.byteCount, let byteCount = UInt64(exactly: count), manifest.recordCount == recordCount else {
@@ -445,7 +488,6 @@ extension FrozenExportFile {
         let summary = try JSONEncoder().encode(manifest)
         let descriptor = try JSONEncoder().encode(content)
         let lease = StudyExportExecution.Lease(jobID: content.scope.jobID, attemptID: content.scope.attemptID)
-        try await recordIndex.insert(count: recordCount, under: lease, on: sql)
         let inserted = try await sql.raw("""
             INSERT INTO study_export_files (id, attempt_id, manifest, record_count, content_descriptor)
             VALUES (\(bind: lease.jobID), \(bind: lease.attemptID), \(bind: summary), \(bind: recordCount), \(bind: descriptor))

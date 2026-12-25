@@ -20,7 +20,6 @@ struct ProviderRuntimeConfiguration: Sendable {
         let version: Int
         let workerIssuer: String
         let workerClientID: String
-        let dormantCredentialRetentionSeconds: Int
         let registrations: [Registration]
         let ouraGlobalScope: ProviderGlobalScopeStore.Configuration?
         let acquisitionFacts: ProviderAcquisitionFacts
@@ -30,7 +29,6 @@ struct ProviderRuntimeConfiguration: Sendable {
     let worker: ProviderWorkerIdentity
     let acquisitionFacts: ProviderAcquisitionFacts
     let minimumDispatchInterval: TimeInterval
-    let dormantCredentialRetention: TimeInterval
     let registrations: [Registration]
     let secrets: ProviderSecretConfiguration
     let ouraGlobalScope: ProviderGlobalScopeStore.Configuration?
@@ -43,7 +41,6 @@ struct ProviderRuntimeConfiguration: Sendable {
                   Set(document.registrations.map(\.configuration.id)).count == document.registrations.count,
                   !document.workerIssuer.isEmpty, document.workerIssuer.utf8.count <= 2048,
                   !document.workerClientID.isEmpty, document.workerClientID.utf8.count <= 255,
-                  (0...2_592_000).contains(document.dormantCredentialRetentionSeconds),
                   revision.map({ !$0.isEmpty && $0.utf8.count <= 128 }) ?? true else { throw ProviderFailure.invalidConfiguration }
             for registration in document.registrations {
                 try registration.configuration.validate()
@@ -57,7 +54,6 @@ struct ProviderRuntimeConfiguration: Sendable {
             self.minimumDispatchInterval = TimeInterval(dispatchInterval)
             self.ouraGlobalScope = document.ouraGlobalScope
             self.worker = .init(issuer: document.workerIssuer, clientID: document.workerClientID, applicationRevision: revision)
-            self.dormantCredentialRetention = TimeInterval(document.dormantCredentialRetentionSeconds)
             self.registrations = document.registrations
             self.secrets = secrets
         } catch { throw ProviderFailure.invalidConfiguration }

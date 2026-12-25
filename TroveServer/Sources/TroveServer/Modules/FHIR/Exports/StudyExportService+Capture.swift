@@ -50,8 +50,8 @@ extension StudyService {
     func creationPrefetch(
         studyID: UUID, request: UUID, scope: ExportScope
     ) -> @Sendable (StudyArtifactScope) async throws -> TaskExportObjects {
-        let artifacts = ArtifactStore(database: repository.database, storage: exportStorage)
-        let database = repository.database
+        let database = exportDatabases.preparation
+        let artifacts = ArtifactStore(database: database, storage: exportStorage)
         return { custody in
             let openedBy = TaskClock.now()
             let plan: TaskExportObjects.PrefetchPlan? = try await Self.exportCaptureTransaction(on: database) { transaction in
@@ -101,6 +101,7 @@ extension StudyService {
         }
     }
 
+    /// Holds the owner locks. Rendering decodes each stored event and checks its rows before the export has any content.
     func captureClinical(
         versions: StudyDataQuery.Versions,
         scope: ExportScope,
@@ -111,7 +112,6 @@ extension StudyService {
         let studyID = writer.header.studyID
         guard let sql = query.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let selection = try scope.outputPredicate(on: sql)
-        let authorities = StudyDataQuery.RowSelectionAuthorities()
         var candidates = try await StudyDataQuery.CaptureEvents(studyID: studyID, versions: versions, scope: scope, on: sql)
         while true {
             try Task.checkCancellation()
@@ -131,19 +131,11 @@ extension StudyService {
             for first in outputs where seen.insert(first.eventID).inserted {
                 guard let eventOutputs = events[first.eventID], let enrollment = ends[first.enrollmentID] else { throw ServerError.unexpectedError }
                 let ids = eventOutputs.map(\.nodeID)
-                let event = try await StudyDataExportStore(database: query.database).retainedEvent(id: first.eventID)
                 try await writer.appendEvent(eventOutputs, enrollment: enrollment, receiving: receiving.contains(first.eventID)) { after in
-                    let grants = if let after {
-                        try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
-                    } else {
-                        firstPages[first.eventID] ?? []
+                    guard let after else {
+                        return firstPages[first.eventID] ?? []
                     }
-                    if !grants.isEmpty {
-                        try await self.checkExportRows(
-                            eventOutputs, event: event, grants: grants, scope: scope, studyID: studyID, query: query, authorities: authorities
-                        )
-                    }
-                    return grants
+                    return try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
                 }
             }
         }
@@ -170,8 +162,7 @@ extension StudyService {
                 study: writer.header.studyID, scope: scope, after: after, pauses: pauses, on: database
             )
             let enrollments = try await owners.snapshots(for: page.members.map { ($0.enrollment, $0.participant) })
-            var cache = TaskExportMember.AuthorizationCache()
-            for task in page.members { try await task.authorize(group: study.$group.id, cache: &cache, on: database) }
+            try await TaskExportMember.authorize(page.members, group: study.$group.id, on: database)
             // Locked membership determines which archives enter the export. A withdrawal can leave
             // unused archives in the spool. Each archive still required here must have been prefetched.
             try await checkTaskPublications(page.members, group: study.$group.id, objects: objects, on: database)
@@ -190,6 +181,7 @@ extension StudyService {
         query: StudyDataQuery,
         authorities: StudyDataQuery.RowSelectionAuthorities
     ) async throws {
+        try event.frozenTaskLineage?.requireScope(outputs: outputs, grants: grants, study: studyID)
         let facts = Dictionary(uniqueKeysWithValues: event.outputs.map { ($0.fullURL, $0) })
         let extents = Dictionary(uniqueKeysWithValues: event.collectionOutputs.compactMap { output in
             output.rowExtent.map { (output.fullURL, $0) }

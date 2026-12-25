@@ -44,7 +44,7 @@ struct TaskOutcomeTimingTests {
     private static func expectRefusal<Value: Sendable>(
         _ submit: @Sendable () async throws -> Value, at now: Date, detail: String, status: HTTPResponse.Status = .conflict
     ) async {
-        await TaskClock.$now.withValue({ now }) {
+        await TaskClock.$source.withValue({ now }) {
             await #expect { try await submit() } throws: {
                 ($0 as? ServerError)?.status == status && ($0 as? ServerError)?.detail == detail
             }
@@ -95,7 +95,7 @@ struct TaskOutcomeTimingTests {
                 }
                 await Self.expectRefusal(early, at: now, detail: "Retry when the recorded session start has passed")
                 #expect(try await Fixture.count("task_sessions", on: app) == 0)
-                let session = try await TaskClock.$now.withValue({ start }) { try await Self.confirm(task, startedAt: start, on: app) }
+                let session = try await TaskClock.$source.withValue({ start }) { try await Self.confirm(task, startedAt: start, on: app) }
                 let submit = try Self.submission(session, recorded: outcome, failure: failure, on: app)
                 let tooFar = try Self.submission(session, recorded: outcome.addingTimeInterval(1), failure: failure, on: app)
                 let hardRefusal = failure ? TaskResultEvidence.deviceTimeBeyondCeiling : TaskResultEvidence.invalidOutput
@@ -105,9 +105,9 @@ struct TaskOutcomeTimingTests {
                 #expect(try await Fixture.count(table, on: app) == 0)
                 #expect(try await Fixture.stored(task.id, on: app).version == task.version)
 
-                let accepted = try await TaskClock.$now.withValue({ outcome }) { try await submit() }
+                let accepted = try await TaskClock.$source.withValue({ outcome }) { try await submit() }
                 try await StudyLifecycleFixture.apply(.pause, study: assignment.study, researcher: researcher, on: app)
-                let replay = try await TaskClock.$now.withValue({ now.addingTimeInterval(-2) }) { try await submit() }
+                let replay = try await TaskClock.$source.withValue({ now.addingTimeInterval(-2) }) { try await submit() }
                 #expect(replay == accepted)
 
                 try await Self.expectClosedStudyReplay(accepted, submit: submit, assignment: assignment, researcher: researcher, on: app)
@@ -144,7 +144,7 @@ struct TaskOutcomeTimingTests {
                     #expect(try await Fixture.count(table, on: app) == 0)
                     #expect(try await Fixture.stored(task.id, on: app).version == task.version)
                 } else {
-                    _ = try await TaskClock.$now.withValue({ after }) { try await submit() }
+                    _ = try await TaskClock.$source.withValue({ after }) { try await submit() }
                     #expect(try await Fixture.count(table, on: app) == 1)
                 }
             }
@@ -163,7 +163,7 @@ struct TaskOutcomeTimingTests {
             let pause = resume.addingTimeInterval(-1.999998)
             try await Self.recordCompletedPause(study: assignment.study, start: pause, end: resume, on: app)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await TaskClock.$now.withValue({ resume.addingTimeInterval(1) }) {
+                try await TaskClock.$source.withValue({ resume.addingTimeInterval(1) }) {
                     await #expect {
                         try await service.startTaskSession(task: task.id, tag: tag, session: UUID(), language: language, startedAt: pause)
                     } throws: { ($0 as? ServerError)?.detail == "The task session started while the study was paused" }
@@ -188,7 +188,7 @@ struct TaskOutcomeTimingTests {
             let resume = pause.addingTimeInterval(2)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 // The pause that covers the start is recorded only after the confirmation.
-                let session = try await TaskClock.$now.withValue({ pause.addingTimeInterval(1) }) {
+                let session = try await TaskClock.$source.withValue({ pause.addingTimeInterval(1) }) {
                     try await service.startTaskSession(
                         task: task.id,
                         tag: "\"\(task.version)\"",
@@ -244,8 +244,8 @@ struct TaskOutcomeTimingTests {
                 } else {
                     failure ? TaskResultEvidence.deviceTimeBeyondCeiling : TaskResultEvidence.invalidOutput
                 }
-                let clock = AdvancingTaskClock(before: recorded, after: recorded.addingTimeInterval(-seconds), earlierReads: failure ? 2 : 5)
-                await TaskClock.$now.withValue({ clock.read() }) {
+                let clock = AdvancingTaskClock(before: recorded, after: recorded.addingTimeInterval(-seconds), earlierReads: failure ? 1 : 3)
+                await TaskClock.$source.withValue({ clock.read() }) {
                     await #expect { try await submit() } throws: {
                         ($0 as? ServerError)?.status == error.status && ($0 as? ServerError)?.detail == error.detail
                     }
@@ -290,7 +290,7 @@ extension TaskOutcomeTimingTests {
                 }
                 #expect(try await Fixture.count("task_sessions", on: app) == 0)
 
-                let session = try await TaskClock.$now.withValue({ afterResume }) {
+                let session = try await TaskClock.$source.withValue({ afterResume }) {
                     try await service.startTaskSession(task: task.id, tag: tag, session: UUID(), language: language, startedAt: beforePause)
                 }
                 #expect(session.startedAt == (try TaskOccurrenceStore.microseconds(beforePause)))
@@ -311,7 +311,7 @@ extension TaskOutcomeTimingTests {
             let cutoff = try #require(task.cutoffAt)
             try #require(outcome < cutoff)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ resume.addingTimeInterval(0.5) }) {
+                let session = try await TaskClock.$source.withValue({ resume.addingTimeInterval(0.5) }) {
                     try await service.startTaskSession(
                         task: task.id,
                         tag: "\"\(task.version)\"",

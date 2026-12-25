@@ -89,7 +89,7 @@ struct TaskAssignmentBoundsTests {
     }
 
     @Test
-    func enrollmentEndBoundsAssignmentsAndClosesThemOnceItPasses() async throws {
+    func enrollmentEndBoundsAssignmentsAndKeepsThemUntilTheStudyCloses() async throws {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let existing = try #require(try await Study.find(fixture.studyIDs[0], on: app.db))
@@ -102,6 +102,18 @@ struct TaskAssignmentBoundsTests {
             // The enrollment end passes.
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("UPDATE enrollments SET ends_at = \(bind: Date()) WHERE id = \(bind: assigned.enrollmentID)").run()
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let service = app.grove[ConsentService.self]
+                let delta = try await service.taskPage(enrollmentID: assigned.enrollmentID, cursor: assigned.checkpoint, limit: 100)
+                #expect(delta.items.isEmpty && delta.invalidated.isEmpty)
+                let snapshot = try await service.taskPage(enrollmentID: assigned.enrollmentID, cursor: nil, limit: 100)
+                #expect(Set(snapshot.items.map(\.id)) == assigned.ids && snapshot.invalidated.isEmpty)
+            }
+            #expect(try await Enrollment.find(assigned.enrollmentID, on: app.db)?.taskClosureBase == nil)
+            #expect(try await Self.studyTaskIDs(path, bearer: bearer, on: app) == assigned.ids)
+
+            // The study closes data collection.
+            try await StudyLifecycleFixture.closeDataCollection(studyID, on: app.db)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let service = app.grove[ConsentService.self]
                 let delta = try await service.taskPage(enrollmentID: assigned.enrollmentID, cursor: assigned.checkpoint, limit: 100)

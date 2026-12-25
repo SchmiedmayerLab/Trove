@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import SQLKit
 import Testing
+import TroveAPITypes
 @testable import TroveServer
 import VaporTesting
 
@@ -42,6 +43,25 @@ struct DelegationStorageTests {
                 #expect(page.grants.count == 1)
                 #expect(page.grants.first?.id == grant.id)
                 #expect(page.grants.first?.revokedAt == nil)
+            }
+        }
+    }
+
+    @Test
+    func aCreationTimeFinerThanTheDatabaseStoresReadsTheSameLater() async throws {
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let studyID = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId()).requireId()
+            let service = app.grove[DelegationService.self]
+            let instant = Date().flooredToMicrosecond
+            try await AuthContext.$current.withValue(context(subject: "owner", admin: true)) {
+                let grant = try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
+                    try await create(service: service, studyID: studyID)
+                }
+                let stored = try #require(try await service.list(studyID: studyID).grants.first)
+                let expected = try TroveDateTranscoder().encode(instant)
+                #expect(try TroveDateTranscoder().encode(grant.createdAt) == expected)
+                #expect(try TroveDateTranscoder().encode(stored.createdAt) == expected)
             }
         }
     }

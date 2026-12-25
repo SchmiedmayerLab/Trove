@@ -15,14 +15,30 @@ struct StudyExportBrowserDownloadTests {
         case released, cancelled, revoked, mismatchedArchive, auditFailure
     }
 
-    private actor Sessions {
+    enum TailAuthorityChange: CaseIterable {
+        case withdrawal, capturedRetraction, unrelatedRetraction
+    }
+
+    actor Sessions {
         private var active = true
         private var pause = false
+        private var isUnavailable = false
         private var pending: CheckedContinuation<Void, Never>?
-        var isWaiting: Bool { pending != nil }
+        private var isWaiting: Bool { pending != nil }
 
         func revoke() { active = false }
         func pauseVerification() { pause = true }
+
+        /// The next session check fails like one that cannot reach the identity provider.
+        func makeUnavailableOnce() { isUnavailable = true }
+
+        /// Returns as soon as a session check waits. A loaded machine can take long to reach it.
+        func waitUntilPaused() async throws {
+            for _ in 0..<2400 where !isWaiting {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try #require(isWaiting)
+        }
 
         func resumeVerification() {
             pause = false
@@ -34,11 +50,15 @@ struct StudyExportBrowserDownloadTests {
             if pause {
                 await withCheckedContinuation { pending = $0 }
             }
+            if isUnavailable {
+                isUnavailable = false
+                throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+            }
             guard active else { throw ServerError.forbidden }
         }
     }
 
-    private struct Transfer {
+    struct Transfer {
         let export: FrozenTaskExportTests.Export
         let form: Components.Schemas.StudyExportBrowserCapability
         let download: UUID
@@ -110,7 +130,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
+    static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
         try .init(
             idleSeconds: 12,
             identity: .init(
@@ -127,7 +147,7 @@ struct StudyExportBrowserDownloadTests {
         "replica-b/" + path
     }
 
-    private static func token(
+    static func token(
         session: UUID,
         subject: String = "researcher-test-user",
         role: String = TestApp.researcherRole,
@@ -165,7 +185,7 @@ struct StudyExportBrowserDownloadTests {
         throw CancellationError()
     }
 
-    private static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
+    static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
         let assignment = try await TaskCompletionFixture.assign(app: app, researcher: researcher)
         let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: owner)
         return try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
@@ -184,7 +204,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
+    static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
         let result = try await mint(on: app, export: export, owner: owner)
         try #require(result.status == .ok)
         #expect(result.headers.first(name: .cacheControl) == "no-store")
@@ -289,6 +309,24 @@ extension StudyExportBrowserDownloadTests {
         return ["POST \(base)/attachment", "POST \(base)/cancel"]
     }
 
+    private static func bufferedTailFixture(
+        _ change: TailAuthorityChange, owner: String, researcher: String?, app: Application
+    ) async throws -> (export: FrozenTaskExportTests.Export, change: @Sendable () async throws -> Void) {
+        if change != .withdrawal {
+            return try await FrozenStreamRetractionTests.browserRetraction(capturedRecord: change == .capturedRetraction, owner: owner, app: app)
+        }
+        let assignment = try await TaskCompletionFixture.assign(app: app, researcher: researcher)
+        let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: owner)
+        let export = try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
+        let enrollment = try assignment.task.enrollmentId.requireId()
+        return (export, {
+            let withdrawn = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: enrollment)
+            }
+            try #require(withdrawn.withdrawnAt != nil)
+        })
+    }
+
     private static func checkCapabilityCredentials(_ transfer: Transfer, on app: Application) async throws {
         let wrongExport = transfer.export.path.split(separator: "/").dropLast().joined(separator: "/") + "/" + UUID().uuidString
         let unknown = Components.Schemas.StudyExportBrowserCapability(capability: String(repeating: "a", count: 64))
@@ -339,47 +377,46 @@ extension StudyExportBrowserDownloadTests {
         }
     }
 
-    @Test
-    func withdrawalAfterReleaseWithholdsBufferedTail() async throws {
+    @Test(arguments: TailAuthorityChange.allCases)
+    func changeAfterReleaseRechecksBufferedTail(change: TailAuthorityChange) async throws {
         let configuration = try Self.configuration(Sessions())
         try await PublicationWorkflowFixtures.withApp(
             validator: QuestionnaireWorkerReply.validator(), browserDownloads: configuration
         ) { app, researcher in
             let owner = try await Self.token(session: UUID())
-            let assignment = try await TaskCompletionFixture.assign(app: app, researcher: researcher)
-            let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: owner)
-            let export = try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
-            let transfer = try await Self.transfer(on: app, export: export, owner: owner)
-            let enrollment = try assignment.task.enrollmentId.requireId()
+            let fixture = try await Self.bufferedTailFixture(change, owner: owner, researcher: researcher, app: app)
+            let transfer = try await Self.transfer(on: app, export: fixture.export, owner: owner)
             let downloads = StudyExportBrowserDownloads(database: app.db, configuration: configuration)
             let controller = Controller(grove: app.grove, browserDownloads: downloads)
             let response = try await controller.redeemStudyExportBrowserDownload(.init(
-                path: .init(studyId: assignment.study.uuidString, exportId: export.manifest.id),
+                path: .init(studyId: fixture.export.manifest.studyId, exportId: fixture.export.manifest.id),
                 body: .urlEncodedForm(transfer.form)
             ))
             var chunks = try response.ok.body.binary.makeAsyncIterator()
             let prefix = try #require(try await chunks.next())
-            try #require(prefix.count < export.data.count && prefix.elementsEqual(export.data.prefix(prefix.count)))
+            let bytes = fixture.export.data
+            try #require(bytes.count <= StudyExportArchiveStorage.segmentSize)
+            try #require(prefix.count < bytes.count && prefix.elementsEqual(bytes.prefix(prefix.count)))
 
-            // Both transactions finish before the iterator can observe the accepted release.
-            await StudyExportBrowserDownloads.$waitForReleasePoll.withValue({
+            // The authority change commits after release and before the iterator can yield the buffered tail.
+            try await StudyExportBrowserDownloads.$waitForReleasePoll.withValue({
                 try await transfer.checkBeforeRelease(on: app)
                 try #require(try await transfer.release(on: app).status == .noContent)
-                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                    _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: enrollment)
-                }
+                try await fixture.change()
             }) {
-                await #expect {
-                    _ = try await chunks.next()
-                } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+                if change == .unrelatedRetraction {
+                    let tail = try #require(try await chunks.next())
+                    #expect(tail.elementsEqual(bytes.dropFirst(prefix.count)))
+                } else {
+                    await #expect {
+                        _ = try await chunks.next()
+                    } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+                }
             }
             #expect(try await chunks.next() == nil)
             #expect(try await transfer.persisted(on: app) == ("released", 1))
-            let sql = try #require(app.db as? any SQLDatabase)
-            let withdrawn = try await sql.raw("SELECT 1 FROM enrollments WHERE id = \(bind: enrollment) AND withdrawn_at IS NOT NULL").first()
-            #expect(withdrawn != nil)
-            let progress = try await transfer.progress(on: app)
-            #expect(progress.state == .released && progress.bytesSent == String(prefix.count))
+            let sent = change == .unrelatedRetraction ? bytes.count : prefix.count
+            #expect(try await transfer.progress(on: app).bytesSent == String(sent))
         }
     }
 
@@ -399,11 +436,7 @@ extension StudyExportBrowserDownloadTests {
             await sessions.pauseVerification()
             async let inflight = Self.mint(on: app, export: export, owner: secondTab, second: true)
             do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                #expect(await sessions.isWaiting)
+                try await sessions.waitUntilPaused()
                 #expect(try await Self.close(on: app, owner: owner, second: false).status == .noContent)
                 #expect(try await Self.close(on: app, owner: secondTab, second: true).status == .noContent)
             } catch {
@@ -433,11 +466,7 @@ extension StudyExportBrowserDownloadTests {
             await sessions.pauseVerification()
             async let pending = transfer.release(on: app)
             do {
-                for _ in 0..<120 {
-                    if await sessions.isWaiting { break }
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                try #require(await sessions.isWaiting)
+                try await sessions.waitUntilPaused()
                 #expect(try await Self.close(on: app, owner: owner, second: true).status == .noContent)
             } catch {
                 await sessions.resumeVerification()

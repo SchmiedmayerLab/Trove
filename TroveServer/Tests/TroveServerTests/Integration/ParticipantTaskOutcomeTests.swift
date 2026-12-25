@@ -164,7 +164,7 @@ struct ParticipantTaskOutcomeTests {
     }
 
     /// A same-day cutoff that passes while a response authored before it is validated does not refuse it: the upload may
-    /// arrive after the cutoff while the enrollment is open.
+    /// arrive after the cutoff until the study closes data collection.
     @Test
     func policyCutoffPassingDuringValidationKeepsTheCompletion() async throws {
         let storage = PublicationStorage()
@@ -173,7 +173,7 @@ struct ParticipantTaskOutcomeTests {
             let task = try await Self.sameDayOccurrence(like: assignment.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app)
             let cutoff = try #require(task.cutoffAt)
             let clock = MovableClock(cutoff.addingTimeInterval(-60))
-            try await TaskClock.$now.withValue({ clock.now }) {
+            try await TaskClock.$source.withValue({ clock.now }) {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     let session = try await Fixture.start(task, on: app)
                     let bytes = try Fixture.response(for: session)
@@ -195,8 +195,8 @@ struct ParticipantTaskOutcomeTests {
             let task = try await Self.sameDayOccurrence(like: assignment.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app)
             let cutoff = try #require(task.cutoffAt)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(-60) }) { try await Fixture.start(task, on: app) }
-                try await TaskClock.$now.withValue({ cutoff }) {
+                let session = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(-60) }) { try await Fixture.start(task, on: app) }
+                try await TaskClock.$source.withValue({ cutoff }) {
                     #expect(await Fixture.refuses(.conflict) {
                         try await app.grove[ConsentService.self].failTask(task: task.id, session: session.id.requireId(), command: UUID())
                     })
@@ -204,7 +204,7 @@ struct ParticipantTaskOutcomeTests {
                 #expect(try await Fixture.count("task_failures", on: app) == 0)
                 #expect(try await Fixture.stored(task.id, on: app).version == task.version)
                 let last = cutoff.addingTimeInterval(-0.001)
-                let receipt = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(3600) }) {
+                let receipt = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(3600) }) {
                     try await app.grove[ConsentService.self].failTask(task: task.id, session: session.id.requireId(), command: UUID(), failedAt: last)
                 }
                 #expect(receipt.failedAt == last)
@@ -228,7 +228,7 @@ struct ParticipantTaskOutcomeTests {
                 let service = app.grove[ConsentService.self]
                 let german = try #require(LanguageTag(rawValue: "de"))
                 for instant in instants {
-                    try await TaskClock.$now.withValue({ instant }) {
+                    try await TaskClock.$source.withValue({ instant }) {
                         guard instant < cutoff else {
                             #expect(await Fixture.refuses(.conflict) {
                                 try await service.startTaskSession(task: task.id, tag: "\"\(task.version)\"", language: german)
@@ -268,76 +268,11 @@ struct ParticipantTaskOutcomeTests {
 
 
 extension ParticipantTaskOutcomeTests {
-    private static let dataReader = AuthContext(
-        issuer: TestApp.issuer,
-        subject: "researcher-test-user",
-        email: "test@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-        researcherRole: TestApp.researcherRole,
-        participantRole: TestApp.participantRole
-    )
-
     private static func excuse(_ task: TaskOccurrenceStore.Item, study: UUID, version: Int64, bearer: String?, on app: Application) async throws
         -> TestingHTTPResponse {
         try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/tasks/\(task.id)/excusal") { request in
             request.bearerAuth(bearer)
             request.headers.replaceOrAdd(name: "If-Match", value: "\"\(version)\"")
-        }
-    }
-
-    @Test
-    func failureWhoseEnrollmentEndsDuringAllocationIsRefused() async throws {
-        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
-            let task = assignment.task
-            let end = try #require(task.cutoffAt)
-            let before = end.addingTimeInterval(-60).flooredToSecond
-            let service = app.grove[ConsentService.self]
-            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ before }) { try await Fixture.start(task, on: app) }
-                let sessionID = try session.id.requireId()
-                let command = UUID()
-                // The enrollment and device-time checks see an open enrollment. The post-watermark check sees the end.
-                let clock = AdvancingTaskClock(before: before, after: end, earlierReads: 2)
-                await TaskClock.$now.withValue({ clock.read() }) {
-                    await #expect {
-                        try await service.failTask(task: task.id, session: sessionID, command: command, failedAt: before)
-                    } throws: { ($0 as? TroveServer.ServerError)?.detail == "The enrollment is closed" }
-                }
-                #expect(try await Fixture.count("task_failures", on: app) == 0)
-                #expect(try await Fixture.stored(task.id, on: app).version == task.version)
-            }
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func excusalUsesThePostAllocationTime(crossesEnd: Bool) async throws {
-        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
-            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
-            let task = assignment.task
-            let end = try #require(task.cutoffAt)
-            let after = crossesEnd ? end : end.addingTimeInterval(-1)
-            let clock = AdvancingTaskClock(before: end.addingTimeInterval(-60), after: after, earlierReads: 1)
-            let service = app.grove[ConsentService.self]
-            let outcome = await AuthContext.$current.withValue(Self.dataReader) {
-                await TaskClock.$now.withValue({ clock.read() }) {
-                    await Fixture.attempt { try await service.excuseTask(studyID: assignment.study, task: task.id, tag: "\"\(task.version)\"") }
-                }
-            }
-            if crossesEnd {
-                #expect(throws: TroveServer.ServerError.self) { try outcome.get() }
-                if case .failure(let error) = outcome {
-                    #expect((error as? TroveServer.ServerError)?.detail == "The enrollment is closed")
-                }
-                #expect(try await Fixture.count("task_excusals", on: app) == 0)
-                #expect(try await Fixture.stored(task.id, on: app).version == task.version)
-            } else {
-                #expect(try outcome.get().statusReason == .excused)
-                let sql = try #require(app.db as? any SQLDatabase)
-                let row = try #require(try await sql.raw("SELECT excused_at FROM task_excusals WHERE task_id = \(bind: task.id)").first())
-                #expect(try row.decode(column: "excused_at", as: Date.self) == after)
-            }
         }
     }
 

@@ -49,7 +49,18 @@ extension Controller {
     }
 
     func downloadStudyExport(_ input: Operations.DownloadStudyExport.Input) async throws -> Operations.DownloadStudyExport.Output {
-        let body = try await studyService.downloadStudyExport(studyID: input.path.studyId.requireId(), id: input.path.exportId.requireId())
+        let study = try input.path.studyId.requireId()
+        let id = try input.path.exportId.requireId()
+        let body = if try AuthContext.checkIsResearcher().sessionID == nil {
+            try await studyService.openArchiveDownload(studyID: study, id: id).body
+        } else {
+            try await inLiveSession { session in
+                try await browserDownloads.verifySession(session)
+                return try await studyService.openArchiveDownload(studyID: study, id: id) {
+                    try await browserDownloads.verifySession(session)
+                }.body
+            }
+        }
         return .ok(.init(headers: .init(cacheControl: .noStore), body: .binary(body)))
     }
 }

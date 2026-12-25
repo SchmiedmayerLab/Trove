@@ -86,7 +86,8 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
     }
 
     private static func validSource(_ requirement: Self, requiringSupportedSources: Bool = true) -> Bool {
-        guard let profile = CollectionObservationProfile(rawValue: requirement.profile) else {
+        guard requirement.sourceKind != .taskResponseWorker,
+              let profile = CollectionObservationProfile(rawValue: requirement.profile) else {
             return false
         }
         if requirement.sourceKind == .participantApp {
@@ -214,8 +215,7 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
     /// Unknown policy fails; an empty array explicitly means no collection.
     func validatedRequirements(studyID: UUID, revision: Int) throws -> [CollectionRequirement] {
         guard schemaVersion == Self.currentSchemaVersion,
-              contractVersion == FHIRValidationClient.contractVersion,
-              contractRevision == FHIRValidationClient.contractRevision,
+              CollectionContract.supportsPolicy(version: contractVersion, revision: contractRevision),
               self.studyID == studyID, self.revision == revision,
               revision > 0, valueShape == "profiled-observation", collectionWindow == "retained-measurement-window" else {
             throw ServerError.internalServerError("Exact collection policy is unavailable")

@@ -50,6 +50,7 @@ extension ConsentService {
             """
         )
             .run()
+        try await store.removeRepeatedWork(of: task, now: TaskClock.now())
         try await AuditRepository.recordMutation(
             .init(context: store.audit, action: .taskFailed, scope: store.scope, target: .init(id: id, version: "\(version)/\(task)")),
             on: store.database
@@ -64,14 +65,13 @@ extension ConsentService {
     func failTask(task: String, session: UUID, command: UUID, failedAt: Date) async throws -> TaskFailureReceipt {
         let failedAt = try TaskOccurrenceStore.microseconds(failedAt)
         let owner = try await owner(of: task)
-        return try await withTask(owner, access: .outcome) { store in
+        return try await withTask(owner) { store in
             let started = try await TaskReceiptTransaction.requireSession(task: task, id: session, store: store)
             if let receipt = try await Self.storedFailure(task: task, session: session, command: command, store: store) {
                 guard receipt.failedAt == failedAt else {
                     throw ServerError.conflict("The task already has a different outcome")
                 }
                 try await TaskReceiptTransaction.disclose(receipt.id.requireId(), store: store)
-                try TaskReceiptTransaction.requireUnexpiredEnrollment(store, at: TaskClock.now())
                 return receipt
             }
             let evidence = started.evidence

@@ -66,7 +66,7 @@ final class AuthoringJobRecord: Model, @unchecked Sendable {
     }
 
     func reviewedCandidate() throws -> Components.Schemas.AuthoringCandidate? {
-        try candidate.map { try JSONDecoder().decode(Components.Schemas.AuthoringCandidate.self, from: $0) }
+        try candidate.map { try JSONDecoder().decode(StoredAuthoringCandidate.self, from: $0).value }
     }
 
     func response() throws -> Components.Schemas.AuthoringJob {

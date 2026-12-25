@@ -68,6 +68,29 @@ struct DatabaseInitializationTests {
         }
     }
 
+    /// The migration refuses to commit unless every pinned finalization routine, trigger and privilege matches.
+    @Test
+    func finalizationSchemaPassesItsAttestation() async throws {
+        try await Self.withDatabase { app in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let database = try TestDatabase.postgresObserver(for: app).databaseName
+            try await sql.raw("REVOKE TEMPORARY ON DATABASE \(ident: database) FROM PUBLIC").run()
+            // Roles belong to the disposable server and stay for later runs of this test.
+            for (role, login) in [("trove_task_finalization_owner_draft", "NOLOGIN"), ("trove_task_finalization_worker_draft", "LOGIN")] {
+                try await sql.raw("""
+                    DO $$ BEGIN
+                        CREATE ROLE \(ident: role) \(unsafeRaw: login) NOINHERIT;
+                    EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+                    END $$
+                    """)
+                    .run()
+            }
+            configureMigrations(for: app, taskObservationFinalization: true)
+            try await DatabaseInitialization.prepare(on: app.db, migrations: app.migrations)
+            try await DatabaseRuntimePrivileges.requireTaskObservationFinalization(on: sql)
+        }
+    }
+
     @Test
     func competingConnectionCannotInitializeUntilOwnerReleases() async throws {
         try await Self.withDatabase { app in

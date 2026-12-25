@@ -6,9 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Foundation
 import Logging
 import NIOCore
-import NIOPosix
 import Vapor
 
 
@@ -18,7 +18,7 @@ enum Entrypoint {
         var env = try Environment.detect()
         try LoggingSystem.bootstrap(from: &env)
 
-        let app = try await Application.make(env)
+        let app = try await Application.server(env)
 
         do {
             try await configure(app)
@@ -26,6 +26,9 @@ enum Entrypoint {
         } catch {
             app.logger.report(error: error)
             try? await app.asyncShutdown()
+            if env.isTaskObservationDrain {
+                exit(EXIT_FAILURE)
+            }
             throw error
         }
         try await app.asyncShutdown()

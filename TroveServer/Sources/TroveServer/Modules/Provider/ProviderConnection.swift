@@ -25,11 +25,16 @@ struct ProviderConnection: Sendable {
     let accountEnvelope: ProviderCredentialVault.Envelope
     let status: Status
     let refreshState: RefreshState
+    /// Whether the server can request data without the participant.
+    var canCollect: Bool { status == .active && refreshState != .uncertain }
     let refreshID: UUID?
+    let refreshStartedAt: Date?
+    /// When the provider first refused the token, or gave an answer that this server cannot read, since the last successful refresh.
+    let refreshRefusedSince: Date?
+    /// When the provider first refused a data request with a valid token, since the last accepted page.
+    let dataRefusedSince: Date?
     let lastAttempt: Date?
     let lastSuccessfulFetch: Date?
-    let nextAttempt: Date
-    let dormantUntil: Date
 
     var credentialContext: ProviderCredentialVault.Context {
         .init(
@@ -65,9 +70,22 @@ struct ProviderConnection: Sendable {
         self.status = status
         refreshState = refresh
         refreshID = try row.decode(column: "refresh_id", as: UUID?.self)
+        refreshStartedAt = try row.decode(column: "refresh_started_at", as: Date?.self)
+        refreshRefusedSince = try row.decode(column: "refresh_refused_since", as: Date?.self)
+        dataRefusedSince = try row.decode(column: "data_refused_since", as: Date?.self)
         lastAttempt = try row.decode(column: "last_attempt", as: Date?.self)
         lastSuccessfulFetch = try row.decode(column: "last_successful_fetch", as: Date?.self)
-        nextAttempt = try row.decode(column: "next_attempt", as: Date.self)
-        dormantUntil = try row.decode(column: "dormant_until", as: Date.self)
+    }
+
+    /// Whether the participant should authorize again. A link that has not ended keeps its token and its attempts meanwhile.
+    func requiresReauthorization(at now: Date) -> Bool {
+        switch status {
+        case .disconnected: false
+        case .reauthorizationRequired: true
+        case .active:
+            refreshState == .uncertain || [refreshRefusedSince, dataRefusedSince].contains { since in
+                since.map { $0.addingTimeInterval(ProviderCredentialService.maximumRefusalDuration) <= now } ?? false
+            }
+        }
     }
 }

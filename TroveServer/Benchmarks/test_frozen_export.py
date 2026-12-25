@@ -10,29 +10,34 @@ import uuid
 from frozen_export import verify_download
 
 
+MEMBERS = [
+    ("data/Observation/part-1-1.ndjson", b'{"id":"one"}\n'),
+    ("clinical-membership.ndjson", b'{"resource":"Observation/one","isCurrent":true}\n'),
+    ("omission-counts.ndjson", b""),
+    ("codebook.json", b"{}"),
+]
+RECEIPTS = [{"path": path, "byteCount": len(body), "sha256": hashlib.sha256(body).hexdigest()} for path, body in MEMBERS]
+
+
+def frozen_archive(capture, receipts=RECEIPTS, members=MEMBERS):
+    stream = io.BytesIO()
+    manifest = json.dumps({"formatVersion": 1, "capture": capture, "files": receipts}).encode()
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as writer:
+        for path, body in [*members, ("manifest.json", manifest)]:
+            entry = tarfile.TarInfo(path)
+            entry.size = len(body)
+            writer.addfile(entry, io.BytesIO(body))
+        meaningful_bytes = writer.offset
+    return stream.getvalue()[:meaningful_bytes + 2 * tarfile.BLOCKSIZE]
+
+
 class FrozenExportTests(unittest.TestCase):
     def setUp(self):
         self.capture = {"id": str(uuid.uuid4()), "studyId": str(uuid.uuid4())}
-        self.members = [
-            ("data/Observation/part-1-1.ndjson", b'{"id":"one"}\n'),
-            ("clinical-membership.ndjson", b'{"resource":"Observation/one","isCurrent":true}\n'),
-            ("omission-counts.ndjson", b""),
-            ("codebook.json", b"{}"),
-        ]
-        self.receipts = [{"path": path, "byteCount": len(body), "sha256": hashlib.sha256(body).hexdigest()}
-                         for path, body in self.members]
+        self.members, self.receipts = MEMBERS, RECEIPTS
 
     def archive(self, receipts, members=None):
-        stream = io.BytesIO()
-        manifest = json.dumps({"formatVersion": 1, "capture": self.capture, "files": receipts}).encode()
-        files = self.members if members is None else members
-        with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as writer:
-            for path, body in [*files, ("manifest.json", manifest)]:
-                entry = tarfile.TarInfo(path)
-                entry.size = len(body)
-                writer.addfile(entry, io.BytesIO(body))
-            meaningful_bytes = writer.offset
-        return stream.getvalue()[:meaningful_bytes + 2 * tarfile.BLOCKSIZE]
+        return frozen_archive(self.capture, receipts, self.members if members is None else members)
 
     def verify(self, data):
         summary = {**self.capture, "byteCount": len(data), "sha256": hashlib.sha256(data).hexdigest()}

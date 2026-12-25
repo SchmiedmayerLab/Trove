@@ -29,12 +29,16 @@ struct ProviderIngestionTests {
         recovery: Recovery
     ) async throws {
         if recovery != .active {
-            let next = Date().addingTimeInterval(120)
-            let reconciled = try await recovered.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1", now: next)
-            #expect(reconciled == (recovery == .ended))
-            #expect(await upstream.requests == (recovery == .ended ? 2 : 1))
+            // History finishes, and late data is collected every 15 minutes.
+            for (offset, requests) in [(120.0, 2), (90_000.0, 3)] {
+                let collected = try await recovered.run(
+                    connectionID: prepared.connection.id, now: Date().addingTimeInterval(offset)
+                )
+                #expect(collected == (recovery == .ended))
+                #expect(await upstream.requests == (recovery == .ended ? requests : 1))
+            }
             #expect(try await !recovered.run(
-                connectionID: prepared.connection.id, sourceToken: "getmeas:1", now: next.addingTimeInterval(120)
+                connectionID: prepared.connection.id, now: Date().addingTimeInterval(90_600)
             ))
         }
     }
@@ -64,7 +68,6 @@ struct ProviderIngestionTests {
         // Simulate expiry of the abandoned dispatch lease; queued bytes and identities are unchanged.
         let past = Date().addingTimeInterval(-1)
         try await sql.raw("UPDATE provider_checkpoints SET lease_until = \(bind: past)").run()
-        try await sql.raw("UPDATE provider_connections SET next_attempt = \(bind: past)").run()
     }
 
     private static func sourceEvidence(on database: any Database) async throws -> Data {
@@ -73,7 +76,8 @@ struct ProviderIngestionTests {
     }
 
     private static func requireStagedRecord(on sql: any SQLDatabase) async throws -> Data {
-        let staged = try #require(try await sql.raw("SELECT status, cursor, accepted_through FROM provider_checkpoints").first())
+        let stagedQuery: SQLQueryString = "SELECT status, cursor, accepted_through FROM provider_checkpoints WHERE purpose = 'changes'"
+        let staged = try #require(try await sql.raw(stagedQuery).first())
         #expect(try staged.decode(column: "status", as: String.self) == "staged")
         #expect(try staged.decode(column: "cursor", as: String?.self) == nil)
         #expect(try staged.decode(column: "accepted_through", as: Date?.self) == nil)
@@ -95,8 +99,9 @@ struct ProviderIngestionTests {
         let studies = try Set(grants.map { try $0.decode(column: "study_id", as: UUID.self) })
         #expect(studies.contains(prepared.studyIDs[1]))
         #expect(studies.contains(prepared.studyIDs[0]) == !withdrawFirstStudy)
-        let checkpoint = try #require(try await reopenedSQL.raw("SELECT status, accepted_through FROM provider_checkpoints").first())
-        #expect(try checkpoint.decode(column: "status", as: String.self) == "complete")
+        let checkpointQuery: SQLQueryString = "SELECT status, accepted_through FROM provider_checkpoints WHERE purpose = 'changes'"
+        let checkpoint = try #require(try await reopenedSQL.raw(checkpointQuery).first())
+        #expect(try checkpoint.decode(column: "status", as: String.self) == "ready")
         #expect(try checkpoint.decode(column: "accepted_through", as: Date?.self) != nil)
         let audit = try #require(try await reopenedSQL.raw("""
             SELECT actor_subject, initiator_subject FROM audit_events WHERE action = 'clinical.event.accepted'
@@ -104,6 +109,36 @@ struct ProviderIngestionTests {
             .first())
         #expect(try audit.decode(column: "actor_subject", as: String.self) == "provider-worker")
         #expect(try audit.decode(column: "initiator_subject", as: String.self) == ClinicalEventStoreTests.participant.subject)
+    }
+
+    private static func auditRows(on sql: any SQLDatabase) async throws -> [any SQLRow] {
+        try await sql.raw("""
+            SELECT audit.action, audit.provider_registration_id, audit.participant_id, audit.actor_subject, audit.initiator_subject,
+                COALESCE(checkpoint.connection_id, connection.id, intent.connection_id) AS connection_id
+            FROM audit_events AS audit
+            LEFT JOIN provider_checkpoints AS checkpoint ON checkpoint.id = audit.target_id
+            LEFT JOIN provider_connections AS connection ON connection.id = audit.target_id
+            LEFT JOIN provider_link_intents AS intent ON intent.id = audit.target_id
+            WHERE audit.scope_kind = 'participant_provider'
+            """)
+            .all()
+    }
+
+    private static func verifyAuditRows(_ rows: [any SQLRow], prepared: ProviderIngestionFixture.Prepared) throws {
+        let actions = try Set(rows.map { try $0.decode(column: "action", as: String.self) })
+        let expectedActions = ["provider.link.completed", "provider.fetch.dispatched", "provider.page.staged", "provider.page.accepted"]
+        #expect(actions.isSuperset(of: expectedActions))
+        let participant = ClinicalEventStoreTests.participant.subject
+        for row in rows {
+            let action = try row.decode(column: "action", as: String.self)
+            #expect(try row.decode(column: "provider_registration_id", as: UUID.self) == prepared.connection.registrationID, "\(action)")
+            #expect(try row.decode(column: "connection_id", as: UUID?.self) == prepared.connection.id, "\(action)")
+            let actor = try row.decode(column: "actor_subject", as: String.self)
+            let initiator = try row.decode(column: "initiator_subject", as: String?.self)
+            let worker = ["provider.fetch.dispatched", "provider.page.staged", "provider.page.accepted"].contains(action)
+            #expect(actor == (worker ? "provider-worker" : participant), "\(action)")
+            #expect(initiator == (worker ? participant : nil), "\(action)")
+        }
     }
 
     @Test(arguments: [false, true], Recovery.allCases)
@@ -121,7 +156,7 @@ struct ProviderIngestionTests {
                 validator: ClinicalEventBatchTests.validator { try await interruption.check() }
             )
             await #expect(throws: (any Error).self) {
-                try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1")
+                try await worker.run(connectionID: prepared.connection.id)
             }
             #expect(await upstream.requests == 1)
             let sql = try ProviderSQL.sql(app.db)
@@ -136,12 +171,87 @@ struct ProviderIngestionTests {
                     upstream: upstream,
                     validator: ClinicalEventBatchTests.validator()
                 )
-                #expect(try await recovered.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+                #expect(try await recovered.run(connectionID: prepared.connection.id))
                 #expect(await upstream.requests == 1)
                 #expect(try await Self.sourceEvidence(on: reopened.db) == sourceEvidence)
                 try await Self.verifyCustody(on: reopened, prepared: prepared, exactBytes: exactBytes, withdrawFirstStudy: withdrawFirstStudy)
                 try await Self.verifyClosedWindowRecovery(recovered, upstream: upstream, prepared: prepared, recovery: recovery)
             }
+        }
+    }
+
+    @Test
+    func disconnectingDiscardsAStagedPageWithoutCustody() async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let interruption = ProviderIngestionFixture.ValidationInterruption()
+            let worker = try ProviderIngestionFixture.worker(
+                on: app,
+                prepared: prepared,
+                authorization: authorization,
+                upstream: upstream,
+                validator: ClinicalEventBatchTests.validator { try await interruption.check() }
+            )
+            await #expect(throws: (any Error).self) {
+                try await worker.run(connectionID: prepared.connection.id)
+            }
+            let sql = try ProviderSQL.sql(app.db)
+            _ = try await Self.requireStagedRecord(on: sql)
+
+            let service = try ProviderFixture.service(on: app, authorization: authorization)
+            let disconnected = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await service.disconnect(id: prepared.connection.id)
+            }
+            #expect(disconnected.generation == prepared.connection.generation + 1)
+            #expect(try await sql.raw("SELECT record_bytes FROM provider_staged_records").all().isEmpty)
+            let checkpoint = try #require(try await sql.raw("SELECT status, lease_id FROM provider_checkpoints WHERE purpose = 'changes'").first())
+            #expect(try checkpoint.decode(column: "status", as: String.self) == "ready")
+            #expect(try checkpoint.decode(column: "lease_id", as: UUID?.self) == nil)
+
+            // A later pass neither accepts the discarded page nor asks the provider again.
+            let collected = try await worker.run(connectionID: prepared.connection.id, now: Date().addingTimeInterval(120))
+            #expect(!collected)
+            #expect(await upstream.requests == 1)
+            #expect(try await sql.raw("SELECT id FROM clinical_events").all().isEmpty)
+        }
+    }
+
+    /// Each provider audit record names the service's registration and targets the connection, or its link intent or
+    /// checkpoint, that holds the authorizing remote account; the linking participant is the actor or the worker's initiator.
+    @Test
+    func providerAuditIdentifiesTheServiceAndTheAuthorizingAccount() async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let worker = try ProviderIngestionFixture.worker(
+                on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
+            )
+            _ = try await worker.run(connectionID: prepared.connection.id)
+            #expect(await upstream.requests == 1)
+
+            let sql = try ProviderSQL.sql(app.db)
+            let rows = try await Self.auditRows(on: sql)
+            try Self.verifyAuditRows(rows, prepared: prepared)
+
+            let registration = try #require(try await sql.raw("""
+                SELECT configuration FROM provider_registrations WHERE id = \(bind: prepared.connection.registrationID)
+                """)
+                .first())
+            let configuration: ProviderRegistration = try ProviderSQL.decode(registration.decode(column: "configuration", as: String.self))
+            #expect(configuration.provider == .withings)
+            let connectionRow = try #require(try await sql.raw("""
+                SELECT * FROM provider_connections WHERE id = \(bind: prepared.connection.id)
+                """)
+                .first())
+            let connection = try ProviderConnection(row: connectionRow)
+            let account = try prepared.vault.open(connection.accountEnvelope, context: connection.accountContext)
+            #expect(String(decoding: account, as: UTF8.self) == (await authorization.accountID))
+            let participantID = try #require(try await sql.raw("SELECT participant_id FROM provider_connections").first())
+                .decode(column: "participant_id", as: UUID.self)
+            #expect(try rows.allSatisfy { try $0.decode(column: "participant_id", as: UUID.self) == participantID })
         }
     }
 }

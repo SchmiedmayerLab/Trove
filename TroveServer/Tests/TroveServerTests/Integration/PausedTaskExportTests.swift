@@ -58,7 +58,7 @@ struct PausedTaskExportTests {
 
     private static func confirmBeforePause(_ task: TaskExportMember.Item, pauseStart: Date, on app: Application) async throws {
         let startedAt = pauseStart.addingTimeInterval(-60)
-        _ = try await TaskClock.$now.withValue({ startedAt }) {
+        _ = try await TaskClock.$source.withValue({ startedAt }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await confirmSession(task, startedAt: startedAt, on: app)
             }
@@ -77,7 +77,7 @@ struct PausedTaskExportTests {
     private static func syncAfterPause(
         _ pause: Pause, fixture: Fixture.Assignment, resume: Date, on app: Application
     ) async throws {
-        try await TaskClock.$now.withValue({ resume.addingTimeInterval(1) }) {
+        try await TaskClock.$source.withValue({ resume.addingTimeInterval(1) }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let task = fixture.task
                 if pause == .startsAtDue {
@@ -218,7 +218,7 @@ struct PausedTaskExportTests {
 
 
 extension PausedTaskExportTests {
-    enum Closure: CaseIterable {
+    enum EnrollmentEnd: CaseIterable {
         case syncedDuringPause, syncedAfterResume, expiredBeforePause
     }
 
@@ -226,7 +226,7 @@ extension PausedTaskExportTests {
         case beforePause, afterResume, afterCutoff
     }
 
-    private static func reconcileClosure(_ fixture: Fixture.Assignment, at time: Date, on app: Application) async throws {
+    private static func reconcile(_ fixture: Fixture.Assignment, at time: Date, on app: Application) async throws {
         let id = try fixture.task.enrollmentId.requireId()
         let repository = app.grove[ConsentService.self].repository
         try await app.db.transaction { database in
@@ -251,37 +251,38 @@ extension PausedTaskExportTests {
         return try (row.decode(column: "invalidated_at", as: Date?.self), row.decode(column: "invalidated_version", as: Int64?.self))
     }
 
-    @Test(arguments: Closure.allCases)
-    func closureDuringOrAfterPauseKeepsTheSameEffectiveCancellation(closure: Closure) async throws {
+    /// The enrollment end leaves the stream open, so a sync after it still records the pause as the cancellation.
+    @Test(arguments: EnrollmentEnd.allCases)
+    func enrollmentEndDuringOrAfterPauseKeepsTheSameEffectiveCancellation(moment: EnrollmentEnd) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let fixture = try await Fixture.assign(app: app, researcher: researcher, sameDay: true)
             let task = fixture.task
             let enrollment = try task.enrollmentId.requireId()
-            let end = task.dueAt.addingTimeInterval(closure == .expiredBeforePause ? -10 : 10)
+            let end = task.dueAt.addingTimeInterval(moment == .expiredBeforePause ? -10 : 10)
             let resume = task.dueAt.addingTimeInterval(20)
             let cutoff = try #require(task.cutoffAt)
             try #require(task.opensAt < end && end < cutoff)
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("UPDATE enrollments SET ends_at = \(bind: end) WHERE id = \(bind: enrollment)").run()
             try await Self.seedPause(task.dueAt..<resume, fixture: fixture, adoption: nil, on: sql)
-            let closeAt = (closure == .syncedAfterResume ? resume : end).addingTimeInterval(1)
-            if closure != .syncedAfterResume {
-                try await Self.reconcileClosure(fixture, at: closeAt, on: app)
+            let syncAt = (moment == .syncedAfterResume ? resume : end).addingTimeInterval(1)
+            if moment != .syncedAfterResume {
+                try await Self.reconcile(fixture, at: syncAt, on: app)
             }
             let bearer = try await Export.exporter()
             let path = try await Export.capture(fixture.study, at: resume, app: app)
             let frozen = try await Export.execute(path, app: app, bearer: bearer)
-            if closure == .syncedAfterResume {
+            if moment == .syncedAfterResume {
                 #expect(try await Self.removal(task.id, on: sql).time == nil)
-                try await Self.reconcileClosure(fixture, at: closeAt, on: app)
+                try await Self.reconcile(fixture, at: syncAt, on: app)
             }
             let stored = try await Self.removal(task.id, on: sql)
-            #expect(stored.time == closeAt && stored.version == nil)
+            #expect(abs(try #require(stored.time).timeIntervalSince(task.dueAt)) < 0.000_01 && stored.version != nil)
 
             let freshPath = try await Export.capture(fixture.study, at: resume.addingTimeInterval(2), app: app)
             let fresh = try await Export.execute(freshPath, app: app, bearer: bearer)
             for export in [frozen, fresh] {
-                let missed = closure == .expiredBeforePause
+                let missed = moment == .expiredBeforePause
                 try Self.check(export, task: task, cancelledAt: missed ? nil : task.dueAt, missedAt: missed ? end : nil)
             }
             try await Self.checkReplay(frozen, bearer: bearer, on: app)
@@ -339,7 +340,7 @@ extension PausedTaskExportTests {
                 try await Export.execute(try await Export.capture(fixture.study, at: resume, app: app), app: app, bearer: bearer)
             }
 
-            let excused = try await TaskClock.$now.withValue({ at }) {
+            let excused = try await TaskClock.$source.withValue({ at }) {
                 try await AuthContext.$current.withValue(Export.exportActor()) {
                     try await app.grove[ConsentService.self].excuseTask(studyID: fixture.study, task: task.id, tag: "\"\(task.version)\"")
                 }

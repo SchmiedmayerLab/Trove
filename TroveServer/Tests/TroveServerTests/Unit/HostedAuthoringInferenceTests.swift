@@ -244,6 +244,71 @@ struct HostedAuthoringInferenceTests {
         await rejects(adapter(generation(text: modelJSON, usage: overspent, terminal: false)), as: .providerFailure, reported: overspent)
         await rejects(adapter(generation(text: modelJSON, usage: overspent)), as: .tokenLimit, reported: overspent)
     }
+}
+
+
+extension HostedAuthoringInferenceTests {
+    /// A reply with members the proposal does not use yields the same proposal, so they do not cost a paid attempt.
+    /// A missing or wrongly typed member still rejects the reply.
+    @Test
+    func additionalReplyMembersYieldTheSameProposal() async throws {
+        let additions = [
+            (#""instrument": {"name": "Sleep", "data": {"#, #""instrument": {"name": "Sleep", "description": "x", "data": {"note": "x", "#),
+            (#""quote":"Sleep well?"}"#, #""quote":"Sleep well?","confidence":0.9}"#),
+            (#"{"name":"Example","#, #"{"name":"Example","notes":"x","#),
+            (#""state":"enabled"}"#, #""state":"enabled","reason":"x"}"#)
+        ]
+        var extended = modelJSON
+        for (original, replacement) in additions {
+            #expect(extended.contains(original))
+            extended = extended.replacingOccurrences(of: original, with: replacement)
+        }
+        let plain = try await proposal(from: modelJSON)
+        #expect(try await proposal(from: extended) == plain)
+
+        // Every mapped member reaches the proposal: administration languages, an option citation and an instance.
+        let complete = modelJSON
+            .replacingOccurrences(of: #""data": {"#, with: #""administrationLanguages": ["en"], "data": {"#)
+            .replacingOccurrences(
+                of: #"\"text\":\"Sleep well?\"}"#,
+                with: #"\"text\":\"Sleep well?\",\"answerOption\":[{\"valueString\":\"Sleep well?\"}]}"#
+            )
+            .replacingOccurrences(
+                of: #""quote":"Sleep well?"}]"#,
+                with: #""quote":"Sleep well?"},{"linkId":"sleep","option":"Sleep well?","language":"en","location":"p1","quote":"Sleep well?"}]"#
+            )
+            .replacingOccurrences(of: #""instance":[]"#, with: #""instance":[{"path":"sleep","index":0}]"#)
+        let completeExtended = complete
+            .replacingOccurrences(of: #""index":0}]"#, with: #""index":0,"note":"x"}]"#)
+        #expect(completeExtended != complete)
+        let full = try await proposal(from: complete)
+        #expect(full.instrument.administrationLanguages == ["en"])
+        #expect(full.citations.last?.option == "Sleep well?")
+        #expect(full.scenarios.first?.expected.first?.instance.map(\.path) == ["sleep"])
+        #expect(full.scenarios.first?.expected.first?.instance.map(\.index) == [0])
+        #expect(try await proposal(from: completeExtended) == full)
+
+        let broken = [
+            modelJSON.replacingOccurrences(of: #""name": "Sleep", "#, with: ""),
+            modelJSON.replacingOccurrences(of: #""questionnaire": ""#, with: #""questionnaire": 1, "ignored": ""#),
+            modelJSON.replacingOccurrences(of: #""state":"enabled""#, with: #""state":"visible""#),
+            modelJSON.replacingOccurrences(of: #""quote":"Sleep well?""#, with: #""quote":7"#)
+        ]
+        for text in broken {
+            #expect(text != modelJSON)
+            await rejects(adapter(generation(text: text, usage: usage)), as: .invalidProposal, reported: usage)
+        }
+    }
+
+    private func proposal(from text: String) async throws -> HostedAuthoringInference.Proposal {
+        try await adapter(generation(text: text, usage: usage)).propose(
+            passages: [passage],
+            document: document,
+            componentID: component,
+            accounting: .init(reserve: { _, _ in }, releaseUnattempted: {}, reconcile: { _ in }),
+            authorize: {}
+        )
+    }
 
     @Test
     func rejectsOversizedAndUncitedOutput() async {
@@ -364,5 +429,66 @@ extension HostedAuthoringInferenceTests {
         #expect(await authority.released == 1)
         #expect(await session.context.isEmpty)
         #expect(await session.dispatches == 0)
+    }
+}
+
+extension HostedAuthoringInferenceTests {
+    @Test(arguments: [true, false])
+    func correctionAcceptsOnlyCitedWordingForTheServerFinding(valid: Bool) async throws {
+        let passages = [passage, HostedAuthoringInference.Passage(location: "p2", text: "Gut geschlafen?")]
+        var original = try JSONDecoder().decode(AuthoringProposalShape.self, from: Data(modelJSON.utf8)).proposal(componentID: component.uuidString)
+        original.instrument.administrationLanguages = ["en", "de"]
+        let decimal = "12345678901234567890.12345678901234567890"
+        let questionnaire = original.instrument.data.questionnaire.replacingOccurrences(
+            of: #""linkId":"sleep""#, with: #""linkId":"sleep","initial":[{"valueDecimal":\#(decimal)}]"#
+        )
+        original.instrument.data = .init(questionnaire: questionnaire)
+        let correction = try #require(try HostedAuthoringCorrection.next(for: original, passages: passages))
+        let reply = valid ? #"{"quote":"Gut geschlafen?","location":"p2"}"# : #"{"quote":"Wrong wording","location":"p2"}"#
+        let session = Session(events: generation(text: reply, usage: usage), fails: false)
+        let inference = HostedAuthoringInference(
+            budget: .init(inputBytes: 4096, outputBytes: 4096, inputTokens: 150, outputTokens: 100),
+            correction: correction
+        ) { _ in session }
+        let accounting = HostedAuthoringInference.Accounting(
+            reserve: { _, _ in }, releaseUnattempted: {}, reconcile: { #expect($0.isFinal) }
+        )
+        func generate() async throws -> HostedAuthoringInference.Proposal {
+            try await inference.propose(passages: passages, document: document, componentID: component, accounting: accounting, authorize: {})
+        }
+        if valid {
+            let proposal = try await generate()
+            #expect(proposal.instrument.data.questionnaire.contains(decimal))
+            #expect(proposal.componentId == original.componentId)
+            #expect(proposal.scenarios == original.scenarios)
+            #expect(proposal.citations.first == original.citations.first)
+            #expect(proposal.citations.last?.language == "de")
+            #expect(try HostedAuthoringCorrection.next(for: proposal, passages: passages) == nil)
+        } else {
+            await #expect(throws: HostedAuthoringInference.Rejection.invalidProposal) { try await generate() }
+        }
+        let context = await session.context
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(context[1].content.utf8)) as? [String: Any])
+        let finding = try #require(payload["finding"] as? [String: String])
+        #expect(finding["language"] == "de")
+        #expect(finding["path"] == "Questionnaire.item[0].text")
+        #expect(await session.dispatches == 1)
+    }
+
+    @Test
+    func questionnaireMetadataUsesAValidatedPassageAndPreservesItemCitations() throws {
+        var draft = try JSONDecoder().decode(AuthoringProposalShape.self, from: Data(modelJSON.utf8)).proposal(componentID: component.uuidString)
+        draft.instrument.administrationLanguages = ["en", "de"]
+        let questionnaire = draft.instrument.data.questionnaire.replacingOccurrences(of: #""item":"#, with: #""title":"Rest","item":"#)
+        draft.instrument.data = .init(questionnaire: questionnaire)
+        let passages = [passage, HostedAuthoringInference.Passage(location: "p2", text: "Ruhe")]
+        let missing = try #require(try HostedAuthoringCorrection.next(for: draft, passages: passages))
+        #expect(missing.finding.path == "Questionnaire.title")
+        let corrected = try missing.applying(.init(location: "p2", quote: "Ruhe"), passages: passages)
+        #expect(corrected.citations == draft.citations + [
+            .init(path: "Questionnaire.title", language: "de", location: "p2", quote: "Ruhe")
+        ])
+        let remaining = try #require(try HostedAuthoringCorrection.next(for: corrected, passages: passages))
+        #expect(remaining.finding.path == "Questionnaire.item[0].text")
     }
 }

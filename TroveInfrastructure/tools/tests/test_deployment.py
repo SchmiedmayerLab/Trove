@@ -78,6 +78,13 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertFalse(configuration.get("networking", {}).get("disableDefaultCNI", False))
         self.assertEqual(configuration["networking"]["serviceSubnet"], "10.96.0.0/12")
 
+    def test_local_cluster_publishes_its_ports_on_loopback_only(self):
+        configuration = yaml.safe_load((ROOT / "tools/kind-config.yaml").read_text())
+        mappings = configuration["nodes"][0]["extraPortMappings"]
+        self.assertEqual([(mapping["listenAddress"], mapping["hostPort"], mapping["containerPort"])
+                          for mapping in mappings],
+                         [("127.0.0.1", 80, 30080), ("127.0.0.1", 443, 30443)])
+
     def test_development_api_egress_replaces_production_addresses_without_opening_other_destinations(self):
         for name in ("allow-cnpg-to-k8s-api", "allow-traefik-egress"):
             with self.subTest(policy=name):

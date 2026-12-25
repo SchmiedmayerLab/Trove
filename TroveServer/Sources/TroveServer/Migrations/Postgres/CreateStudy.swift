@@ -7,6 +7,8 @@
 //
 
 import Fluent
+import FluentSQL
+import SQLKit
 
 
 struct CreateStudy: AsyncMigration {
@@ -22,6 +24,8 @@ struct CreateStudy: AsyncMigration {
             .field("visibility", .string, .required)
             .field("enrollment_condition", .string, .required)
             .field("collection_configuration", .json, .required)
+            // Empty readiness facts are reported as publication blockers.
+            .field("readiness_facts", .json, .required, .sql(.default(SQLLiteral.string(#"{"content":{},"contacts":[]}"#))))
             .field(
                 "group_id",
                 .uuid,

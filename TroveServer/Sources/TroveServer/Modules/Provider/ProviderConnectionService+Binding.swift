@@ -70,15 +70,14 @@ extension ProviderConnectionService {
         try await sql.raw("""
             UPDATE provider_connections SET generation = generation + 1, credential_version = \(bind: version),
                 credential_envelope = \(bind: sealed), account_envelope = \(bind: try ProviderSQL.encode(account)),
-                status = 'active', refresh_state = 'ready', refresh_id = NULL, next_attempt = \(bind: Date()),
-                dormant_until = \(bind: Date().addingTimeInterval(dormantRetention)) WHERE id = \(bind: matching.id)
+                status = 'active', refresh_state = 'ready', refresh_id = NULL, refresh_started_at = NULL,
+                refresh_refused_since = NULL, data_refused_since = NULL, renew_after = \(bind: ProviderCredentialService.renewal(after: Date())) WHERE id = \(bind: matching.id)
             """)
             .run()
-        try await sql.raw("""
-            UPDATE provider_checkpoints SET status = 'blocked', lease_id = NULL, lease_until = NULL
-            WHERE connection_id = \(bind: matching.id) AND status <> 'complete'
-            """)
-            .run()
+        // The change feed resumes from its last start, so the time without access leaves no gap. Staged pages stay as they are.
+        try await ProviderCheckpointStore.restart(
+            "connection_id = \(bind: matching.id) AND status NOT IN ('complete', 'abandoned', 'staged')", now: Date(), on: sql
+        )
         return try await ProviderSQL.connection(matching.id, on: database)
     }
 
@@ -104,11 +103,11 @@ extension ProviderConnectionService {
         try await sql.raw("""
             INSERT INTO provider_connections (
                 id, participant_id, registration_id, source_id, account_pseudonym, generation, credential_version,
-                credential_envelope, account_envelope, status, refresh_state, created_at, next_attempt, dormant_until
+                credential_envelope, account_envelope, status, refresh_state, created_at, renew_after
             ) VALUES (
                 \(bind: id), \(bind: participantID), \(bind: registration.id), \(bind: source.id), \(bind: pseudonym), 1, 1,
                 \(bind: try credentialEnvelope(credentials, context: context)), \(bind: try ProviderSQL.encode(account)),
-                'active', 'ready', \(bind: Date()), \(bind: Date()), \(bind: Date().addingTimeInterval(dormantRetention))
+                'active', 'ready', \(bind: Date()), \(bind: ProviderCredentialService.renewal(after: Date()))
             )
             """)
             .run()

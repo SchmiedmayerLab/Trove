@@ -49,6 +49,27 @@ struct ParticipantTaskCompletionTests {
         try check(policy: deadline, enrollment: enrollmentEnd, expected: enrollmentEnd)
     }
 
+    /// Nothing is recorded, and the app sends the same command and response again.
+    @Test(arguments: StorageFault.allCases)
+    func aResponseTheStorageDidNotKeepCanBeSentAgain(fault: StorageFault) async throws {
+        let storage = ConsentEvidenceStorage()
+        try await PublicationWorkflowFixtures.withApp(storageProvider: storage, validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let task = try await Fixture.assign(app: app, researcher: researcher).task
+            let owner = try await Fixture.token()
+            let session = try await Fixture.startHTTPSession(task, owner: owner, language: "en-US", on: app)
+            let response = try Fixture.response(for: session)
+            let command = UUID()
+            await storage.failNextUpload(fault)
+            for status in [HTTPResponseStatus.serviceUnavailable, .ok, .ok] {
+                let completed = try await Fixture.completeHTTP(
+                    task.id, session: session, bytes: response, bearer: owner, command: command, on: app
+                )
+                #expect(completed.status == status)
+                #expect(try await Fixture.count("task_completions", on: app) == (status == .ok ? 1 : 0))
+            }
+        }
+    }
+
     @Test
     func completionWindowIsHalfOpenAndOpenEndedWithoutAnEnd() throws {
         let opens = Date(timeIntervalSince1970: 100)
@@ -98,12 +119,12 @@ struct ParticipantTaskCompletionTests {
     }
 
     /// Exact replay returns the original receipt; an altered replay and a new command for the same occurrence conflict.
-    @Test
-    func exactReplayReturnsTheReceiptAndAlteredReplayConflicts() async throws {
+    @Test(arguments: [false, true])
+    func exactReplayReturnsTheReceiptAndAlteredReplayConflicts(withWriterContext: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await Self.checkReplay(assignment, on: app)
+                try await Self.checkReplay(assignment, withWriterContext: withWriterContext, on: app)
             }
         }
     }
@@ -201,11 +222,25 @@ struct ParticipantTaskCompletionTests {
 
 
 extension ParticipantTaskCompletionTests {
-    private static func checkReplay(_ assignment: Fixture.Assignment, on app: Application) async throws {
+    private static func replayBody(for session: Components.Schemas.TaskSession, withWriterContext: Bool) throws -> Data {
+        let bytes = try Fixture.response(for: session)
+        guard withWriterContext else {
+            return bytes
+        }
+        var response = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        var extensions = try #require(response["extension"] as? [[String: Any]])
+        extensions.append(try TaskResponseAttributionTests.guideWriterContext())
+        response["extension"] = extensions
+        response["author"] = response["subject"]
+        response["source"] = response["subject"]
+        return try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys])
+    }
+
+    private static func checkReplay(_ assignment: Fixture.Assignment, withWriterContext: Bool, on app: Application) async throws {
         let task = assignment.task
         let session = try await Fixture.start(task, on: app)
         #expect(UUID(uuidString: session.consentId) == assignment.consent)
-        let bytes = try Fixture.response(for: session)
+        let bytes = try replayBody(for: session, withWriterContext: withWriterContext)
         let command = UUID()
         let early = try Fixture.response(for: session, authored: "2000-01-01T00:00:00Z")
         #expect(await Fixture.refuses(.unprocessableContent) {
@@ -331,6 +366,9 @@ extension ParticipantTaskCompletionTests {
 
         let delta = try await service.taskPage(enrollmentID: enrollment, cursor: assignment.checkpoint, limit: 100)
         #expect(delta.invalidated.contains(task.id) && !delta.items.contains { $0.id == task.id })
+        // The server repeats the work under the new revision only while it does not know of the session.
+        let repeated = delta.items.filter { $0.scheduleId == task.scheduleId && $0.dueAt == task.dueAt }
+        #expect(repeated.map(\.revision) == (offline ? [nextRevision] : []))
         if offline {
             let obsolete = await Fixture.attempt { try await confirm(id: UUID(), at: adoptedAt) }
             if case .failure(let error) = obsolete {
@@ -341,10 +379,9 @@ extension ParticipantTaskCompletionTests {
             }
             let enrollmentRow = try #require(try await Enrollment.find(enrollment, on: app.db))
             let end = try #require(enrollmentRow.endsAt)
-            await TaskClock.$now.withValue({ end }) {
-                #expect(await Fixture.refuses(.conflict) { try await confirm(id: id, at: startedAt) })
-            }
             #expect(try await Fixture.count("task_sessions", on: app) == 0)
+            let confirmedAtEnd = try await TaskClock.$source.withValue({ end }) { try await confirm(id: id, at: startedAt) }
+            #expect(UUID(uuidString: confirmedAtEnd.consentId) == assignment.consent)
         }
         let sessionA = try await confirm(id: id, at: startedAt)
         if let confirmed { #expect(sessionA == confirmed) }
@@ -355,15 +392,18 @@ extension ParticipantTaskCompletionTests {
         } else {
             Issue.record("A competing session was confirmed")
         }
-        let replacement = try #require(delta.items.first { $0.revision == nextRevision && $0.dueAt == task.dueAt })
-        let sessionB = try await Fixture.start(replacement, on: app, language: "de")
-        #expect(UUID(uuidString: sessionB.consentId) == (try adoption.requireID()))
         let checkpoint = try #require(delta.checkpoint.flatMap(UUID.init(uuidString:)))
-        try await Self.checkLateRevisionCompletion(assignment, session: sessionA, cutoff: cutoff, afterAdoption: checkpoint, on: app)
+        try await Self.checkLateRevisionCompletion(
+            assignment, session: sessionA, cutoff: cutoff, afterAdoption: (checkpoint, repeated.map(\.id)), on: app
+        )
     }
 
     private static func checkLateRevisionCompletion(
-        _ assignment: Fixture.Assignment, session: Components.Schemas.TaskSession, cutoff: Date, afterAdoption: UUID, on app: Application
+        _ assignment: Fixture.Assignment,
+        session: Components.Schemas.TaskSession,
+        cutoff: Date,
+        afterAdoption: (checkpoint: UUID, repeated: [String]),
+        on app: Application
     ) async throws {
         let task = assignment.task
         // An export captured while the occurrence is removed keeps it cancelled after the late completion.
@@ -372,7 +412,7 @@ extension ParticipantTaskCompletionTests {
         let authored = StudyPointExport.timestamp(task.dueAt)
         let bytes = try Fixture.response(for: session, authored: authored)
         let command = UUID()
-        let receipt = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(60) }) {
+        let receipt = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(60) }) {
             let receipt = try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command)
             #expect(try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command) == receipt)
             return receipt
@@ -386,8 +426,8 @@ extension ParticipantTaskCompletionTests {
         let outcome = try #require(caughtUp.items.first { $0.id == task.id })
         #expect(outcome.state == .completed && outcome.resultReferences == [receipt.id])
         #expect(!caughtUp.invalidated.contains(task.id))
-        let afterRemoval = try await service.taskPage(enrollmentID: enrollment, cursor: afterAdoption, limit: 100)
-        #expect(afterRemoval.items == [outcome] && afterRemoval.invalidated.isEmpty)
+        let afterRemoval = try await service.taskPage(enrollmentID: enrollment, cursor: afterAdoption.checkpoint, limit: 100)
+        #expect(afterRemoval.items == [outcome] && afterRemoval.invalidated == afterAdoption.repeated)
         let sql = try #require(app.db as? any SQLDatabase)
         let row = try #require(try await sql.raw("SELECT invalidated_version, invalidated_at FROM task_occurrences WHERE id = \(bind: task.id)").first())
         let removal = try row.decode(column: "invalidated_version", as: Int64.self)

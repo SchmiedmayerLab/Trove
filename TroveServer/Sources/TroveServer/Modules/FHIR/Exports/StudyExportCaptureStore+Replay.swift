@@ -23,6 +23,10 @@ extension StudyExportCaptureStore {
                     CREATE TABLE enrollment_ends (enrollment TEXT PRIMARY KEY, captured_end REAL) WITHOUT ROWID
                     """)
                     .run()
+                try await sql.raw("""
+                    CREATE TABLE task_responses (occurrence TEXT PRIMARY KEY, membership BLOB NOT NULL) WITHOUT ROWID
+                    """)
+                    .run()
                 try await body(Replay(sql: sql))
             } catch {
                 // The future overload submits cleanup even when the replay task is cancelled.
@@ -51,6 +55,56 @@ extension StudyExportCaptureStore {
                 """)
                 .all()
             guard matches.count == page.count else { throw ServerError.unexpectedError }
+        }
+
+        /// Store only completion evidence that already passed frozen task authorization.
+        func rememberTaskResponses(_ tasks: [TaskExportMember]) async throws {
+            let completed = tasks.compactMap(FrozenTaskObservationLineage.Membership.init(task:))
+            guard !completed.isEmpty else {
+                return
+            }
+            var values: SQLQueryString = ""
+            let encoder = JSONEncoder()
+            for (index, member) in completed.enumerated() {
+                if index > 0 { values += ", " }
+                values += "(\(bind: member.occurrence), \(bind: try encoder.encode(member)))"
+            }
+            try await sql.raw("INSERT INTO task_responses (occurrence, membership) VALUES \(values)").run()
+        }
+
+        func authorizeTaskResponse(_ origin: FrozenTaskObservationLineage) async throws -> FrozenTaskObservationLineage {
+            let row = try await sql.raw("""
+                SELECT membership FROM task_responses WHERE occurrence = \(bind: origin.membership.occurrence)
+                """)
+                .first()
+            let member = try row.map {
+                try JSONDecoder().decode(FrozenTaskObservationLineage.Membership.self, from: $0.decode(column: "membership", as: Data.self))
+            }
+            return try origin.authorizingResponse(member)
+        }
+
+        /// Pages only the enrollments encountered by this replay, in stable identifier order.
+        nonisolated(nonsending) func forEachEnrollment(_ visit: (UUID, Date?) throws -> Void) async throws {
+            let limit = 64
+            var after: UUID?
+            repeat {
+                try _Concurrency.Task.checkCancellation()
+                let filter: SQLQueryString = after.map { "WHERE enrollment > \(bind: $0)" } ?? ""
+                let rows = try await sql.raw("""
+                    SELECT enrollment, captured_end FROM enrollment_ends
+                    \(filter) ORDER BY enrollment LIMIT \(bind: limit)
+                    """)
+                    .all()
+                for row in rows {
+                    let id = try row.decode(column: "enrollment", as: UUID.self)
+                    let end = try row.decode(column: "captured_end", as: Double?.self)
+                    try visit(id, end.map(Date.init(timeIntervalSinceReferenceDate:)))
+                    after = id
+                }
+                if rows.count < limit {
+                    return
+                }
+            } while true
         }
     }
 }

@@ -77,7 +77,7 @@ extension Controller {
             case .fenced, .scopeLost: throw ServerError.notFound("Provider connection is unavailable")
             case .ambiguousAccount, .reauthorizationRequired: throw ServerError.conflict("A new provider authorization is required")
             case .capacityExceeded: throw ServerError(status: .tooManyRequests, title: "Too Many Requests", detail: "Try again later")
-            case .unavailable:
+            case .unavailable, .transient:
                 throw ServerError(status: .serviceUnavailable, title: "Service Unavailable", detail: "Provider integration is unavailable")
             case .invalidConfiguration: throw ServerError.unexpectedError
             }

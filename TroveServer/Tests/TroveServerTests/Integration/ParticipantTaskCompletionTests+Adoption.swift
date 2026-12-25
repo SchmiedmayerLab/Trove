@@ -22,7 +22,7 @@ extension ParticipantTaskCompletionTests {
         let clock = MovableClock(TaskClock.now())
         let service = app.grove[ConsentService.self]
         let before = try await AdoptionFixture.stored(task.id, on: app)
-        try await TaskClock.$now.withValue({ clock.now }) {
+        try await TaskClock.$source.withValue({ clock.now }) {
             let session = try await AdoptionFixture.start(task, on: app)
             let authored = StudyPointExport.timestamp(session.startedAt)
             let bytes = try AdoptionFixture.response(for: session, authored: authored)
@@ -33,7 +33,7 @@ extension ParticipantTaskCompletionTests {
                 try #require(session.startedAt < adoptedAt && adoptedAt < cutoff)
                 let delta = try await AdoptionFixture.drain(service, enrollment: enrollment, from: assignment.checkpoint)
                 #expect(delta.invalidated.contains(task.id) && !delta.items.contains { $0.id == task.id })
-                #expect(delta.items.contains { $0.revision == task.revision + 1 && $0.dueAt == task.dueAt })
+                #expect(!delta.items.contains { $0.scheduleId == task.scheduleId && $0.dueAt == task.dueAt })
                 #expect(try await AdoptionFixture.count("task_completions", on: app) == 0)
                 clock.move(to: acceptedAt)
             }

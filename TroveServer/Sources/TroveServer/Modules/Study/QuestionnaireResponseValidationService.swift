@@ -25,6 +25,11 @@ import TroveAPIServer
 /// admission. A result of `unavailable` can be permanent for one pair, because the official validator stops without a
 /// result on some inputs, so callers bound their retries.
 struct QuestionnaireResponseValidationService: Sendable {
+    private enum CompletionScope {
+        case admission
+        case retained
+    }
+
     struct Result: Sendable {
         let status: ValidationStatus
         let questionnaireSHA256: String
@@ -34,14 +39,14 @@ struct QuestionnaireResponseValidationService: Sendable {
     }
 
     /// Grove findings that state a rule could not be evaluated rather than that it failed.
-    static let notEvaluated: Set<ValidationIssue.Code> = [
-        .expressionEngineRequired, .expressionEvaluation, .enableWhenEvaluation, .valueSetUnresolved
-    ]
+    private static let notEvaluated = Set([
+        ValidationIssue.Code.expressionEngineRequired, .expressionEvaluation, .enableWhenEvaluation, .valueSetUnresolved
+    ].map(\.rawValue))
 
     let validator: FHIRValidationClient
 
     private static func pairRules(
-        questionnaire: Data, response: Data, completionLanguage: LanguageTag? = nil
+        questionnaire: Data, response: Data, completion: (language: LanguageTag, scope: CompletionScope)? = nil
     ) -> (status: ValidationStatus, diagnostics: [ValidationDiagnostic]) {
         guard resourceType(of: questionnaire) == "Questionnaire", resourceType(of: response) == "QuestionnaireResponse",
               let definition = try? JSONDecoder().decode(ModelsR4.Questionnaire.self, from: questionnaire),
@@ -53,8 +58,6 @@ struct QuestionnaireResponseValidationService: Sendable {
         }
         // No expression evaluator: the supported Questionnaires carry no FHIRPath, and any that does is not evaluated.
         let issues = PairValidator().issues(questionnaire: definition, response: answers)
-        let errors = issues.filter { $0.severity == .error }
-        var status: ValidationStatus = errors.contains { !notEvaluated.contains($0.code) } ? .invalid : errors.isEmpty ? .valid : .incomplete
         let language = answers.language?.value?.string
         var findings = issues.map { issue -> ValidationDiagnostic in
             .init(
@@ -66,17 +69,42 @@ struct QuestionnaireResponseValidationService: Sendable {
                 message: issue.message
             )
         }
-        if let completionLanguage {
+        if completion?.scope == .admission {
+            do {
+                let checked = try QuestionnaireDecimalScale.check(questionnaire: definition, response: response)
+                findings.removeAll {
+                    $0.source == .grove && $0.rule == QuestionnaireDecimalScale.rule && checked.paths.contains($0.path)
+                }
+                findings += checked.findings
+            } catch {
+                findings.append(.trove(
+                    "fhir-structure", path: "QuestionnaireResponse", message: "The original response JSON could not be read."
+                ))
+            }
+        } else if completion?.scope == .retained {
+            // The receipt binds the already accepted bytes. Typed decoding cannot recover the submitted scale.
+            findings.removeAll { $0.source == .grove && $0.rule == QuestionnaireDecimalScale.rule }
+        }
+        if let completion {
             if answers.status.value != .completed {
-                status = .invalid
                 findings.append(.trove("completion-status", path: "status", message: "The response must be completed."))
             }
-            if language != completionLanguage.rawValue {
-                status = .invalid
+            if language != completion.language.rawValue {
                 findings.append(.trove("completion-language", path: "language", message: "The response must use the session language."))
             }
         }
-        return (status, findings)
+        return (status(of: findings), findings)
+    }
+
+    private static func status(of findings: [ValidationDiagnostic]) -> ValidationStatus {
+        let errors = findings.filter { $0.severity == .error }
+        return if errors.isEmpty {
+            .valid
+        } else if errors.allSatisfy({ $0.source == .grove && notEvaluated.contains($0.rule) }) {
+            .incomplete
+        } else {
+            .invalid
+        }
     }
 
     /// The typed decoders accept a document without, or with another, `resourceType`.
@@ -88,7 +116,18 @@ struct QuestionnaireResponseValidationService: Sendable {
 
     /// Checks the submitted bytes against the instrument and language retained for this occurrence.
     static func validateCompletion(questionnaire: Data, response: Data, language: LanguageTag) -> Result {
-        let check = pairRules(questionnaire: questionnaire, response: response, completionLanguage: language)
+        completionResult(questionnaire: questionnaire, response: response, language: language, scope: .admission)
+    }
+
+    /// Rechecks a receipt-bound response for projection, using the receipt as evidence of scale acceptance.
+    static func validateRetainedCompletion(questionnaire: Data, response: Data, language: LanguageTag) -> Result {
+        completionResult(questionnaire: questionnaire, response: response, language: language, scope: .retained)
+    }
+
+    private static func completionResult(
+        questionnaire: Data, response: Data, language: LanguageTag, scope: CompletionScope
+    ) -> Result {
+        let check = pairRules(questionnaire: questionnaire, response: response, completion: (language, scope))
         let reasons = [ValidationDiagnostic.reason(for: check.status)].compactMap { $0 }
         return Result(
             status: check.status,

@@ -8,6 +8,7 @@
 
 import Foundation
 import OpenAPIRuntime
+import TroveAPIClient
 
 
 /// Only reviewed app messages cross the boundary from transport errors into presentation.
@@ -24,6 +25,7 @@ enum ErrorPresentation: Equatable, Sendable {
     case enrollmentUnavailable
     case enrollmentMutationInProgress
     case taskClosed
+    case taskCollectionClosed
     case taskLanguageUnavailable
     case networkUnavailable
 
@@ -41,6 +43,7 @@ enum ErrorPresentation: Equatable, Sendable {
         case .enrollmentUnavailable: "Enrollment status must be loaded before it can be changed."
         case .enrollmentMutationInProgress: "Another enrollment change is already in progress."
         case .taskClosed: "This task is closed. Return to Study Tasks to check for updates."
+        case .taskCollectionClosed: "The study has closed data collection. It did not accept this submission."
         case .taskLanguageUnavailable: "This questionnaire is unavailable in the selected language."
         case .networkUnavailable: "Could not connect. Check your connection and try again."
         }
@@ -60,10 +63,10 @@ enum ErrorPresentation: Equatable, Sendable {
             self = Self.account(error)
         case let error as KeycloakAccountError:
             self = Self.authentication(error)
-        case TroveAPIModule.ParticipantTasksError.assignmentClosed:
-            self = .taskClosed
-        case TroveAPIModule.ParticipantTasksError.unavailableLanguage:
-            self = .taskLanguageUnavailable
+        case let error as TroveAPIModule.ParticipantTasksError:
+            self = Self.task(error)
+        case OfflineTaskTransport.Failure.collectionClosed:
+            self = .taskCollectionClosed
         case is URLError:
             self = .networkUnavailable
         default:
@@ -79,6 +82,14 @@ enum ErrorPresentation: Equatable, Sendable {
         case .profileFetchFailed: .profileFetchFailed
         case .profileUpdateFailed: .profileUpdateFailed
         case .deletionUnsupported: .deletionUnsupported
+        }
+    }
+
+    private static func task(_ error: TroveAPIModule.ParticipantTasksError) -> Self {
+        switch error {
+        case .assignmentClosed: .taskClosed
+        case .unavailableLanguage: .taskLanguageUnavailable
+        case .invalidSnapshot, .rejected: .unexpectedFailure
         }
     }
 

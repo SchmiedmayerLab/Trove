@@ -23,7 +23,7 @@ extension AuthoringJobTests {
     }
 
     /// The parts of a job response these tests compare.
-    private struct JobSummary: Decodable {
+    struct JobSummary: Decodable {
         struct Candidate: Decodable {
             let questionnaireDigest: String
             let validation: String
@@ -38,7 +38,7 @@ extension AuthoringJobTests {
     }
 
     /// Authenticated requests to one study.
-    private struct StudyRequests {
+    struct StudyRequests {
         let app: Application
         let token: String
         let study: UUID
@@ -85,7 +85,7 @@ extension AuthoringJobTests {
         }
     }
 
-    private static var validator: FHIRValidationClient {
+    static var validator: FHIRValidationClient {
         FHIRValidationClient(expectedIdentity: QuestionnaireWorkerReply.identity, sendForPurpose: { purpose, bytes in
             (200, try QuestionnaireWorkerReply.body(for: bytes, purpose: purpose))
         })
@@ -99,7 +99,7 @@ extension AuthoringJobTests {
         return try rows.map { try $0.decode(column: "action", as: String.self) }
     }
 
-    private static func source(document name: String) throws -> Components.Schemas.AuthoringSourceInput {
+    static func source(document name: String) throws -> Components.Schemas.AuthoringSourceInput {
         let document = try Data(contentsOf: fixtures.appending(path: "\(name).docx"))
         return .init(requestId: UUID().uuidString, format: .docx, sourceBase64: document.base64EncodedString())
     }

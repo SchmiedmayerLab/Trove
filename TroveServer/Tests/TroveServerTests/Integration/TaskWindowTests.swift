@@ -97,20 +97,21 @@ struct TaskWindowTests {
                 var pacific = Calendar(identifier: .gregorian)
                 pacific.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
                 #expect(original.items.allSatisfy { pacific.component(.hour, from: $0.dueAt) == 12 })
-                let checkpoint = try #require(original.checkpoint.flatMap(UUID.init(uuidString:)))
-
                 let berlinPeriod = EnrollmentPeriod(calendar: .gregorian, timeZone: "Europe/Berlin")
                 try await PublishedStudyFixtures.createPublishedStudy(
                     on: app.db, studyId: studyID, revision: 3, enrollmentPeriod: berlinPeriod, taskSchedules: [daily]
                 )
                 let adopted = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: id, on: app, revision: 3)
-                let delta = try await service.taskPage(enrollmentID: id, cursor: checkpoint, limit: 100)
+                let delta = try await service.taskPage(enrollmentID: id, cursor: #require(original.checkpoint?.requireId()), limit: 100)
                 let moved = Set(original.items.filter { $0.dueAt >= adopted.createdAt ?? .distantFuture }.map(\.id))
                 #expect(Set(delta.invalidated) == moved)
                 var berlin = Calendar(identifier: .gregorian)
                 berlin.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
                 #expect(!delta.items.isEmpty)
-                #expect(delta.items.allSatisfy { $0.timeZone == "Europe/Berlin" && berlin.component(.hour, from: $0.dueAt) == 12 })
+                // Today's work keeps its zone and instant when its new due time passed before the acceptance.
+                let repeated = delta.items.filter { $0.timeZone != "Europe/Berlin" }
+                #expect(repeated.count <= 1 && repeated.allSatisfy { item in original.items.contains { $0.dueAt == item.dueAt } })
+                #expect(delta.items.allSatisfy { repeated.contains($0) || berlin.component(.hour, from: $0.dueAt) == 12 })
                 let snapshot = try await service.taskPage(enrollmentID: id, cursor: nil, limit: 100)
                 // Work assigned before the adoption keeps its zone and instant.
                 let kept = original.items.filter { !moved.contains($0.id) }
