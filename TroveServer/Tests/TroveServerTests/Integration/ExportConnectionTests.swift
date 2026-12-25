@@ -55,14 +55,13 @@ private actor ExportGate {
 struct ExportConnectionTests {
     @Test
     func eachPoolKeepsItsLimitAndTimeouts() async throws {
-        typealias Limit = DatabaseConfiguration.ConnectionLimit
         try await TestApp.withApp { app, _ in
             let exports = app.grove[StudyService.self].exportDatabases
             var sessions: Set<Int> = []
             for (database, limit, timeouts) in [
-                (app.db, Limit.requests, ["5s", "0", "0"]),
-                (exports.preparation, Limit.exports, ["0", "15min", "5min"]),
-                (exports.disclosure, Limit.exportDisclosures, ["0", "15min", "5min"])
+                (app.db, DatabaseConfiguration.ConnectionLimit.requests, ["5s", "0", "0"]),
+                (exports.preparation, DatabaseConfiguration.ConnectionLimit.exports, ["0", "15min", "5min"]),
+                (exports.disclosure, DatabaseConfiguration.ConnectionLimit.exportDisclosures, ["0", "15min", "5min"])
             ] {
                 let sql = try #require(database as? any SQLDatabase)
                 let used = try await Self.sessions(starting: 2 * limit, on: sql)
