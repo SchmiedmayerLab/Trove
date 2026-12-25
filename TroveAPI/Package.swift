@@ -38,7 +38,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
         // TroveAPIGenerator runs this package's executable; no target links against it.
         .package(url: "https://github.com/apple/swift-openapi-generator.git", from: "1.14.1"),
-        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "0b4913e63fa6a78b73c5f025025e8225a5d2359d")
+        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "e4cc25abe033f0a8f2fc35442f37eee144bc7d73")
     ] + swiftLintPackage(),
     targets: [
         .systemLibrary(name: "CTroveDeliverySQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),

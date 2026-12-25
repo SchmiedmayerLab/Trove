@@ -105,7 +105,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SchmiedmayerLab/Grove.git",
       "state" : {
-        "revision" : "0b4913e63fa6a78b73c5f025025e8225a5d2359d"
+        "revision" : "e4cc25abe033f0a8f2fc35442f37eee144bc7d73"
       }
     },
     {
