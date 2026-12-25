@@ -56,13 +56,17 @@ enum StudyReadinessCheck {
     /// bundle cannot key has its own finding. A blank text is not published.
     static func consentDiagnostics(details: StudyDetailData, consent: LocalizationsDictionary<ConsentContent>) -> [ValidationDiagnostic] {
         let locales = consent.filter { present($0.value.content) }.map(\.key)
+        let blank = consent.map(\.key).filter { !locales.contains($0) }.sorted { $0.description < $1.description }
         let missing = details.content.keys.sorted().compactMap { language -> ValidationDiagnostic? in
-            guard let locale = StudyBundleService.bundleLocalization(for: language) else {
+            guard let bundled = StudyBundleService.bundleLocalization(for: language) else {
                 return nil
             }
-            guard !locales.contains(where: { $0.hasLanguageAndScript(of: Locale.Language(identifier: language.rawValue)) }) else {
+            let spoken = Locale.Language(identifier: language.rawValue)
+            guard !locales.contains(where: { $0.hasLanguageAndScript(of: spoken) }) else {
                 return nil
             }
+            // An existing blank text in the language is the one to write.
+            let locale = blank.contains(bundled) ? bundled : blank.first { $0.hasLanguageAndScript(of: spoken) } ?? bundled
             let removal = language == details.sourceLanguage ? "" : ", or remove \(language) from the study details"
             return .trove(
                 "readiness-consent-missing",
@@ -71,8 +75,8 @@ enum StudyReadinessCheck {
                 nextAction: "Add the document locale \(locale) to the study if it is missing, and write the consent in it\(removal)."
             )
         }
-        let blank = consent.filter { !present($0.value.content) }.map(\.key.description).sorted()
-        return missing + blank.filter { locale in !missing.contains { $0.path == "consent.\(locale)" } }.map { locale in
+        let named = Set(missing.map(\.path))
+        let unpublished = blank.filter { !named.contains("consent.\($0)") }.map { locale -> ValidationDiagnostic in
             .trove(
                 "readiness-consent-blank",
                 path: "consent.\(locale)",
@@ -81,6 +85,7 @@ enum StudyReadinessCheck {
                 nextAction: "Write the consent in \(locale), or remove this document locale from the study."
             )
         }
+        return missing + unpublished
     }
 
     private static func contactDiagnostics(_ contacts: [Components.Schemas.StudyContact]) -> [ValidationDiagnostic] {

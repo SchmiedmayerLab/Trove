@@ -87,6 +87,7 @@ struct ConsentPresentationTests {
         Selection(requested: "zh-Hant", published: ["en-US", "zh-CN", "zh-HK"], shown: "zh-HK"),
         Selection(requested: "zh-Hant", published: ["en-US", "zh-CN"], shown: "zh-CN"),
         Selection(requested: "sr-RS", published: ["sr-Latn-RS", "sr-RS"], shown: "sr-RS"),
+        Selection(requested: "sr-Latn-RS", published: ["sr-Latn-BA", "sr-RS"], shown: "sr-Latn-BA"),
         Selection(requested: "sr-Latn-RS", published: ["sr-Latn-RS", "sr-RS"], shown: "sr-Latn-RS"),
         Selection(requested: "fr-FR", source: "de", published: ["de-DE", "en-AU"], shown: "en-AU"),
         Selection(requested: "fr-CH", source: "de", published: ["de-CH", "en-US"], shown: "en-US"),

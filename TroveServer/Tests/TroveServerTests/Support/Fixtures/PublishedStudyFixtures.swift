@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import GroveLocalization
 import GroveStudyDefinition
+import Testing
 import TroveAPIServer
 @testable import TroveServer
 
@@ -39,7 +40,8 @@ enum PublishedStudyFixtures {
             participationCriterion: study.participationCriterion,
             collectionRequirements: study.collectionRequirements,
             enrollmentPeriod: study.enrollmentPeriod,
-            receivesDeviceUnitIdentifiers: study.receivesDeviceUnitIdentifiers
+            receivesDeviceUnitIdentifiers: study.receivesDeviceUnitIdentifiers,
+            sourceLanguage: study.details.sourceLanguage.rawValue
         )
     }
 

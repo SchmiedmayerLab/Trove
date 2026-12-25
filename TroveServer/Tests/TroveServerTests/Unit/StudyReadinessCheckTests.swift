@@ -127,6 +127,7 @@ struct StudyReadinessCheckTests {
         MissingConsent(languages: ["en", "de"], texts: ["de-DE": "Text"], paths: ["consent.en-US"]),
         MissingConsent(languages: ["en", "de"], paths: ["consent.de-DE", "consent.en-US"]),
         MissingConsent(languages: ["en-GB", "de"], texts: ["en-US": "Text"], paths: ["consent.de-DE"]),
+        MissingConsent(languages: ["en-GB"], texts: ["en-US": ""], paths: ["consent.en-US"]),
         MissingConsent(languages: ["zh-Hant"], texts: ["zh-CN": "Text"], paths: ["consent.zh-TW"])
     ])
     func aMissingOrBlankConsentIsABlockerForItsLanguage(missing: MissingConsent) throws {
