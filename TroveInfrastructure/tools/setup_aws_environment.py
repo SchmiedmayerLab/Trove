@@ -619,10 +619,12 @@ class Commands:
         if result.returncode != 0:
             message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
-                # A lost connection. The AWS CLI repeats its requests itself. The last line of kubectl names the reason.
+                # A lost connection. The AWS CLI repeats its requests itself.
+                # Only an answer of the API server or a failed connection is shown. Other output can repeat what was sent.
                 import check_aws_environment_runtime as observer
-                lines = (result.stderr or b"").decode(errors="replace").strip().splitlines()
-                raise Settling(f"{message} {observer.redacted(lines[-1])}" if lines else message)
+                reasons = [observer.redacted(line) for line in (result.stderr or b"").decode(errors="replace").splitlines()
+                           if line.startswith(("Error from server", "Unable to connect to the server", "The connection to the server"))]
+                raise Settling(" ".join([message, *reasons[-1:]]))
             raise CommandFailed(message, result.returncode, result.stderr)
         return result.stdout
 

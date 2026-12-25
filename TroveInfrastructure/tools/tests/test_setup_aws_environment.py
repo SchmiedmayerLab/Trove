@@ -2809,11 +2809,12 @@ class RegistrationPauseTests(unittest.TestCase):
         process.kill.assert_not_called()
 
     def test_failed_kubectl_command_names_its_sanitized_reason(self):
-        failed = Mock(returncode=1, stdout=b"", stderr=b"warning\nError from server: token=synthetic-value is refused\n")
+        failed = Mock(returncode=1, stdout=b"", stderr=b"Error from server: token=synthetic-value is refused\nother-output\n")
         with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
             operator.Commands(self.environment).run("kubectl", "get", "pods")
         self.assertRegex(str(raised.exception), r"^kubectl .*failed \(exit 1\)\. Error from server: token=\[redacted\]")
         self.assertNotIn("synthetic-value", str(raised.exception))
+        self.assertNotIn("other-output", str(raised.exception))
 
     def test_controllers_that_are_already_paused_are_refused(self):
         for name, change, reason in (
