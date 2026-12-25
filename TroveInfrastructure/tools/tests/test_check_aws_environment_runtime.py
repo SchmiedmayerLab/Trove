@@ -1866,6 +1866,29 @@ class RuntimeTests(unittest.TestCase):
                 ("Key (email)=(someone@example.test) exists", "Key (email)=([redacted]) exists"),
                 ("\x1b[31m ResourceAlreadyExistsException\x00", "[31m ResourceAlreadyExistsException"), ("é" * 400, "é" * 300)):
             self.assertEqual(runtime.redacted(line), shown)
+        # What names a credential is hidden with its whole value.
+        for hidden in ("aa bb", r"aa\"bb cc", "aa'bb"):
+            for line in (f'"password": "{hidden}", "x": 1', f'"keyBase64":"{hidden}", "x": 1', f'client-secret-value = "{hidden}", "x": 1',
+                         f'passphrase="{hidden}", "x": 1', f'credentials: "{hidden}", "x": 1', f'Bearer "{hidden}", "x": 1'):
+                shown = runtime.redacted(line)
+                self.assertTrue(shown.endswith('[redacted], "x": 1'), shown)
+                shown = runtime.redacted(runtime.json.dumps(line))
+                self.assertTrue(shown.endswith(r'[redacted], \"x\": 1"'), shown)
+        self.assertEqual(runtime.redacted("Basic 'aa bb' x"), "Basic [redacted] x")
+        self.assertEqual(runtime.redacted('"Authorization": "Bearer aa", "x"'), '"Authorization": "Bearer [redacted]", "x"')
+        for line in ("clientSecret=aa", "SecretString: aa", "secretData=aa", "accessKey=aa", "TROVE_API_TOKEN_FILE=aa", "credential: aa"):
+            self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
+        # The cause of a failure stays readable.
+        prefix = "2026-12-25T10:00:00.000Z ERROR 1 --- [           main] d.a.k.config.KeycloakConfigRunner        : "
+        for cause in ("HTTP 400 Bad Request", "de.adorsys.keycloak.config.exception.ImportProcessingException: Cannot create client",
+                      '"Unable to parse the realm file"', "Cannot update realm 'trove': Conflict", "Connection refused (keycloak: Connection refused)"):
+            self.assertEqual(runtime.redacted(prefix + cause), " ".join((prefix + cause).split()))
+        self.assertEqual(runtime.redacted(prefix + 'Cannot parse "secret": "aa bb"'), " ".join(prefix.split()) + ' Cannot parse "secret": [redacted]')
+        for line in ("not authorized to perform: secretsmanager:CreateSecret on resource", "keycloak: Connection refused",
+                     "secretsmanager: ResourceExistsException", "Inference credential write refused by the secret store with ResourceExistsException."):
+            self.assertEqual(runtime.redacted(line), line)
+        for text in ("\\" * 5000, 'password="' + "\\" * 5000, r"password=\"" + "\\" * 5000, "key-" * 5000, "bearer " * 5000):
+            runtime.redacted(text)
         # The realm file with the client secret can follow an error of the import.
         failed["name"] = "keycloak-config-cli"
         pod["metadata"]["ownerReferences"][0]["name"] = "keycloak-config-cli"
