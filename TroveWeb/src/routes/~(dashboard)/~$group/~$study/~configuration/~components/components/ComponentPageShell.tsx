@@ -19,16 +19,10 @@ interface ComponentPageShellProps {
     isPending: boolean;
     isSuccess: boolean;
     isError: boolean;
-    isIdle?: boolean;
   };
   onSubmit: () => void;
   layout: (props: { saveButton: ReactNode; children: ReactNode }) => ReactNode;
   saveButton?: ReactNode;
-  /**
-   * When true, blocks navigation only if the mutation hasn't started yet.
-   * Useful for create pages where success navigates away.
-   */
-  blockOnlyWhileIdle?: boolean;
   /** Set by a form that carries edits made during a save over to the saved draft. */
   editableWhileSaving?: boolean;
   children: ReactNode;
@@ -40,7 +34,6 @@ export const ComponentPageShell = ({
   onSubmit,
   layout: Layout,
   saveButton,
-  blockOnlyWhileIdle = false,
   editableWhileSaving = false,
   children,
 }: ComponentPageShellProps) => {
@@ -55,10 +48,6 @@ export const ComponentPageShell = ({
     { enableOnFormTags: ["input", "textarea"] },
     [isLocked, onSubmit],
   );
-
-  const shouldBlock =
-    form.formState.isDirty &&
-    (!blockOnlyWhileIdle || (mutation.isIdle ?? true));
 
   return (
     <Layout
@@ -78,7 +67,7 @@ export const ComponentPageShell = ({
       <SavingFieldset className="flex max-w-4xl p-6" isSaving={isLocked}>
         <Card>{children}</Card>
       </SavingFieldset>
-      <NavigationBlocker shouldBlock={shouldBlock} />
+      <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </Layout>
   );
 };

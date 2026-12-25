@@ -6,7 +6,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
 const fixture = "/e2e/navigation-blocker.fixture.tsx";
-const studyPath = "/api/v0/studies/41fb8aea-302b-4657-9cb2-200000000001";
+const studyId = "41fb8aea-302b-4657-9cb2-200000000001";
+const studyPath = `/api/v0/studies/${studyId}`;
 const root = resolve(import.meta.dirname, "..");
 
 let server: ViteDevServer | undefined;
@@ -44,9 +45,15 @@ const gate = () => {
   return { released, release };
 };
 
-/** Mounts the form with a save and a following read of the study that wait for their release. */
-const mountForm = async (page: Page, saveStatus = 200) => {
-  const fixtureUrl = new URL("/navigation-blocker", origin).href;
+/**
+ * Mounts the page at the given path. Its save and the reads that follow a save wait for their
+ * release.
+ */
+const mountPage = async (page: Page, path: string, saveStatus: number) => {
+  const fixtureUrl = new URL(
+    `/navigation-blocker?page=${encodeURIComponent(path)}`,
+    origin,
+  ).href;
   const save = gate();
   const refresh = gate();
   let isSaved = false;
@@ -64,10 +71,10 @@ const mountForm = async (page: Page, saveStatus = 200) => {
       body: `<!doctype html><html lang="en"><head><title>Navigation blocker</title></head><body><script type="module" src="${fixture}"></script></body></html>`,
     }),
   );
-  await page.route(new URL(studyPath, origin).href, async (route) => {
-    if (route.request().method() === "PATCH") {
+  await page.route(new URL(`${studyPath}**`, origin).href, async (route) => {
+    if (route.request().method() !== "GET") {
       await save.released;
-      isSaved = saveStatus === 200;
+      isSaved = saveStatus < 300;
       return route.fulfill({
         status: saveStatus,
         json: isSaved ? {} : { title: "Unavailable", status: saveStatus },
@@ -77,8 +84,26 @@ const mountForm = async (page: Page, saveStatus = 200) => {
     return route.fulfill({ json: {} });
   });
   await page.goto(fixtureUrl);
-  await page.getByRole("textbox", { name: "Icon" }).fill("heart");
   return { finishSave: save.release, finishRefresh: refresh.release };
+};
+
+const mountForm = async (page: Page, saveStatus = 200) => {
+  const gates = await mountPage(page, "/", saveStatus);
+  await page.getByRole("textbox", { name: "Icon" }).fill("heart");
+  return gates;
+};
+
+/** Fills the page that creates an information component. */
+const mountNewComponent = async (page: Page, saveStatus = 201) => {
+  const gates = await mountPage(
+    page,
+    `/team/${studyId}/configuration/components/informational/new`,
+    saveStatus,
+  );
+  await page.getByRole("textbox", { name: /^Name/ }).fill("Welcome");
+  await page.getByRole("textbox", { name: /^Title/ }).fill("Welcome");
+  await page.locator("[contenteditable=true]").fill("Thank you for joining.");
+  return gates;
 };
 
 const dialog = (page: Page) =>
@@ -141,7 +166,73 @@ test.describe("navigation blocker", () => {
     await dialog(page).getByRole("button", { name: "Stay" }).click();
     finishSave();
     finishRefresh();
-    await expect(page.getByRole("textbox", { name: "Icon" })).toBeEnabled();
+    // The form is enabled again when the save and its reads are done. Text can then still be added.
+    await page.getByRole("textbox", { name: "Icon" }).fill("star");
+    await expect(page.getByRole("textbox", { name: "Icon" })).toHaveValue(
+      "star",
+    );
+    await expect(dialog(page)).toHaveCount(0);
     await expect(otherPage(page)).toHaveCount(0);
+  });
+
+  test("asks before leaving after a component could not be created", async ({
+    page,
+  }) => {
+    const { finishSave } = await mountNewComponent(page, 503);
+    finishSave();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Error creating component")).toBeVisible();
+    await page.getByRole("link", { name: "Other page" }).click();
+    await expect(dialog(page)).toBeVisible();
+    await dialog(page).getByRole("button", { name: "Stay" }).click();
+    await expect(page.getByRole("textbox", { name: /^Name/ })).toHaveValue(
+      "Welcome",
+    );
+  });
+
+  test("asks before leaving when a component is created and that then fails", async ({
+    page,
+  }) => {
+    const { finishSave } = await mountNewComponent(page, 503);
+    await saveAndFollowLink(page);
+    finishSave();
+    await expect(page.getByText("Error creating component")).toBeVisible();
+    await expect(dialog(page)).toBeVisible();
+    await dialog(page).getByRole("button", { name: "Stay" }).click();
+    await expect(page.getByRole("textbox", { name: /^Name/ })).toHaveValue(
+      "Welcome",
+    );
+  });
+
+  test("opens the component list without a question after a component was created", async ({
+    page,
+  }) => {
+    const { finishSave, finishRefresh } = await mountNewComponent(page);
+    await page.evaluate(() => {
+      const opened = () => document.querySelector("[role=dialog]") !== null;
+      new MutationObserver(() => {
+        if (opened()) document.documentElement.dataset.dialogOpened = "true";
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    finishSave();
+    finishRefresh();
+    await expect(
+      page.getByRole("heading", { name: "Component list" }),
+    ).toBeVisible();
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-dialog-opened",
+    );
+  });
+
+  test("follows a link chosen while a component is created", async ({
+    page,
+  }) => {
+    const { finishSave, finishRefresh } = await mountNewComponent(page);
+    await saveAndFollowLink(page);
+    finishSave();
+    finishRefresh();
+    await expect(otherPage(page)).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
   });
 });

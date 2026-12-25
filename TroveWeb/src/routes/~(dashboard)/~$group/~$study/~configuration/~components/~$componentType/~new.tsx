@@ -7,6 +7,7 @@
 //
 
 import { createFileRoute } from "@tanstack/react-router";
+import { flushSync } from "react-dom";
 import { normalizeComponentType } from "@/lib/api/types";
 import { useLocale } from "@/lib/locale";
 import {
@@ -24,19 +25,27 @@ import { InformationComponentForm } from "../components/InformationComponentForm
 import { NewComponentLayout } from "../components/NewComponentLayout";
 import { QuestionnaireComponentForm } from "../components/QuestionnaireComponentForm";
 
-const useNavigateToComponentList = () => {
+/**
+ * Resets the created form and opens the component list. A link that the researcher chose during
+ * the save is followed instead: it waits until the form counts as saved, so the reset renders first.
+ */
+const useFinishCreation = () => {
   const params = Route.useParams();
   const navigate = Route.useNavigate();
-  return () =>
+  return (resetForm: () => void) => {
+    // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- a waiting link must be released before the list opens
+    flushSync(resetForm);
     void navigate({
       to: "/$group/$study/configuration/components",
       params: { group: params.group, study: params.study },
+      ignoreBlocker: true,
     });
+  };
 };
 
 const NewInformationPage = () => {
   const params = Route.useParams();
-  const navigateToList = useNavigateToComponentList();
+  const finishCreation = useFinishCreation();
   const { locale } = useLocale();
   const { form, toInput, getDraftHeaders } = useInformationForm(locale);
   const mutation = useCreateInformationalMutation();
@@ -50,8 +59,7 @@ const NewInformationPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(data);
-          navigateToList();
+          finishCreation(() => form.reset(data));
         },
       },
     );
@@ -63,7 +71,6 @@ const NewInformationPage = () => {
       mutation={mutation}
       onSubmit={handleSubmit}
       layout={NewComponentLayout}
-      blockOnlyWhileIdle
     >
       <InformationComponentForm form={form} onSubmit={handleSubmit} />
     </ComponentPageShell>
@@ -72,7 +79,7 @@ const NewInformationPage = () => {
 
 const NewQuestionnairePage = () => {
   const params = Route.useParams();
-  const navigateToList = useNavigateToComponentList();
+  const finishCreation = useFinishCreation();
   const { form, toInput, getDraftHeaders, visitRef } =
     useNewQuestionnaireForm();
   const mutation = useCreateQuestionnaireMutation();
@@ -86,8 +93,7 @@ const NewQuestionnairePage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(data);
-          navigateToList();
+          finishCreation(() => form.reset(data));
         },
       },
     );
@@ -99,7 +105,6 @@ const NewQuestionnairePage = () => {
       mutation={mutation}
       onSubmit={handleSubmit}
       layout={NewComponentLayout}
-      blockOnlyWhileIdle
     >
       <QuestionnaireComponentForm
         form={form}
@@ -112,7 +117,7 @@ const NewQuestionnairePage = () => {
 
 const NewHealthDataPage = () => {
   const params = Route.useParams();
-  const navigateToList = useNavigateToComponentList();
+  const finishCreation = useFinishCreation();
   const { form, toInput, getDraftHeaders } = useHealthDataForm();
   const mutation = useCreateHealthDataMutation();
 
@@ -125,8 +130,7 @@ const NewHealthDataPage = () => {
       },
       {
         onSuccess: () => {
-          form.reset(data);
-          navigateToList();
+          finishCreation(() => form.reset(data));
         },
       },
     );
@@ -138,7 +142,6 @@ const NewHealthDataPage = () => {
       mutation={mutation}
       onSubmit={handleSubmit}
       layout={NewComponentLayout}
-      blockOnlyWhileIdle
     >
       <HealthDataComponentForm form={form} onSubmit={handleSubmit} />
     </ComponentPageShell>
