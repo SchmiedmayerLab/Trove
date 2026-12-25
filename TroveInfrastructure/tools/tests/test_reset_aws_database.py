@@ -653,7 +653,9 @@ class ResetTests(unittest.TestCase):
                         fake["outputs"]["recovery_policy"] = {"mode": "disposable", "window_days": None}
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+                    # The refusal comes before the site is stopped.
+                    self.assertEqual(after, fake)
+                    self.assertNotIn("Automated sync is off", result.stderr)
 
     def test_new_generation_refuses_databases_that_already_carry_the_new_names(self):
         # The cluster stage was applied before the reset: its sync moved the running databases to the new names.
@@ -824,13 +826,20 @@ class ResetTests(unittest.TestCase):
             fake = generation_state(secrets=reviewed, secrets_after_stop=secret(SECOND))
             result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
             self.assertIn(SECOND, result.stderr)
+            self.assertIn("Automated sync is off and the server is stopped", result.stderr)
+            self.assertIn("run the reset again", result.stderr)
             self.assert_nothing_deleted(calls)
             value = json.loads(record.read_text())
-            del value["platform_credentials"]
-            record.write_text(json.dumps(value))
-            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state())
-            self.assertIn("lists no platform credentials", result.stderr)
-            self.assert_nothing_deleted(calls)
+            entry, = value["platform_credentials"]
+            for damaged in (None, {}, ["x"], [None], [{}], [entry | {"name": "tls-certificate"}], [entry | {"arn": None}],
+                            [entry | {"versions": "version-1"}], [entry | {"versions": [1]}],
+                            [{key: item for key, item in entry.items() if key != "versions"}]):
+                with self.subTest(damaged=damaged):
+                    record.write_text(json.dumps(value | {"platform_credentials": damaged}))
+                    fake = generation_state(secrets=reviewed)
+                    result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertTrue(result.stderr.startswith("Failed: The inventory record holds no valid list"), result.stderr)
+                    self.assertEqual(after, fake)
 
     def test_a_rerun_deletes_the_credentials_that_an_interruption_left(self):
         secrets = OTHER_SECRETS | secret(FIRST) | secret(SECOND)
@@ -858,6 +867,7 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(after["secrets"], OTHER_SECRETS)
         result, calls, _ = self.disposable_reset(secrets=OTHER_SECRETS | secret(FIRST), secrets_after_stop=secret(SECOND))
         self.assertIn("changed after the reviewed inventory", result.stderr)
+        self.assertIn("Automated sync is off and the server is stopped", result.stderr)
         self.assert_nothing_deleted(calls)
 
     def test_refuses_a_secret_with_the_prefix_that_is_no_credential(self):
@@ -868,15 +878,16 @@ class ResetTests(unittest.TestCase):
 
     def test_waits_for_the_server_and_the_operator_job(self):
         for changes, expected in (
-                ({"pods": [{"status": {"phase": "Running"}}]}, True), ({"operator_job": {"status": {"active": 1}}}, True),
-                ({"operator_job": {"status": {}}}, True), ({"operator_job": None, "pods": []}, False),
-                ({"pods": [{"status": {"phase": "Succeeded"}}],
-                  "operator_job": {"status": {"conditions": [{"type": "Failed", "status": "True"}]}}}, False)):
+                ({"pods": [{"metadata": {"name": "probe"}, "status": {"phase": "Running"}}]}, "still run: pod probe"),
+                ({"operator_job": {"status": {"active": 1}}}, "still run: Job trove-database-operator"),
+                ({"operator_job": {"status": {}}}, "still run: Job"), ({"operator_job": None, "pods": []}, None),
+                ({"pods": [{"metadata": {"name": "done"}, "status": {"phase": "Succeeded"}}],
+                  "operator_job": {"status": {"conditions": [{"type": "Failed", "status": "True"}]}}}, None)):
             with self.subTest(changes=changes):
                 values = {"deployment": None, "job": changes.get("operator_job"), "pods": {"items": changes.get("pods", [])}}
                 with patch.object(reset_aws_database, "get", side_effect=lambda kind, *_: values[kind]):
                     if expected:
-                        with self.assertRaisesRegex(RuntimeError, "still run"):
+                        with self.assertRaisesRegex(RuntimeError, expected):
                             reset_aws_database.stop_credential_writers(0)
                     else:
                         reset_aws_database.stop_credential_writers(0)
