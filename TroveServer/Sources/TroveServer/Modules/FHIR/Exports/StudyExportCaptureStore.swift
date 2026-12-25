@@ -318,22 +318,6 @@ extension StudyExportCaptureStore {
         guard extra.isEmpty else { throw ServerError.unexpectedError }
     }
 
-    /// A tombstone suppresses the source record across all versions. Finds one with a single indexed query over the captured
-    /// records and the active-tombstone rule of live eligibility. A retraction that commits during the query can be missed.
-    func requireNoClinicalRetractions(_ receipt: Receipt) async throws {
-        guard receipt.hasClinicalEvents else {
-            return
-        }
-        let retracted = try await sql.raw("""
-            SELECT 1 FROM study_export_capture_members captured
-            WHERE captured.job_id = \(bind: receipt.header.id) AND captured.record_id IS NOT NULL
-                AND \(ClinicalRecordStore.retracted("captured.record_id"))
-            LIMIT 1
-            """)
-            .first()
-        guard retracted == nil else { throw ServerError.forbidden }
-    }
-
     /// Visits each sealed group of up to 16 events in capture order. Each event's cursor names its own grant pages.
     nonisolated(nonsending) func forEachClinicalBatch(
         _ receipt: Receipt, replay: Replay, consume: ([GrantPages]) async throws -> Void
