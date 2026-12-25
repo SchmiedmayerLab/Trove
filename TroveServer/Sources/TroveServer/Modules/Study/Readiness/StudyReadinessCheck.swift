@@ -53,7 +53,8 @@ enum StudyReadinessCheck {
     /// Details languages without a consent text, as publication blockers, and every other blank consent text, as a warning.
     ///
     /// The consent of any region with the same language and script is accepted. A details language that the participant
-    /// bundle cannot key has its own finding. A blank text is not published.
+    /// bundle cannot key has its own finding. A blank text is not published. `consent` holds only texts in document languages of
+    /// the study, see ``Study/documentConsent``.
     static func consentDiagnostics(details: StudyDetailData, consent: LocalizationsDictionary<ConsentContent>) -> [ValidationDiagnostic] {
         let locales = consent.filter { present($0.value.content) }.map(\.key)
         let blank = consent.map(\.key).filter { !locales.contains($0) }.sorted { $0.description < $1.description }

@@ -111,6 +111,7 @@ struct ConsentLanguageIntegrationTests {
                 readinessFacts: StudyFixtures.completeReadinessFacts(language: "de")
             )
             study.details = try Self.german()
+            study.locales = Set(study.consent.map(\.key))
             try await study.save(on: app.db)
             let studyID = try study.requireId()
             let response = try await PublicationWorkflowFixtures.publish(studyID, app: app, token: token)
