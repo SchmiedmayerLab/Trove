@@ -21,8 +21,8 @@ enum QuestionnaireScenarios {
         case report
     }
 
-    /// The identity of these evaluation rules. The shared scenario fixtures name the identity they were written for.
-    static let evaluator = "trove-questionnaire-scenarios-2"
+    /// The identity of the evaluation rules, which includes those of the pinned Grove release. The shared scenario fixtures name the identity they were written for.
+    static let evaluator = "trove-questionnaire-scenarios-3"
     static let maximumInstances = 5_000
 
     static func evaluate(
@@ -92,63 +92,27 @@ enum QuestionnaireScenarios {
         _ scenario: Components.Schemas.QuestionnaireScenario, in structure: QuestionnaireStructure, budget: inout ScenarioReportBudget
     ) throws(BoundExceeded) -> Components.Schemas.QuestionnaireScenarioResult {
         try budget.reserveResponse(scenario)
-        let form: ScenarioForm
+        let states: ScenarioStates
         do {
-            form = try ScenarioForm(structure: structure, items: scenario.item, limit: min(maximumInstances, budget.remainingOccurrences))
-        } catch {
+            states = try ScenarioStates(
+                scenario.item, structure: structure, limit: min(maximumInstances, budget.remainingOccurrences), budget: &budget
+            )
+        } catch is ScenarioStates.BoundExceeded {
             throw budget.remainingOccurrences < maximumInstances ? .report : .scenario(scenario.name)
+        } catch let error as BoundExceeded {
+            throw error
+        } catch {
+            // The answers were decoded from JSON, so Grove reads their encoding.
+            throw .scenario(scenario.name)
         }
-        var evaluation = ScenarioEvaluation(form: form)
-        try budget.reserveOccurrences(form.occurrences.count)
-        try evaluation.reserveReport(in: &budget)
-        let states = form.occurrences.indices.map { evaluation.state(of: $0) }
-        var diagnostics = form.diagnostics
-        for (index, occurrence) in form.occurrences.enumerated() where states[index].state == .disabled {
-            for answer in occurrence.answers {
-                let diagnostic = ValidationDiagnostic.trove(
-                    "answer-excluded",
-                    path: answer.path,
-                    message: "The item is disabled, so a completed response does not keep this answer.",
-                    severity: .information
-                )
-                try budget.reserveDiagnostic(diagnostic)
-                diagnostics.append(diagnostic)
-            }
-        }
+        let diagnostics = states.diagnostics
         let ordered = ValidationDiagnostic.ordered(diagnostics, limit: QuestionnaireStructure.maximumDiagnostics)
         return .init(
             name: scenario.name,
-            complete: states.allSatisfy { $0.state != .notEvaluated } && ordered.allSatisfy { $0.severity != .error },
-            items: states,
-            response: response(form.roots, form: form, states: states),
+            complete: states.states.allSatisfy { $0.state != .notEvaluated } && ordered.allSatisfy { $0.severity != .error },
+            items: states.states,
+            response: states.response(),
             diagnostics: ordered
         )
-    }
-
-    /// The answers a completed response keeps: everything except disabled items, in document order.
-    private static func response(
-        _ occurrences: [Int], form: ScenarioForm, states: [Components.Schemas.QuestionnaireScenarioItemState]
-    ) -> [Components.Schemas.QuestionnaireScenarioItem] {
-        occurrences.compactMap { index in
-            let occurrence = form.occurrences[index]
-            let item = form.structure.items[occurrence.item]
-            guard states[index].state != .disabled, let linkId = item.linkId else {
-                return nil
-            }
-            if item.isGroup {
-                let nested = response(occurrence.children, form: form, states: states)
-                return nested.isEmpty ? nil : .init(linkId: linkId, item: nested)
-            }
-            guard !occurrence.answers.isEmpty else {
-                return nil
-            }
-            let answers = occurrence.answers.enumerated().map { position, answer in
-                var kept = answer.api
-                let nested = response(occurrence.children.filter { form.occurrences[$0].answerIndex == position }, form: form, states: states)
-                kept.item = nested.isEmpty ? nil : nested
-                return kept
-            }
-            return .init(linkId: linkId, answer: answers)
-        }
     }
 }

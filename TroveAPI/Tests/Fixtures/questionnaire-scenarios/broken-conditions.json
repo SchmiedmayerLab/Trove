@@ -1,5 +1,5 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-2",
+  "evaluator": "trove-questionnaire-scenarios-3",
   "description": "Dangling, ambiguous and unanswerable references, type and operator mismatches, a missing enableBehavior and malformed items stay visible and are never evaluated as verified, while any and all still decide when the known conditions suffice. An item without a linkId has no instance.",
   "questionnaire": {
     "resourceType": "Questionnaire",

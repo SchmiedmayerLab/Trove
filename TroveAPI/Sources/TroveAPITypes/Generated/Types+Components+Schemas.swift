@@ -2891,7 +2891,7 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/state`.
             public var state: Components.Schemas.QuestionnaireScenarioItemState.StatePayload
-            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. A display nested under a question is shown whenever the question is enabled, also without an answer, while its own conditions hold. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/reason`.
@@ -2906,7 +2906,7 @@ extension Components {
                 case expressionNotEvaluated = "expressionNotEvaluated"
                 case dependencyCycle = "dependencyCycle"
             }
-            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            /// `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. A display nested under a question is shown whenever the question is enabled, also without an answer, while its own conditions hold. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/QuestionnaireScenarioItemState/reason`.
@@ -2920,7 +2920,7 @@ extension Components {
             ///   - linkId:
             ///   - instance: The repeat context, one entry for each enclosing repeating group or question.
             ///   - state:
-            ///   - reason: `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. Help text of a question is `unconditional` whenever the question is enabled, also without an answer and whatever its own conditions say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
+            ///   - reason: `unconditional`: no condition decides, every enclosing item is enabled and a question the item is nested under has an answer. A display nested under a question is shown whenever the question is enabled, also without an answer, while its own conditions hold. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide. `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides. `parentUnanswered`: the item is nested under a question without an answer. `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated. `expressionNotEvaluated`: the item uses an `enableWhenExpression`. `dependencyCycle`: the item's conditions depend on its own state.
             ///   - conditions:
             public init(
                 path: Swift.String,

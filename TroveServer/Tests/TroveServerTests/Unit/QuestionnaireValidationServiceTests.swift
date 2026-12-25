@@ -102,7 +102,7 @@ struct QuestionnaireValidationServiceTests {
         ("valueTime", #""12:00:00""#),
         ("valueReference", #"{"reference":"Patient/synthetic"}"#)
     ])
-    func choicePresetsMatchPinnedPairTypes(type: String, option: (String, String)) async throws {
+    func choiceOptionsFollowGrove(type: String, option: (String, String)) async throws {
         let (key, value) = option
         let wireValue = #"{"\#(key)":\#(value)}"#
         var resource = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: Self.fixture)
@@ -124,7 +124,7 @@ struct QuestionnaireValidationServiceTests {
         }
         """#
         let response = try JSONDecoder().decode(ModelsR4.QuestionnaireResponse.self, from: Data(responseJSON.utf8))
-        let expected = key == "valueCoding" || (type == "open-choice" && key == "valueString")
+        let expected = key != "valueReference"
         let bytes = try JSONEncoder().encode(resource)
         let result = try await Self.service().validate(bytes: bytes, evaluationInstant: Self.instant)
         #expect(result.status == (expected ? .valid : .invalid))
@@ -238,7 +238,9 @@ struct QuestionnaireValidationServiceTests {
     }
 
     // Each fixture changes one independent unsupported feature.
-    @Test(arguments: ["draft", "extension", "primitive", "modifier", "valueset", "repeats", "attachment", "cycle", "unknown", "empty", "expired"])
+    @Test(arguments: [
+        "draft", "extension", "primitive", "modifier", "valueset", "repeats", "attachment", "cycle", "unknown", "mismatch", "empty", "expired"
+    ])
     func unsupportedSemanticsFailEvenAfterIGSuccess(change: String) async throws { // swiftlint:disable:this cyclomatic_complexity
         var resource = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: Self.fixture)
         var items = try #require(resource.item)
@@ -253,6 +255,7 @@ struct QuestionnaireValidationServiceTests {
         case "attachment": items[0].type = .init(.attachment)
         case "cycle": items[0].enableWhen = [.init(answer: .integer(1), operator: .init(.equal), question: "duration")]
         case "unknown": items[1].enableWhen?[0].question = "missing"
+        case "mismatch": items[1].enableWhen?[0].answer = .time("07:00:00")
         case "empty": items = []
         case "expired": resource.effectivePeriod = .init(end: .init(DateTime("2020-01-01T00:00:00Z")))
         default: Issue.record("Unexpected test case")
@@ -270,7 +273,8 @@ struct QuestionnaireValidationServiceTests {
             "repeats": ("repeats", "Questionnaire.item[0].repeats"),
             "attachment": ("item-type", "Questionnaire.item[0].type"),
             "cycle": ("dependency-cycle", "Questionnaire.item[0]"),
-            "unknown": ("enable-when-target", "Questionnaire.item[1].enableWhen[0].question"),
+            "unknown": ("enable-when-question", "Questionnaire.item[1].enableWhen[0].question"),
+            "mismatch": ("enable-when-type", "Questionnaire.item[1].enableWhen[0]"),
             "empty": ("grove-model", "Questionnaire"),
             "expired": ("effective-period", "Questionnaire.effectivePeriod.end")
         ]
