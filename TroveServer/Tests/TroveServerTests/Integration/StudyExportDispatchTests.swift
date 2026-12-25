@@ -50,7 +50,7 @@ private actor ExportAuthorityFixture {
 struct StudyExportDispatchTests {
     private static let groups = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
 
-    private static func identity() throws -> StudyExportWorkerLoop.Identity {
+    static func identity() throws -> StudyExportWorkerLoop.Identity {
         try .init(
             researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
@@ -59,7 +59,7 @@ struct StudyExportDispatchTests {
         )
     }
 
-    private static func worker(_ app: Application) throws -> StudyExportWorkerLoop {
+    static func worker(_ app: Application) throws -> StudyExportWorkerLoop {
         try .init(studies: app.grove[StudyService.self], identity: identity())
     }
 
@@ -171,12 +171,14 @@ struct StudyExportDispatchTests {
 
             await authority.restore()
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
-            let staleCanClaim = try await app.db.transaction { database in
-                let transaction = try #require(database as? any SQLDatabase)
-                return try await StudyExportDispatch(sql: transaction).lockEligible(previous)
+            let stale = try await app.db.transaction { database in
+                try await StudyExportDispatch(sql: #require(database as? any SQLDatabase)).claim(job.id, for: previous)
             }
-            #expect(!staleCanClaim)
-            try await StudyExportDispatch.recordFailure(previous, denied: true, on: app.db)
+            guard case .refused = stale else {
+                Issue.record("A changed request must not start the attempt of an earlier one")
+                return
+            }
+            try await StudyExportDispatch.recordFailure(toStart: previous, denied: true, on: app.db)
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
             try await worker.tick()
             #expect(try await Self.status(job.path, app: app, token: token).status == .ready)
@@ -194,11 +196,15 @@ struct StudyExportDispatchTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let disclosures = try await Self.disclosures(on: sql)
             let path = job.path + "/execution?background=false"
-            await authority.allowChecks(0)
-            let denied = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
-            #expect(denied.status == .forbidden)
-            try await Self.expectUnpublished(on: sql)
-            #expect(try await Self.disclosures(on: sql) == disclosures)
+            // Access is checked before the export is claimed and again before it is published.
+            for checks in [0, 1] {
+                await authority.allowChecks(checks)
+                let denied = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
+                #expect(denied.status == .forbidden)
+                #expect(try await sql.raw("SELECT attempt_id FROM study_export_attempts").all().count == checks)
+                try await Self.expectUnpublished(on: sql)
+                #expect(try await Self.disclosures(on: sql) == disclosures)
+            }
 
             await authority.restore()
             let ready = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
@@ -220,19 +226,25 @@ struct StudyExportDispatchTests {
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
             await authority.makeUnavailable()
             let sql = try #require(app.db as? any SQLDatabase)
+            // Even after many failures, an unavailable identity provider keeps the shortest wait.
+            try await sql.raw("UPDATE study_export_dispatch SET dispatch_version = 8, failures = 8").run()
             let worker = try Self.worker(app)
             await #expect(throws: ServerError.self) {
                 try await worker.tick()
             }
             let dispatch = StudyExportDispatch(sql: sql)
             #expect(try await dispatch.next() == nil)
-            #expect(try await dispatch.next(now: Date().addingTimeInterval(60))?.jobID == job.id)
+            let wait = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+            #expect(wait > 0 && wait <= 30)
             await authority.restore()
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
             try await Self.expectUnpublished(on: sql)
         }
     }
+}
 
+
+extension StudyExportDispatchTests {
     @Test(arguments: [false, true])
     func staleTokenCannotSubmitOrDiscloseReadyExecution(alreadyReady: Bool) async throws {
         let authority = ExportAuthorityFixture()
@@ -248,11 +260,14 @@ struct StudyExportDispatchTests {
                 let ready = try await app.sendRequest(.POST, foreground) { $0.bearerAuth(token) }
                 try #require(ready.status == .ok)
                 #expect(try FrozenStudyExportTests.manifest(ready).status == .ready)
+            } else {
+                // The answer must not tell that another worker prepares the export.
+                try #require(try await StudyExportExecution(sql: sql).claim(job.id) != nil)
             }
 
             await authority.dropResearcherRole()
             let disclosures = try await Self.disclosures(on: sql)
-            for endpoint in alreadyReady ? [path, foreground] : [path] {
+            for endpoint in [path, foreground] {
                 let response = try await app.sendRequest(.POST, endpoint) { $0.bearerAuth(token) }
                 #expect(response.status == .forbidden)
             }
@@ -270,9 +285,9 @@ struct StudyExportDispatchTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let initial: Components.Schemas.FrozenExportPreparation = blocked ? .blocked : .awaiting
             if blocked {
-                try await StudyExportDispatchDatabaseTests.insert(job.id, on: sql, scheduled: .now)
+                try await StudyExportDispatchDatabaseTests.insertDue(job.id, on: sql)
                 let candidate = try #require(try await StudyExportDispatch(sql: sql).next())
-                try await StudyExportDispatch.recordFailure(candidate, denied: true, on: app.db)
+                try await StudyExportDispatch.recordFailure(toStart: candidate, denied: true, on: app.db)
                 #expect(try await Self.status(job.path, app: app, token: token).preparation == initial)
             }
 
@@ -319,7 +334,7 @@ struct StudyExportDispatchTests {
 
 
 extension StudyExportDispatchTests {
-    private static func leaseAdvances(for job: UUID, tick: AsyncStream<Void>.Continuation, on sql: any SQLDatabase) async throws -> Bool {
+    static func leaseAdvances(for job: UUID, tick: AsyncStream<Void>.Continuation, on sql: any SQLDatabase) async throws -> Bool {
         let query: SQLQueryString = """
             SELECT lease_expires_at FROM study_export_executions WHERE id = \(bind: job)
             """
@@ -354,7 +369,7 @@ extension StudyExportDispatchTests {
             let ticks = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { ticks.continuation.finish() }
 
-            // The pending upload keeps execution from publishing or renewing in the publication transaction.
+            // The pending upload keeps execution from publishing.
             await storage.beforeNextUpload {
                 try await repository.database.transaction { transaction in
                     let pinnedSQL = try #require(transaction as? any SQLDatabase)
@@ -379,45 +394,33 @@ extension StudyExportDispatchTests {
 
 
 extension StudyExportDispatchTests {
-    /// The database's clock, `seconds` from now.
-    private static func databaseTime(in seconds: Int, on sql: any SQLDatabase) -> SQLQueryString {
-        sql.dialect.name == "sqlite"
-            ? "\(StudyExportExecution.sqliteClock) + \(literal: seconds) / 86400.0"
-            : "\(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: seconds))"
-    }
-
-    /// The heartbeat has stopped when publication authorizes the captured pages again, which can take longer than the lease.
+    /// Only attempts that had the lease count. The requester's retry starts again with the shortest wait.
     @Test
-    func publicationRenewsTheLeaseWhileItReadsTheCapturedPages() async throws {
+    func aFailingExportWaitsLongerAfterEveryAttempt() async throws {
         try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, token in
             let job = try await Self.create(app: app, token: token)
-            let service = app.grove[StudyService.self]
+            _ = try await Self.submit(job.path, app: app, token: token)
             let sql = try #require(app.db as? any SQLDatabase)
-            let row = try #require(try await sql.raw("SELECT study_id FROM study_export_jobs WHERE id = \(bind: job.id)").first())
-            let study = try row.decode(column: "study_id", as: UUID.self)
+            let dispatch = StudyExportDispatch(sql: sql)
+            for wait in [30.0, 60, 120, 240, 480, 900, 900] {
+                let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
+                try await StudyExportDispatch.recordFailure(of: lease, denied: false, on: app.db)
+                #expect(try await dispatch.next() == nil)
+                let remaining = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+                #expect(remaining > wait - 25 && remaining <= wait)
+                try await StudyExportDispatchDatabaseTests.makeDue(job.id, on: sql)
+
+                let unstarted = try #require(try await dispatch.next())
+                try await StudyExportDispatch.recordFailure(toStart: unstarted, denied: false, on: app.db)
+                let shortest = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+                #expect(shortest > 5 && shortest <= 30)
+                try await StudyExportDispatchDatabaseTests.makeDue(job.id, on: sql)
+            }
             let lease = try #require(try await StudyExportExecution(sql: sql).claim(job.id))
-            let load: @Sendable (StudyExportExecution.Lease?) async throws -> Void = { lease in
-                _ = try await service.exportTransaction(studyID: study) { actor, database, sql, _ in
-                    try await service.loadExport(studyID: study, id: job.id, actor: actor, on: database, sql: sql, lease: lease).outputCount
-                }
-            }
-            try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
-                for renews in [false, true] {
-                    try await sql.raw("""
-                        UPDATE study_export_executions SET lease_expires_at = \(Self.databaseTime(in: 60, on: sql)) WHERE id = \(bind: job.id)
-                        """)
-                        .run()
-                    try await load(renews ? lease : nil)
-                    let renewed = try await sql.raw("""
-                        SELECT id FROM study_export_executions
-                        WHERE id = \(bind: job.id) AND lease_expires_at > \(Self.databaseTime(in: 120, on: sql))
-                        """)
-                        .first()
-                    #expect((renewed != nil) == renews)
-                }
-                // Another worker's attempt replaced the lease.
-                await #expect(throws: ServerError.self) { try await load(.init(jobID: job.id, attemptID: UUID())) }
-            }
+            try await StudyExportDispatch.recordFailure(of: lease, denied: true, on: app.db)
+            #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
+            let retried = try #require(try await sql.raw("SELECT failures FROM study_export_dispatch").first())
+            #expect(try retried.decode(column: "failures", as: Int64.self) == 0)
         }
     }
 
@@ -439,7 +442,8 @@ extension StudyExportDispatchTests {
             let dispatch = try #require(try await sql.raw("SELECT denied FROM study_export_dispatch").first())
             #expect(try !dispatch.decode(column: "denied", as: Bool.self))
             await authority.restore()
-            #expect(try await StudyExportDispatch(sql: sql).next(now: Date().addingTimeInterval(60))?.jobID == job.id)
+            let wait = try await StudyExportDispatchDatabaseTests.remainingWait(of: job.id, on: sql)
+            #expect(wait > 0 && wait <= 30)
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
         }
     }

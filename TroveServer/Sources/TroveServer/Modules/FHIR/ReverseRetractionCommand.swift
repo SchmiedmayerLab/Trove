@@ -15,6 +15,8 @@ struct ReverseRetractionCommand: AsyncCommand {
         @Option(name: "event", help: "Custody event ID of the retraction to reverse.") var event: String?
     }
 
+    static let name = "reverse-retraction"
+
     let auditConfiguration: AuditConfiguration
 
     var help: String { "Reverse one source-record retraction. The retained record becomes eligible again; no history is rewritten." }

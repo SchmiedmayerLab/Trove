@@ -36,14 +36,15 @@ extension StudyExportPrivilegesTests {
             let sink = try StudyExportArchiveSink(storage: storage, jobID: job)
             try await sink.write(Data("synthetic archive".utf8))
             let descriptor = try await sink.finish()
-            let grant = try await downloads.mint(target: target, actor: actor, descriptor: descriptor)
+            let session = try StudyExportBrowserDownloads.Session(actor)
+            let grant = try await downloads.mint(target: target, session: session, descriptor: descriptor)
             let redemption = try await downloads.redeem(target: target, capability: grant.capability)
             #expect(redemption.id == grant.id)
-            #expect(try await downloads.progress(target: target, id: grant.id, actor: actor).state == .streaming)
+            #expect(try await downloads.progress(target: target, id: grant.id, session: session).state == .streaming)
             try await downloads.closeSession(actor)
-            #expect(try await downloads.progress(target: target, id: grant.id, actor: actor).state == .cancelled)
+            #expect(try await downloads.progress(target: target, id: grant.id, session: session).state == .cancelled)
             await #expect {
-                _ = try await downloads.mint(target: target, actor: actor, descriptor: descriptor)
+                _ = try await downloads.mint(target: target, session: session, descriptor: descriptor)
             } throws: { ($0 as? ServerError)?.status.code == 403 }
         }
     }

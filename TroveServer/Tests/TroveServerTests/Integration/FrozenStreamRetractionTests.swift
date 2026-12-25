@@ -33,7 +33,7 @@ struct FrozenStreamRetractionTests {
         let id = try await readyExport(study: study, app: app, bearer: bearer)
         let service = app.grove[StudyService.self]
         let body = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
-            try await service.downloadStudyExport(studyID: study, id: id)
+            try await service.openArchiveDownload(studyID: study, id: id).body
         }
         return (id, body)
     }
@@ -48,6 +48,41 @@ struct FrozenStreamRetractionTests {
         }
         try #require((manifest.byteCount ?? 0) > 2048)
         return id
+    }
+
+    private static func queuedExport(
+        study: UUID, app: Application, bearer: String?, versions: Components.Schemas.StudyDataVersions = .current
+    ) async throws -> UUID {
+        let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer, versions: versions)
+        try #require(created.status == .ok)
+        let id = try FrozenStudyExportTests.manifest(created).id.requireId()
+        _ = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+            try await app.grove[StudyService.self].queueStudyExport(studyID: study, id: id)
+        }
+        return id
+    }
+
+    /// Returns once the writer holds the participant and the enrollment. It commits when the stream ends.
+    private static func openWriter(
+        _ fixture: ClinicalEventStoreTests.Fixture, withdraws: Bool, until release: AsyncStream<Void>, on app: Application
+    ) async -> Task<Void, any Error> {
+        let locked = AsyncStream<Void>.makeStream()
+        let writer = Task {
+            defer { locked.continuation.finish() }
+            try await app.db.transaction { database in
+                let repository = ConsentRepository(database: database)
+                _ = try await repository.lockParticipant(id: fixture.source.participantID, on: database)
+                let enrollment = try await repository.lockEnrollment(id: fixture.enrollmentIDs[0], on: database)
+                if withdraws {
+                    enrollment.withdrawnAt = Date()
+                    try await enrollment.save(on: database)
+                }
+                locked.continuation.finish()
+                for await _ in release {}
+            }
+        }
+        for await _ in locked.stream {}
+        return writer
     }
 
     private static func waitForLockChain(on sql: any SQLDatabase, depth: Int = 1) async throws {
@@ -161,37 +196,107 @@ struct FrozenStreamRetractionTests {
             #expect(try await segments.next() == nil)
         }
     }
+}
 
+
+extension FrozenStreamRetractionTests {
+    /// Both captured versions belong to one source record. The preparation is refused at its next status request and not only when
+    /// it is published.
+    @Test
+    func aRetractionAfterCaptureStopsTheStatusOfAWaitingExport() async throws {
+        try await TestApp.withApp(
+            token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: FrozenStudyExportTests.live
+        ) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let store = ClinicalEventStore(database: app.db)
+            try await StudyDataFixture.accept(fixture, on: app, sequence: 1)
+            let captured = try await StudyDataFixture.accept(fixture, on: app, sequence: 2)
+            let study = fixture.studyIDs[0]
+            let id = try await Self.queuedExport(study: study, app: app, bearer: bearer, versions: .history)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let members = try await sql.raw("SELECT record_id FROM study_export_capture_members WHERE kind = 'event'").all()
+            #expect(members.count == 2)
+            #expect(Set(try members.map { try $0.decode(column: "record_id", as: UUID.self) }).count == 1)
+
+            let status = {
+                try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+                    try await app.grove[StudyService.self].studyExportManifest(studyID: study, id: id).preparation
+                }
+            }
+            #expect(try await status() == .queued)
+            let retraction = try await StudyDataFixture.retract(captured, fixture: fixture, on: app)
+            await #expect {
+                _ = try await status()
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+            try #require(try await store.reverseRetraction(eventID: retraction.eventID, auditContext: .retractionReversal()))
+            #expect(try await status() == .queued)
+        }
+    }
+
+    /// The researcher's access is checked after the retractions, so the retraction commits between the two.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil, "Requires a disposable PostgreSQL database"))
-    func segmentWaitsForTheParticipantWriterUnderReadCommitted() async throws {
+    func aRetractionDuringTheCheckOfAPartStopsTheNextOne() async throws {
+        let gate = ExportGate()
+        try await TestApp.withApp(
+            token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: gate.authority(), repeatableReadDefault: true
+        ) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let captured = try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let id = try await Self.readyExport(study: study, app: app, bearer: bearer)
+            let service = app.grove[StudyService.self]
+            let authorize: @Sendable () async throws -> Void = {
+                try await service.authorizeArchiveSegment(studyID: study, id: id, actor: StudyExportOmissionCountTests.downloadResearcher)
+            }
+            await gate.arm()
+            let part = try await gate.hold(authorize, while: {
+                try await StudyDataFixture.retract(captured, fixture: fixture, on: app)
+            })
+            try part.get()
+            await #expect { try await authorize() } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+        }
+    }
+
+    /// The writer has changed the participant's records but not committed. A part and the status of a waiting export do not
+    /// wait for it. The next part sees the committed change, also when the database defaults to repeatable reads.
+    @Test(
+        .enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil, "Requires a disposable PostgreSQL database"),
+        arguments: [true, false]
+    )
+    func segmentIgnoresAnOpenWriterAndStopsAfterItsCommit(withdraws: Bool) async throws {
         try await TestApp.withApp(
             token: .researcher(groups: FrozenStudyExportTests.groups),
             grantorAuthority: FrozenStudyExportTests.live,
             repeatableReadDefault: true
         ) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            try await StudyDataFixture.accept(fixture, on: app)
-            let download = try await Self.download(study: fixture.studyIDs[0], app: app, bearer: bearer)
+            let captured = try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let download = try await Self.download(study: study, app: app, bearer: bearer)
+            let waiting = try await Self.queuedExport(study: study, app: app, bearer: bearer)
+            // A retraction outside the capture changes nothing.
             let outside = try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "concurrent-outside-capture")
             try await StudyDataFixture.retract(outside, fixture: fixture, on: app, sequence: 52)
 
-            let segment = try await app.db.transaction { database in
-                let sql = try #require(database as? any SQLDatabase)
-                // Hold the same owner write lock as clinical acceptance until the segment has read its receipt and is waiting.
-                _ = try await ConsentRepository(database: database).lockParticipant(id: fixture.source.participantID, on: database)
-                let pull = Task {
-                    var chunks = download.body.makeAsyncIterator()
-                    return try await chunks.next()?.count
-                }
-                do {
-                    try await Self.waitForLockChain(on: sql)
-                    return pull
-                } catch {
-                    pull.cancel()
-                    throw error
-                }
+            let release = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            let writer = await Self.openWriter(fixture, withdraws: withdraws, until: release.stream, on: app)
+
+            var segments = download.body.makeAsyncIterator()
+            #expect(try await segments.next()?.count == 512)
+            let status = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+                try await app.grove[StudyService.self].studyExportManifest(studyID: study, id: waiting)
             }
-            #expect(try await segment.value == 512)
+            #expect(status.preparation == .queued)
+
+            release.continuation.finish()
+            try await writer.value
+            if !withdraws {
+                try await StudyDataFixture.retract(captured, fixture: fixture, on: app, sequence: 53)
+            }
+            await #expect {
+                _ = try await segments.next()
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
         }
     }
 
@@ -219,7 +324,7 @@ struct FrozenStreamRetractionTests {
                     try await Self.waitForLockChain(on: sql)
                     let task = Task {
                         try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
-                            try await app.grove[StudyService.self].downloadStudyExport(studyID: study, id: id)
+                            try await app.grove[StudyService.self].openArchiveDownload(studyID: study, id: id).body
                         }
                     }
                     downloading = task

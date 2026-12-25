@@ -60,8 +60,8 @@ extension ClinicalEventService {
                 // A lost/cancelled response can hide a committed prefix. Exact receipt recovery resolves it.
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
-                let status = (error as? ServerError)?.status.code ?? 500
-                if ServerError.isClockDeferral(error) {
+                let status = (error as? ServerError ?? .busy(for: error))?.status.code ?? 500
+                if ServerError.isClockDeferral(error) || ServerError.isLockTimeout(error) {
                     database.logger.notice("Clinical batch member deferred", metadata: ["errorType": .string(String(reflecting: type(of: error)))])
                 } else if status >= 500 {
                     database.logger.error("Clinical batch member failed", metadata: ["errorType": .string(String(reflecting: type(of: error)))])

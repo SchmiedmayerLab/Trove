@@ -18,6 +18,11 @@ extension Environment {
         return !commands.contains(commandInput.arguments.first ?? "serve")
     }
 
+    /// Whether this process ends after one command. `reverse-retraction` otherwise uses the configuration of a server.
+    var runsOneCommand: Bool {
+        !isServing || commandInput.arguments.first == ReverseRetractionCommand.name
+    }
+
     var isArtifactCleanup: Bool {
         commandInput.arguments.first == CleanupArtifactsCommand.name
     }

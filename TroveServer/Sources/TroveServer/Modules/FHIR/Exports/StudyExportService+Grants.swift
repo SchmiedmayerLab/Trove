@@ -7,8 +7,8 @@ import Foundation
 extension StudyService {
     /// Receives exact live matches of one captured event in grant UUID order, with its retained source event.
     /// `last` marks the event's final batch. An error can still follow it, from a later event or the closing
-    /// membership checks, so a consumer may stage private bytes only. The caller holds the owner and study locks
-    /// and must finish the whole authorization transaction before disclosure.
+    /// membership checks, so a consumer may stage private bytes only. A disclosure
+    /// also needs the owner and study locks, held until its whole authorization transaction has finished.
     typealias ClinicalGrantConsumer = (StudyExportCaptureStore.Event, ValidatedExchangeEvent, [StudyDataFence.Grant], Bool) async throws -> Void
 
     /// One authorization pass over a sealed capture. Row-selection facts are shared by all its events.

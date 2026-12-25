@@ -28,11 +28,35 @@ struct StudyExportExecution: Sendable {
         return try await Self(sql: sql).sweep(limit: limit, deletePrefix: deletePrefix)
     }
 
+    /// Leases change on several connections. Each statement has to read the state that is committed when it starts.
+    static func readCommitted(on sql: any SQLDatabase) async throws {
+        if sql.dialect.name == "postgresql" {
+            try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+        }
+    }
+
     func enqueue(_ jobID: UUID) async throws {
         try await sql.raw("INSERT INTO study_export_executions (id) VALUES (\(bind: jobID))").run()
     }
 
-    /// Takes a fresh or expired lease. A competing worker can only take it after expiry or release.
+    /// Ends an attempt whose lease has expired, and locks the execution until the transaction ends in every case. Returns whether
+    /// there was one. The caller counts it in the same transaction, so nothing else may take over an expired attempt.
+    func expire(_ jobID: UUID) async throws -> Bool {
+        if sql.dialect.name == "sqlite" {
+            let updated = try await sql.raw("""
+                UPDATE study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
+                WHERE id = \(bind: jobID) AND lease_expires_at <= \(Self.sqliteClock)
+                  AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: jobID))
+                RETURNING id
+                """)
+                .first()
+            return updated != nil
+        }
+        let row = try await sql.raw("SELECT public.trove_expire_study_export(\(bind: jobID)) AS expired").first()
+        return try row?.decode(column: "expired", as: Bool.self) == true
+    }
+
+    /// Starts an attempt if none holds the execution. An expired one has to be ended first.
     func claim(_ jobID: UUID) async throws -> Lease? {
         let statement: SQLQueryString
         if sql.dialect.name == "sqlite" {
@@ -41,7 +65,7 @@ struct StudyExportExecution: Sendable {
                 SET attempt_id = \(bind: UUID()),
                     lease_expires_at = \(Self.sqliteClock) + \(literal: Self.leaseSeconds) / 86400.0
                 WHERE id = \(bind: jobID)
-                  AND (lease_expires_at IS NULL OR lease_expires_at <= \(Self.sqliteClock))
+                  AND attempt_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: jobID))
                 RETURNING attempt_id
                 """
@@ -83,19 +107,54 @@ struct StudyExportExecution: Sendable {
         return file != nil
     }
 
-    /// Relinquishes only the given attempt, including a failed attempt that has already expired.
-    func release(_ lease: Lease) async throws {
+    /// Whether the attempt still has an unexpired lease. Takes no lock, so the heartbeat can continue.
+    func holds(_ lease: Lease) async throws -> Bool {
+        let clock = sql.dialect.name == "sqlite" ? Self.sqliteClock : Self.postgresClock
+        let execution = try await sql.raw("""
+            SELECT 1 FROM study_export_executions
+            WHERE id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID) AND lease_expires_at > \(clock)
+            """)
+            .first()
+        return execution != nil
+    }
+
+    /// Relinquishes only the given attempt, including a failed attempt that has already expired. Returns whether it still had the job.
+    @discardableResult
+    func release(_ lease: Lease) async throws -> Bool {
         if sql.dialect.name == "sqlite" {
-            try await sql.raw("""
+            let updated = try await sql.raw("""
                 UPDATE study_export_executions
                 SET attempt_id = NULL, lease_expires_at = NULL
                 WHERE id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID)
                   AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: lease.jobID))
+                RETURNING id
                 """)
-                .run()
-        } else {
-            try await sql.raw("SELECT public.trove_release_study_export(\(bind: lease.jobID), \(bind: lease.attemptID))").run()
+                .first()
+            return updated != nil
         }
+        let row = try await sql.raw("""
+            SELECT public.trove_release_study_export(\(bind: lease.jobID), \(bind: lease.attemptID)) AS released
+            """)
+            .first()
+        return try row?.decode(column: "released", as: Bool.self) == true
+    }
+
+    func isFree(_ jobID: UUID) async throws -> Bool {
+        let execution = try await sql.raw("SELECT 1 FROM study_export_executions WHERE id = \(bind: jobID) AND attempt_id IS NULL").first()
+        return execution != nil
+    }
+
+    /// Checks that the index of the attempt has no gaps, and closes it. Returns its number of records.
+    func sealIndex(_ lease: Lease) async throws -> Int64? {
+        let statement: SQLQueryString = sql.dialect.name == "sqlite"
+            ? """
+                UPDATE study_export_index_builds
+                SET record_count = (SELECT count(*) FROM study_export_file_members WHERE job_id = \(bind: lease.jobID))
+                WHERE job_id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID)
+                RETURNING record_count
+                """
+            : "SELECT public.trove_seal_study_export_index(\(bind: lease.jobID), \(bind: lease.attemptID)) AS record_count"
+        return try await sql.raw(statement).first()?.decode(column: "record_count", as: Int64.self)
     }
 
     private func sweep(limit: Int, deletePrefix: (String) async throws -> Void) async throws -> ArtifactCleanupReport {

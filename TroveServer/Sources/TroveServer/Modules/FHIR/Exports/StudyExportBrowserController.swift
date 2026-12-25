@@ -54,18 +54,22 @@ extension Controller {
         _ input: Operations.CreateStudyExportBrowserDownload.Input
     ) async throws -> Operations.CreateStudyExportBrowserDownload.Output {
         guard case .json(let body) = input.body else { throw ServerError.jsonBodyRequired }
-        let actor = try AuthContext.checkIsResearcher()
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let archive = try StudyExportBrowserDownloads.Archive(bytes: body.byteCount, sha256: body.sha256)
-        try await browserDownloads.verifySession(.init(actor))
-        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil, readCommitted: true) { job in
-            let descriptor = try await job.archiveDescriptor()
-            guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {
-                throw ServerError.conflict("The archive does not match the requested capture")
+        let grant = try await inLiveSession { session in
+            try await browserDownloads.verifySession(session)
+            let descriptor = try await studyService.withStudyExport(
+                studyID: target.study, id: target.export, part: nil, readCommitted: true
+            ) { job in
+                let descriptor = try await job.archiveDescriptor()
+                guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {
+                    throw ServerError.conflict("The archive does not match the requested capture")
+                }
+                return descriptor
             }
-            return descriptor
+            try await browserDownloads.verifySession(session)
+            return try await browserDownloads.mint(target: target, session: session, descriptor: descriptor)
         }
-        let grant = try await browserDownloads.mint(target: target, actor: actor, descriptor: descriptor)
         return .ok(.init(body: .json(.init(downloadId: grant.id.uuidString, capability: grant.capability))))
     }
 
@@ -79,7 +83,9 @@ extension Controller {
             let actor = try await browserActor(redemption)
             let descriptor = redemption.descriptor
             let download = try await AuthContext.$current.withValue(actor) {
-                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor)
+                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor) {
+                    try await browserDownloads.verifySession(redemption.session)
+                }
             }
             try await browserDownloads.checkStreaming(redemption.id)
             let archive = StudyExportBrowserBody(
@@ -102,9 +108,13 @@ extension Controller {
     func getStudyExportBrowserDownload(
         _ input: Operations.GetStudyExportBrowserDownload.Input
     ) async throws -> Operations.GetStudyExportBrowserDownload.Output {
-        let actor = try AuthContext.checkIsResearcher()
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
-        let progress = try await browserDownloads.progress(target: target, id: input.path.downloadId.requireId(), actor: actor)
+        let id = try input.path.downloadId.requireId()
+        let progress = try await inLiveSession { session in
+            try await studyService.checkExportAccess(studyID: target.study)
+            try await browserDownloads.verifySession(session)
+            return try await browserDownloads.progress(target: target, id: id, session: session)
+        }
         let visible = progress.state == .cancelled ? "failed" : progress.state.rawValue
         guard let state = Components.Schemas.StudyExportBrowserProgress.StatePayload(rawValue: visible) else {
             throw ServerError.unexpectedError
@@ -115,23 +125,32 @@ extension Controller {
     func releaseStudyExportBrowserDownload(
         _ input: Operations.ReleaseStudyExportBrowserDownload.Input
     ) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output {
-        let actor = try AuthContext.checkIsResearcher()
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let id = try input.path.downloadId.requireId()
-        let expected = try await browserDownloads.pendingRelease(target: target, id: id, actor: actor)
+        try await inLiveSession { try await release(target, id: id, session: $0) }
+        return .noContent(.init())
+    }
+
+    private func release(
+        _ target: StudyExportBrowserDownloads.Target, id: UUID, session: StudyExportBrowserDownloads.Session
+    ) async throws {
+        let expected = try await browserDownloads.pendingRelease(target: target, id: id, session: session)
         do {
             try await studyService.withStudyExport(
                 studyID: target.study,
                 id: target.export,
                 part: "browser-download-release",
                 commit: { job in
-                    try await browserDownloads.verifySession(.init(actor))
-                    try await browserDownloads.acceptRelease(target: target, id: id, actor: actor, on: job.sql)
+                    try await browserDownloads.verifySession(session)
+                    try await browserDownloads.acceptRelease(target: target, id: id, session: session, on: job.sql)
                 }
             ) { job in
                 guard try await job.archiveDescriptor() == expected else { throw ServerError.forbidden }
             }
-            return .noContent(.init())
+        } catch where ServerError.isTemporary(error) {
+            // Nothing was decided. The browser repeats the release, and each repetition is authorized completely. The transfer
+            // keeps its time, because another release of it can still be running.
+            throw error
         } catch {
             await browserDownloads.fail(id)
             throw error
@@ -154,6 +173,16 @@ extension Controller {
         return .noContent(.init())
     }
 
+    /// A request needs a valid token when it starts. From then on the live session and the live access decide, so a long check does
+    /// not fail because its token expires meanwhile.
+    func inLiveSession<Value: Sendable>(
+        _ operation: (StudyExportBrowserDownloads.Session) async throws -> Value
+    ) async throws -> Value {
+        let actor = try AuthContext.checkIsResearcher()
+        let session = try StudyExportBrowserDownloads.Session(actor)
+        return try await AuthContext.$current.withValue(actor.authorizedBySession()) { try await operation(session) }
+    }
+
     private func browserActor(_ redemption: StudyExportBrowserDownloads.Redemption) async throws -> AuthContext {
         try await browserDownloads.verifySession(redemption.session)
         guard let identity = browserDownloads.configuration.identity else { throw ServerError.forbidden }
@@ -161,7 +190,6 @@ extension Controller {
             requester: redemption.session.actor,
             clientID: redemption.session.client,
             using: studyService.authorizationService.grantorAuthority,
-            tokenExpiry: redemption.tokenExpiry,
             sessionID: redemption.session.id
         )
     }

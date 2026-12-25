@@ -162,7 +162,7 @@ struct StudyExportOmissionCountTests {
             #expect(try FrozenStudyExportTests.manifest(replay) == FrozenStudyExportTests.manifest(execution))
             if total > 0 {
                 let body = try await AuthContext.$current.withValue(Self.downloadResearcher) {
-                    try await app.grove[StudyService.self].downloadStudyExport(studyID: study, id: id)
+                    try await app.grove[StudyService.self].openArchiveDownload(studyID: study, id: id).body
                 }
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])

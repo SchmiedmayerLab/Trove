@@ -219,7 +219,13 @@ extension AuthoringClient {
                 if read > 0 {
                     try await wait()
                     try Task.checkCancellation()
-                    manifest = try await getStudyExport(study, export: export)
+                    do {
+                        manifest = try await getStudyExport(study, export: export)
+                    } catch CLIError.httpStatus(503) {
+                        // The server has no free connection, cannot reach the identity provider, or cannot lock the records of an
+                        // export that has just finished.
+                        continue
+                    }
                 }
                 try Task.checkCancellation()
                 // Only a ready export has no preparation state, and a submitted one is no longer awaiting preparation.

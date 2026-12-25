@@ -22,7 +22,7 @@ enum PublicationWorkflowFixtures {
         validator: FHIRValidationClient? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         grantorAuthority: GrantorAuthorityProvider? = nil,
-        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(authorizeSession: { _ in }),
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let authority = GrantorAuthorityProvider { actor in
