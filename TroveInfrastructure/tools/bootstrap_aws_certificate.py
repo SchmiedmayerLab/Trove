@@ -718,7 +718,7 @@ class Bootstrap:
                     "First-use publication proof or target changed before confirmation.")
             require(intent.startswith(("registered:", "ready:")), "Expected the original empty registration or pending readiness.")
             state["intent_pending"] = pending
-        if state.get("intent_pending", "").startswith(("legacy:", "retained:")):
+        if state.get("intent_pending", "").startswith(("empty:", "legacy:", "retained:")):
             state["legacy_disarm"] = self.check_legacy_disarm()
         self.cluster_uid()
         self.check_publisher_identity()

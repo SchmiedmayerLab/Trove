@@ -829,6 +829,25 @@ class BootstrapTests(unittest.TestCase):
         self.call(self.pin, approval, refused=True)
         self.assertFalse(self.changes)
 
+    def test_first_use_requires_stopped_writers_until_it_is_confirmed(self):
+        self.versions = {}
+        self.run_admission_webhooks()
+        controller = self.deployments["cert-manager"][0]["spec"]
+        controller["replicas"] = 1
+        self.refuse_writers(EMPTY)
+        controller["replicas"] = 0
+
+        def restart(event):
+            if event == "wrote " + tool.ISSUED:
+                controller["replicas"] = 1
+        self.interrupt = restart
+        self.call(EMPTY, self.call(EMPTY)["plan_sha256"], refused=True)
+        self.assertNotIn(tool.SERVING, self.resources)
+        self.assertNotIn("ServingBootstrap", self.tags)
+        # Simulate independent reconciliation of the failed apply and its lock.
+        self.lock, self.interrupt, controller["replicas"] = None, lambda event: None, 0
+        self.assertTrue(self.apply(self.resume(EMPTY))["intent"].endswith(":empty"))
+
     def test_interrupted_legacy_annotation_migration_keeps_independent_disarm(self):
         self.resources["trove"] = resource("Namespace", "trove", NAMESPACE)
         old = resource("Secret", tool.SERVING, TARGET)
