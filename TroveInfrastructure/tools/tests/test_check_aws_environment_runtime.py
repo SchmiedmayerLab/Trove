@@ -707,6 +707,95 @@ class RuntimeTests(unittest.TestCase):
                      self.assertRaisesRegex(setup.Stop, message):
                     self.observe("candidate-staging", "verify")
 
+    def publisher_job(self, index, *, failed=False, **status):
+        """A Job of the publisher's schedule and its Pod, as the public site left them."""
+        cron, = self.objects["cronjobs"]
+        cron["metadata"]["uid"] = POD_UID
+        name, uid = f"{runtime.PUBLISHER}-{index}", f"00000000-0000-0000-0001-{index:012d}"
+        spec = deepcopy(self.publisher)
+        # The earlier candidate and the active generation.
+        spec["containers"][0].update(image="ghcr.io/schmiedmayerlab/trove-server@sha256:" + "e" * 64)
+        conditions = [("FailureTarget", "True"), ("Failed", "True")] if failed else [("SuccessCriteriaMet", "True"), ("Complete", "True")]
+        job = item(name, spec={"template": {"spec": spec}}, status={
+            "failed" if failed else "succeeded": 1, "ready": 0, "terminating": 0, "uncountedTerminatedPods": {},
+            "conditions": [{"type": kind, "status": value} for kind, value in conditions], **status})
+        job["metadata"].update(uid=uid, ownerReferences=[{"controller": True, "kind": "CronJob", "name": runtime.PUBLISHER, "uid": POD_UID}])
+        pod = item(name + "-x7k2p", spec=spec, status={"phase": "Failed" if failed else "Succeeded"})
+        pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Job", "name": name, "uid": uid}]
+        self.objects.setdefault("jobs", []).append(job)
+        self.objects.setdefault("pods", []).append(pod)
+        return job, pod
+
+    def test_a_closed_site_keeps_the_finished_publisher_jobs_of_the_public_site(self):
+        for issuing, checks in ((False, (("candidate-staging", "verify"), ("certificate-issuance", "prepare"))),
+                                (True, (("certificate-issuance", "verify"),))):
+            self.resources, self.objects = [], {}
+            self.retained_site(issuing)
+            job, pod = self.publisher_job(1)
+            for index in (2, 3, 4):
+                self.publisher_job(index, failed=True)
+            for stage, phase in checks:
+                self.assertEqual(self.observe(stage, phase)["evidence"]["consumer_gate"], "closed")
+                for values, change in (
+                        (job["status"], {"active": 1}), (job["status"], {"terminating": 1}), (job["status"], {"conditions": []}),
+                        (job["metadata"]["ownerReferences"][0], {"uid": JOB_UID}), (job["metadata"]["ownerReferences"][0], {"name": "other"}),
+                        (job["metadata"], {"ownerReferences": []}), (job["spec"]["template"]["spec"], {"serviceAccountName": "other"}),
+                        (pod["status"], {"phase": "Running"}), (pod["metadata"], {"ownerReferences": []})):
+                    with self.subTest(stage=stage, phase=phase, change=change), patch.dict(values, change), \
+                         self.assertRaisesRegex(setup.Settling, "Unexpected (consumer Pod|Job) remains"):
+                        self.observe(stage, phase)
+
+    def retained_site(self, issuing):
+        """The closed site of an active certificate."""
+        self.operator.verify_certificate = Mock()
+        self.e.certificate["first_use_job"] = "removed-by-the-fixture"
+        self.retained(issuing=issuing)
+        if issuing:
+            self.objects["certificates"] = [item("trove-main-tls-cert", spec={
+                "secretName": runtime.ISSUED, "commonName": fixtures.HOST, "dnsNames": [fixtures.HOST],
+                "issuerRef": {"group": "cert-manager.io", "kind": "ClusterIssuer", "name": "letsencrypt-prod"}})]
+
+    def test_a_site_that_closes_settles_while_the_public_workloads_end(self):
+        self.retained_site(False)
+        job, pod = self.publisher_job(1, active=1, conditions=[])
+        pod["status"]["phase"] = "Running"
+        cron, = self.objects["cronjobs"]
+        cron["status"] = {"active": [{}]}
+        initializing = item("trove-db-1-initdb", spec={"template": {"spec": {"serviceAccountName": "trove-db", "containers": []}}})
+        initializing["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Cluster", "name": "trove-db", "uid": JOB_UID}]
+        self.objects["jobs"].append(initializing)
+        cleanup = item("trove-artifact-cleanup", spec={"suspend": False})
+        self.objects["cronjobs"].append(cleanup)
+        self.objects["deployments"] = [item("traefik", spec={})]
+        self.objects["services"] = [item("traefik", spec={"type": "LoadBalancer"})]
+        self.objects["ingressroutes"] = [item("auth-ingress", spec={"routes": []})]
+
+        def finish():
+            job["status"] = {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}
+            pod["status"]["phase"] = "Succeeded"
+
+        clock, output, refusal = self.wait(
+            "candidate-staging",
+            lambda: cron.pop("status"),
+            lambda: self.objects.update(deployments=[], ingressroutes=[]),
+            lambda: self.objects.update(services=[]),
+            lambda: self.objects["cronjobs"].remove(cleanup),
+            finish,
+            lambda: self.objects["jobs"].remove(initializing))
+        self.assertIsNone(refusal, output)
+        self.assertEqual([line.partition(" s: ")[2] for line in output.splitlines()], [
+            "A certificate publication is running.", "Consumer controller or route remains.", "Consumer Service remains.",
+            "Unexpected scheduled consumer.", "Unexpected Job remains.", "Unexpected Job remains."])
+
+    def test_an_internal_site_waits_for_the_first_publication_of_the_candidate(self):
+        self.internal_runtime()
+        job, pod = self.scheduled_publication(succeeded=1)
+        image = pod["spec"]["containers"][0]["image"]
+        pod["spec"]["containers"][0]["image"] = "ghcr.io/schmiedmayerlab/trove-server@sha256:" + "e" * 64
+        clock, output, refusal = self.wait("cluster", lambda: pod["spec"]["containers"][0].update(image=image))
+        self.assertEqual((refusal, len(clock.waits)), (None, 1))
+        self.assertIn("has not run with the candidate", output)
+
     def test_legacy_disarm_transition_binds_setup_and_observer_to_consumed_receipt(self):
         self.e.certificate.pop("first_use_job")
         self.e.certificate.update(source="retained", current_version=fixtures.CERT_VERSION,
@@ -1878,6 +1967,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.redacted('"Authorization": "Bearer aa", "x"'), '"Authorization": "Bearer [redacted]", "x"')
         for line in ("clientSecret=aa", "SecretString: aa", "secretData=aa", "accessKey=aa", "TROVE_API_TOKEN_FILE=aa", "credential: aa"):
             self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
+        for line in ("tokens=aa", "passwords: aa", "secrets=[aa, bb]", "password1=aa", "PGPASSWORD2: aa", "tokenId: aa", "keyId=aa",
+                     "apiKeyV2=aa", 'keyring: {"primary": "aa", "x": "bb"}', "secretKeyBase=aa", "credentialsJson=aa", "clientSecretV1Ids: aa"):
+            self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
         # The cause of a failure stays readable.
         prefix = "2026-12-25T10:00:00.000Z ERROR 1 --- [           main] d.a.k.config.KeycloakConfigRunner        : "
         for cause in ("HTTP 400 Bad Request", "de.adorsys.keycloak.config.exception.ImportProcessingException: Cannot create client",
@@ -1887,7 +1979,7 @@ class RuntimeTests(unittest.TestCase):
         for line in ("not authorized to perform: secretsmanager:CreateSecret on resource", "keycloak: Connection refused",
                      "secretsmanager: ResourceExistsException", "Inference credential write refused by the secret store with ResourceExistsException."):
             self.assertEqual(runtime.redacted(line), line)
-        for text in ("\\" * 5000, 'password="' + "\\" * 5000, r"password=\"" + "\\" * 5000, "key-" * 5000, "bearer " * 5000):
+        for text in ("\\" * 5000, 'password="' + "\\" * 5000, r"password=\"" + "\\" * 5000, "key-" * 5000, "keyidsv1" * 5000, "key" + "ids" * 5000, "bearer " * 5000):
             runtime.redacted(text)
         # The realm file with the client secret can follow an error of the import.
         failed["name"] = "keycloak-config-cli"

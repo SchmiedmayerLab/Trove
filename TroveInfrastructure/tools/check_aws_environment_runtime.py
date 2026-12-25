@@ -364,23 +364,24 @@ def applied_root_spec(root):
 # A quoted value with its escaped quotes, also inside a string that is itself escaped. The closing quote can be cut off.
 QUOTED = r"""(?:\\"(?:\\\\(?:\\.)?|\\[^"\\]|[^\\])*(?:\\")?|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)"""
 # Only these endings belong to the name of a credential. Others make another word, such as keycloak or secretsmanager.
-CREDENTIAL_NAME = (r"(?:password|passwd|pwd|passphrase|secret|token|key|credentials?)"
-                   r"(?:[_-][\w-]*|Base64|String|Value|Data|Hash)?")
+CREDENTIAL_NAME = (r"(?:password|passwd|pwd|passphrase|secret|token|key|credential)"
+                   r"(?:s|\d|v(?=\d)|id|ring|base|string|value|data|hash|json|file)*(?:[_.-][\w.-]*)?")
 
 
 def redacted(text):
     """One line of cluster output for the operator, without what looks like a credential or an email address.
 
-    This covers values after a name such as password or token, also in quotes, Bearer and Basic credentials, and words of
-    credential characters that are long: at least 40 characters, as the generated passwords and keys have, or 20 with a
-    digit. The line therefore also loses identifiers and digests. Names of Java classes remain.
+    This covers values after a name such as password or token, also in quotes, with a list or object up to the end of the
+    line, Bearer and Basic credentials, and words of credential characters that are long: at least 40 characters, as the
+    generated passwords and keys have, or 20 with a digit. The line therefore also loses identifiers and digests. Names of
+    Java classes remain.
     """
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
     if len(text) > 1000:
         text = text[:1000].rpartition(" ")[0] or "[redacted]"
     text = re.sub(rf"""(?i)\b(bearer|basic)\s+(?:{QUOTED}|[^\s"',;\\]+)""", r"\1 [redacted]", text)
-    text = re.sub(rf"""(?i)({CREDENTIAL_NAME}\\?["']?\s*[:=]\s*)(?:{QUOTED}|\S+)""", r"\1[redacted]", text)
+    text = re.sub(rf"""(?i)({CREDENTIAL_NAME}\\?["']?\s*[:=]\s*)(?:{QUOTED}|[\[{{].*|\S+)""", r"\1[redacted]", text)
     text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
     text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
     text = re.sub(r"[A-Za-z0-9+/=_~.-]{20,}", lambda word: "[redacted]" if re.search(r"\d", word[0]) or len(word[0]) >= 40 and
@@ -762,13 +763,14 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
                     "Consumer Pods are not running the staged images.")
         return workloads, controllers
 
-    require(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
+    # The gateway is an Application of its own, whose resources can remain for a while after the others have synchronized.
+    settled(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
             and not get("apps/v1", "DaemonSet", "daemonsets") and not get("apps/v1", "ReplicaSet", "replicasets"),
             "Consumer controller or route remains.")
-    require(all(matches(name, r"(trove|keycloak)-db-(r|ro|rw)") and svc["spec"]["type"] == "ClusterIP"
+    settled(all(matches(name, r"(trove|keycloak)-db-(r|ro|rw)") and svc["spec"]["type"] == "ClusterIP"
                 and not svc["spec"].get("externalIPs") for name, svc in services.items()), "Consumer Service remains.")
     backup = "trove-artifact-backup"
-    require(crons.keys() <= {backup, PUBLISHER}, "Unexpected scheduled consumer.")
+    settled(crons.keys() <= {backup, PUBLISHER}, "Unexpected scheduled consumer.")
 
     def check_infrastructure(spec):
         require(not any(volume.get("secret", {}).get("secretName") in (SERVING, ISSUED)
@@ -782,29 +784,33 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
         backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
         require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
         check_infrastructure(backup_pod)
-    # Argo CD never prunes a hook, and the Jobs of a restore stay for a day. Two checks: the Job belongs to no controller
-    # and has a final condition without an active or terminating Pod, and each of its Pods has finished.
+    # Argo CD never prunes a hook, the Jobs of a restore stay for a day, and the suspended publisher keeps its last
+    # successful and failed Jobs. Two checks: the Job belongs to no controller, or to exactly the publisher's schedule, and
+    # has a final condition without an active or terminating Pod, and each of its Pods has finished.
     for name, job in list(jobs.items()):
         meta, status = job["metadata"], job.get("status", {})
         known = (name in HOOKS and "argocd.argoproj.io/hook" in meta.get("annotations", {})
                  or (match := re.fullmatch(RESTORE_JOB, name)) and meta.get("generateName") == match[1])
-        if known and not meta.get("ownerReferences") and not status.get("active") and not status.get("terminating") and any(
+        scheduled = PUBLISHER in crons and owner(job, "CronJob", PUBLISHER, crons[PUBLISHER]["metadata"]["uid"]) and (
+            job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER)
+        if (known and not meta.get("ownerReferences") or scheduled) and not status.get("active") and not status.get("terminating") and any(
                 c["type"] in ("Complete", "Failed") and c["status"] == "True" for c in status.get("conditions", [])):
             jobs = {key: other for key, other in jobs.items() if key != name}
             pods = {key: pod for key, pod in pods.items() if not (
                 owner(pod, "Job", name, meta["uid"]) and pod["status"]["phase"] in ("Succeeded", "Failed"))}
-    # Closed infrastructure retains the two CloudNativePG clusters and artifact backup.
+    # Closed infrastructure retains the two CloudNativePG clusters and artifact backup. Everything else can still finish or
+    # disappear after an apply, such as the last run of the publisher or the Job that initializes a new database.
     for name, job in jobs.items():
-        require(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
+        settled(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
                 job["spec"]["template"]["spec"]["serviceAccountName"] == backup, "Unexpected Job remains.")
         check_infrastructure(job["spec"]["template"]["spec"])
     for pod in pods.values():
-        check_infrastructure(pod["spec"])
         account = pod["spec"].get("serviceAccountName")
-        require((account == backup and any(owner(pod, "Job", name, job["metadata"]["uid"]) for name, job in jobs.items()))
+        settled((account == backup and any(owner(pod, "Job", name, job["metadata"]["uid"]) for name, job in jobs.items()))
                 or (account in ("trove-db", "keycloak-db") and pod["metadata"]["labels"]["cnpg.io/cluster"] == account
                     and any(ref["kind"] == "Cluster" and ref["name"] == account and ref.get("controller") is True
                             for ref in pod["metadata"].get("ownerReferences", []))), "Unexpected consumer Pod remains.")
+        check_infrastructure(pod["spec"])
     return {}, {}
 
 
@@ -927,6 +933,8 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
     if ready:
         for pod in pods.values():
             if pod["spec"].get("serviceAccountName") == PUBLISHER:
+                # The last run before the site was closed stays until the first one of the new candidate has succeeded.
+                settled(pod["spec"]["containers"][0]["image"] == image(e), "The certificate publisher has not run with the candidate.")
                 first = e.certificate["source"] == "first-use" and owner(
                     pod, "Job", e.certificate["first_use_job"], e.certificate.get("first_use_job_uid"))
                 publisher(e, pod["spec"], generation, first_use=first, live=True, role_arn=role_arn)
