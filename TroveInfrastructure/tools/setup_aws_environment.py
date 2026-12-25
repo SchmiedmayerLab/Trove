@@ -57,6 +57,8 @@ LAMBDA_ARCHIVE = ".terraform/deploy-function.zip"
 GITHUB_STAGES = ("github", "github-initial-setup")
 CLOSED_STAGES = ("cluster-closed", "candidate-staging", "certificate-registration", "certificate-issuance",
                  "certificate-first-use", "certificate-ready")
+# The same approval finishes an interrupted apply of these stages.
+RESUMABLE = ("certificate-issuance", "cluster")
 CLUSTER_STAGES = ("argocd", *CLOSED_STAGES, "cluster", "deployment")
 CERTIFICATE_BOOTSTRAP_STAGES = ("certificate-registration", "certificate-ready")
 UID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
@@ -514,6 +516,21 @@ class Environment:
         private_directory(GLOBAL_ROOT)
         return private_directory(GLOBAL_ROOT / f"{self.account}-{self.name}")
 
+    @property
+    def earlier_site_values(self):
+        return self.work / "earlier-site-values.json"
+
+    def remember_site_values(self, plan):
+        """Keep the site values that the root still shows if the apply of this cluster plan ends before it changes the root."""
+        before, _ = site_values_change(plan)
+        if before is None:
+            return
+        path = self.earlier_site_values
+        known = json.loads(path.read_bytes()) if path.exists() else []
+        temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+        exclusive_file(temporary, encode(([item for item in known if item != before] + [before])[-8:]))
+        os.replace(temporary, path)
+
     def oidc_registration(self):
         identity = self.data["site"]["identity_provider"]
         if not identity:
@@ -729,13 +746,14 @@ class Commands:
             options.append("--open-public-access")
         if close_public_access:
             options.append("--close-public-access")
+        if root == "aws-cluster" and self.environment.earlier_site_values.exists():
+            options.extend(["--earlier-site-values", str(self.environment.earlier_site_values)])
         try:
             return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
                             "--operator", action, "--configuration", str(INFRA / "terraform" / root),
                             "--plan-file", str(plan), *args, env=env)
         except CommandFailed as error:
-            # Only the marked lines are the verifier's own reason. OpenTofu can print configuration values around them.
-            reasons = [line for line in error.diagnostic.decode(errors="replace").splitlines() if line.startswith(PLAN_REJECTED)]
+            reasons = tofu_reasons((error.diagnostic or b"").decode(errors="replace"))
             raise Stop("\n".join((f"OpenTofu {action} of {root} failed (exit {error.returncode}).", *reasons))) from None
 
     def tofu(self, root, *args):
@@ -960,14 +978,44 @@ def verify_root_change(change, initial, live):
             "The cluster plan would change deployment-owned root source, revision or annotations.")
 
 
-def site_value_changes(plan):
-    """The rendered site values that a cluster plan changes, as [before, after] by name."""
+def tofu_reasons(diagnostic):
+    """What the plan verifier and OpenTofu reported, without the excerpts of sources and values around an error."""
+    from check_aws_environment_runtime import redacted
+    reasons, lock, shown, boxed = [], False, False, False
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", diagnostic).splitlines():
+        if line.startswith(PLAN_REJECTED):
+            reasons.append(line)
+            continue
+        text = re.sub(r"^[╷│╵]\s?", "", line).rstrip()
+        # With colors a frame marks the lines of an error. Without them everything after its first line belongs to it.
+        if text.startswith("Error:"):
+            shown, boxed = True, line.startswith("│")
+        elif boxed and not line.startswith("│"):
+            shown = False
+        if not shown or not text or re.match(r"\s*(?:[├│╵]|\d+:|on .* line \d+)", text):
+            continue
+        lock |= "state lock" in text
+        # The identifier of a lock looks like a credential, and removing the lock needs it.
+        reasons.append("  " + (text.strip() if re.fullmatch(r"\s*ID:\s+[0-9a-f-]{36}", text) else redacted(text)))
+    if lock:
+        reasons.append("An interrupted OpenTofu run can leave its lock. When no other operation runs, remove exactly this lock "
+                       "with tofu force-unlock. It is never removed automatically.")
+    return reasons[:20]
+
+
+def site_values_change(plan):
+    """The rendered site values before and after a cluster plan."""
     for item in plan.get("resource_changes", []):
         if item["address"] == "terraform_data.site_values":
-            before, after = ((item["change"].get(key) or {}).get("input") or {} for key in ("before", "after"))
-            return {name: [before.get(name), after.get(name)] for name in sorted(before.keys() | after.keys())
-                    if before.get(name) != after.get(name)}
-    return {}
+            return [(item["change"].get(key) or {}).get("input") for key in ("before", "after")]
+    return None, None
+
+
+def site_value_changes(plan):
+    """The rendered site values that a cluster plan changes, as [before, after] by name."""
+    before, after = (values or {} for values in site_values_change(plan))
+    return {name: [before.get(name), after.get(name)] for name in sorted(before.keys() | after.keys())
+            if before.get(name) != after.get(name)}
 
 
 def safe_plan(plan, stage, *, revision=None, live_root=None, certificate_inputs=None):
@@ -2153,6 +2201,11 @@ class Setup:
             self.runtime_evidence = self.runtime_check(stage, kubeconfig)
             if stage == "cluster" and self.runtime_evidence["consumer_gate"] == "closed":
                 self.e.require_known_databases()
+        self.stage_requirements(stage, kubeconfig)
+        return kubeconfig
+
+    def stage_requirements(self, stage, kubeconfig):
+        """The candidate, registration and credentials that a stage of the cluster needs."""
         if stage in (*CLOSED_STAGES, "cluster", "deployment"):
             if stage not in ("cluster-closed", "candidate-staging"):
                 self.candidate_matches(self.live_root(kubeconfig))
@@ -2170,7 +2223,6 @@ class Setup:
                                                     if self.e.data["site"].get(provider) is not None]
             require(all(value["current"] for value in self.credential_versions(names).values()),
                     "Required credentials are missing; complete provider sync.")
-        return kubeconfig
 
     def opens(self, stage):
         return stage == "cluster" and self.e.activation_record is not None
@@ -2301,13 +2353,15 @@ class Setup:
         require(issued.is_file() and read_object(issued.read_bytes()) == {"approval": approval, "path": str(record.resolve())},
                 "Approval was not issued for this exact record.")
         require(all(metadata.get(key) == value for key, value in dict(self.e.binding(), stage=stage).items()),
-                "The approved descriptor, candidate, configuration or stage changed.")
+                "The approved descriptor, candidate, configuration or stage changed; plan again.")
         require(metadata.get("resume_intent") == self.resume_intent, "The approved bootstrap resume intent changed; plan again.")
         require(sha((record / "review.txt").read_bytes()) == metadata["review_sha256"], "Review changed since planning.")
         if used.exists() or (record / "apply-started").exists():
             applied = self.applied_path(metadata)
-            require(used.is_file() and applied.is_file() and not (record / "apply-completed").exists() and
-                    read_object(applied.read_bytes())["approval"] == approval, "This approval was already used; plan again.")
+            # The approval of a resumable stage also finishes an apply that ended before everything was applied.
+            consumed = applied if applied.exists() or stage not in RESUMABLE else used
+            require(used.is_file() and consumed.is_file() and not (record / "apply-completed").exists() and
+                    read_object(consumed.read_bytes())["approval"] == approval, "This approval was already used; plan again.")
         return metadata, used
 
     def applied_path(self, metadata):
@@ -2325,7 +2379,9 @@ class Setup:
         try:
             exclusive_file(self.applied_path(metadata), encode({"approval": approval, "state": self.applied_state(kubeconfig)}))
         except (Stop, OSError, ValueError, LookupError, TypeError) as error:
-            print(f"Only another plan can complete this stage if it does not settle: {error if isinstance(error, Stop) else INVALID}", flush=True)
+            print("The applied state could not be recorded. If the stage does not settle, " +
+                  ("repeat this apply command" if metadata["stage"] in RESUMABLE else "plan it again") +
+                  f": {error if isinstance(error, Stop) else INVALID}", flush=True)
             return
         print("The change is applied. If the stage does not settle, correct the cause and repeat this apply command to complete it.", flush=True)
 
@@ -2371,10 +2427,64 @@ class Setup:
         (record / "apply-completed").touch(exist_ok=False)
         print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
+    def require_reviewed_databases(self, kubeconfig):
+        """The live databases are those of the activation record."""
+        proof, _ = self.e.evidence("data_authority_proof")
+        found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
+                                       "/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters"))["items"]
+        try:
+            archive_generation.require_data_authority(
+                read_object(proof.read_bytes()), {key: self.e.data[key] for key in archive_generation.SITE},
+                self.e.data["site"].get("archive_generation"), self.e.activation_record["data_authority"]["mode"],
+                {cluster["metadata"]["name"]: cluster for cluster in found})
+        except ValueError as error:
+            raise Stop(str(error)) from None
+
+    def resume(self, stage, record, metadata):
+        """Finish an apply of this approval that ended before OpenTofu had applied everything.
+
+        The state can then name site values that the root does not have. A new plan of the stage refuses that, because the
+        live root contradicts the state. The approval still covers what is left of its own changes.
+        """
+        kubeconfig = self.kubeconfig(self.outputs())
+        self.stage_requirements(stage, kubeconfig)
+        binding, approved = self.stage_binding(stage, kubeconfig), metadata["prerequisites"]
+        live = self.live_root(kubeconfig)
+        variables = self.e.variables("aws-cluster", stage)
+        require(encode(binding["states"]["aws"]) == encode(approved["states"]["aws"]) and
+                all(encode(binding.get(key)) == encode(approved.get(key)) for key in (
+                    "infrastructure", "credentials", "certificate", "registration", "cluster_uid")) and
+                live["metadata"]["uid"] == metadata["runtime_evidence"].get("root_uid", live["metadata"]["uid"]) and
+                (record / "site.tfvars.json").read_bytes() == encode(variables),
+                "The infrastructure, cluster, credentials or certificate changed since the approval; plan again.")
+        if self.opens(stage):
+            self.require_reviewed_databases(kubeconfig)
+        print(f"The apply of {stage} was interrupted. Planning what is left of the approved changes.", flush=True)
+        self.runtime_verifier_available()
+        plan = record / "resumed.tfplan"
+        self.c.verified_tofu("aws-cluster", "plan", plan, "plan", "-input=false", "-lock-timeout=60s", "-no-color",
+                             f"-var-file={record / 'site.tfvars.json'}", f"-out={plan}", open_public_access=self.opens(stage))
+        document = read_object(self.c.tofu("aws-cluster", "show", "-json", str(plan)))
+        changes = safe_plan(document, stage, revision=self.e.revision, live_root=live, certificate_inputs={
+            key: variables[key] for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready", "public_access")})
+        # safe_plan compares the drift of the root with the live Application.
+        known = metadata["changes"] + [{"section": "resource_drift", "address": "kubernetes_manifest.root", "actions": ["update"]}]
+        require(all(change in known for change in changes) and
+                all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()),
+                "What is left differs from the approved changes; plan again.")
+        self.e.remember_site_values(document)
+        self.c.verified_tofu("aws-cluster", "apply", plan, receipt_sha256=sha(plan.with_suffix(".tfplan.trove-receipt").read_bytes()),
+                             open_public_access=self.opens(stage))
+        self.record_applied(metadata, sha((record / "approval.json").read_bytes()), kubeconfig)
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
+
     def apply(self, stage, record, approval):
         metadata, used = self.approval(stage, record, approval)
         if used.exists():
-            self.complete(stage, record, metadata)
+            (self.complete if self.applied_path(metadata).exists() else self.resume)(stage, record, metadata)
             return
         before = self.prerequisites(stage)
         require(self.stage_binding(stage, before) == metadata["prerequisites"],
@@ -2436,6 +2546,8 @@ class Setup:
             if stage == "infrastructure":
                 require(self.reviewed_archive(document, record, restore=True) == metadata["archive_sha256"],
                         "Reviewed archive changed immediately before apply.")
+            if root == "aws-cluster":
+                self.e.remember_site_values(document)
             self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"], open_public_access=self.opens(stage))
             if stage in ("infrastructure", "refresh"):
                 self.outputs(refreshed=stage == "refresh")

@@ -2289,10 +2289,48 @@ class CompletionTests(unittest.TestCase):
             path.write_bytes(data + b" ")
             self.assertRegex(self.repeat(record)[1], message)
             path.write_bytes(data)
-        # Without the record that the change was applied, for example after an interrupted apply, the stage needs another plan.
-        applied.rename(applied.with_suffix(".away"))
-        self.assertRegex(self.repeat(record)[1], "already used; plan again")
         self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
+
+    def interrupted(self):
+        """A cluster stage whose apply ends after OpenTofu has changed the state, but not the root."""
+        lost = [True]
+
+        def end():
+            if lost:
+                lost.pop()
+                raise setup.Stop("OpenTofu apply of aws-cluster failed (exit 1).")
+
+        self.on_apply = end
+        record, _, refusal = self.stage("interrupted")
+        self.assertIn("exit 1", refusal)
+        self.assertTrue((record / "apply-started").exists())
+        self.assertEqual(list(self.e.ledger().glob("applied-*")), [])
+        return record
+
+    def test_the_same_apply_finishes_an_interrupted_one(self):
+        record = self.interrupted()
+        output, refusal = self.repeat(record)
+        self.assertIsNone(refusal, output)
+        self.assertIn("was interrupted. Planning what is left", output)
+        self.assertEqual(self.applies[0], self.applies[1])
+        self.assertTrue((record / "apply-completed").exists())
+        self.assertRegex(self.repeat(record)[1], "already used")
+
+    def test_an_interrupted_apply_is_not_finished_under_other_conditions(self):
+        record = self.interrupted()
+        for values, change in ((self.fake.state_versions, {"aws": "later"}), (self.fake.versions, {"server-credentials": "z" * 32}),
+                               (self.fixture.objects["applications"][0]["metadata"], {"uid": JOB_UID})):
+            with self.subTest(change=change), patch.dict(values, change):
+                self.assertRegex(self.repeat(record)[1], "changed since the approval; plan again")
+        with patch.dict(self.fixture.objects["clusters"][0]["status"], systemID="9" * 19):
+            self.assertRegex(self.repeat(record)[1], "is not the database")
+        for extra in (fixtures.change(["update"], "helm_release.argocd"), {"address": "terraform_data.site_values", "change": {
+                "actions": ["no-op"], "before": {"input": {"public_access": "false"}}, "after": {"input": {"public_access": "true"}}}}):
+            self.fake.current_plan["resource_changes"].append(extra)
+            self.assertRegex(self.repeat(record)[1], "differs from the approved changes; plan again")
+            self.fake.current_plan["resource_changes"].remove(extra)
+        self.assertEqual(len(self.applies), 1)
+        self.assertIsNone(self.repeat(record)[1])
 
     def test_a_restart_reads_an_application_again_that_changed(self):
         traefik = self.fixture.objects["applications"][-1]

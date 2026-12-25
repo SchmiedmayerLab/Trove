@@ -352,6 +352,54 @@ class GenerationGuardTests(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Unknown or noncanonical root archive configuration"):
                     runtime.verify_cluster_archive_generation(plan, snapshots, outputs)
 
+    def test_a_root_of_earlier_recorded_values_is_updated_after_an_interrupted_apply(self):
+        """OpenTofu stored the new values and ended before the root, or its patch of the root failed. The states are the same."""
+        address, site = "kubernetes_manifest.root", "terraform_data.site_values"
+        outputs = {"recovery_policy": POLICY, "archive_generation": OTHER}
+        earlier, planned = self.snapshot(NEW), self.snapshot(OTHER)
+        root = earlier[address]["values"]
+        root["object"]["spec"]["syncPolicy"] = {"automated": None}
+        prior = {site: copy.deepcopy(planned[site]), address: earlier[address]}
+        plan = self.plan(OTHER, OTHER)
+        plan["resource_changes"] = [{"address": address, "change": {"actions": ["update"], "before": root,
+                                                                     "after": planned[address]["values"], "after_unknown": {}}}]
+        old = earlier[site]["values"]["input"]
+
+        def verify(known, snapshots=(planned, prior)):
+            rendered = runtime.rendered_site_values(snapshots, outputs, known)
+            runtime.verify_cluster_archive_generation(plan, snapshots, outputs, rendered)
+            return rendered
+
+        self.assertEqual(verify([archive_site(None), old, planned[site]["values"]["input"]]), old)
+        for known in ([], [archive_site(None)], [old | {"hostname": "other"}], [{}], [{"unknown": "x"}]):
+            with self.subTest(known=known), self.assertRaisesRegex(ValueError, "differ from the canonical applied"):
+                verify(known)
+        # Only the plan that finishes the interrupted change may start from the earlier root.
+        changed = copy.deepcopy(planned)
+        for field in ("input", "output"):
+            changed[site]["values"][field]["hostname"] = "other"
+        with self.assertRaisesRegex(ValueError, "differ from the canonical applied"):
+            verify([old], (changed, prior))
+        # The earlier generation still counts: the root changes it only while its sync is off.
+        with patch.dict(root["object"]["spec"], syncPolicy={"automated": {"prune": True}}), \
+             self.assertRaisesRegex(ValueError, "while automated sync .* is off"):
+            verify([old])
+
+    def test_an_interrupted_change_of_public_access_still_needs_its_option(self):
+        def snapshot(public):
+            return {"terraform_data.site_values": {"values": {"input": {"public_access": public, "apps_overlay": "aws-dev"}}},
+                    "kubernetes_manifest.root": {}}
+
+        def rendered(public):
+            return snapshot(public)["terraform_data.site_values"]["values"]["input"]
+
+        for target, option, message in (("true", "authorized", "opens public access"), ("false", "closing", "stops the consumers")):
+            applied = [snapshot(target), snapshot(target)]
+            before = rendered("false" if target == "true" else "true")
+            with self.assertRaisesRegex(ValueError, message):
+                runtime.verify_public_access(applied, "dev", False, rendered=before)
+            runtime.verify_public_access(applied, "dev", **{"authorized": False, option: True}, rendered=before)
+
     def test_new_root_has_known_manifest_before_provider_creation(self):
         planned = self.snapshot(NEW)
         address = "kubernetes_manifest.root"

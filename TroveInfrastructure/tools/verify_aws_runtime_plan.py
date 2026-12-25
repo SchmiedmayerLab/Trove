@@ -970,7 +970,7 @@ def root_sync_off(root):
         automated.get("enabled") is False or bool(automated) and not _populated(automated))
 
 
-def verify_public_access(snapshots, environment, authorized, closing=False):
+def verify_public_access(snapshots, environment, authorized, closing=False, rendered=None):
     """Consumers become public only through the setup tool, which compares the live databases with the reviewed record.
 
     They stop only when the operator asks for it, so that an incomplete variable file takes no site offline.
@@ -978,21 +978,41 @@ def verify_public_access(snapshots, environment, authorized, closing=False):
     after, before = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
     if after is None:
         return
+    before = rendered or before or {}
     # Site values without a recovery source create empty databases.
     if "kubernetes_manifest.root" not in snapshots[1] and bool(after.get("trove_db_recovery_source")) != bool(
             after.get("keycloak_db_recovery_source")):
         raise ValueError("A rebuilt runtime restores both databases or neither.")
-    if (after["public_access"] == "true" and (before or {}).get("public_access") != "true" and
+    if (after["public_access"] == "true" and before.get("public_access") != "true" and
             environment != "tlsrehearsal" and not authorized):
         raise ValueError("Only the cluster stage of setup_aws_environment.py opens public access, with its activation evidence.")
-    before = before or {}
     if not closing and (before.get("public_access") == "true" and after["public_access"] != "true" or
                         before.get("apps_overlay") not in (None, "closed") and after["apps_overlay"] == "closed"):
         raise ValueError("This plan stops the consumers of a running site. Set public_access and certificate_serving_ready "
                          "to true in the variable file, or pass --close-public-access to close the site.")
 
 
-def verify_cluster_archive_generation(plan, snapshots, outputs):
+def rendered_site_values(snapshots, outputs, earlier):
+    """The site values that the prior root shows: the applied ones, or earlier ones after an interrupted apply.
+
+    OpenTofu records new site values before it changes the root. When an apply ends between the two, the next plan leaves the
+    values as they are and only updates the root. In that plan the root may still be exactly what values rendered that
+    setup_aws_environment.py kept before the apply. They then count as the applied ones in every comparison.
+    """
+    planned, prior = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
+    root = snapshots[1].get("kubernetes_manifest.root")
+    if root is not None and prior is not None and planned == prior:
+        for values in (prior, *reversed(earlier)):
+            try:
+                _verify_root_archive(root["values"], canonical_site_patches(values, outputs.get("recovery_policy", {}).get("mode", "bounded")))
+            except (LookupError, TypeError, ValueError):
+                continue
+            return values
+    return prior
+
+
+def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
+    """`rendered` are the site values that the prior root shows, when they are not the applied ones."""
     requested = plan["variables"].get("archive_generation", {}).get("value")
     archive_generation.require_applied(requested, outputs)
     planned, prior = snapshots
@@ -1018,8 +1038,9 @@ def verify_cluster_archive_generation(plan, snapshots, outputs):
     if planned_site.get("output") is not None and planned_site["output"] != planned_site["input"]:
         raise ValueError("Planned root site values are inconsistent.")
     recovery_mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
-    before_patches = canonical_site_patches(prior_site["input"], recovery_mode) if root_address in prior else None
-    after_patches = (before_patches if before_patches is not None and prior_site["input"] == planned_site["input"] else
+    rendered = rendered or (prior_site or {}).get("input")
+    before_patches = canonical_site_patches(rendered, recovery_mode) if root_address in prior else None
+    after_patches = (before_patches if before_patches is not None and rendered == planned_site["input"] else
                      canonical_site_patches(planned_site["input"], recovery_mode))
     verify_database_generation(after_patches, requested)
     changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])}
@@ -1062,7 +1083,7 @@ def verify_cluster_archive_generation(plan, snapshots, outputs):
         _verify_root_archive(drift[root_address].get("before"), before_patches)
         _verify_root_archive(drift[root_address].get("after"), before_patches)
     # The server stops serving at once when its configured generation differs from the one its database holds.
-    if (not creating and archive_generation.site_generation(prior_site["input"]) != requested and
+    if (not creating and archive_generation.site_generation(rendered) != requested and
             not root_sync_off(prior[root_address]["values"])):
         raise ValueError("The archive generation of a running environment changes only while automated sync of the root "
                          "is off. Run the reset or close first.")
@@ -1350,6 +1371,17 @@ def private_file(path):
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
         raise ValueError("The AWS plan and receipt must be private, regular files owned by the operator.")
     return metadata
+
+
+def recorded_site_values(path):
+    """The site values before the last applies, which setup_aws_environment.py keeps in the operator directory."""
+    if path is None:
+        return []
+    private_file(path)
+    values = strict_json(path.read_text())
+    if type(values) is not list or any(type(item) is not dict for item in values):
+        raise ValueError("The recorded site values are malformed.")
+    return values
 
 
 def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtime"):
@@ -2106,7 +2138,7 @@ def cluster_publisher_evidence(outputs, identity, environment, generation):
 
 
 def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infrastructure_data_dir=None, bootstrap_targets=(),
-                        open_public_access=False, close_public_access=False):
+                        open_public_access=False, close_public_access=False, earlier_site_values=()):
     if plan.get("errored") is not False:
         raise ValueError("The AWS cluster plan is errored or incomplete.")
     identity = binding["identity"]
@@ -2167,8 +2199,9 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
     if state["outputs"] != outputs:
         raise ValueError("Current infrastructure outputs differ from the reviewed cluster plan. Create and review a new plan.")
     if not teardown:
-        verify_cluster_archive_generation(plan, snapshots, outputs)
-        verify_public_access(snapshots, environment, open_public_access, close_public_access)
+        rendered = rendered_site_values(snapshots, outputs, earlier_site_values) if earlier_site_values else None
+        verify_cluster_archive_generation(plan, snapshots, outputs, rendered)
+        verify_public_access(snapshots, environment, open_public_access, close_public_access, rendered)
     if certificate_wiring and environment != "tlsrehearsal":
         arn = outputs.get("certificate_secret_arn")
         if not isinstance(arn, str) or not re.fullmatch(
@@ -2260,7 +2293,8 @@ def operator_plan_locked(args, directory, plan_file):
     def cluster_evidence(plan):
         return verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown",
                                    infrastructure_data_dir=args.infrastructure_data_dir, bootstrap_targets=bootstrap_targets,
-                                   open_public_access=args.open_public_access, close_public_access=args.close_public_access)
+                                   open_public_access=args.open_public_access, close_public_access=args.close_public_access,
+                                   earlier_site_values=recorded_site_values(args.earlier_site_values))
 
     status = 0
     if args.operator == "plan":
@@ -2372,6 +2406,8 @@ def main():
     parser.add_argument("--open-public-access", action="store_true",
                         help="set only by setup_aws_environment.py after it checked the activation evidence")
     parser.add_argument("--close-public-access", action="store_true", help="permit a cluster plan that stops the consumers")
+    parser.add_argument("--earlier-site-values", type=Path,
+                        help="set only by setup_aws_environment.py: the site values that an interrupted apply can have left in the root")
     parser.add_argument("--desired-policy", type=json.loads)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -2386,8 +2422,8 @@ def main():
             if not args.operator:
                 raise ValueError("Separate backend directories require an operator plan or apply.")
             peer_environment(args.infrastructure_data_dir if args.cluster_data_dir is None else args.cluster_data_dir)
-        if (args.open_public_access or args.close_public_access) and (args.mode != "cluster" or not args.operator):
-            raise ValueError("Public access changes only with an operator plan or apply of the cluster.")
+        if (args.open_public_access or args.close_public_access or args.earlier_site_values) and (args.mode != "cluster" or not args.operator):
+            raise ValueError("Public access and site values belong to an operator plan or apply of the cluster.")
         if args.approved_receipt_sha256 is not None and args.operator != "apply":
             raise ValueError("Only apply accepts an approved receipt digest.")
         if args.operator:

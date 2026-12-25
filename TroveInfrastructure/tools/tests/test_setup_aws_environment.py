@@ -1606,6 +1606,48 @@ class SetupTests(unittest.TestCase):
         self.assertIn("rejected: Unexpected change.", str(stopped.exception))
         self.assertNotIn("hunter2", str(stopped.exception))
 
+    def test_a_failed_opentofu_run_names_its_error_without_values(self):
+        diagnostic = (b"\x1b[31m\xe2\x95\xb7\x1b[0m\n\xe2\x94\x82 Error: Error acquiring the state lock\n\xe2\x94\x82 \n"
+                      b"\xe2\x94\x82 Error message: operation error S3: PutObject, PreconditionFailed\n\xe2\x94\x82 Lock Info:\n"
+                      b"\xe2\x94\x82   ID:        0c6b1f6a-1111-2222-3333-444444444444\n\xe2\x94\x82   Who:       someone@host.local\n"
+                      b"\xe2\x95\xb5\n\xe2\x94\x82 Error: Invalid value\n\xe2\x94\x82   on site.tf line 5, in locals:\n"
+                      b"\xe2\x94\x82    5:   name = var.name\n\xe2\x94\x82     \xe2\x94\x82 var.name is \"hunter2\"\n"
+                      b"\xe2\x94\x82 The password: hunter2 is refused.\nunrelated hunter2\n")
+        framed = diagnostic.decode()
+        # With -no-color the errors have no frame.
+        plain = re.sub(r"(?m)^│ ?|^[╷╵]$|\x1b\[\d*m", "", framed).replace("unrelated hunter2\n", "")
+        for text in (framed, plain):
+            shown = "\n".join(operator.tofu_reasons(text))
+            for expected in ("Error acquiring the state lock", "ID:        0c6b1f6a-1111-2222-3333-444444444444", "[redacted]",
+                             "PreconditionFailed", "Error: Invalid value", "is refused", "never removed automatically"):
+                self.assertIn(expected, shown)
+            for hidden in ("hunter2", "someone", "line 5"):
+                self.assertNotIn(hidden, shown)
+        self.assertEqual(operator.tofu_reasons("Plan: 1 to change.\n"), [])
+
+    def test_the_verifier_receives_the_site_values_before_the_last_cluster_applies(self):
+        def change(before, after):
+            return {"resource_changes": [{"address": "terraform_data.site_values", "change": {
+                "actions": ["update"], "before": before and {"input": before}, "after": {"input": after}}}]}
+
+        operator.private_directory(self.environment.work)
+        commands = operator.Commands.__new__(operator.Commands)
+        commands.environment, commands.env = self.environment, {}
+        with patch.object(commands, "run") as run:
+            self.environment.remember_site_values(change(None, {"n": 0}))
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan")
+            self.assertNotIn("--earlier-site-values", run.call_args.args)
+            for before, after in ((0, 1), (1, 2), (2, 2), (0, 1), *((index, index) for index in range(3, 9))):
+                self.environment.remember_site_values(change({"n": before}, {"n": after}))
+            path = self.environment.earlier_site_values
+            self.assertEqual([item["n"] for item in json.loads(path.read_bytes())], [2, 0, 3, 4, 5, 6, 7, 8])
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(operator.TOOLS / "verify_aws_runtime_plan.py", operator.RUNTIME_PLAN)
+            commands.verified_tofu("aws", "plan", self.root / "saved.tfplan", "plan")
+            self.assertNotIn("--earlier-site-values", run.call_args.args)
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan")
+            self.assertEqual(run.call_args.args[run.call_args.args.index("--earlier-site-values") + 1], str(path))
+
     def test_public_access_outside_dev_is_approved_at_a_terminal(self):
         self.ready_activation()
         self.environment.name = "staging"
