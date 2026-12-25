@@ -835,6 +835,21 @@ class RecoverTests(unittest.TestCase):
         self.step("restore", "--confirm", self.token("restore")[0])
         self.unchanged("reconcile", fails="Run sign-in-reset")
 
+    def test_reconcile_runs_a_failed_operator_job_again(self):
+        # Sync is held from close to open, so Argo CD cannot replace the failed Job.
+        for selected in ("trove-db", "keycloak-db"):
+            self.setUp()
+            self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
+            self.restored(selected)
+            if selected == "keycloak-db":
+                self.step("sign-in-reset")
+            self.world.job_fails = True
+            for _ in range(2):
+                self.step("reconcile", fails="Job trove-database-operator-restore-x failed")
+            self.world.job_fails = False
+            self.step("reconcile")
+            self.assertEqual(self.world.events[-2:], ["job trove-database-operator-restore", "job trove-restore-reconcile"])
+
     def test_reconcile_waits_for_the_sessions_of_other_logins(self):
         self.restored()
         self.world.answers[SESSIONS] = "1"
@@ -901,8 +916,11 @@ class RecoverTests(unittest.TestCase):
         self.world.row = None
         with patch.object(self.world, "enabled", False), patch.object(self.world, "children_paused", True):
             self.unchanged("reconcile", fails="held without a record")
+        self.world.jobs[recover.DATABASE_OPERATOR]["status"] = {"active": 1}
+        self.unchanged("reconcile", fails="has not finished")
         self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
-        self.unchanged("reconcile", fails="has not completed")
+        self.step("reconcile")
+        self.assertIn("job trove-database-operator-restore", self.world.events)
 
     # verify
 

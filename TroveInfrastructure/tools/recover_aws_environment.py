@@ -937,11 +937,17 @@ def run_job(template: dict, name: str) -> str:
     return log
 
 
+def operator_job() -> dict:
+    """The last synced database operator Job. It may have failed: held sync creates no other, and reconcile runs it again."""
+    job = get("job", DATABASE_OPERATOR)
+    require(job is not None and (condition(job, "Complete") or condition(job, "Failed")),
+            f"The Job {DATABASE_OPERATOR} has not finished.")
+    return job
+
+
 def operator_template() -> dict:
     """The pod template of the last synced database operator Job."""
-    source = get("job", DATABASE_OPERATOR)
-    require(source is not None and condition(source, "Complete"), f"The Job {DATABASE_OPERATOR} has not completed.")
-    template = copy.deepcopy(source["spec"]["template"])
+    template = copy.deepcopy(operator_job()["spec"]["template"])
     labels = template.get("metadata", {}).get("labels", {})
     # The annotations keep the role's credentials from the containers that do not use them.
     template["metadata"] = {"labels": {key: value for key, value in labels.items() if key == "app"},
@@ -973,14 +979,12 @@ def wait_for_no_sessions(wait_seconds: float = 300) -> None:
 
 def reconcile(context: Context, _arguments) -> None:
     """Run `TroveServer restore reconcile` while no server and no cleanup has a session on the database."""
-    closed, record = context.records.read("close"), context.records.read("reconcile")
+    closed, record, databases = context.records.read("close"), context.records.read("reconcile"), {}
     if closed is not None:
         require_closed(context)
         databases = require_restored(context)["databases"]
         require("keycloak-db" not in databases or context.records.read("sign-in-reset") is not None,
                 "Run sign-in-reset before reconcile.")
-        if record is None and "trove-db" in databases:
-            run_job(operator_template(), DATABASE_OPERATOR + "-restore")
     else:
         # A first setup or a reset: the database is new, and the server waits for its generation.
         require(configured_generation() == context.generation, "Apply the cluster stage with this archive generation first.")
@@ -992,12 +996,15 @@ def reconcile(context: Context, _arguments) -> None:
             live = cluster("trove-db")
             require(archive_server(live) == context.names["trove-db"] and archives(live) and not restored(live, "trove-db", context),
                     "The database is not a new one that archives under this generation. A lost or restored database needs close and restore.")
-            operator_template()
+            operator_job()
             record = context.records.write("reconcile", phase="stopped", before=running_state())
         if record["phase"] == "stopped":
             stop()
     if record is None or record["phase"] == "stopped":
         require(not pods(SERVER, CLEANUP), "The server or the artifact cleanup still runs.")
+        # A restored database needs the grants and secrets of this deployment, and one whose Job failed may lack its schema.
+        if "trove-db" in databases or not condition(operator_job(), "Complete"):
+            run_job(operator_template(), DATABASE_OPERATOR + "-restore")
         wait_for_no_sessions()
         log = run_job(reconcile_template(), "trove-restore-reconcile")
         summary = re.search(rf"^Restore reconciled: database generation {context.generation}, ([0-9]+) authoring jobs erased, "
