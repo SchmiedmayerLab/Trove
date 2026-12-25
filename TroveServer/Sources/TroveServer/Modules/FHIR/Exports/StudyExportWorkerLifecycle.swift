@@ -93,8 +93,11 @@ actor StudyExportWorkerLoop {
         guard let candidate = try await dispatch.next() else {
             return
         }
+        // Until the requester is resolved, a failure has read and locked no record, so the next attempt needs no longer wait.
+        var resolved = false
         do {
             let actor = try await identity.resolve(candidate, using: studies.authorizationService.grantorAuthority)
+            resolved = true
             try Task.checkCancellation()
             try await AuthContext.$current.withValue(actor) {
                 _ = try await studies.executeStudyExport(
@@ -105,7 +108,7 @@ actor StudyExportWorkerLoop {
             try Task.checkCancellation()
             let denied = (error as? ServerError)?.status == .forbidden
             try await StudyExportDispatch.recordFailure(
-                candidate, denied: denied, on: studies.repository.database, temporary: ServerError.busy(for: error) != nil
+                candidate, denied: denied, on: studies.repository.database, temporary: !resolved || ServerError.busy(for: error) != nil
             )
             if !denied {
                 throw error

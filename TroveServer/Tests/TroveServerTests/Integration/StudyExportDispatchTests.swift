@@ -220,6 +220,8 @@ struct StudyExportDispatchTests {
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
             await authority.makeUnavailable()
             let sql = try #require(app.db as? any SQLDatabase)
+            // Even after many failures, an unavailable identity provider keeps the shortest wait.
+            try await sql.raw("UPDATE study_export_dispatch SET dispatch_version = 8").run()
             let worker = try Self.worker(app)
             await #expect(throws: ServerError.self) {
                 try await worker.tick()
