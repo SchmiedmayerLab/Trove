@@ -1035,9 +1035,10 @@ def reconcile(context: Context, arguments) -> None:
             live = cluster("trove-db")
             require(archive_server(live) == context.names["trove-db"] and archives(live) and not restored(live, "trove-db", context),
                     "The database is not a new one that archives under this generation. A lost or restored database needs close and restore.")
-            # Sync is not held yet, so Argo CD runs a corrected Job. After a failed one the server may not even exist.
-            require(condition(operator_job(), "Complete"), f"The Job {DATABASE_OPERATOR} has failed. Correct the cause, for example "
-                    "with a synced candidate, and wait until Argo CD has run the Job again.")
+            # Sync is not held yet, so a sync runs the corrected Job. After a failed one the server may not even exist.
+            require(condition(operator_job(), "Complete"), f"The Job {DATABASE_OPERATOR} has failed. Correct the cause and start a "
+                    "sync of apps, for example with argocd app sync apps, because Argo CD does not repeat a failed sync of the same "
+                    "source. Repeat reconcile when the Job has completed.")
     unsettled = record is None or record["phase"] == "stopped"
     paths = procedure_records(context, closed, arguments.reset_record) if unsettled else {}
     if closed is None and unsettled:
@@ -1049,6 +1050,8 @@ def reconcile(context: Context, arguments) -> None:
         # A restored database needs the grants and secrets of this deployment. The held sync does not repeat a failed Job, for
         # example of a restore of only the Keycloak database, whose Trove database may lack its schema.
         if "trove-db" in databases or not condition(operator_job(), "Complete"):
+            require(held(), "Automated sync is not held, so Argo CD could run the database operator Job at the same time. "
+                    "Repeat reconcile.")
             run_job(operator_template(), DATABASE_OPERATOR + "-restore")
         wait_for_no_sessions()
         digests = {name: context.records.retain(name, path.read_bytes()) for name, path in paths.items()}

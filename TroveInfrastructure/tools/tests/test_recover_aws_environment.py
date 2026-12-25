@@ -995,7 +995,7 @@ class RecoverTests(unittest.TestCase):
         self.first_setup()
         self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
         for _ in range(2):
-            self.unchanged("reconcile", fails="has failed. Correct the cause")
+            self.unchanged("reconcile", fails="has failed. Correct the cause and start a sync")
             self.assertEqual([path.name for path in self.records.iterdir()], ["data-authority.json"])
             self.assertTrue(self.world.enabled)
             self.assertIsNone(self.world.row)
@@ -1005,6 +1005,9 @@ class RecoverTests(unittest.TestCase):
             self.step("reconcile", fails="connection lost")
         self.assertEqual(self.record("reconcile")["phase"], "stopped")
         self.world.jobs[recover.DATABASE_OPERATOR]["status"] = complete("Failed")
+        with patch.object(recover, "held", return_value=False):
+            self.step("reconcile", fails="sync is not held")
+        self.assertNotIn("job trove-database-operator-restore", self.world.events)
         self.step("reconcile")
         self.assertIn("job trove-database-operator-restore", self.world.events)
 

@@ -1256,7 +1256,7 @@ The check has these limits. It cannot detect WAL that was never archived. A gap 
 | --- | --- |
 | The recovery Job failed or `restore` was interrupted. | Repeat `restore`. The tool prints a failed attempt for another confirmation. |
 | `restore` or `verify` refused the end of the recovery, and `open` has not run. | Repeat the recovery as described below. |
-| `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. After `close` it runs the operator Job again itself. |
+| `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. After `close` it runs the operator Job again itself. In a first setup or after a reset, start a sync of `apps` first, for example with `argocd app sync apps`, because Argo CD does not repeat a failed sync of the same source. |
 | A database was lost before `open`, after `restore` completed and accepted the end, and both databases have a completed base backup in the new generation. | Start a new restore of both databases with another new generation. |
 | A database was lost before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Repeat the recovery with `--cluster both` and the records of that generation. |
 | A database was lost after `open`. | Start a new restore with another new generation. |
