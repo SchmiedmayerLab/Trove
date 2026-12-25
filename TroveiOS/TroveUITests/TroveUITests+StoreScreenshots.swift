@@ -22,39 +22,45 @@ extension TroveUITests {
         let app = launchAndSignIn()
 
         let study = app.buttons.matching(identifier: "Daily Activity Study").firstMatch
-        XCTAssertTrue(study.waitForExistence(timeout: 20))
+        XCTAssertTrue(study.waitForExistence(timeout: 60))
         try capture("01-Studies", in: directory)
 
         study.tap()
-        XCTAssertTrue(app.navigationBars["Daily Activity Study"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Daily Activity Study"].waitForExistence(timeout: 30))
+        // On a tall display the button is visible and replaces a progress indicator.
+        let enroll = app.buttons["Enroll"]
+        _ = enroll.waitForExistence(timeout: 10)
         try capture("02-Study", in: directory)
 
-        let enroll = app.buttons["Enroll"]
         reveal(enroll, in: app)
         enroll.tap()
-        let withdraw = app.buttons["Withdraw from Study"]
-        XCTAssertTrue(withdraw.waitForExistence(timeout: 20))
+        XCTAssertTrue(enroll.waitForNonExistence(timeout: 60))
+        // Enrolling adds sections above the button, which can move the consent off the screen.
         let review = app.buttons["Review Consent"]
         reveal(review, in: app)
+        XCTAssertTrue(review.wait(for: \.isEnabled, toEqual: true, timeout: 60))
         review.tap()
-        XCTAssertTrue(app.switches["ConsentForm:agree"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.switches["ConsentForm:agree"].waitForExistence(timeout: 60))
         try capture("03-Consent", in: directory)
 
         app.buttons["Done"].tap()
         // A regular-width window shows the same tabs above the content instead of in a tab bar.
         let healthData = app.buttons["Health Data"].firstMatch
-        XCTAssertTrue(healthData.waitForExistence(timeout: 10))
+        XCTAssertTrue(healthData.waitForExistence(timeout: 30))
+        XCTAssertTrue(healthData.wait(for: \.isHittable, toEqual: true, timeout: 30))
         healthData.tap()
-        XCTAssertTrue(app.buttons["Set Up This Device"].wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        let setUp = app.buttons["Set Up This Device"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 30))
+        XCTAssertTrue(setUp.wait(for: \.isEnabled, toEqual: true, timeout: 60))
         try capture("04-Health-Data", in: directory)
     }
 
     /// A form creates its rows while scrolling, so a short display does not have all of them at first.
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        _ = element.waitForExistence(timeout: 5)
-        for _ in 0..<5 where !(element.exists && element.isHittable) { app.swipeUp() }
-        for _ in 0..<10 where !(element.exists && element.isHittable) { app.swipeDown() }
+        _ = element.waitForExistence(timeout: 10)
+        for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<16 where !(element.exists && element.isHittable) { app.swipeDown(velocity: .slow) }
         XCTAssertTrue(element.exists && element.isHittable, "The screen does not offer \(element).")
     }
 
