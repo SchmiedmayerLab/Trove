@@ -130,7 +130,7 @@
             "conditions": [{ "outcome": "notEvaluated", "answers": [{ "valueDate": "2020-01" }] }]
           },
           { "path": "Questionnaire.item[7]", "state": "enabled" },
-          { "path": "Questionnaire.item[8]", "state": "notEvaluated", "reason": "conditionNotEvaluated" },
+          { "path": "Questionnaire.item[8]", "state": "disabled", "reason": "conditionsNotMet" },
           { "path": "Questionnaire.item[9]", "state": "enabled" },
           { "path": "Questionnaire.item[10]", "state": "disabled", "reason": "conditionsNotMet" },
           { "path": "Questionnaire.item[11]", "state": "enabled" },

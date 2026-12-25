@@ -67,9 +67,22 @@ struct ScenarioValueTests {
         let instant = try #require(ScenarioTemporal.dateTime("2020-01-01T10:00:00Z"))
         #expect(year.compare(to: day) == .orderedAscending)
         #expect(month.compare(to: day) == nil)
-        #expect(day.compare(to: instant) == nil)
-        #expect(try #require(ScenarioTemporal.date("2020-01-02")).compare(to: instant) == .orderedDescending)
+        #expect(month.compare(to: instant) == nil)
         #expect(day.compare(to: day) == .orderedSame)
+    }
+
+    /// The Grove FHIR guide's example: the local day counts, although the instant is on December 2 in UTC.
+    @Test
+    func aDateWithoutATimeComparesWithTheStatedCalendarDay() throws {
+        let instant = try #require(ScenarioTemporal.dateTime("2026-12-03T00:30:00+01:00"))
+        let expected: [(String, ComparisonResult)] = [
+            ("2026-12-02", .orderedDescending), ("2026-12-03", .orderedSame), ("2026-12-04", .orderedAscending)
+        ]
+        for (text, result) in expected {
+            let day = try #require(ScenarioTemporal.dateTime(text))
+            #expect(instant.compare(to: day) == result, "\(text)")
+            #expect(day.compare(to: instant)?.rawValue == -result.rawValue, "\(text)")
+        }
     }
 
     @Test

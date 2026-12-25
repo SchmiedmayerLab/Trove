@@ -123,7 +123,8 @@ struct ScenarioTemporal: Equatable, Sendable {
         return era * 146_097 + dayOfEra - 719_468
     }
 
-    /// Compares two values of the same family. Values that agree down to the coarser precision of the two have no order.
+    /// Compares two values of the same family. A full date compares with the calendar day a date-time states in
+    /// its own offset. Otherwise, values of different precision that agree down to the coarser one have no order.
     func compare(to other: Self) -> ComparisonResult? {
         if let seconds, let otherSeconds = other.seconds {
             return seconds == otherSeconds ? Self.order(fraction, other.fraction) : Self.order(seconds, otherSeconds)
@@ -131,7 +132,7 @@ struct ScenarioTemporal: Equatable, Sendable {
         for (left, right) in zip(date, other.date) where left != right {
             return Self.order(left, right)
         }
-        return date.count == other.date.count && seconds == nil && other.seconds == nil ? .orderedSame : nil
+        return date.count == other.date.count ? .orderedSame : nil
     }
 }
 

@@ -35,7 +35,7 @@ enum ScenarioValue: Equatable, Sendable {
     /// The result of an ordered comparison.
     enum Ordering: Equatable {
         case ordered(ComparisonResult)
-        /// The values agree down to the coarser precision of the two, or their quantity units differ.
+        /// The values have no order at the precision they state, or their quantity units differ.
         case unknown
         /// The values are of different kinds and have no order.
         case incomparable
