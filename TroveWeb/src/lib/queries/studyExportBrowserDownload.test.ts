@@ -246,6 +246,25 @@ it("repeats a release that the server refused as busy and keeps the transfer", a
   expect(frame.remove).not.toHaveBeenCalled();
 });
 
+it("asks for progress soon after the start and then every five seconds", async () => {
+  const progress = vi
+    .fn(() => Promise.resolve<Response | undefined>(undefined))
+    .mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ state: "streaming", bytesSent: "1" })),
+    );
+  fixture("ready", undefined, undefined, undefined, progress);
+  const pending = expect(
+    saveStudyExport(studyId, job, new AbortController().signal, vi.fn()),
+  ).resolves.toBe("requested");
+  await vi.advanceTimersByTimeAsync(750);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(progress).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await pending;
+  expect(progress).toHaveBeenCalledTimes(2);
+});
+
 it("keeps the transfer while its progress is refused as busy", async () => {
   const progress = vi
     .fn(() => Promise.resolve<Response | undefined>(undefined))
@@ -360,7 +379,7 @@ it("reclaims repeated successful targets only after the server accounts for the 
     await vi.advanceTimersByTimeAsync(750);
     expect(frames.size).toBe(1);
     complete();
-    await vi.advanceTimersByTimeAsync(750);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(frames.size).toBe(0);
   }
   expect(

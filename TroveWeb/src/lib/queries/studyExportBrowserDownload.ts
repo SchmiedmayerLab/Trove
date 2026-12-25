@@ -54,7 +54,14 @@ const submitAttachment = (url: string, id: string, capability: string) => {
 const busyPause = 10_000;
 const maximumBusyAnswers = 60;
 
-const pollInterval = (signal: AbortSignal, pause = 750) =>
+/**
+ * The server asks the identity provider for the session and the access on every progress request. The
+ * first request follows soon, so that a small archive is released without a long wait.
+ */
+const firstProgressPause = 750;
+const progressPause = 5_000;
+
+const pollInterval = (signal: AbortSignal, pause: number) =>
   new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const abort = () => {
@@ -81,8 +88,8 @@ const removeCompletedAttachment = async (
   // Release acknowledges authorization. The server records the full count
   // after writing the tail. Wait for that signal before removing the target.
   const signal = AbortSignal.any([session, AbortSignal.timeout(120_000)]);
-  for (;;) {
-    await pollInterval(signal);
+  for (let pause = firstProgressPause; ; pause = progressPause) {
+    await pollInterval(signal, pause);
     const { data } = await getStudyExportBrowserDownload({
       path,
       signal,
@@ -166,8 +173,8 @@ export const requestBrowserArchive = async (
       grant.downloadId,
       grant.capability,
     );
-    for (;;) {
-      await pollInterval(signal);
+    for (let pause = firstProgressPause; ; pause = progressPause) {
+      await pollInterval(signal, pause);
       const { data } = await repeatWhileBusy(
         () => getStudyExportBrowserDownload({ ...options, path: controlPath }),
         signal,
