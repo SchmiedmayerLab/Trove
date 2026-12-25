@@ -393,11 +393,14 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     }
 
     private func discardedOutcomeStatus(taskID: String) throws -> TaskOutcomeStatus? {
-        try database.query("SELECT superseded, discarded FROM task_outcome_outbox WHERE task_id = ? AND discarded > 0", [.text(taskID)]) {
-            guard sqlite3_column_int($0, 0) == 0 else {
+        let statuses = try database.query(
+            "SELECT superseded, discarded FROM task_outcome_outbox WHERE task_id = ? AND discarded > 0", [.text(taskID)]
+        ) { row -> TaskOutcomeStatus in
+            guard sqlite3_column_int(row, 0) == 0 else {
                 return .rejected
             }
-            return sqlite3_column_int($0, 1) == 1 ? .notSent : .unconfirmed
-        }.first
+            return sqlite3_column_int(row, 1) == 1 ? .notSent : .unconfirmed
+        }
+        return statuses.first
     }
 }
