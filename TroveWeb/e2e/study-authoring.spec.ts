@@ -106,6 +106,27 @@ const completeReadiness = async (page: Page) => {
   expect((await saved).status()).toBe(200);
 };
 
+const consent =
+  '<toggle id="agree" expected-value="true">I agree to take part.</toggle>';
+
+const writeConsent = async (page: Page) => {
+  await page.getByRole("link", { name: "Consent", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: /^Consent title/ })
+    .fill("Synthetic consent");
+  await page.getByRole("button", { name: "Markdown", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Consent Markdown", exact: true })
+    .fill(consent);
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      /\/studies\/[^/]+$/.test(response.url()),
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await saved).status()).toBe(200);
+};
+
 const reviewPublicationCandidate = async (page: Page) => {
   await page.getByRole("button", { name: "Publish", exact: true }).click();
   await expect(page.getByRole("button", { name: "Publish v1" })).toHaveCount(0);
@@ -352,6 +373,7 @@ test.describe("study authoring", () => {
     await expect(
       page.getByRole("button", { name: original, exact: true }),
     ).toBeVisible();
+    await writeConsent(page);
     await page
       .getByRole("link", { name: "Configuration", exact: true })
       .click();
@@ -1099,8 +1121,6 @@ test.describe("study authoring", () => {
   }, testInfo) => {
     test.slow();
     const name = `Bilingual ${Date.now()}-${testInfo.project.name}`;
-    const consent =
-      '<toggle id="agree" expected-value="true">I agree to take part.</toggle>';
     const imported = readFileSync(
       resolve(
         import.meta.dirname,
@@ -1125,15 +1145,7 @@ test.describe("study authoring", () => {
     await page.getByRole("button", { name: "Create study" }).click();
     await page.getByTestId("edit-general").click();
     await completeReadiness(page);
-    await page.getByRole("link", { name: "Consent", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: /^Consent title/ })
-      .fill("Synthetic consent");
-    await page.getByRole("button", { name: "Markdown", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: "Consent Markdown", exact: true })
-      .fill(consent);
-    await save("PATCH");
+    await writeConsent(page);
 
     await page.getByRole("link", { name: "Components", exact: true }).click();
     await chooseComponentType(page, "Questionnaire");
@@ -1278,6 +1290,9 @@ test.describe("study authoring", () => {
     expect(report.blockers.map((blocker) => blocker.rule)).toContain(
       "status-active",
     );
+    expect(report.blockers.map((blocker) => blocker.rule)).toContain(
+      "readiness-consent-missing",
+    );
 
     const blockers = page.getByRole("heading", { name: "Blockers" });
     await expect(blockers).toHaveCount(1);
@@ -1291,6 +1306,15 @@ test.describe("study authoring", () => {
     await page.getByRole("button", { name: /^Edit aims \(/ }).press("Enter");
     await expect(
       page.getByRole("textbox", { name: "Aims", exact: true }),
+    ).toBeFocused();
+
+    await page.getByRole("button", { name: "Publish", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Validate draft", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Open consent" }).press("Enter");
+    await expect(
+      page.getByRole("form", { name: "Consent (en-US)" }),
     ).toBeFocused();
   });
 });

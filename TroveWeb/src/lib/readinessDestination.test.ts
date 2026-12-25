@@ -2,8 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest";
-import { readinessDestination } from "./readinessDestination";
+import {
+  consentDestination,
+  readinessDestination,
+} from "./readinessDestination";
 import { readinessFactKeys, readinessFactLabels } from "./readinessFacts";
+
+describe("consentDestination", () => {
+  it("names the locale of a missing consent and refuses other paths", () => {
+    expect(consentDestination("consent.de-DE")).toBe("de-DE");
+    expect(consentDestination("consent.es-419")).toBe("es-419");
+    for (const path of ["consent", "consent.de", "readinessFacts.contacts"])
+      expect(consentDestination(path)).toBeUndefined();
+  });
+});
 
 describe("readinessDestination", () => {
   it("links every readiness fact to its field in its language", () => {

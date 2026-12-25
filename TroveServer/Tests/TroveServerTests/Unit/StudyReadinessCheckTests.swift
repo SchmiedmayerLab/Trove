@@ -7,17 +7,28 @@
 //
 
 import Foundation
+import GroveLocalization
 import Testing
 import TroveAPITypes
 @testable import TroveServer
 
 
 struct StudyReadinessCheckTests {
+    struct MissingConsent: Sendable {
+        let languages: [String]
+        var texts: [String: String] = [:]
+        let paths: [String]
+    }
+
     private static func details(_ languages: [String] = ["en"]) throws -> StudyDetailData {
         let tags = try languages.map { try #require(LanguageTag(rawValue: $0)) }
         return try #require(StudyDetailData(
             sourceLanguage: tags[0], content: Dictionary(uniqueKeysWithValues: tags.map { ($0, StudyDetailContent(title: "Study")) })
         ))
+    }
+
+    private static func consent(_ texts: [String: String]) throws -> LocalizationsDictionary<ConsentContent> {
+        .init(try texts.map { (try #require(LocalizationKey($0.key)), ConsentContent(title: "Consent", content: $0.value)) })
     }
 
     @Test
@@ -95,6 +106,48 @@ struct StudyReadinessCheckTests {
         #expect(diagnostics.map(\.path) == [
             "readinessFacts.contacts[1]", "readinessFacts.contacts[2]", "readinessFacts.contacts[3].email", "readinessFacts.contacts[4].email"
         ])
+    }
+
+    @Test(arguments: [
+        (["en"], ["en-US"]),
+        (["en"], ["en-GB"]),
+        (["en-GB", "de"], ["en-GB", "de-AT", "fr-FR"]),
+        (["zh-Hant"], ["zh-HK"])
+    ])
+    func aConsentInEveryDetailsLanguagePasses(languages: [String], locales: [String]) throws {
+        let consent = try Self.consent(Dictionary(uniqueKeysWithValues: locales.map { ($0, "Text") }))
+        #expect(StudyReadinessCheck.consentDiagnostics(details: try Self.details(languages), consent: consent).isEmpty)
+    }
+
+    @Test(arguments: [
+        MissingConsent(languages: ["en"], paths: ["consent.en-US"]),
+        MissingConsent(languages: ["en"], texts: ["en-US": " \n "], paths: ["consent.en-US"]),
+        MissingConsent(languages: ["en", "de"], texts: ["en-US": "Text"], paths: ["consent.de-DE"]),
+        MissingConsent(languages: ["en", "de"], texts: ["de-DE": "Text"], paths: ["consent.en-US"]),
+        MissingConsent(languages: ["en", "de"], paths: ["consent.de-DE", "consent.en-US"]),
+        MissingConsent(languages: ["en-GB"], texts: ["en-US": "Text"], paths: ["consent.en-GB"]),
+        MissingConsent(languages: ["zh-Hant"], texts: ["zh-CN": "Text"], paths: ["consent.zh-TW"])
+    ])
+    func aMissingOrBlankConsentIsABlockerForItsLanguage(missing: MissingConsent) throws {
+        let diagnostics = StudyReadinessCheck.consentDiagnostics(
+            details: try Self.details(missing.languages), consent: try Self.consent(missing.texts)
+        )
+        #expect(diagnostics.map(\.path) == missing.paths)
+        #expect(diagnostics.allSatisfy { $0.rule == "readiness-consent-missing" && $0.severity == .error && $0.source == .trove })
+    }
+
+    @Test
+    func onlyATranslationCanBeRemovedInsteadOfWritingItsConsent() throws {
+        let diagnostics = StudyReadinessCheck.consentDiagnostics(details: try Self.details(["en", "de"]), consent: .init())
+        #expect(diagnostics.map(\.nextAction) == [
+            "Add the document locale de-DE to the study if it is missing, and write the consent in it, or remove de from the study details.",
+            "Add the document locale en-US to the study if it is missing, and write the consent in it."
+        ])
+    }
+
+    @Test
+    func aLanguageTheBundleCannotKeyHasNoConsentFinding() throws {
+        #expect(StudyReadinessCheck.consentDiagnostics(details: try Self.details(["sr-Latn"]), consent: .init()).isEmpty)
     }
 
     @Test

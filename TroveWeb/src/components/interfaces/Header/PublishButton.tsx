@@ -22,6 +22,7 @@ import { Rocket } from "lucide-react";
 import { useState } from "react";
 import { getStudiesByStudyId } from "@/lib/api/generated/sdk.gen";
 import type { StudyDraftValidation } from "@/lib/api/generated/types.gen";
+import { useLocale } from "@/lib/locale";
 import { componentListQueryOptions } from "@/lib/queries/component";
 import { onMutationError } from "@/lib/queries/mutationCallbacks";
 import {
@@ -34,7 +35,10 @@ import {
   usePublishStudyMutation,
   useValidateStudyMutation,
 } from "@/lib/queries/study";
-import { readinessDestination } from "@/lib/readinessDestination";
+import {
+  consentDestination,
+  readinessDestination,
+} from "@/lib/readinessDestination";
 import { questionnaireFindingEvent } from "@/lib/validationDiagnostics";
 import { FeaturedIconContainer } from "../../ui/FeaturedIconContainer";
 import { PublicationFindings } from "./PublicationFindings";
@@ -64,6 +68,7 @@ const PublicationDialog = ({
   onClose: () => void;
 }) => {
   const navigate = useNavigate();
+  const { setLocale } = useLocale();
   const { group } = useParams({ strict: false });
   const validateStudy = useValidateStudyMutation();
   const publishStudy = usePublishStudyMutation();
@@ -191,15 +196,20 @@ const PublicationDialog = ({
               if (!group || isPending) return;
               const params = { group, study: studyId };
               const destination = readinessDestination(finding.path);
+              const consentLocale = consentDestination(finding.path);
               const component = report.questionnaires.find(
                 (q) => q.componentId === finding.componentId,
               );
               const collection = /^collectionRequirements\[\d+\]$/.test(
                 finding.path,
               );
-              if (!destination && !component && !collection) return;
+              if (!destination && !consentLocale && !component && !collection)
+                return;
               const hash =
-                destination?.hash ?? questionnaireTarget(finding, collection);
+                destination?.hash ??
+                (consentLocale ? "consent-document" : (
+                  questionnaireTarget(finding, collection)
+                ));
               const showFinding = async () => {
                 onClose();
                 if (destination)
@@ -209,7 +219,14 @@ const PublicationDialog = ({
                     search: { language: destination.language },
                     hash,
                   });
-                else if (collection)
+                else if (consentLocale) {
+                  setLocale(consentLocale);
+                  await navigate({
+                    to: "/$group/$study/configuration/consent",
+                    params,
+                    hash,
+                  });
+                } else if (collection)
                   await navigate({
                     to: "/$group/$study/configuration/collection",
                     params,
@@ -244,8 +261,8 @@ const PublicationDialog = ({
                 target: hash,
                 label:
                   destination?.label ??
-                  (collection ?
-                    "Edit collection settings"
+                  (consentLocale ? "Open consent"
+                  : collection ? "Edit collection settings"
                   : "Edit questionnaire"),
                 show: () => {
                   void showFinding();

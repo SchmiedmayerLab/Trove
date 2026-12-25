@@ -399,6 +399,7 @@ extension StudyValidationService {
         let details = StudyBundleService.detailLanguageDiagnostics(study.details.content.keys)
         // Readiness, administration languages, routes and sensor companions are Trove's own publication rules.
         let publication = StudyReadinessCheck.diagnostics(details: study.details, facts: study.readinessFacts)
+            + StudyReadinessCheck.consentDiagnostics(details: study.details, consent: study.consent)
             + administrations.flatMap(\.diagnostics)
             + routes.compactMap(\.diagnostic)
             + SensorCompanionCheck.diagnostics(study.collectionRequirements)

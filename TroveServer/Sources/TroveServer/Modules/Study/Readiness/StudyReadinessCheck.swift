@@ -7,14 +7,16 @@
 //
 
 import Foundation
+import GroveLocalization
 import TroveAPITypes
 
 
 /// Deterministic presence checks of the baseline study facts that publication requires.
 ///
 /// A fact missing in the source language of the study details, or a missing or incomplete contact, is an error that
-/// blocks publication. A fact missing in another details language is a warning. The check reads presence and basic
-/// form only; it does not judge the content.
+/// blocks publication. A fact missing in another details language is a warning. A consent text missing in any details
+/// language is an error, because a participant can only consent in a language the consent has. The check reads presence
+/// and basic form only; it does not judge the content.
 enum StudyReadinessCheck {
     static func diagnostics(details: StudyDetailData, facts: StudyReadinessFacts) -> [ValidationDiagnostic] {
         var diagnostics: [ValidationDiagnostic] = []
@@ -46,6 +48,36 @@ enum StudyReadinessCheck {
         }
         diagnostics += contactDiagnostics(facts.contacts)
         return diagnostics
+    }
+
+    /// Details languages without a consent text, as publication blockers. A details language with a region needs the
+    /// consent of that region; one without a region accepts the consent of any region with the same language and script.
+    /// A details language that the participant bundle cannot key has its own finding.
+    static func consentDiagnostics(details: StudyDetailData, consent: LocalizationsDictionary<ConsentContent>) -> [ValidationDiagnostic] {
+        let locales = consent.filter { present($0.value.content) }.map(\.key)
+        return details.content.keys.sorted().compactMap { language in
+            guard let locale = StudyBundleService.bundleLocalization(for: language) else {
+                return nil
+            }
+            let hasRegion = Locale.Language(identifier: language.rawValue).region != nil
+            guard !locales.contains(where: { hasRegion ? $0 == locale : sameLanguageAndScript($0, locale) }) else {
+                return nil
+            }
+            let removal = language == details.sourceLanguage ? "" : ", or remove \(language) from the study details"
+            return .trove(
+                "readiness-consent-missing",
+                path: "consent.\(locale)",
+                message: "The study details are available in \(language), but the consent has no text in \(locale).",
+                nextAction: "Add the document locale \(locale) to the study if it is missing, and write the consent in it\(removal)."
+            )
+        }
+    }
+
+    private static func sameLanguageAndScript(_ first: LocalizationKey, _ second: LocalizationKey) -> Bool {
+        let languages = [first, second].map { locale in
+            Locale.Language(identifier: Locale.Language(identifier: locale.description).maximalIdentifier)
+        }
+        return languages[0].languageCode == languages[1].languageCode && languages[0].script == languages[1].script
     }
 
     private static func contactDiagnostics(_ contacts: [Components.Schemas.StudyContact]) -> [ValidationDiagnostic] {

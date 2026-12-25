@@ -72,7 +72,7 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
                 #expect(responseStudy.details.source.title == "Test Study")
                 #expect(responseStudy.locales == [.enUS])
                 #expect(responseStudy.icon == "heart")
-                #expect(responseStudy.consent.isEmpty)
+                #expect(responseStudy.consent == StudyFixtures.consent)
             }
         }
     }
@@ -116,7 +116,7 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
                 #expect(responseStudy.details.source.title == "Updated Title")
                 #expect(responseStudy.locales == [.enUS])
                 #expect(responseStudy.icon == "heart")
-                #expect(responseStudy.consent.isEmpty)
+                #expect(responseStudy.consent == StudyFixtures.consent)
             }
         }
     }
@@ -160,7 +160,7 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
                 #expect(details["ar"]?.title == "دراسة تجريبية")
                 #expect(responseStudy.locales == [.enUS])
                 #expect(responseStudy.icon == "heart")
-                #expect(responseStudy.consent.isEmpty)
+                #expect(responseStudy.consent == StudyFixtures.consent)
             }
         }
     }

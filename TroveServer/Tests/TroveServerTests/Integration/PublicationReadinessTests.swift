@@ -8,6 +8,7 @@
 
 import Fluent
 import Foundation
+import GroveLocalization
 import NIOCore
 import Testing
 import TroveAPIServer
@@ -67,10 +68,23 @@ struct PublicationReadinessTests {
             study.details = try #require(StudyDetailData(
                 sourceLanguage: english, content: [english: .init(title: "Study"), german: .init(title: "Studie")]
             ))
+            study.consent[try #require(LocalizationKey("de-DE"))] = ConsentContent(title: "Einwilligung", content: "Synthetischer Text.")
             try await study.save(on: app.db)
             let report = try await Self.validate(study.requireId(), app: app, token: token)
             #expect(report.status == .valid)
             #expect(report.advisories.contains { $0.rule == "readiness-translation-missing" && $0.path == "readinessFacts.content.de" })
+        }
+    }
+
+    @Test
+    func aStudyWithoutConsentCannotBePublished() async throws {
+        try await Self.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId(), consent: .init())
+            let report = try await Self.validate(study.requireId(), app: app, token: token)
+            #expect(report.status == .invalid && report.candidate == nil)
+            #expect(report.blockers.map(\.rule) == ["readiness-consent-missing"] && report.blockers.map(\.path) == ["consent.en-US"])
+            #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
         }
     }
 
