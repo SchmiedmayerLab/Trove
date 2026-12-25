@@ -50,8 +50,10 @@ struct FrozenStreamRetractionTests {
         return id
     }
 
-    private static func queuedExport(study: UUID, app: Application, bearer: String?) async throws -> UUID {
-        let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer)
+    private static func queuedExport(
+        study: UUID, app: Application, bearer: String?, versions: Components.Schemas.StudyDataVersions = .current
+    ) async throws -> UUID {
+        let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer, versions: versions)
         let id = try FrozenStudyExportTests.manifest(created).id.requireId()
         _ = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
             try await app.grove[StudyService.self].queueStudyExport(studyID: study, id: id)
@@ -193,6 +195,50 @@ struct FrozenStreamRetractionTests {
             #expect(try await segments.next() == nil)
         }
     }
+}
+
+
+extension FrozenStreamRetractionTests {
+    /// Both captured versions belong to one source record. The preparation is refused at its next status request and not only when
+    /// it is published.
+    @Test
+    func aRetractionAfterCaptureStopsTheStatusOfAWaitingExport() async throws {
+        try await TestApp.withApp(
+            token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: FrozenStudyExportTests.live
+        ) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let source = fixture.source
+            let store = ClinicalEventStore(database: app.db)
+            let accept: @Sendable (ValidatedExchangeEvent, Bool) async throws -> ClinicalEventReceipt = { event, isActive in
+                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    try await store.accept(
+                        event, sourceID: source.id, targets: isActive ? fixture.targets(for: event) : [], installation: fixture.installation
+                    )
+                }
+            }
+            _ = try await accept(ClinicalRecordStoreTests.event(source: source, sequence: 1, version: "1"), true)
+            _ = try await accept(ClinicalRecordStoreTests.event(source: source, sequence: 2, version: "2"), true)
+            let study = fixture.studyIDs[0]
+            let id = try await Self.queuedExport(study: study, app: app, bearer: bearer, versions: .history)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let captured = try await sql.raw("SELECT record_id FROM study_export_capture_members WHERE kind = 'event'").all()
+            #expect(captured.count == 2)
+            #expect(Set(try captured.map { try $0.decode(column: "record_id", as: UUID.self) }).count == 1)
+
+            let status = {
+                try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
+                    try await app.grove[StudyService.self].studyExportManifest(studyID: study, id: id).preparation
+                }
+            }
+            #expect(try await status() == .queued)
+            let retraction = try await accept(ClinicalRetractionTests.retraction(source: source), false)
+            await #expect {
+                _ = try await status()
+            } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
+            try #require(try await store.reverseRetraction(eventID: retraction.eventID, auditContext: .retractionReversal()))
+            #expect(try await status() == .queued)
+        }
+    }
 
     /// The writer has changed the participant's records but not committed. A part and the status of a waiting export do not
     /// wait for it. The next part sees the committed change, also when the database defaults to repeatable reads.
@@ -211,7 +257,7 @@ struct FrozenStreamRetractionTests {
             let study = fixture.studyIDs[0]
             let download = try await Self.download(study: study, app: app, bearer: bearer)
             let waiting = try await Self.queuedExport(study: study, app: app, bearer: bearer)
-            // A retraction outside the capture makes the first part search the captured records.
+            // A retraction outside the capture changes nothing.
             let outside = try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "concurrent-outside-capture")
             try await StudyDataFixture.retract(outside, fixture: fixture, on: app, sequence: 52)
 

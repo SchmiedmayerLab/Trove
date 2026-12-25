@@ -6,29 +6,10 @@ import Fluent
 import Foundation
 import OpenAPIRuntime
 import SQLKit
-import Synchronization
 import TroveAPIServer
 
 
-private final class ArchiveRetractionCheckpoint: Sendable {
-    let count: Mutex<Int64>
-
-    init(_ count: Int64) {
-        self.count = Mutex(count)
-    }
-}
-
-
 extension StudyService {
-    private static func tombstoneCount(on sql: any SQLDatabase) async throws -> Int64 {
-        // Retractions are append-only. Count all of them so a reversal and a new tombstone
-        // cannot cancel out in the change detector. The exact check accounts for reversals.
-        guard let row = try await sql.raw("SELECT COUNT(*) AS count FROM clinical_record_retractions").first() else {
-            throw ServerError.unexpectedError
-        }
-        return try row.decode(column: "count", as: Int64.self)
-    }
-
     private static func checkOwners(_ receipt: StudyExportCaptureStore.Receipt, on database: any Database) async throws {
         let header = receipt.header
         try await StudyDataQuery(database: database).checkFrozenOwners(header, scope: ExportScope(header.scope), locking: false)
@@ -68,9 +49,10 @@ extension StudyService {
             let manifest: Components.Schemas.FrozenExport
             if awaitingPublication {
                 // A dispatched capture already sealed its count. Polling discloses only its status and capture metadata,
-                // so it takes no locks and stays possible while another export has them.
+                // so it takes no locks and stays possible while another export has them. Publication checks every member again.
                 study = try await self.exportStudy(studyID, on: database)
                 try await Self.checkOwners(receipt, on: database)
+                try await store.requireNoClinicalRetractions(receipt)
                 var pending = receipt.header.manifest(outputCount: receipt.outputCount)
                 pending.preparation = preparation
                 manifest = pending
@@ -119,24 +101,20 @@ extension StudyService {
         return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
-            return try await self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
+            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
         }
     }
 
     private func authorizedArchiveDownload(
         _ descriptor: StudyExportArchiveStorage.Descriptor, job: AuthorizedExport, actor: AuthContext
-    ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
+    ) throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let studyID = job.snapshot.studyID
         let id = job.snapshot.id
-        // Full archive authorization already verified the sealed records and still holds their owner locks.
-        let checkpoint = ArchiveRetractionCheckpoint(try await Self.tombstoneCount(on: job.sql))
         let authorizeSegment: @Sendable () async throws -> Void = {
-            let previous = checkpoint.count.withLock { $0 }
             var waits = 0
             while true {
                 do {
-                    let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
-                    checkpoint.count.withLock { $0 = checked }
+                    try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor)
                     return
                 } catch is ConnectionPoolTimeoutError where waits < 5 {
                     // The response has started, so the client cannot repeat only this part. Each wait takes ten seconds.
@@ -148,8 +126,7 @@ extension StudyService {
         return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
     }
 
-    @discardableResult
-    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil) async throws -> Int64 {
+    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext) async throws {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
         try await exportDatabases.disclosure.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
@@ -160,20 +137,12 @@ extension StudyService {
             let store = StudyExportCaptureStore(sql: sql)
             let receipt = try await store.receipt(studyID: studyID, id: id)
             let study = try await self.exportStudy(studyID, on: database)
-            _ = try await self.liveExportActor(study, actor: actor, on: database)
             // The transaction ends before the part is sent, so locks could not keep a change from committing in between.
-            // Without them, a download does not wait for another export. A change during the checks applies from the next
-            // part. The participants come last, because the search for retractions can take the longest.
-            var count = previous ?? 0
-            if receipt.hasClinicalEvents {
-                count = try await Self.tombstoneCount(on: sql)
-                guard count >= (previous ?? 0) else { throw ServerError.unexpectedError }
-                if count > (previous ?? 0) {
-                    try await store.requireNoClinicalRetractions(receipt)
-                }
-            }
+            // Without them, a download does not wait for another export and asks Keycloak while it holds no lock. A participant
+            // or record that changes after its check stops the next part. The researcher's access comes last, right before the part.
             try await Self.checkOwners(receipt, on: database)
-            return count
+            try await store.requireNoClinicalRetractions(receipt)
+            _ = try await self.liveExportActor(study, actor: actor, on: database)
         }
     }
 }

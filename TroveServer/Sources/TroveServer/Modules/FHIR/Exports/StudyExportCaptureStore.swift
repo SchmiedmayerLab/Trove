@@ -41,6 +41,7 @@ struct StudyExportCaptureStore: Sendable {
         let owner: Owner
         let bytes: Data
         let revision: Int?
+        let record: UUID?
     }
 
     fileprivate struct Owner {
@@ -124,7 +125,8 @@ struct StudyExportCaptureStore: Sendable {
             next: (UUID?) async throws -> [StudyDataFence.Grant]
         ) async throws {
             guard let first = outputs.first, first.enrollmentID == enrollment.id, outputs.allSatisfy({
-                $0.enrollmentID == enrollment.id && $0.participantID == first.participantID && $0.eventID == first.eventID
+                $0.enrollmentID == enrollment.id && $0.participantID == first.participantID && $0.eventID == first.eventID &&
+                    $0.recordID == first.recordID
             }), StudyExportCaptureStore.descending(outputs) else { throw ServerError.unexpectedError }
             let owner = Owner(participant: first.participantID, enrollment: enrollment.id)
             let encoder = JSONEncoder()
@@ -156,7 +158,9 @@ struct StudyExportCaptureStore: Sendable {
             } while true
             guard remaining.isEmpty else { throw ServerError.conflict("Study data changed; restart from the first page") }
             eventCount += 1
-            try await store.insert(encoder.encode(event), job: header.id, kind: .event, ordinal: eventCount, owner: owner)
+            try await store.insert(
+                encoder.encode(event), job: header.id, kind: .event, ordinal: eventCount, owner: owner, record: first.recordID
+            )
             outputCount += outputs.count
         }
 
@@ -223,12 +227,13 @@ struct StudyExportCaptureStore: Sendable {
     }
 
     /// The first page is inline. Only a full first page can precede sealed grant pages.
-    private static func validate(_ event: Event, owner: Owner) throws -> StudyDataQuery.Output {
+    private static func validate(_ event: Event, row: Row) throws -> StudyDataQuery.Output {
+        let owner = row.owner
         let nodes = Set(event.outputs.map(\.nodeID))
         let granted = Set(event.grants.map(\.nodeID))
         guard (1...512).contains(event.outputs.count), let first = event.outputs.first,
               event.outputs.allSatisfy({
-                  $0.eventID == first.eventID && $0.receivedAt == first.receivedAt &&
+                  $0.eventID == first.eventID && $0.receivedAt == first.receivedAt && $0.recordID == row.record &&
                       $0.enrollmentID == owner.enrollment && $0.participantID == owner.participant
               }),
               descending(event.outputs),
@@ -256,11 +261,14 @@ struct StudyExportCaptureStore: Sendable {
         return try await Writer(store: self, header: header, omissionWatermark: omissionWatermark(studyID: header.studyID))
     }
 
-    private func insert(_ bytes: Data, job: UUID, kind: Kind, ordinal: Int64, owner: Owner, revision: Int? = nil) async throws {
+    private func insert(
+        _ bytes: Data, job: UUID, kind: Kind, ordinal: Int64, owner: Owner, revision: Int? = nil, record: UUID? = nil
+    ) async throws {
         try await sql.raw("""
-            INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision)
+            INSERT INTO study_export_capture_members
+                (job_id, kind, ordinal, participant_id, enrollment_id, member, task_revision, record_id)
             VALUES (\(bind: job), \(bind: kind.rawValue), \(bind: ordinal), \(bind: owner.participant), \(bind: owner.enrollment),
-                \(bind: bytes), \(bind: revision))
+                \(bind: bytes), \(bind: revision), \(bind: record))
             """)
             .run()
     }
@@ -312,30 +320,20 @@ extension StudyExportCaptureStore {
         guard extra.isEmpty else { throw ServerError.unexpectedError }
     }
 
-    /// A tombstone suppresses the source record across all versions. Reads only the sealed event rows and uses the same
-    /// active-tombstone rule as live eligibility. A retraction that commits during the search can be missed.
-    nonisolated(nonsending) func requireNoClinicalRetractions(_ receipt: Receipt) async throws {
-        let decoder = JSONDecoder()
-        try await read(receipt, kind: .event) { rows in
-            var records: Set<UUID> = []
-            for row in rows {
-                let event = try Self.decode(Event.self, from: row.bytes, using: decoder)
-                _ = try Self.validate(event, owner: row.owner)
-                records.formUnion(event.outputs.map(\.recordID))
-            }
-            let ids = Array(records)
-            for offset in stride(from: 0, to: ids.count, by: 128) {
-                try Task.checkCancellation()
-                let batch = Array(ids[offset..<min(offset + 128, ids.count)])
-                let retracted = try await sql.raw("""
-                    SELECT 1 FROM clinical_source_records r
-                    WHERE r.id IN (\(binds: batch)) AND \(ClinicalRecordStore.retracted("r.id"))
-                    LIMIT 1
-                    """)
-                    .first()
-                guard retracted == nil else { throw ServerError.forbidden }
-            }
+    /// A tombstone suppresses the source record across all versions. Finds one with a single indexed query over the captured
+    /// records and the active-tombstone rule of live eligibility. A retraction that commits during the query can be missed.
+    func requireNoClinicalRetractions(_ receipt: Receipt) async throws {
+        guard receipt.hasClinicalEvents else {
+            return
         }
+        let retracted = try await sql.raw("""
+            SELECT 1 FROM study_export_capture_members captured
+            WHERE captured.job_id = \(bind: receipt.header.id) AND captured.record_id IS NOT NULL
+                AND \(ClinicalRecordStore.retracted("captured.record_id"))
+            LIMIT 1
+            """)
+            .first()
+        guard retracted == nil else { throw ServerError.forbidden }
     }
 
     /// Visits each sealed group of up to 16 events in capture order. Each event's cursor names its own grant pages.
@@ -346,7 +344,7 @@ extension StudyExportCaptureStore {
         var grantCursor: Int64 = 0
         try await read(receipt, kind: .event) { rows in
             let events = try rows.map { row in try Self.decode(Event.self, from: row.bytes, using: JSONDecoder()) }
-            let first = try zip(rows, events).map { try Self.validate($0.1, owner: $0.0.owner) }
+            let first = try zip(rows, events).map { try Self.validate($0.1, row: $0.0) }
             try await checkEventOrder((previous.map { [$0] } ?? []) + first.map(\.eventID))
             previous = first.last?.eventID
             try await replay.validateEnds(zip(rows, events).map { ($0.0.owner.enrollment, $0.1.enrollmentEnd) })
@@ -445,7 +443,7 @@ extension StudyExportCaptureStore {
                 renewAfter = clock.now + .seconds(30)
             }
             let rows = try await sql.raw("""
-                SELECT ordinal, participant_id, enrollment_id, member, task_revision FROM study_export_capture_members
+                SELECT ordinal, participant_id, enrollment_id, member, task_revision, record_id FROM study_export_capture_members
                 WHERE job_id = \(bind: receipt.header.id) AND kind = \(bind: kind.rawValue) AND ordinal > \(bind: cursor) \(filter)
                 ORDER BY ordinal LIMIT \(bind: limit)
                 """)
@@ -464,7 +462,8 @@ extension StudyExportCaptureStore {
                         enrollment: row.decode(column: "enrollment_id", as: UUID.self)
                     ),
                     bytes: row.decode(column: "member", as: Data.self),
-                    revision: row.decode(column: "task_revision", as: Int?.self)
+                    revision: row.decode(column: "task_revision", as: Int?.self),
+                    record: row.decode(column: "record_id", as: UUID?.self)
                 )
             }
             try await consume(page)
