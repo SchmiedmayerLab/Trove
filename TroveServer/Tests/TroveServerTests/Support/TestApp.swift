@@ -11,12 +11,18 @@ import Fluent
 import JWTKit
 import Logging
 import OpenAPIRuntime
+import PostgresNIO
 @testable import TroveServer
 import Vapor
 import VaporTesting
 
 
 enum TestApp {
+    /// PostgreSQL errors leave their details out of their description. Test databases hold only synthetic data, so a failed test shows them.
+    struct DatabaseFailure: Error, CustomStringConvertible {
+        let description: String
+    }
+
     enum Token: Sendable {
         /// No token — unauthenticated request.
         case none
@@ -107,6 +113,9 @@ enum TestApp {
                 try await TestDatabase.shutdown(app)
             } catch {
                 app.logger.error("Isolated test database cleanup failed; disposable test databases may remain")
+            }
+            if let error = error as? PSQLError {
+                throw DatabaseFailure(description: String(reflecting: error))
             }
             throw error
         }

@@ -332,6 +332,8 @@ extension StudyExportExecutionTests {
         let studyID = try study.requireId()
         try await database.transaction { database in
             let transaction = try #require(database as? any SQLDatabase)
+            // Like the capture itself, because the database refuses to seal one under repeatable reads.
+            try await StudyExportExecution.readCommitted(on: transaction)
             try await transaction.raw("INSERT INTO study_export_capture_builds (job_id) VALUES (\(bind: job))").run()
             try await transaction.raw("""
                 INSERT INTO study_export_jobs (id, study_id, request_id, membership)
