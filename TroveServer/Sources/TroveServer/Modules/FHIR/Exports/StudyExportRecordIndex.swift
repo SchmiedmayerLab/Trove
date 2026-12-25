@@ -35,7 +35,7 @@ final class StudyExportRecordIndex: Sendable {
 
     func insert(count: Int, under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
         let execution = StudyExportExecution(sql: sql)
-        // The heartbeat renews the lease on its own connection while this index is written, so nothing here locks the execution yet.
+        // The heartbeat renews the lease on its own connection while this index is written, so nothing here locks the execution.
         guard try await execution.holds(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
         try await sql.raw("""
             INSERT INTO study_export_index_builds (job_id, attempt_id) VALUES (\(bind: lease.jobID), \(bind: lease.attemptID))
@@ -69,10 +69,7 @@ final class StudyExportRecordIndex: Sendable {
             try await insertBatch(batch, on: sql)
         }
         try Task.checkCancellation()
-        // From here to the commit this transaction holds the execution and the heartbeat skips its renewals. The full lease
-        // covers the check of the ordinals. After that check no other worker can take the execution, even if the lease expires.
-        try await execution.lock(lease.jobID)
-        guard try await execution.renew(lease) else { throw ServerError.conflict("Export execution lease expired or was replaced") }
+        guard try await execution.sealIndex(lease) == Int64(count) else { throw ServerError.unexpectedError }
     }
 
     private func insertBatch(_ values: SQLQueryString, on sql: any SQLDatabase) async throws {

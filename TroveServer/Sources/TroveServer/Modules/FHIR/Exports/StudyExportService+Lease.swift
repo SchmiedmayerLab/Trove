@@ -18,8 +18,8 @@ extension StudyService {
                 }
                 return
             } catch where ServerError.busy(for: error) != nil {
-                // Publication holds the execution from its last renewal to its commit, or another export uses the connection.
-                // The lease lasts for five waits, and one that expires meanwhile ends the attempt here or at publication.
+                // The execution is locked for a moment, such as by the commit of its publication, or another export uses the
+                // connection. The lease lasts for five waits, and one that expires ends the attempt here or at publication.
                 continue
             }
         }

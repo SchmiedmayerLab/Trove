@@ -41,7 +41,7 @@ struct CreateStudyExports: AsyncMigration {
                 .create()
             try await createPostgresFileMembers(on: sql)
             try await createPostgresAttempts(on: sql)
-            try await createPostgresLeaseFunctions(on: sql)
+            try await createPostgresAttemptFunctions(on: sql)
             try await createPostgresCleanupFunction(on: sql)
             try await protectPostgresFiles(on: sql)
         }
@@ -70,8 +70,8 @@ struct CreateStudyExports: AsyncMigration {
                     DROP FUNCTION public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(),
                         public.trove_claim_study_export(uuid),
                         public.trove_release_study_export(uuid, uuid), public.trove_renew_study_export(uuid, uuid),
-                        public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_lock_study_export_execution(uuid),
-                        public.trove_guard_study_export_capture()
+                        public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_expire_study_export(uuid),
+                        public.trove_seal_study_export_index(uuid, uuid), public.trove_guard_study_export_capture()
                     """)
                     .run()
             }
@@ -101,56 +101,6 @@ struct CreateStudyExports: AsyncMigration {
             .run()
         try await sql.raw("""
             CREATE INDEX study_export_dispatch_due ON study_export_dispatch (denied, not_before, job_id)
-            """)
-            .run()
-    }
-
-    private func createPostgresLeaseFunctions(on sql: any SQLDatabase) async throws {
-        try await sql.raw("""
-            CREATE FUNCTION public.trove_claim_study_export(job uuid) RETURNS uuid
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-            DECLARE claimed uuid;
-            BEGIN
-                PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
-                UPDATE public.study_export_executions
-                SET attempt_id = gen_random_uuid(),
-                    lease_expires_at = \(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: StudyExportExecution.leaseSeconds))
-                WHERE id = job AND (lease_expires_at IS NULL OR lease_expires_at <= \(StudyExportExecution.postgresClock))
-                    AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job)
-                RETURNING attempt_id INTO claimed;
-                IF FOUND THEN
-                    INSERT INTO public.study_export_attempts (job_id, attempt_id) VALUES (job, claimed);
-                END IF;
-                RETURN claimed;
-            END;
-            $$
-            """)
-            .run()
-        try await sql.raw("""
-            CREATE FUNCTION public.trove_renew_study_export(job uuid, attempt uuid) RETURNS boolean
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-            BEGIN
-                PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
-                UPDATE public.study_export_executions
-                SET lease_expires_at = \(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: StudyExportExecution.leaseSeconds))
-                WHERE id = job AND attempt_id = attempt AND lease_expires_at > \(StudyExportExecution.postgresClock)
-                    AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job);
-                RETURN FOUND;
-            END;
-            $$
-            """)
-            .run()
-        try await sql.raw("""
-            CREATE FUNCTION public.trove_release_study_export(job uuid, attempt uuid) RETURNS boolean
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-            BEGIN
-                PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
-                UPDATE public.study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
-                WHERE id = job AND attempt_id = attempt
-                    AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job);
-                RETURN FOUND;
-            END;
-            $$
             """)
             .run()
     }
@@ -192,7 +142,7 @@ struct CreateStudyExports: AsyncMigration {
                         WHERE id = job AND attempt_id = attempt AND lease_expires_at > \(StudyExportExecution.postgresClock)
                     )
                     AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job AND attempt_id = attempt);
-                -- An expired attempt stays with its execution, so that the export worker still counts it as a failure.
+                -- An expired attempt stays with its execution, so that the next claim still counts it as a failure.
                 RETURN FOUND;
             END;
             $$
@@ -205,6 +155,7 @@ struct CreateStudyExports: AsyncMigration {
             CREATE TABLE public.study_export_index_builds (
                 job_id uuid PRIMARY KEY,
                 attempt_id uuid NOT NULL,
+                record_count bigint,
                 CONSTRAINT study_export_index_builds_ready_fk
                     FOREIGN KEY (job_id, attempt_id) REFERENCES public.study_export_files(id, attempt_id)
                         DEFERRABLE INITIALLY DEFERRED
@@ -226,7 +177,7 @@ struct CreateStudyExports: AsyncMigration {
             BEGIN
                 -- Check both tables in one snapshot. A visible build without a seal can only be ours.
                 IF NOT EXISTS (
-                    SELECT 1 FROM public.study_export_index_builds b WHERE b.job_id = NEW.job_id
+                    SELECT 1 FROM public.study_export_index_builds b WHERE b.job_id = NEW.job_id AND b.record_count IS NULL
                         AND NOT EXISTS (SELECT 1 FROM public.study_export_files f WHERE f.id = b.job_id)
                 ) THEN
                     RAISE EXCEPTION 'Study export members require an unsealed index build' USING ERRCODE = '23514';
@@ -249,19 +200,11 @@ extension CreateStudyExports {
     private func protectPostgresFiles(on sql: any SQLDatabase) async throws {
         try await createPostgresReadyGuard(on: sql)
         try await sql.raw("""
-            CREATE FUNCTION public.trove_lock_study_export_execution(job uuid) RETURNS void
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-            BEGIN
-                PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
-            END;
-            $$
-            """)
-            .run()
-        try await sql.raw("""
             REVOKE ALL ON FUNCTION public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(),
                 public.trove_claim_study_export(uuid),
                 public.trove_release_study_export(uuid, uuid), public.trove_renew_study_export(uuid, uuid),
-                public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_lock_study_export_execution(uuid) FROM PUBLIC
+                public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_expire_study_export(uuid),
+                public.trove_seal_study_export_index(uuid, uuid) FROM PUBLIC
             """)
             .run()
         try await sql.raw("""
@@ -295,20 +238,14 @@ extension CreateStudyExports {
                 ) THEN
                     RAISE EXCEPTION 'Study export file requires its index build' USING ERRCODE = '23503';
                 END IF;
-                -- Distinct positive ordinals fill the range when both count and maximum match.
-                IF NOT (
-                    SELECT count(*) = NEW.record_count AND coalesce(max(ordinal), 0) = NEW.record_count
-                    FROM public.study_export_file_members WHERE job_id = NEW.id
+                IF NOT EXISTS (
+                    SELECT 1 FROM public.study_export_index_builds WHERE job_id = NEW.id AND record_count = NEW.record_count
                 ) THEN
-                    RAISE EXCEPTION 'Study export member ordinals must match the record count' USING ERRCODE = '23514';
+                    RAISE EXCEPTION 'Study export record count must match its sealed index' USING ERRCODE = '23514';
                 END IF;
 
-                -- Recheck the clock after validation and change the row version for older snapshots.
-                UPDATE public.study_export_executions SET attempt_id = attempt_id
-                WHERE id = NEW.id AND lease_expires_at > \(StudyExportExecution.postgresClock);
-                IF NOT FOUND THEN
-                    RETURN NULL;
-                END IF;
+                -- Change the row version for older snapshots.
+                UPDATE public.study_export_executions SET attempt_id = attempt_id WHERE id = NEW.id;
                 RETURN NEW;
             END;
             $$
@@ -367,7 +304,7 @@ extension CreateStudyExports {
     private func createSQLiteIndexTables(on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             CREATE TABLE study_export_index_builds (
-                job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL,
+                job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, record_count INTEGER,
                 CONSTRAINT study_export_index_builds_ready_fk
                     FOREIGN KEY (job_id, attempt_id) REFERENCES study_export_files(id, attempt_id)
                         DEFERRABLE INITIALLY DEFERRED
@@ -396,7 +333,7 @@ extension CreateStudyExports {
                 """)
                 .run()
         }
-        for table in ["study_export_jobs", "study_export_files", "study_export_file_members", "study_export_index_builds"] {
+        for table in ["study_export_jobs", "study_export_files", "study_export_file_members"] {
             try await sql.raw("""
                 CREATE TRIGGER \(ident: table + "_no_update") BEFORE UPDATE ON \(ident: table)
                 BEGIN SELECT RAISE(ABORT, 'Study export evidence is immutable'); END
@@ -436,13 +373,22 @@ extension CreateStudyExports {
     private func protectSQLiteReadyIndex(on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             CREATE TRIGGER study_export_index_builds_no_replace BEFORE INSERT ON study_export_index_builds
-            WHEN EXISTS (SELECT 1 FROM study_export_index_builds WHERE job_id = NEW.job_id)
+            WHEN NEW.record_count IS NOT NULL OR EXISTS (SELECT 1 FROM study_export_index_builds WHERE job_id = NEW.job_id)
             BEGIN SELECT RAISE(ABORT, 'Study export index builds are immutable'); END
             """)
             .run()
         try await sql.raw("""
+            CREATE TRIGGER study_export_index_builds_seal BEFORE UPDATE ON study_export_index_builds
+            WHEN NEW.job_id IS NOT OLD.job_id OR NEW.attempt_id IS NOT OLD.attempt_id OR OLD.record_count IS NOT NULL OR NOT (
+                SELECT count(*) IS NEW.record_count AND coalesce(max(ordinal), 0) IS NEW.record_count
+                FROM study_export_file_members WHERE job_id = OLD.job_id
+            )
+            BEGIN SELECT RAISE(ABORT, 'Study export member ordinals must match the record count'); END
+            """)
+            .run()
+        try await sql.raw("""
             CREATE TRIGGER study_export_file_members_unsealed BEFORE INSERT ON study_export_file_members
-            WHEN EXISTS (SELECT 1 FROM study_export_files WHERE id = NEW.job_id)
+            WHEN EXISTS (SELECT 1 FROM study_export_index_builds WHERE job_id = NEW.job_id AND record_count IS NOT NULL)
                 OR EXISTS (SELECT 1 FROM study_export_file_members WHERE job_id = NEW.job_id AND ordinal = NEW.ordinal)
             BEGIN SELECT RAISE(ABORT, 'Study export members are immutable'); END
             """)
@@ -459,10 +405,9 @@ extension CreateStudyExports {
                 WHERE NOT EXISTS (
                     SELECT 1 FROM study_export_index_builds WHERE job_id = NEW.id AND attempt_id = NEW.attempt_id
                 );
-                SELECT RAISE(ABORT, 'Study export member ordinals must match the record count')
-                WHERE NOT (
-                    SELECT count(*) = NEW.record_count AND coalesce(max(ordinal), 0) = NEW.record_count
-                    FROM study_export_file_members WHERE job_id = NEW.id
+                SELECT RAISE(ABORT, 'Study export record count must match its sealed index')
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM study_export_index_builds WHERE job_id = NEW.id AND record_count = NEW.record_count
                 );
             END
             """)
@@ -470,15 +415,6 @@ extension CreateStudyExports {
     }
 
     private func protectSQLiteAttempts(on sql: any SQLDatabase) async throws {
-        try await sql.raw("""
-            CREATE TRIGGER study_export_attempts_retire AFTER UPDATE OF cleanup_after ON study_export_attempts
-            BEGIN
-                UPDATE study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
-                WHERE id = NEW.job_id AND attempt_id = NEW.attempt_id AND lease_expires_at <= \(StudyExportExecution.sqliteClock)
-                    AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = NEW.job_id);
-            END
-            """)
-            .run()
         try await sql.raw("""
             CREATE TRIGGER study_export_executions_record_attempt AFTER UPDATE ON study_export_executions
             WHEN NEW.attempt_id IS NOT NULL AND NEW.attempt_id IS NOT OLD.attempt_id

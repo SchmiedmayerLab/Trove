@@ -12,6 +12,7 @@ extension StudyService {
     private enum ExportExecutionStart: Sendable {
         case ready(Components.Schemas.FrozenExport)
         case render(ExportRender)
+        case refused(String)
     }
 
     private struct ExportRender: Sendable {
@@ -262,8 +263,8 @@ extension StudyService {
         switch start {
         case .ready(let manifest): return manifest
         case .render(let claimed): render = claimed
+        case .refused(let reason): throw ServerError.conflict(reason)
         }
-        guard let sql = repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         do {
             // The heartbeat runs until publication has committed or failed. It returns nothing, so the manifest ends the group.
             return try await withThrowingTaskGroup(of: Components.Schemas.FrozenExport?.self) { workers in
@@ -285,13 +286,13 @@ extension StudyService {
             }
         } catch {
             // Both workers have stopped. The locator survives cancellation, ambiguous commits and late PUTs.
-            // If neither statement succeeds, the lease expires and whoever finds it counts the attempt.
+            // If neither statement succeeds, the lease expires and the next claim counts the attempt.
             if let dispatch, !Task.isCancelled {
                 try? await StudyExportDispatch.recordFailure(
                     dispatch, denied: StudyExportDispatch.isDenial(error), on: repository.database, of: render.lease
                 )
             } else {
-                _ = try? await StudyExportExecution(sql: sql).release(render.lease)
+                _ = try? await exportLeaseHeartbeat.release(render.lease)
             }
             // The worker can observe a committed file on its next iteration without disclosing it.
             guard discloseManifest, let recovered = try await recoverStudyExport(studyID: studyID, lease: render.lease) else { throw error }
@@ -302,7 +303,10 @@ extension StudyService {
     private func startExportExecution(
         studyID: UUID, id: UUID, dispatch: StudyExportDispatch.Candidate?
     ) async throws -> ExportExecutionStart {
-        try await exportTransaction(studyID: studyID, preparing: true) { actor, database, sql, _ in
+        // A researcher who lost access learns nothing about the export and starts no work. The worker has resolved its requester.
+        try await exportTransaction(
+            studyID: studyID, preparing: true, checkLiveBeforeRead: dispatch == nil, readCommitted: true
+        ) { actor, database, sql, _ in
             let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
             let ready = try await sql.raw("SELECT 1 FROM study_export_files WHERE id = \(bind: id)").first()
             if ready != nil {
@@ -316,16 +320,12 @@ extension StudyService {
                 }
                 return .ready(manifest)
             }
-            let schedule = StudyExportDispatch(sql: sql)
-            if let dispatch {
-                guard dispatch.jobID == id, dispatch.studyID == studyID, try await schedule.lockEligible(dispatch) else {
-                    throw ServerError.conflict("Export preparation request changed")
-                }
-            } else {
-                try await schedule.lockForForegroundClaim(id)
-            }
-            guard let lease = try await StudyExportExecution(sql: sql).claim(id) else {
-                throw ServerError.conflict("Export execution is already active")
+            guard dispatch.map({ $0.jobID == id && $0.studyID == studyID }) ?? true else { throw ServerError.unexpectedError }
+            let lease: StudyExportExecution.Lease
+            switch try await StudyExportDispatch(sql: sql).claim(id, for: dispatch) {
+            case .started(let started): lease = started
+            // The caller throws after the commit, which keeps the count of an attempt that had expired.
+            case .refused(let reason): return .refused(reason)
             }
             // A claim discloses nothing. Rendering checks the captured records, and publication checks them again under locks.
             let study = try await self.exportStudy(studyID, on: database)
@@ -368,23 +368,25 @@ extension StudyService {
         _ ready: PreparedExport, studyID: UUID, lease: StudyExportExecution.Lease, discloseManifest: Bool
     ) async throws -> Components.Schemas.FrozenExport {
         try Task.checkCancellation()
-        // A lost lease must also stop publication.
-        return try await exportTransaction(studyID: studyID, preparing: true, relaysCancellation: true) { actor, database, sql, _ in
+        // A lost lease must also stop publication. The heartbeat commits its renewals meanwhile, so each statement reads anew.
+        return try await exportTransaction(
+            studyID: studyID, preparing: true, readCommitted: true, relaysCancellation: true
+        ) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql)
             try Task.checkCancellation()
-            try await ready.file.insert(content: ready.content, on: database)
-            // The ready row is still private. A requester who lost access while the index
-            // was written must roll back the ready row and all its index evidence.
+            try await ready.file.insertIndex(under: lease, on: sql)
+            // A requester who lost access while the index was written must roll it back.
             let live = try await self.liveExportActor(job.study, actor: actor, on: database)
             try Task.checkCancellation()
             try await Self.exportAudit(.exportExecuted, snapshot: job.snapshot, actor: live, study: job.study, part: nil, on: database)
-            let result = try await job.manifest()
             if discloseManifest {
                 try await Self.exportAudit(
                     .exportDisclosure, snapshot: job.snapshot, actor: live, study: job.study, part: "manifest", on: database
                 )
             }
-            return result
+            // Only here publication locks the execution. Everything that can wait or take long comes before.
+            try await ready.file.insert(content: ready.content, on: database)
+            return try await job.manifest()
         }
     }
 

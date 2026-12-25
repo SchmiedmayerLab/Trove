@@ -18,7 +18,7 @@ struct StudyExportPrivilegesTests {
             GRANT SELECT, INSERT ON public.study_export_jobs, public.study_export_files, public.study_export_file_members TO \(ident: role)
             """)
             .run()
-        try await sql.raw("GRANT INSERT ON public.study_export_index_builds TO \(ident: role)").run()
+        try await sql.raw("GRANT INSERT (job_id, attempt_id) ON public.study_export_index_builds TO \(ident: role)").run()
         try await sql.raw("GRANT INSERT ON public.study_export_capture_builds TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT, INSERT ON public.study_export_capture_members TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT ON public.study_export_executions TO \(ident: role)").run()
@@ -27,7 +27,8 @@ struct StudyExportPrivilegesTests {
         try await sql.raw("GRANT UPDATE (not_before, denied, dispatch_version, failures) ON public.study_export_dispatch TO \(ident: role)").run()
         try await sql.raw("""
             GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
-                public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid) TO \(ident: role)
+                public.trove_renew_study_export(uuid, uuid), public.trove_expire_study_export(uuid),
+                public.trove_seal_study_export_index(uuid, uuid) TO \(ident: role)
             """)
             .run()
     }
@@ -163,6 +164,7 @@ struct StudyExportPrivilegesTests {
                 let transaction = try #require(database as? any SQLDatabase)
                 try await StudyExportExecutionTests.insertBuild(current, on: transaction)
                 try await StudyExportExecutionTests.insertMember(job, ordinal: 1, on: transaction)
+                #expect(try await StudyExportExecution(sql: transaction).sealIndex(current) == 1)
                 #expect(try await StudyExportExecutionTests.insertFile(job, attempt: current.attemptID, on: transaction, recordCount: 1) != nil)
             }
             #expect(try await StudyExportExecutionTests.memberOrdinals(job, on: sql) == [1])
@@ -222,7 +224,8 @@ struct StudyExportPrivilegesTests {
                 "INSERT INTO study_export_dispatch DEFAULT VALUES",
                 "UPDATE study_export_dispatch SET denied = true WHERE false",
                 "UPDATE study_export_dispatch SET dispatch_version = 2 WHERE false",
-                "SELECT public.trove_lock_study_export_execution(NULL::uuid)"
+                "SELECT public.trove_expire_study_export(NULL::uuid)",
+                "SELECT public.trove_seal_study_export_index(NULL::uuid, NULL::uuid)"
             ] {
                 await #expect {
                     try await sql.raw(statement).run()
@@ -259,6 +262,7 @@ extension StudyExportPrivilegesTests {
         "TRUNCATE study_export_file_members",
         "SELECT job_id FROM study_export_index_builds WHERE false",
         "UPDATE study_export_index_builds SET attempt_id = NULL WHERE false",
+        "INSERT INTO study_export_index_builds (job_id, attempt_id, record_count) SELECT NULL::uuid, NULL::uuid, 1 WHERE false",
         "DELETE FROM study_export_index_builds WHERE false",
         "TRUNCATE study_export_index_builds",
         "SELECT job_id FROM study_export_capture_builds WHERE false",
@@ -331,7 +335,7 @@ extension StudyExportPrivilegesTests {
     @Test
     func missingRuntimeIndexBuildGrantIsRejected() async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
-            try await fixture.admin.raw("REVOKE INSERT ON public.study_export_index_builds FROM \(ident: fixture.role)").run()
+            try await fixture.admin.raw("REVOKE INSERT (attempt_id) ON public.study_export_index_builds FROM \(ident: fixture.role)").run()
             await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database)
         }
     }

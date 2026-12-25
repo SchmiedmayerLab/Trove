@@ -54,6 +54,7 @@ struct FrozenStreamRetractionTests {
         study: UUID, app: Application, bearer: String?, versions: Components.Schemas.StudyDataVersions = .current
     ) async throws -> UUID {
         let created = try await FrozenStudyExportTests.create(study: study, request: UUID(), app: app, bearer: bearer, versions: versions)
+        try #require(created.status == .ok)
         let id = try FrozenStudyExportTests.manifest(created).id.requireId()
         _ = try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
             try await app.grove[StudyService.self].queueStudyExport(studyID: study, id: id)
@@ -207,23 +208,15 @@ extension FrozenStreamRetractionTests {
             token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: FrozenStudyExportTests.live
         ) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let source = fixture.source
             let store = ClinicalEventStore(database: app.db)
-            let accept: @Sendable (ValidatedExchangeEvent, Bool) async throws -> ClinicalEventReceipt = { event, isActive in
-                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                    try await store.accept(
-                        event, sourceID: source.id, targets: isActive ? fixture.targets(for: event) : [], installation: fixture.installation
-                    )
-                }
-            }
-            _ = try await accept(ClinicalRecordStoreTests.event(source: source, sequence: 1, version: "1"), true)
-            _ = try await accept(ClinicalRecordStoreTests.event(source: source, sequence: 2, version: "2"), true)
+            try await StudyDataFixture.accept(fixture, on: app, sequence: 1)
+            let captured = try await StudyDataFixture.accept(fixture, on: app, sequence: 2)
             let study = fixture.studyIDs[0]
             let id = try await Self.queuedExport(study: study, app: app, bearer: bearer, versions: .history)
             let sql = try #require(app.db as? any SQLDatabase)
-            let captured = try await sql.raw("SELECT record_id FROM study_export_capture_members WHERE kind = 'event'").all()
-            #expect(captured.count == 2)
-            #expect(Set(try captured.map { try $0.decode(column: "record_id", as: UUID.self) }).count == 1)
+            let members = try await sql.raw("SELECT record_id FROM study_export_capture_members WHERE kind = 'event'").all()
+            #expect(members.count == 2)
+            #expect(Set(try members.map { try $0.decode(column: "record_id", as: UUID.self) }).count == 1)
 
             let status = {
                 try await AuthContext.$current.withValue(StudyExportOmissionCountTests.downloadResearcher) {
@@ -231,12 +224,36 @@ extension FrozenStreamRetractionTests {
                 }
             }
             #expect(try await status() == .queued)
-            let retraction = try await accept(ClinicalRetractionTests.retraction(source: source), false)
+            let retraction = try await StudyDataFixture.retract(captured, fixture: fixture, on: app)
             await #expect {
                 _ = try await status()
             } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
             try #require(try await store.reverseRetraction(eventID: retraction.eventID, auditContext: .retractionReversal()))
             #expect(try await status() == .queued)
+        }
+    }
+
+    /// The researcher's access is checked after the retractions, so the retraction commits between the two.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TROVE_TEST_POSTGRES_PORT"] != nil, "Requires a disposable PostgreSQL database"))
+    func aRetractionDuringTheCheckOfAPartStopsTheNextOne() async throws {
+        let gate = ExportGate()
+        try await TestApp.withApp(
+            token: .researcher(groups: FrozenStudyExportTests.groups), grantorAuthority: gate.authority(), repeatableReadDefault: true
+        ) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let captured = try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let id = try await Self.readyExport(study: study, app: app, bearer: bearer)
+            let service = app.grove[StudyService.self]
+            let authorize: @Sendable () async throws -> Void = {
+                try await service.authorizeArchiveSegment(studyID: study, id: id, actor: StudyExportOmissionCountTests.downloadResearcher)
+            }
+            await gate.arm()
+            let part = try await gate.hold(authorize, while: {
+                try await StudyDataFixture.retract(captured, fixture: fixture, on: app)
+            })
+            try part.get()
+            await #expect { try await authorize() } throws: { ($0 as? TroveServer.ServerError)?.status == .forbidden }
         }
     }
 

@@ -15,8 +15,11 @@ struct StudyExportDispatch: Sendable {
         let requester: AuditActor
         let clientID: String?
         let version: Int64
-        /// The attempt of a worker that stopped without recording its failure. Its lease has expired.
-        let abandoned: StudyExportExecution.Lease?
+    }
+
+    enum Claim {
+        case started(StudyExportExecution.Lease)
+        case refused(String)
     }
 
     let sql: any SQLDatabase
@@ -30,31 +33,26 @@ struct StudyExportDispatch: Sendable {
         (error as? ServerError)?.status == .forbidden
     }
 
-    /// Records why a preparation did not finish. An attempt that had the lease gives it up in the same transaction and counts as
-    /// a failure. Without an attempt, nothing had started, and the next one follows after the shortest wait.
-    /// Changes nothing after another worker claimed or published the export, or after the requester retried.
+    /// Records why a preparation did not finish. A failed attempt gives up its lease in the same transaction and counts. Without an
+    /// attempt, nothing had started, and the next one follows after the shortest wait. Changes nothing if the attempt has ended,
+    /// another one has the execution, or the request changed.
     static func recordFailure(
         _ candidate: Candidate, denied: Bool, on database: any Database, of attempt: StudyExportExecution.Lease? = nil, now: Date = .now
     ) async throws {
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            try await StudyExportExecution.readCommitted(on: sql)
             let dispatch = Self(sql: sql)
             let execution = StudyExportExecution(sql: sql)
-            // Claims lock dispatch before execution. Renewals and publication lock execution only.
-            let isCurrent = try await dispatch.lockEligible(candidate, now: now)
             if let attempt {
-                // A late worker no longer has the job, so it cannot count against the attempt that followed.
-                guard try await execution.release(attempt), isCurrent else {
-                    return
+                if try await execution.release(attempt) {
+                    try await dispatch.fail(candidate.jobID, isAttempt: true, denied: denied, now: now)
                 }
-            } else {
-                guard isCurrent else {
-                    return
-                }
-                try await execution.lock(candidate.jobID)
+            } else if try await execution.expire(candidate.jobID) {
+                try await dispatch.fail(candidate.jobID, isAttempt: true, denied: false, now: now)
+            } else if try await execution.isFree(candidate.jobID), try await dispatch.isEligible(candidate, now: now) {
+                try await dispatch.fail(candidate.jobID, isAttempt: false, denied: denied, now: now)
             }
-            // A new statement sees both the lease and any ready file committed while waiting.
-            try await dispatch.updateFailure(candidate, isAttempt: attempt != nil, denied: denied, now: now)
         }
     }
 
@@ -84,7 +82,7 @@ struct StudyExportDispatch: Sendable {
 
     func next(now: Date = .now) async throws -> Candidate? {
         guard let row = try await sql.raw("""
-            SELECT d.job_id, j.study_id, d.requester_issuer, d.requester_subject, d.requester_client_id, d.dispatch_version, e.attempt_id
+            SELECT d.job_id, j.study_id, d.requester_issuer, d.requester_subject, d.requester_client_id, d.dispatch_version
             FROM study_export_dispatch d
             JOIN study_export_jobs j ON j.id = d.job_id
             JOIN study_export_executions e ON e.id = d.job_id
@@ -94,59 +92,55 @@ struct StudyExportDispatch: Sendable {
             ORDER BY d.not_before, d.job_id LIMIT 1
             """)
             .first() else { return nil }
-        let job = try row.decode(column: "job_id", as: UUID.self)
         return try .init(
-            jobID: job,
+            jobID: row.decode(column: "job_id"),
             studyID: row.decode(column: "study_id"),
             requester: .init(issuer: row.decode(column: "requester_issuer"), subject: row.decode(column: "requester_subject")),
             clientID: row.decode(column: "requester_client_id"),
-            version: row.decode(column: "dispatch_version"),
-            abandoned: row.decode(column: "attempt_id", as: UUID?.self).map { .init(jobID: job, attemptID: $0) }
+            version: row.decode(column: "dispatch_version")
         )
     }
 
-    /// Serializes claim with changes to the selected dispatch row.
-    func lockEligible(_ candidate: Candidate, now: Date = .now) async throws -> Bool {
-        let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
+    /// Starts an attempt, or says why not. Every decision reads the execution under its lock, which this transaction then keeps.
+    /// An attempt whose worker stopped counts as a failure, whoever finds it. A researcher's own request then starts the next one
+    /// at once, and the worker waits. The transaction has to commit in every case.
+    func claim(_ jobID: UUID, for candidate: Candidate?, now: Date = .now) async throws -> Claim {
+        let execution = StudyExportExecution(sql: sql)
+        if try await execution.expire(jobID) {
+            try await fail(jobID, isAttempt: true, denied: false, now: now)
+        }
+        if let candidate, try await !isEligible(candidate, now: now) {
+            return .refused("Export preparation request changed")
+        }
+        guard let lease = try await execution.claim(jobID) else {
+            return .refused("Export execution is already active")
+        }
+        return .started(lease)
+    }
+
+    /// Whether the request is still the selected one and due. Failures change it under the lock of the execution.
+    private func isEligible(_ candidate: Candidate, now: Date) async throws -> Bool {
         let row = try await sql.raw("""
             SELECT job_id FROM study_export_dispatch
             WHERE job_id = \(bind: candidate.jobID) AND dispatch_version = \(bind: candidate.version)
               AND denied = FALSE AND not_before <= \(bind: now)
-            \(lock)
             """)
             .first()
         return row != nil
     }
 
-    /// Foreground claims share the dispatch lock when a background request already exists. A claim that takes over an abandoned
-    /// attempt counts it as a failure and changes the version, so its worker can no longer change the request.
-    func lockForForegroundClaim(_ jobID: UUID) async throws {
-        if sql.dialect.name != "sqlite" {
-            _ = try await sql.raw("SELECT job_id FROM study_export_dispatch WHERE job_id = \(bind: jobID) FOR UPDATE").first()
-        }
-        try await sql.raw("""
-            UPDATE study_export_dispatch SET failures = failures + 1, dispatch_version = dispatch_version + 1
-            WHERE job_id = \(bind: jobID)
-              AND EXISTS (SELECT 1 FROM study_export_executions WHERE id = \(bind: jobID) AND lease_expires_at <= \(leaseClock))
-            """)
-            .run()
-    }
-
-    private func updateFailure(_ candidate: Candidate, isAttempt: Bool, denied: Bool, now: Date) async throws {
-        guard let row = try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: candidate.jobID)").first() else {
-            throw ServerError.unexpectedError
+    /// The caller holds the lock of the execution. An export that was only prepared within its request has no row here.
+    private func fail(_ jobID: UUID, isAttempt: Bool, denied: Bool, now: Date) async throws {
+        guard let row = try await sql.raw("SELECT failures FROM study_export_dispatch WHERE job_id = \(bind: jobID)").first() else {
+            return
         }
         let failures = try row.decode(column: "failures", as: Int64.self) + (isAttempt ? 1 : 0)
         // An export that keeps failing reads and locks its participants less and less often.
         let delay = isAttempt ? min(30 * pow(2, Double(min(failures, 6) - 1)), 900) : 30
         try await sql.raw("""
-            UPDATE study_export_dispatch SET not_before = \(bind: now.addingTimeInterval(delay)), denied = \(bind: denied),
+            UPDATE study_export_dispatch SET not_before = \(bind: now.addingTimeInterval(delay)), denied = denied OR \(bind: denied),
                 failures = \(bind: failures), dispatch_version = dispatch_version + 1
-            WHERE job_id = \(bind: candidate.jobID) AND dispatch_version = \(bind: candidate.version) AND denied = FALSE
-              AND NOT EXISTS (SELECT 1 FROM study_export_files WHERE id = \(bind: candidate.jobID))
-              AND NOT EXISTS (
-                SELECT 1 FROM study_export_executions WHERE id = \(bind: candidate.jobID) AND lease_expires_at > \(leaseClock)
-              )
+            WHERE job_id = \(bind: jobID)
             """)
             .run()
     }

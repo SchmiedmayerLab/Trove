@@ -473,6 +473,12 @@ extension FrozenExportFile {
         }
     }
 
+    /// Writes and checks the index. This can take long and leaves the execution to the heartbeat.
+    func insertIndex(under lease: StudyExportExecution.Lease, on sql: any SQLDatabase) async throws {
+        try await recordIndex.insert(count: recordCount, under: lease, on: sql)
+    }
+
+    /// Ends the attempt with its ready file. This locks the execution, so only the commit may follow.
     func insert(content: StudyExportArchiveStorage.Descriptor, on database: any Database) async throws {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
         guard let count = manifest.byteCount, let byteCount = UInt64(exactly: count), manifest.recordCount == recordCount else {
@@ -482,7 +488,6 @@ extension FrozenExportFile {
         let summary = try JSONEncoder().encode(manifest)
         let descriptor = try JSONEncoder().encode(content)
         let lease = StudyExportExecution.Lease(jobID: content.scope.jobID, attemptID: content.scope.attemptID)
-        try await recordIndex.insert(count: recordCount, under: lease, on: sql)
         let inserted = try await sql.raw("""
             INSERT INTO study_export_files (id, attempt_id, manifest, record_count, content_descriptor)
             VALUES (\(bind: lease.jobID), \(bind: lease.attemptID), \(bind: summary), \(bind: recordCount), \(bind: descriptor))

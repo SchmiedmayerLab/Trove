@@ -132,7 +132,8 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
     )
 \gexec
 REVOKE ALL ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
-    public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid),
+    public.trove_renew_study_export(uuid, uuid), public.trove_expire_study_export(uuid),
+    public.trove_seal_study_export_index(uuid, uuid),
     public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_guard_study_export_file(),
     public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
     public.trove_guard_browser_export_expiry()
@@ -212,7 +213,7 @@ GRANT INSERT ON public.account_attribute_disclosures TO :"runtime_name";
 GRANT DELETE ON public.expired_account_attribute_observations TO :"runtime_name";
 -- Export capture and archive evidence is append-only. Lease transitions use security-definer functions.
 GRANT SELECT, INSERT ON public.study_export_jobs, public.study_export_files, public.study_export_file_members TO :"runtime_name";
-GRANT INSERT ON public.study_export_index_builds TO :"runtime_name";
+GRANT INSERT (job_id, attempt_id) ON public.study_export_index_builds TO :"runtime_name";
 GRANT INSERT ON public.study_export_capture_builds TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_export_capture_members TO :"runtime_name";
 GRANT SELECT ON public.study_export_executions TO :"runtime_name";
@@ -220,7 +221,8 @@ GRANT INSERT (id) ON public.study_export_executions TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_export_dispatch TO :"runtime_name";
 GRANT UPDATE (not_before, denied, dispatch_version, failures) ON public.study_export_dispatch TO :"runtime_name";
 GRANT EXECUTE ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
-    public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid) TO :"runtime_name";
+    public.trove_renew_study_export(uuid, uuid), public.trove_expire_study_export(uuid),
+    public.trove_seal_study_export_index(uuid, uuid) TO :"runtime_name";
 GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO :"runtime_name";
 GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO :"runtime_name";
 GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO :"runtime_name";

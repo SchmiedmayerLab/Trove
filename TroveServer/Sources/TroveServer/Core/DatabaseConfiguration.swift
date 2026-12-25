@@ -85,8 +85,11 @@ public enum DatabaseConfiguration: Sendable {
         exports.coreConfiguration.options.additionalStartupParameters += [
             ("idle_in_transaction_session_timeout", "5min"), ("statement_timeout", "15min")
         ]
+        var preparation = exports
+        // Shorter than the limit for a statement, so a request that only waited for a lock is answered with 503.
+        preparation.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "10min"))
         app.databases.use(
-            .postgres(configuration: exports, maxConnectionsPerEventLoop: ConnectionLimit.exports), as: exportsID, isDefault: false
+            .postgres(configuration: preparation, maxConnectionsPerEventLoop: ConnectionLimit.exports), as: exportsID, isDefault: false
         )
         // Preparation can wait for locks. A reader must not hold a disclosure connection while another export has them.
         exports.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "5s"))
@@ -96,9 +99,11 @@ public enum DatabaseConfiguration: Sendable {
             isDefault: false
         )
         var lease = configuration
-        // Publication holds the execution of its export until it commits. The heartbeat skips that renewal, because the
-        // connection also serves the other exports.
-        lease.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "2s"))
+        // The connection serves all running exports, so a renewal skips an execution that stays locked. Other connections
+        // change the same rows, so each statement reads the committed state.
+        lease.coreConfiguration.options.additionalStartupParameters += [
+            ("lock_timeout", "2s"), ("default_transaction_isolation", "read committed")
+        ]
         app.databases.use(
             .postgres(configuration: lease, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
         )

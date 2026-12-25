@@ -21,6 +21,8 @@ struct StudyExportExecutionTests {
 
             try await Self.expectExpired(original, on: app.db, sql: sql)
 
+            #expect(try await execution.claim(job) == nil)
+            #expect(try await execution.expire(job))
             let replacement = try #require(try await execution.claim(job))
             #expect(replacement.attemptID != original.attemptID)
             #expect(try await execution.renew(original) == false)
@@ -155,6 +157,7 @@ struct StudyExportExecutionTests {
                     for ordinal in ordinals {
                         try await Self.insertMember(job, ordinal: ordinal, on: transaction)
                     }
+                    _ = try await StudyExportExecution(sql: transaction).sealIndex(lease)
                     _ = try await Self.insertFile(job, attempt: lease.attemptID, on: transaction, recordCount: recordCount)
                 }
             }
@@ -174,6 +177,7 @@ struct StudyExportExecutionTests {
                 try await Self.insertBuild(lease, on: transaction)
                 try await Self.insertMember(job, ordinal: 2, on: transaction)
                 try await Self.insertMember(job, ordinal: 1, on: transaction)
+                #expect(try await StudyExportExecution(sql: transaction).sealIndex(lease) == 2)
                 let file = try #require(try await Self.insertFile(job, attempt: lease.attemptID, on: transaction, recordCount: 2))
                 #expect(try file.decode(column: "record_count", as: Int64.self) == 2)
             }
@@ -221,11 +225,14 @@ struct StudyExportExecutionTests {
                 }
                 try await Self.insertMember(job, ordinal: 1, on: transaction)
                 try await Self.expectMemberMutationsRejected(job, on: transaction)
+                #expect(try await StudyExportExecution(sql: transaction).sealIndex(lease) == 1)
+                await #expect(throws: (any Error).self) { try await Self.insertMember(job, ordinal: 2, on: transaction) }
                 try #require(try await Self.insertFile(job, attempt: lease.attemptID, on: transaction, recordCount: 1) != nil)
             }
             try await Self.expectMemberMutationsRejected(job, on: sql)
             for statement: SQLQueryString in [
                 "UPDATE study_export_index_builds SET attempt_id = \(bind: UUID()) WHERE job_id = \(bind: job)",
+                "UPDATE study_export_index_builds SET record_count = 1 WHERE job_id = \(bind: job)",
                 "DELETE FROM study_export_index_builds WHERE job_id = \(bind: job)",
                 """
                 INSERT OR REPLACE INTO study_export_index_builds (job_id, attempt_id) VALUES (\(bind: job), \(bind: UUID()))
@@ -290,12 +297,13 @@ extension StudyExportExecutionTests {
         }
         #expect(first.deleted == 1)
         #expect(first.failed == 1)
-        // The cleanup of its objects leaves an expired attempt for the export worker, which counts it as a failure.
+        // The cleanup of its objects leaves an expired attempt for the next claim, which counts it as a failure.
         let retained = try #require(try await sql.raw("SELECT attempt_id FROM study_export_executions WHERE id = \(bind: job)").first())
         #expect(try retained.decode(column: "attempt_id", as: UUID?.self) == expired.attemptID)
         #expect(try await execution.renew(expired) == false)
         #expect(try await Self.insertFile(job, attempt: expired.attemptID, on: sql) == nil)
 
+        #expect(try await execution.expire(job))
         let active = try #require(try await execution.claim(job))
         let activePrefix = StudyExportArchiveStorage.Scope(jobID: job, attemptID: active.attemptID).prefix
         let provider = InMemoryObjectStorageProvider()
@@ -339,6 +347,7 @@ extension StudyExportExecutionTests {
         try await database.transaction { database in
             let sql = try #require(database as? any SQLDatabase)
             try await Self.insertBuild(lease, on: sql)
+            #expect(try await StudyExportExecution(sql: sql).sealIndex(lease) == 0)
             try #require(try await Self.insertFile(lease.jobID, attempt: lease.attemptID, on: sql) != nil)
         }
     }

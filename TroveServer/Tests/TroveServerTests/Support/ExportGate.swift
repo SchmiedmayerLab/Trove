@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Foundation
 import Testing
 @testable import TroveServer
 
 
-/// Holds the next callers of `pass`. The authority check after `arm` is the one that publication makes while it holds its locks.
+/// Holds the next callers of `pass` after `arm`. Armed at the end of rendering, it holds publication at its authority check, when it
+/// has its locks and has written the index.
 actor ExportGate {
     private var expected = 0
-    private var held: [CheckedContinuation<Void, Never>] = []
+    private var held: [UUID: CheckedContinuation<Void, Never>] = [:]
     private let reached = AsyncStream<Void>.makeStream()
 
     private var isReached: Bool { expected == 0 && !held.isEmpty }
@@ -23,13 +25,29 @@ actor ExportGate {
         }
         expected -= 1
         if expected == 0 { reached.continuation.finish() }
-        await withCheckedContinuation { held.append($0) }
+        let id = UUID()
+        // If one of several callers fails, the others are cancelled and must end too.
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    held[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.release(id) }
+        }
+    }
+
+    private func release(_ id: UUID) {
+        held.removeValue(forKey: id)?.resume()
     }
 
     private func open() {
         expected = 0
-        held.forEach { $0.resume() }
-        held = []
+        held.values.forEach { $0.resume() }
+        held = [:]
     }
 
     /// Runs the body while the armed callers of the operation are held. The gate opens and the operation ends in every case.

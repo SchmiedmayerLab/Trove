@@ -93,12 +93,6 @@ actor StudyExportWorkerLoop {
         guard let candidate = try await dispatch.next() else {
             return
         }
-        if let abandoned = candidate.abandoned {
-            // The worker of this attempt stopped before it could record a failure. Without this, an export that stops its
-            // process every time would start again as soon as its lease expires.
-            try await StudyExportDispatch.recordFailure(candidate, denied: false, on: studies.repository.database, of: abandoned)
-            return
-        }
         do {
             let actor = try await identity.resolve(candidate, using: studies.authorizationService.grantorAuthority)
             try Task.checkCancellation()

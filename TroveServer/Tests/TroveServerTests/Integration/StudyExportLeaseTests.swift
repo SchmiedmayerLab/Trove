@@ -4,6 +4,7 @@
 import Fluent
 import Foundation
 import SQLKit
+import Synchronization
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -46,6 +47,14 @@ struct StudyExportLeaseTests {
         return (job, sql)
     }
 
+    private static func claim(
+        _ job: UUID, for candidate: StudyExportDispatch.Candidate?, on app: Application
+    ) async throws -> StudyExportDispatch.Claim {
+        try await app.db.transaction { database in
+            try await StudyExportDispatch(sql: #require(database as? any SQLDatabase)).claim(job, for: candidate)
+        }
+    }
+
     private static func captured(on app: Application) async throws -> (study: UUID, id: UUID) {
         let fixture = try await ClinicalEventStoreTests.prepare(on: app)
         try await StudyDataFixture.accept(fixture, on: app)
@@ -85,17 +94,28 @@ struct StudyExportLeaseTests {
         }
     }
 
-    /// A worker that stops with its process records nothing. The next one counts the attempt and waits before it starts another.
+    /// A worker that stops with its process records nothing. Whoever finds its expired lease counts the attempt: the export worker,
+    /// one that selected the request before the attempt started, or one that could not start.
     @Test
     func anAbandonedAttemptCountsAsAFailure() async throws {
         try await TestApp.withApp { app, _ in
             let (job, sql) = try await Self.queuedJob(on: app)
             let dispatch = StudyExportDispatch(sql: sql)
-            let worker = try StudyExportDispatchTests.worker(app)
             for (count, wait) in [(Int64(1), 30.0), (2, 60), (3, 120)] {
+                let selected = try #require(try await dispatch.next())
                 let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
                 try await Self.setLease(of: job, to: -1, on: sql)
-                try await worker.tick()
+                switch count {
+                case 1:
+                    try? await StudyExportDispatchTests.worker(app).tick()
+                case 2:
+                    guard case .refused = try await Self.claim(job, for: selected, on: app) else {
+                        Issue.record("The worker must wait after an abandoned attempt")
+                        return
+                    }
+                default:
+                    try await StudyExportDispatch.recordFailure(selected, denied: true, on: app.db)
+                }
                 #expect(try await Self.failures(of: job, on: sql) == .init(count: count, denied: false, version: count + 1))
                 #expect(try await StudyExportExecution(sql: sql).release(lease) == false)
                 #expect(try await dispatch.next(now: .now.addingTimeInterval(wait - 10)) == nil)
@@ -113,10 +133,9 @@ struct StudyExportLeaseTests {
             let execution = StudyExportExecution(sql: sql)
             let late = try #require(try await execution.claim(job))
             try await Self.setLease(of: job, to: -1, on: sql)
-            let successor = try await app.db.transaction { database in
-                let transaction = try #require(database as? any SQLDatabase)
-                try await StudyExportDispatch(sql: transaction).lockForForegroundClaim(job)
-                return try #require(try await StudyExportExecution(sql: transaction).claim(job))
+            guard case .started(let successor) = try await Self.claim(job, for: nil, on: app) else {
+                Issue.record("The request of a researcher must start the next attempt")
+                return
             }
             let taken = Failures(count: 1, denied: false, version: candidate.version + 1)
             #expect(try await Self.failures(of: job, on: sql) == taken)
@@ -145,26 +164,6 @@ struct StudyExportLeaseTests {
             }
             try await StudyExportExecutionTests.sealEmpty(lease, on: app.db)
             try await service.maintainExportLease(lease) {}
-        }
-    }
-
-    /// Nothing renews the lease from the check of the index to the commit, so publication starts that part with a full one.
-    @Test
-    func publicationRenewsTheLeaseBeforeItSealsTheFile() async throws {
-        let storage = RecordingDownloadStorage()
-        try await TestApp.withApp(storageProvider: storage, grantorAuthority: FrozenStudyExportTests.live) { app, _ in
-            let (study, id) = try await Self.captured(on: app)
-            let sql = try #require(app.db as? any SQLDatabase)
-            await storage.beforeNextUpload { try await Self.setLease(of: id, to: 60, on: sql) }
-            let ready = try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
-                try await app.grove[StudyService.self].executeStudyExport(studyID: study, id: id)
-            }
-            #expect(ready.status == .ready)
-            let renewed = try await sql.raw("""
-                SELECT id FROM study_export_executions WHERE id = \(bind: id) AND lease_expires_at > \(Self.databaseTime(in: 120, on: sql))
-                """)
-                .first()
-            #expect(renewed != nil)
         }
     }
 
@@ -200,38 +199,59 @@ struct StudyExportLeaseTests {
         }
     }
 
-    /// Publication holds the execution from the insert of the file to the commit. The heartbeat then skips its renewals and
-    /// leaves the connection to other exports.
+    /// At its last check of access, publication has its locks and has written and sealed the index. The lease is still renewed and
+    /// visible to other workers, also when the database defaults to repeatable reads.
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
-    func theHeartbeatSkipsRenewalsWhilePublicationHoldsTheExecution() async throws {
+    func theHeartbeatContinuesUntilPublicationCommits() async throws {
         let gate = ExportGate()
-        try await TestApp.withApp(grantorAuthority: gate.authority()) { app, _ in
+        try await TestApp.withApp(grantorAuthority: gate.authority(), repeatableReadDefault: true) { app, _ in
             let (study, id) = try await Self.captured(on: app)
             let service = app.grove[StudyService.self]
-            let (other, sql) = try await Self.queuedJob(on: app)
-            let otherLease = try #require(try await StudyExportExecution(sql: sql).claim(other))
-            let ticks = AsyncStream<Void>.makeStream()
-            let waits = AsyncStream<Void>.makeStream()
-            await gate.arm()
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await StudyExportDispatchDatabaseTests.insert(id, on: sql, scheduled: .now)
+            let ticks = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            defer { ticks.continuation.finish() }
             let export = try await gate.hold({
                 try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
-                    try await service.executeStudyExport(studyID: study, id: id, waitForHeartbeat: {
-                        waits.continuation.yield()
-                        var iterator = ticks.stream.makeAsyncIterator()
-                        _ = await iterator.next()
-                    })
+                    try await StudyService.$renderTransactionEnds.withValue({ await gate.arm() }) {
+                        try await service.executeStudyExport(studyID: study, id: id, waitForHeartbeat: {
+                            var iterator = ticks.stream.makeAsyncIterator()
+                            _ = await iterator.next()
+                        })
+                    }
                 }
             }, while: {
-                var waiting = waits.stream.makeAsyncIterator()
-                _ = await waiting.next()
                 for _ in 0..<2 {
-                    ticks.continuation.yield()
-                    // The heartbeat waits for its next turn, so the locked execution did not end it.
-                    _ = await waiting.next()
+                    #expect(try await StudyExportDispatchTests.leaseAdvances(for: id, tick: ticks.continuation, on: sql))
                 }
-                #expect(try await service.exportLeaseHeartbeat.renew(otherLease))
+                #expect(try await StudyExportDispatch(sql: sql).next() == nil)
+                #expect(try await StudyExportDispatch(sql: sql).preparation(for: id) == .preparing)
             })
             #expect(try export.get().status == .ready)
+        }
+    }
+
+    /// The heartbeat then leaves its connection to other exports and tries again at its next turn.
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
+    func theHeartbeatSkipsALockedExecution() async throws {
+        try await TestApp.withApp { app, _ in
+            let (job, sql) = try await Self.queuedJob(on: app)
+            let (other, _) = try await Self.queuedJob(on: app)
+            let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+            let otherLease = try #require(try await StudyExportExecution(sql: sql).claim(other))
+            let service = app.grove[StudyService.self]
+            try await app.db.transaction { transaction in
+                let locking = StudyExportExecution(sql: try #require(transaction as? any SQLDatabase))
+                #expect(try await locking.expire(job) == false)
+                let turns = Mutex(0)
+                await #expect(throws: CancellationError.self) {
+                    try await service.maintainExportLease(lease) {
+                        let turn = turns.withLock { $0 += 1; return $0 }
+                        if turn == 3 { throw CancellationError() }
+                    }
+                }
+                #expect(try await service.exportLeaseHeartbeat.renew(otherLease))
+            }
         }
     }
 }

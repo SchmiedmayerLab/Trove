@@ -32,7 +32,7 @@ struct ExportConnectionTests {
                 Pool(
                     sql: #require(exports.preparation as? any SQLDatabase),
                     limit: DatabaseConfiguration.ConnectionLimit.exports,
-                    timeouts: ["0", "15min", "5min"]
+                    timeouts: ["10min", "15min", "5min"]
                 ),
                 Pool(
                     sql: #require(exports.disclosure as? any SQLDatabase),
@@ -366,9 +366,12 @@ extension ExportConnectionTests {
         let id = try await AuthContext.$current.withValue(actor) {
             try await service.createStudyExport(studyID: study, input: request(subjects: [fixture.enrollmentIDs[0]])).id.requireId()
         }
-        await gate.arm()
         let export = try await gate.hold({
-            try await AuthContext.$current.withValue(actor) { try await service.executeStudyExport(studyID: study, id: id) }
+            try await AuthContext.$current.withValue(actor) {
+                try await StudyService.$renderTransactionEnds.withValue({ await gate.arm() }) {
+                    try await service.executeStudyExport(studyID: study, id: id)
+                }
+            }
         }, while: {
             // Work that does not need the locked rows continues, such as the search of the export worker.
             let sql = try #require(app.db as? any SQLDatabase)

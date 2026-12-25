@@ -69,6 +69,16 @@ struct StudyExportDispatchDatabaseTests {
         #expect(try row.decode(column: "job_id", as: UUID.self) == job)
     }
 
+    private static func expectRefused(_ candidate: StudyExportDispatch.Candidate, on database: any Database) async throws {
+        try await database.transaction { transaction in
+            let sql = try #require(transaction as? any SQLDatabase)
+            try await StudyExportExecution.readCommitted(on: sql)
+            guard case .refused = try await StudyExportDispatch(sql: sql).claim(candidate.jobID, for: candidate) else {
+                throw ServerError.unexpectedError
+            }
+        }
+    }
+
     static func waitForBlockedSession(on sql: any SQLDatabase) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
@@ -89,7 +99,7 @@ struct StudyExportDispatchDatabaseTests {
 
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
     func failureWaitingOnClaimLeavesTheNewLeaseAndDispatchIntact() async throws {
-        try await TestApp.withApp { app, _ in
+        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
@@ -98,8 +108,9 @@ struct StudyExportDispatchDatabaseTests {
             let candidate = try #require(try await dispatch.next())
             let (lease, failure) = try await database.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
-                try #require(try await StudyExportDispatch(sql: sql).lockEligible(candidate))
-                let lease = try #require(try await StudyExportExecution(sql: sql).claim(job))
+                guard case .started(let lease) = try await StudyExportDispatch(sql: sql).claim(job, for: candidate) else {
+                    throw ServerError.unexpectedError
+                }
                 // Start with a statement snapshot that cannot see the uncommitted lease.
                 let failure = Task {
                     try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
@@ -115,9 +126,13 @@ struct StudyExportDispatchDatabaseTests {
         }
     }
 
-    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
-    func failureWaitingOnUncommittedRenewalLeavesDispatchIntact() async throws {
-        try await TestApp.withApp { app, _ in
+    /// The search still sees the old expiry. Whoever acts on it reads the lease again once the renewal has committed.
+    @Test(
+        .enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"),
+        arguments: [false, true]
+    )
+    func uncommittedRenewalKeepsItsLeaseAndDispatch(claims: Bool) async throws {
+        try await TestApp.withApp(repeatableReadDefault: true) { app, _ in
             let database = app.db
             let sql = try #require(database as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: database, sql: sql)
@@ -139,7 +154,11 @@ struct StudyExportDispatchDatabaseTests {
                 try await transactionSQL.raw("SELECT pg_sleep(2)").run()
                 try #require(try await dispatch.next()?.jobID == job)
                 let failure = Task {
-                    try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
+                    if claims {
+                        try await Self.expectRefused(candidate, on: database)
+                    } else {
+                        try await StudyExportDispatch.recordFailure(candidate, denied: true, on: database)
+                    }
                 }
                 try await Self.waitForBlockedSession(on: transactionSQL)
                 return failure

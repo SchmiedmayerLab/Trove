@@ -171,11 +171,13 @@ struct StudyExportDispatchTests {
 
             await authority.restore()
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
-            let staleCanClaim = try await app.db.transaction { database in
-                let transaction = try #require(database as? any SQLDatabase)
-                return try await StudyExportDispatch(sql: transaction).lockEligible(previous)
+            let stale = try await app.db.transaction { database in
+                try await StudyExportDispatch(sql: #require(database as? any SQLDatabase)).claim(job.id, for: previous)
             }
-            #expect(!staleCanClaim)
+            guard case .refused = stale else {
+                Issue.record("A changed request must not start the attempt of an earlier one")
+                return
+            }
             try await StudyExportDispatch.recordFailure(previous, denied: true, on: app.db)
             #expect(try await Self.status(job.path, app: app, token: token).preparation == .queued)
             try await worker.tick()
@@ -194,11 +196,15 @@ struct StudyExportDispatchTests {
             let sql = try #require(app.db as? any SQLDatabase)
             let disclosures = try await Self.disclosures(on: sql)
             let path = job.path + "/execution?background=false"
-            await authority.allowChecks(0)
-            let denied = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
-            #expect(denied.status == .forbidden)
-            try await Self.expectUnpublished(on: sql)
-            #expect(try await Self.disclosures(on: sql) == disclosures)
+            // Access is checked before the export is claimed and again before it is published.
+            for checks in [0, 1] {
+                await authority.allowChecks(checks)
+                let denied = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
+                #expect(denied.status == .forbidden)
+                #expect(try await sql.raw("SELECT attempt_id FROM study_export_attempts").all().count == checks)
+                try await Self.expectUnpublished(on: sql)
+                #expect(try await Self.disclosures(on: sql) == disclosures)
+            }
 
             await authority.restore()
             let ready = try await app.sendRequest(.POST, path) { $0.bearerAuth(token) }
@@ -234,7 +240,10 @@ struct StudyExportDispatchTests {
             try await Self.expectUnpublished(on: sql)
         }
     }
+}
 
+
+extension StudyExportDispatchTests {
     @Test(arguments: [false, true])
     func staleTokenCannotSubmitOrDiscloseReadyExecution(alreadyReady: Bool) async throws {
         let authority = ExportAuthorityFixture()
@@ -250,11 +259,14 @@ struct StudyExportDispatchTests {
                 let ready = try await app.sendRequest(.POST, foreground) { $0.bearerAuth(token) }
                 try #require(ready.status == .ok)
                 #expect(try FrozenStudyExportTests.manifest(ready).status == .ready)
+            } else {
+                // The answer must not tell that another worker prepares the export.
+                try #require(try await StudyExportExecution(sql: sql).claim(job.id) != nil)
             }
 
             await authority.dropResearcherRole()
             let disclosures = try await Self.disclosures(on: sql)
-            for endpoint in alreadyReady ? [path, foreground] : [path] {
+            for endpoint in [path, foreground] {
                 let response = try await app.sendRequest(.POST, endpoint) { $0.bearerAuth(token) }
                 #expect(response.status == .forbidden)
             }
