@@ -19,6 +19,7 @@ until this tool has finished:
                      delete and disable the recorded accounts again.
     reconcile        Settle the work that the database holds as open and record the
                      generation. Also the last step of a first setup and of a reset.
+                     Its audit event names the operator and the records of the procedure.
     verify           Check the generation, the sessions, the archives, the backups and that
                      each recovery reached the end of its archive, and
                      write the data authority record that an activation requires. Before
@@ -80,6 +81,10 @@ RECOVERED = re.compile(r"last completed transaction was at log time ([0-9]{4}-[0
 RECOVERY_END_QUERY = """SELECT json_build_object('timeline', timeline_id, 'segment_size', bytes_per_wal_segment, 'history',
   pg_read_file('pg_wal/' || lpad(upper(to_hex(timeline_id)), 8, '0') || '.history'))
   FROM pg_control_checkpoint(), pg_control_init()"""
+# The one audit event that `restore reconcile` writes for a generation: who ran it, and its counts and operator records.
+AUDIT_QUERY = """SELECT json_agg(json_build_object('operator', initiator_subject, 'result', target_version))
+  FROM audit_events WHERE action = 'restore.reconciled' AND target_id = '{}'"""
+AUDITED = re.compile(r"erased-jobs/([0-9]+)/settled-reservations/([0-9]+)/records/([a-z=0-9,-]+)")
 HISTORY_ENTRY = re.compile(r"([1-9][0-9]*)\t([0-9A-F]{1,8})/([0-9A-F]{1,8})\t(.+)")
 # PostgreSQL's reason in the history file for a recovery that replayed everything it found.
 NO_TARGET = "no recovery target specified"
@@ -143,11 +148,11 @@ def now() -> str:
 class Records:
     """The operator's private directory of one archive generation."""
 
-    def __init__(self, path: Path, environment: str, generation: str | None):
+    def __init__(self, path: Path, environment: str, generation: str | None, operator: str | None = None):
         metadata = path.lstat()
         require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == os.getuid() and not metadata.st_mode & 0o077,
                 "The records directory must be a private directory owned by the operator.")
-        self.path = path
+        self.path, self.operator = path, operator
         self.identity = {"environment": environment, "archive_generation": generation}
 
     def read(self, step: str) -> dict | None:
@@ -164,16 +169,25 @@ class Records:
         return value
 
     def write(self, step: str, **values) -> dict:
-        record = {**self.identity, "recorded_at": now(), **values}
+        record = {**values, **self.identity, "operator": self.operator, "recorded_at": now()}
         self.replace(step, record)
         return record
 
     def replace(self, step: str, record: dict) -> Path:
-        """Replace the record atomically and durably with mode 0600."""
+        return self.save(step, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode())
+
+    def retain(self, name: str, content: bytes) -> str:
+        """Keep the record under its digest, because a repeated step replaces the original."""
+        digest = hashlib.sha256(content).hexdigest()
+        self.save(f"audited-{name}-{digest}", content)
+        return digest
+
+    def save(self, step: str, content: bytes) -> Path:
+        """Replace the file atomically and durably with mode 0600."""
         descriptor, temporary = tempfile.mkstemp(dir=self.path, prefix=f".{step}.")
         try:
-            with os.fdopen(descriptor, "w") as stream:
-                stream.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path / f"{step}.json")
@@ -192,7 +206,7 @@ class Context:
     """The verified cluster and the generation that the infrastructure applied."""
 
     def __init__(self, environment: str, records: Path, step: str):
-        self.account, _ = reset.require_cluster(environment)
+        self.account, _, operator = reset.require_cluster(environment)
         self.outputs, _ = reset.applied_state(self.account, environment)
         require(self.outputs.get("runtime_enabled") is True and self.outputs.get("runtime_access_fenced") is False,
                 "The tool requires the enabled runtime with open access.")
@@ -203,7 +217,7 @@ class Context:
         except ValueError as error:
             raise Refusal(str(error)) from None
         self.names = archive_generation.names(self.generation)
-        self.records = Records(records, environment, self.generation)
+        self.records = Records(records, environment, self.generation, operator)
 
     def empty(self, prefix: str) -> bool:
         return reset.empty_prefix(self.outputs["backup_bucket"], self.account, prefix)
@@ -495,7 +509,7 @@ def close(context: Context, arguments) -> None:
     kubectl("patch", "configmap", CONFIG, "--namespace", NAMESPACE, "--type", "merge",
             "--patch", json.dumps({"data": {VARIABLE: context.generation}}))
     require(configured_generation() == context.generation, "The server configuration did not keep the new generation.")
-    context.records.write("close", **{key: value for key, value in record.items() if key != "recorded_at"} | {
+    context.records.write("close", **record | {
         "phase": "closed", "sign_in_record": context.records.read("sign-in-record") is not None})
     print(f"Closed. The server serves only generation {context.generation}, which no database holds.")
 
@@ -955,13 +969,14 @@ def operator_template() -> dict:
     return template
 
 
-def reconcile_template() -> dict:
+def reconcile_template(operator: str, records: str) -> dict:
     """The operator Job's schema container, whose login owns the tables, with the reconcile command."""
     template = operator_template()
     spec = template["spec"]
     containers = [container for container in spec.pop("initContainers", []) if container["name"] == "initialize-schema"]
     require(len(containers) == 1, "The database operator Job has no schema container.")
-    containers[0].update(name="reconcile", command=["./TroveServer", "restore", "reconcile"])
+    containers[0].update(name="reconcile", command=[
+        "./TroveServer", "restore", "reconcile", "--operator", operator, "--records", records])
     template["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"] = "reconcile"
     containers[0]["env"].append({"name": VARIABLE, "valueFrom": {"configMapKeyRef": {"name": CONFIG, "key": VARIABLE}}})
     spec["containers"] = containers
@@ -977,7 +992,31 @@ def wait_for_no_sessions(wait_seconds: float = 300) -> None:
         time.sleep(5)
 
 
-def reconcile(context: Context, _arguments) -> None:
+def procedure_records(context: Context, closed: dict | None, reset_record: Path | None) -> dict[str, Path]:
+    """The records that describe what led to this reconcile: of the restore, of the reset, or of the empty first setup."""
+    if closed is not None:
+        require(reset_record is None, "A restore has no reset record.")
+        steps = [step for step in ("close", "restore", "sign-in-record", "sign-in-reset") if context.records.read(step) is not None]
+    elif reset_record is not None:
+        reset_uids(context, reset_record)
+        return {"reset": reset_record}
+    else:
+        proof = context.records.read("data-authority")
+        require(proof is not None and proof["mode"] == "fresh-empty", "After a reset, pass its inventory record as --reset-record. "
+                "In a first setup, use the records directory in which verify proved that the databases are empty.")
+        steps = ["data-authority"]
+    return {step: context.records.path / f"{step}.json" for step in steps}
+
+
+def audited(context: Context) -> tuple[str, re.Match]:
+    """The operator and the result in the generation's audit event. A repeated run finds the event of the first one."""
+    events = json.loads(query(cluster("trove-db"), AUDIT_QUERY.format(context.generation)).strip() or "null") or []
+    result = AUDITED.fullmatch(events[0]["result"] or "") if len(events) == 1 else None
+    require(result and events[0]["operator"], "The database has no audit event of this reconcile with its operator and records.")
+    return events[0]["operator"], result
+
+
+def reconcile(context: Context, arguments) -> None:
     """Run `TroveServer restore reconcile` while no server and no cleanup has a session on the database."""
     closed, record, databases = context.records.read("close"), context.records.read("reconcile"), {}
     if closed is not None:
@@ -997,27 +1036,32 @@ def reconcile(context: Context, _arguments) -> None:
             require(archive_server(live) == context.names["trove-db"] and archives(live) and not restored(live, "trove-db", context),
                     "The database is not a new one that archives under this generation. A lost or restored database needs close and restore.")
             operator_job()
+    unsettled = record is None or record["phase"] == "stopped"
+    paths = procedure_records(context, closed, arguments.reset_record) if unsettled else {}
+    if closed is None and unsettled:
+        if record is None:
             record = context.records.write("reconcile", phase="stopped", before=running_state())
-        if record["phase"] == "stopped":
-            stop()
-    if record is None or record["phase"] == "stopped":
+        stop()
+    if unsettled:
         require(not pods(SERVER, CLEANUP), "The server or the artifact cleanup still runs.")
         # A restored database needs the grants and secrets of this deployment, and one whose Job failed may lack its schema.
         if "trove-db" in databases or not condition(operator_job(), "Complete"):
             run_job(operator_template(), DATABASE_OPERATOR + "-restore")
         wait_for_no_sessions()
-        log = run_job(reconcile_template(), "trove-restore-reconcile")
-        summary = re.search(rf"^Restore reconciled: database generation {context.generation}, ([0-9]+) authoring jobs erased, "
-                            r"([0-9]+) inference reservations settled\.$", log, re.MULTILINE)
-        require(summary and stored_generation() == context.generation, "The database does not hold the configured generation.")
+        digests = {name: context.records.retain(name, path.read_bytes()) for name, path in paths.items()}
+        records = ",".join(f"{name}={digest}" for name, digest in sorted(digests.items()))
+        run_job(reconcile_template(context.records.operator, records), "trove-restore-reconcile")
+        require(stored_generation() == context.generation, "The database does not hold the configured generation.")
+        operator, result = audited(context)
         before = record["before"] if record else None
-        print(summary[0])
-        record = context.records.write("reconcile", phase="reconciled", released=False, before=before, erased_jobs=int(summary[1]),
-                                       settled_reservations=int(summary[2]))
+        print(f"Restore reconciled: database generation {context.generation}, {result[1]} authoring jobs erased, {result[2]} "
+              f"inference reservations settled. The audit event names {operator} and the records {result[3]}.")
+        record = context.records.write("reconcile", phase="reconciled", released=False, before=before, erased_jobs=int(result[1]),
+                                       settled_reservations=int(result[2]), audit={"operator": operator, "records": result[3]})
     require(stored_generation() == context.generation, "The database lost its reconciled generation.")
     if closed is None and not record["released"]:
         release(record["before"])
-        context.records.write("reconcile", **{key: value for key, value in record.items() if key != "recorded_at"} | {"released": True})
+        context.records.write("reconcile", **record | {"released": True})
 
 
 # Verification and opening
@@ -1228,7 +1272,8 @@ def main(argv=None) -> int:
     for name in ("close", "sign-in-reset"):
         step[name].add_argument("--without-sign-in-record", action="store_true",
                                 help="continue without usable accounts; deletions and disables after the restored time are lost")
-    step["verify"].add_argument("--reset-record", type=Path, help="after a reset, the inventory record of reset_aws_database.py")
+    for name in ("reconcile", "verify"):
+        step[name].add_argument("--reset-record", type=Path, help="after a reset, the inventory record of reset_aws_database.py")
     step["verify"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed end of a recovery")
     step["restore"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed deletion or end of a recovery")
     step["side-restore"].add_argument("--confirm", metavar="TOKEN", help="the token of the printed deletion")

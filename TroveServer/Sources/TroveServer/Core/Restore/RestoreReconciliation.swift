@@ -34,7 +34,14 @@ enum RestoreReconciliation {
     /// Runs as the owner of the schema in one transaction. A database that already holds `generation` stays unchanged, so a
     /// repeated run never erases the work of a reconciled database in service. Any other database stays unchanged while a
     /// runtime login is connected to it.
-    static func run(_ generation: DatabaseGeneration, on database: any Database, auditContext: AuditEvent.Context) async throws -> Outcome {
+    ///
+    /// Only the platform event names `restoreOperator`. The events of the erased jobs belong to studies, whose teams read them.
+    static func run(
+        _ generation: DatabaseGeneration,
+        on database: any Database,
+        auditContext: AuditEvent.Context,
+        operatedBy restoreOperator: RestoreOperator? = nil
+    ) async throws -> Outcome {
         guard database is any PostgresDatabase else { throw DatabaseInitialization.Failure.postgresRequired }
         // A server on a reconciled database never waits for a repeated run. The read stays outside the transaction, where its
         // lock would let two runs deadlock.
@@ -60,21 +67,23 @@ enum RestoreReconciliation {
                 outcome.erasedJobs += erased
             } while erased > 0
             outcome.settledReservations = try await HostedAuthoringUsage.settleOpenReservations(on: transaction)
-            try await AuditRepository.recordMutation(
-                .init(
-                    context: auditContext,
-                    action: .restoreReconciled,
-                    scope: .platform,
-                    target: .init(id: generation.id, version: "erased-jobs/\(outcome.erasedJobs)/settled-reservations/\(outcome.settledReservations)")
-                ),
-                on: transaction
-            )
+            try await AuditRepository.recordMutation(event(generation, outcome, restoreOperator, context: auditContext), on: transaction)
             try await sql.raw("DELETE FROM database_generation").run()
             try await sql.raw("INSERT INTO database_generation (id) VALUES (\(bind: generation.id))").run()
             return outcome
         }
         try await generation.requireStored(on: database)
         return outcome
+    }
+
+    static func event(
+        _ generation: DatabaseGeneration, _ outcome: Outcome, _ restoreOperator: RestoreOperator?, context: AuditEvent.Context
+    ) -> AuditEvent {
+        var context = context
+        context.initiator = restoreOperator?.actor
+        let counts = "erased-jobs/\(outcome.erasedJobs)/settled-reservations/\(outcome.settledReservations)"
+        let version = restoreOperator.map { "\(counts)/records/\($0.records)" } ?? counts
+        return .init(context: context, action: .restoreReconciled, scope: .platform, target: .init(id: generation.id, version: version))
     }
 
     /// Counts the sessions of the runtime logins on this database. These logins are the ones the operator granted access to

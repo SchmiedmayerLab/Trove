@@ -32,6 +32,7 @@ SOURCE = "11111111-1111-4111-8111-111111111111"
 TARGET = "22222222-2222-4222-8222-222222222222"
 SITE = {"account": ACCOUNT, "environment": "dev", "region": "us-west-2", "hostname": "trove.example.org"}
 OTHER = "33333333-3333-4333-8333-333333333333"
+OPERATOR, COLLEAGUE = (f"arn:aws:sts::{ACCOUNT}:assumed-role/trove-dev-deployer/{name}" for name in ("operator", "colleague"))
 ROLE = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-db-side-restore"
 KEPT, DISABLED, DELETED, NEW = (f"{digit * 8}-aaaa-4aaa-8aaa-{digit * 12}" for digit in "cdef")
 CLOCK = 1766400000
@@ -113,7 +114,8 @@ class World:
                 "initContainers": [{"name": "initialize-schema", "command": ["./TroveServer", "migrate"], "env": []}],
                 "containers": [{"name": "grants"}]}}}}}
         self.job_fails = False
-        self.reconcile_line = True
+        # The operator and result of the audit event that the reconcile of a generation wrote.
+        self.audits = {}
         self.answers = {TABLES: "0", SESSIONS: "0", "SELECT last_failed_time": "t"}
         self.backup_phase = "completed"
         self.backups = []
@@ -220,14 +222,14 @@ class World:
         container = document["spec"]["template"]["spec"]["containers"][0]
         log = "done"
         if name.startswith("trove-restore-reconcile"):
-            assert container["command"] == ["./TroveServer", "restore", "reconcile"]
+            *command, operator, option, records = container["command"]
+            assert command == ["./TroveServer", "restore", "reconcile", "--operator"] and option == "--records"
             assert container["env"][-1]["name"] == "TROVE_DATABASE_GENERATION"
             assert not self.replicas["trove-server"]
             generation = self.config["TROVE_DATABASE_GENERATION"]
-            if not self.job_fails:
+            if not self.job_fails and self.row != generation:
                 self.row = generation
-            log = (f"Restore reconciled: database generation {generation}, 2 authoring jobs erased, 3 inference reservations "
-                   "settled.") if self.reconcile_line else "nothing"
+                self.audits[generation] = {"operator": operator, "result": f"erased-jobs/2/settled-reservations/3/records/{records}"}
         self.jobs[name] = {"log": log, "status": complete("Failed" if self.job_fails else "Complete")}
         self.events.append(f"job {name.removesuffix('-x')}")
         return json.dumps({"metadata": {"name": name}})
@@ -236,6 +238,10 @@ class World:
         statement, name = arguments[-1], arguments[3].removeprefix("pod/").removesuffix("-1")
         if statement == "SELECT id FROM database_generation":
             return f"{self.row or ''}\n"
+        if generation := next((item for item in self.audits if statement == recover.AUDIT_QUERY.format(item)), None):
+            return json.dumps([self.audits[generation]]) + "\n"
+        if statement.startswith("SELECT json_agg"):
+            return "\n"
         if statement == "SELECT system_identifier FROM pg_control_system()":
             return self.answers.get("system", self.clusters[name]["status"]["systemID"]) + "\n"
         if statement == recover.RECOVERY_END_QUERY:
@@ -324,7 +330,7 @@ class RecoverTests(unittest.TestCase):
             "runtime_enabled": True, "runtime_access_fenced": False, "archive_generation": TARGET, "region": SITE["region"],
             "hostname": SITE["hostname"], "recovery_policy": {"mode": "bounded", "window_days": 14},
             "backup_bucket": "backups", "artifact_bucket": "artifacts", "trove_db_side_restore_role_arn": ROLE}
-        self.clock = float(CLOCK)
+        self.clock, self.operator = float(CLOCK), OPERATOR
 
         def sleep(seconds):
             self.clock += seconds
@@ -341,7 +347,7 @@ class RecoverTests(unittest.TestCase):
                     archive.startswith(prefix) for archive in world.archives)),
                 (recover.reset, "aws", world.aws), (recover.reset, "ebs_volume_exists", lambda *_: True),
                 (recover.reset, "delete_ebs_volume", lambda volume: world.events.append(f"delete {volume}")),
-                (recover.reset, "require_cluster", lambda _environment: (ACCOUNT, "https://eks.example")),
+                (recover.reset, "require_cluster", lambda _environment: (ACCOUNT, "https://eks.example", self.operator)),
                 (recover.reset, "applied_state", lambda *_: (self.outputs, {})),
                 (recover.set_aws_revision, "Kubectl", root), (recover.set_aws_revision, "restart", lambda _application: {}),
                 (recover, "subprocess", SimpleNamespace(run=world.logs, TimeoutExpired=subprocess.TimeoutExpired)), (recover.time, "sleep", sleep),
@@ -824,7 +830,7 @@ class RecoverTests(unittest.TestCase):
     def test_the_jobs_of_a_restore_get_the_role_credentials_only_where_they_are_used(self):
         world = World()
         with patch.object(recover, "get", world.get):
-            pods = [recover.operator_template(), recover.reconcile_template()]
+            pods = [recover.operator_template(), recover.reconcile_template(OPERATOR, f"reset={'a' * 64}")]
         for pod, containers in zip(pods, ("initialize-schema,grants", "reconcile")):
             self.assertEqual(pod["metadata"], {"labels": {"app": recover.DATABASE_OPERATOR},
                                                "annotations": {"eks.amazonaws.com/skip-containers": containers}})
@@ -864,14 +870,80 @@ class RecoverTests(unittest.TestCase):
         self.restored()
         self.world.job_fails = True
         self.step("reconcile", fails="failed")
-        self.world.job_fails, self.world.reconcile_line = False, False
-        self.step("reconcile", fails="does not hold the configured generation")
+        self.world.job_fails = False
+        with patch.object(self.world, "query", lambda arguments, query=self.world.query: "\n" if arguments[-1] == (
+                "SELECT id FROM database_generation") else query(arguments)):
+            self.step("reconcile", fails="does not hold the configured generation")
+        event = self.world.audits[TARGET]
+        for change in ({"operator": None}, {"result": None}, {"result": "erased-jobs/2/settled-reservations/3"}):
+            with patch.dict(event, change):
+                self.step("reconcile", fails="no audit event of this reconcile")
+        with patch.dict(self.world.audits, clear=True):
+            self.step("reconcile", fails="no audit event of this reconcile")
         self.assertFalse((self.records / "reconcile.json").exists())
+
+    def audited(self, *names):
+        """The audit event names the operator and a retained copy of exactly these records."""
+        event = self.world.audits[TARGET]
+        records = dict(entry.split("=") for entry in event["result"].split("/")[-1].split(","))
+        self.assertEqual(list(records), list(names))
+        for name, digest in records.items():
+            path = self.records / f"audited-{name}-{digest}.json"
+            self.assertEqual((hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o777), (digest, 0o600))
+        self.assertEqual(self.record("reconcile")["audit"], {"operator": event["operator"], "records": event["result"].split("/")[-1]})
+        return event["operator"], {name: self.record(f"audited-{name}-{digest}") for name, digest in records.items()}
+
+    def test_the_audit_event_names_the_operator_and_the_records_of_a_restore(self):
+        self.operator = COLLEAGUE
+        self.restored("both")
+        self.operator = OPERATOR
+        self.step("sign-in-reset")
+        reset_record = self.record("sign-in-reset")
+        self.unchanged("reconcile", "--reset-record", str(self.records / "reset.json"), fails="A restore has no reset record")
+        self.step("reconcile")
+        operator, records = self.audited("close", "restore", "sign-in-record", "sign-in-reset")
+        # Each record names who performed its step.
+        self.assertEqual((operator, records["restore"]["operator"], records["sign-in-reset"]["operator"]), (OPERATOR, COLLEAGUE, OPERATOR))
+        # A repeated step replaces its record, and the audit event still names a retained one.
+        self.clock += 1
+        self.operator = COLLEAGUE
+        self.step("sign-in-reset")
+        self.assertNotEqual(self.record("sign-in-reset"), reset_record)
+        self.assertEqual(self.audited("close", "restore", "sign-in-record", "sign-in-reset")[1]["sign-in-reset"], reset_record)
+
+    def test_a_repeated_reconcile_reports_the_first_audit_event(self):
+        self.restored()
+        with patch.object(recover, "audited", side_effect=RuntimeError("connection lost")):
+            self.step("reconcile", fails="connection lost")
+        self.operator = COLLEAGUE
+        self.step("reconcile")
+        self.assertEqual(self.audited("close", "restore")[0], OPERATOR)
+        self.assertEqual(self.record("reconcile")["erased_jobs"], 2)
+
+    def test_reconcile_of_a_new_database_requires_the_records_that_led_to_it(self):
+        self.first_setup()
+        proof = self.records / "data-authority.json"
+        proof.unlink()
+        self.unchanged("reconcile", fails="pass its inventory record as --reset-record")
+        proof.write_text(json.dumps({"environment": "dev", "archive_generation": TARGET, "mode": "retained-restored"}))
+        self.unchanged("reconcile", fails="pass its inventory record as --reset-record")
+        path = self.reset_record(deleted=None)
+        self.unchanged("reconcile", "--reset-record", str(path), fails="shows no completed deletion")
+        self.step("reconcile", "--reset-record", str(self.reset_record()))
+        self.assertEqual(self.audited("reset")[0], OPERATOR)
+
+    def reset_record(self, **changes):
+        path = self.records / "reset.json"
+        path.write_text(json.dumps({"kind": "new-generation", "account": ACCOUNT, "environment": "dev", "archive_generation": TARGET,
+                                    "keycloak_db_uid": "uid-keycloak-db", "deleted": {"revision": "a" * 40}} | changes))
+        return path
 
     def first_setup(self):
         for name, live in self.world.clusters.items():
             live["spec"]["plugins"][0]["parameters"]["serverName"] = f"{name}-{TARGET}"
         self.world.row, self.world.config["TROVE_DATABASE_GENERATION"] = None, TARGET
+        (self.records / "data-authority.json").write_text(
+            json.dumps({"environment": "dev", "archive_generation": TARGET, "mode": "fresh-empty"}))
 
     def test_reconcile_of_a_new_database_stops_and_starts_the_server_itself(self):
         self.first_setup()
@@ -906,7 +978,7 @@ class RecoverTests(unittest.TestCase):
                                (live["spec"]["plugins"][0]["parameters"], {"serverName": f"trove-db-{SOURCE}"})):
             with self.subTest(change=change), patch.dict(values, change):
                 self.unchanged("reconcile", fails="needs close and restore")
-        self.assertEqual((self.world.row, list(self.records.iterdir())), (None, []))
+        self.assertEqual((self.world.row, [path.name for path in self.records.iterdir()]), (None, ["data-authority.json"]))
 
     def test_reconcile_without_a_restore_refuses_other_data(self):
         self.unchanged("reconcile", fails="Apply the cluster stage")
@@ -1474,6 +1546,7 @@ class RecoverTests(unittest.TestCase):
 
     def test_verify_of_a_first_setup_requires_empty_databases(self):
         self.first_setup()
+        (self.records / "data-authority.json").unlink()
         self.unchanged("verify", fails="runs")
         self.world.pods = {name: [] for name in self.world.pods}
         with patch.dict(self.world.answers, {TABLES: "1"}):
@@ -1504,11 +1577,10 @@ class RecoverTests(unittest.TestCase):
 
     def test_verify_of_a_reset_requires_the_keycloak_database_that_it_kept(self):
         self.first_setup()
-        self.step("reconcile")
+        path = self.reset_record()
+        record = json.loads(path.read_text())
+        self.step("reconcile", "--reset-record", str(path))
         self.world.start_generation(TARGET, 0)
-        path = self.records / "reset.json"
-        record = {"kind": "new-generation", "account": ACCOUNT, "environment": "dev", "archive_generation": TARGET,
-                  "keycloak_db_uid": "uid-keycloak-db", "deleted": {"revision": "a" * 40}}
         self.unchanged("verify", fails="--reset-record")
         for change in ({"deleted": None}, {"archive_generation": SOURCE}, {"keycloak_db_uid": None}, {"account": "0" * 12}):
             path.write_text(json.dumps(record | change))

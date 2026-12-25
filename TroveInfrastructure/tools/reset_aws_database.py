@@ -116,25 +116,25 @@ def bucket(value: str, kind: str, environment: str = ENVIRONMENT) -> str:
     return value
 
 
-def require_development(environment: str) -> tuple[str, str]:
+def require_development(environment: str) -> tuple[str, str, str]:
     """Refuse anything but the dev environment's cluster with the dev provisioning role."""
     if environment != ENVIRONMENT:
         raise RuntimeError(f"the reset deletes data and runs only in the {ENVIRONMENT} environment")
     return require_cluster(environment)
 
 
-def require_cluster(environment: str) -> tuple[str, str]:
-    """The account and endpoint of the environment's cluster, with its provisioning role and kubeconfig."""
+def require_cluster(environment: str) -> tuple[str, str, str]:
+    """The account and endpoint of the environment's cluster and the caller's ARN, with its provisioning role and kubeconfig."""
     name = f"trove-{environment}"
     identity = json.loads(aws("sts", "get-caller-identity"))
-    role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[^/]+", identity.get("Arn", ""))
+    role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[A-Za-z0-9_+=,.@-]{{2,64}}", identity.get("Arn", ""))
     if role is None:
         raise RuntimeError(f"use the provisioning role {name}-deployer")
     endpoint = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]["endpoint"]
     server = kubectl("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}").strip()
     if server != endpoint:
         raise RuntimeError(f"the kubeconfig's cluster is not {name}")
-    return role.group(1), endpoint
+    return role.group(1), endpoint, role.group()
 
 
 def applied_state(account: str, environment: str = ENVIRONMENT) -> tuple[dict, dict]:
@@ -587,7 +587,7 @@ def main() -> None:
         revision, digests, validator_identity = set_aws_revision.candidate(arguments.candidate)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
-    account, endpoint = require_development(arguments.environment)
+    account, endpoint, operator = require_development(arguments.environment)
     try:
         artifact_bucket = bucket(arguments.artifact_bucket, "artifacts")
         backup_bucket = None if arguments.no_backups else bucket(arguments.backup_bucket, "backups")
@@ -621,7 +621,7 @@ def main() -> None:
         print("Nothing was changed. Run again with --yes to delete these and deploy the new commit.")
         return
     if arguments.new_generation:
-        new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found,
+        new_generation_reset(arguments, account, endpoint, operator, artifact_bucket, backup_bucket, found,
                              (revision, digests, validator_identity))
         return
     policy = stop_automated_sync()
@@ -640,7 +640,7 @@ def main() -> None:
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
 
 
-def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found, candidate) -> None:
+def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket, backup_bucket, found, candidate) -> None:
     """Delete the earlier generation's database with sync paused, then finish after the cluster stage.
 
     The cluster stage turns automated sync on again, and its sync moves both
@@ -664,8 +664,8 @@ def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_b
         # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
         delete_data(found)
         root.patch(set_aws_revision.patch(revision, digests, validator_identity))
-        record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "recorded_at": time.strftime(
-            "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "operator": operator,
+                             "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         replace_record(Path(arguments.inventory), record)
         print(f"Set root-aws to {revision} with automated sync paused. Apply the cluster stage with the new "
               "archive generation, then run the reset again with --yes to finish.")
@@ -681,8 +681,8 @@ def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_b
         print("Turned automated sync of root-aws on again.")
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
     start_generation(arguments.new_generation, arguments.generation_wait_seconds)
-    print("Run recover_aws_environment.py reconcile next, then verify with this record as --reset-record; the server "
-          "starts only on a reconciled database.")
+    print("Run recover_aws_environment.py reconcile next, then verify, both with this record as --reset-record; the "
+          "server starts only on a reconciled database.")
 
 
 if __name__ == "__main__":

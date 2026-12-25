@@ -1189,7 +1189,7 @@ An operator chooses the UUID, for example with `uuidgen | tr A-F a-f`. These ste
 
 A [first setup](#planning-and-applying), a [reset](#development-database-reset) and a [restore](#replacing-a-cluster) each take a generation of their own, and no archive is ever written by two databases. The setup command does not change the infrastructure of an active runtime. For a reset or a restore, set the generation in the variable files of both roots and in the descriptor, and apply both stages with [`tofu-operator.sh`](aws/account/tofu-operator.sh).
 
-In a first setup, run `verify` in the closed state, after the last certificate stage. It proves that the databases are empty, which nothing can prove any more once Keycloak has started and created its tables. Set `database_evidence` in the descriptor to the path and SHA-256 that it prints; without it the setup command stops before the `cluster` stage of a closed site. Then run the `cluster` stage without activation evidence and `reconcile` in the internal state. Write the activation record and run the `cluster` stage again. `reconcile` stops the server and the artifact cleanup, holds automated sync for its duration and starts again what ran before. Give both commands the same records directory, and use another one for every generation:
+In a first setup, run `verify` in the closed state, after the last certificate stage. It proves that the databases are empty, which nothing can prove any more once Keycloak has started and created its tables. Set `database_evidence` in the descriptor to the path and SHA-256 that it prints; without it the setup command stops before the `cluster` stage of a closed site. Then run the `cluster` stage without activation evidence and `reconcile` in the internal state. Write the activation record and run the `cluster` stage again. `reconcile` stops the server and the artifact cleanup, holds automated sync for its duration and starts again what ran before. Give both commands the same records directory, and use another one for every generation. `reconcile` requires the record of the empty databases that `verify` wrote there:
 
 ```bash
 recover() {
@@ -1200,6 +1200,8 @@ install -d -m 700 "$RECORDS"
 recover verify
 recover reconcile
 ```
+
+`reconcile` writes one `restore.reconciled` audit event per generation into the Trove database. The event names the role session that AWS reports for the operator's credentials, `arn:aws:sts::ACCOUNT:assumed-role/ROLE/SESSION`, and the SHA-256 digests of the records of the procedure: those of `close`, `restore` and the sign-in steps after a restore, the inventory record after a reset, or the record of the empty databases in a first setup. It keeps a copy of each as `audited-NAME-DIGEST.json` in the records directory, because a repeated step replaces the original. Every record also names the session that ran its step. `aws-operator.sh` names a session after the IAM user whose access key is stored, so the event identifies that user; it identifies a person only when each person has an own IAM user. Retain the records directory for as long as the audit history.
 
 The commands run from `TroveInfrastructure/aws/account` in the checkout whose `terraform/aws` is initialized. They require open runtime access and a Python environment with PyYAML. With disposable recovery a first setup needs only `verify`.
 
@@ -1665,7 +1667,7 @@ reset() {
 3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, checks the inventory again, deletes the database and the artifacts, and sets the new revision.
 4. Apply the cluster stage with the new generation. Remove `trove-db` from `recovery_bootstrap` when an earlier restore set it, because the database would otherwise be created from the earlier archive.
 5. Run `reset --inventory reset.json --yes` again. It turns automated sync on, waits for both databases under their new names and starts a base backup of each.
-6. Run `recover reconcile` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.
+6. Run `recover reconcile --reset-record reset.json` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.
 7. Run the Deploy workflow again to verify the new commit.
 
 When step 4 leaves the site [closed](#archive-generations), for example because it also changes the certificate configuration, its plan needs `--close-public-access`. Then complete the certificate stages, set `database_evidence` in the descriptor to `reset.json` and run the `cluster` stage without activation evidence before step 5. The second part of the reset, `reconcile` and `verify` need the server configuration, which the closed site does not have. After step 6, run the `cluster` stage with the evidence.

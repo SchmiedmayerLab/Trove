@@ -660,7 +660,8 @@ class ResetTests(unittest.TestCase):
             self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
             self.assertEqual(final["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"],
                              {"prune": True, "selfHeal": True, "enabled": True})
-            self.assertEqual(json.loads(record.read_text())["deleted"]["revision"], REVISION)
+            deleted = json.loads(record.read_text())["deleted"]
+            self.assertEqual((deleted["revision"], deleted["operator"]), (REVISION, ROLE))
             self.assertEqual([(item["kind"], item["spec"]["cluster"]["name"], item["metadata"]["name"]) for item in final["created"]],
                              [("Backup", name, f"{name}-{GENERATION[:8]}-{index}") for index, name in enumerate(("trove-db", "keycloak-db"))])
             self.assertIn("reconcile next", result.stdout)

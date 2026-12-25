@@ -59,7 +59,7 @@ extension AuditEvent.Context {
         )
     }
 
-    /// The database operator's `restore reconcile` command is the actor; no person initiates it.
+    /// The database operator's `restore reconcile` command is the actor. `RestoreOperator` names who initiated it.
     static func restoreReconciliation(configuration: AuditConfiguration? = nil) -> Self {
         .init(
             actor: .init(issuer: "urn:trove:system", subject: "restore-reconciliation"),

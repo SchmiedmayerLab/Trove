@@ -289,6 +289,8 @@ extension AuditEvent {
         case .inferencePlatformDefaultChanged: 242
         // The previous and new name and icon of a team as JSON: two names of 100 scalars, escaped, and two icons.
         case .teamSettingsChanged: 2048
+        // Two counts, and the names and digests of up to eight operator records.
+        case .restoreReconciled: 1024
         default: 128
         }
         let actors = [context.actor] + (context.initiator.map { [$0] } ?? [])
