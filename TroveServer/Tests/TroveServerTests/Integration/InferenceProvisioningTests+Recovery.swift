@@ -25,10 +25,12 @@ extension InferenceProvisioningTests {
         /// The next writes that are stored but whose response is lost.
         let lostResponses = Mutex(0)
         let locates = Mutex(0)
-        /// Runs once when the next write is answered, after it was stored.
+        /// Runs once when the next write is answered, after it was stored or refused.
         let beforeNextWriteAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Runs once when the next read is answered.
         let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
+        /// Runs once when the next lookup is answered, after the store looked.
+        let beforeNextLocateAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
         /// Whether the next write is refused without an effect.
         let refusesNextWrite = Mutex(false)
 
@@ -40,7 +42,10 @@ extension InferenceProvisioningTests {
                 let version = attempt.uuidString.lowercased()
                 return {
                     guard !self.takeRefusal() else {
-                        return .init(response: { throw ManagedCredentialVault.Failure.rejected("ThrottlingException") }, cancel: {})
+                        return .init(response: {
+                            try await self.runHook(self.beforeNextWriteAnswer)
+                            throw ManagedCredentialVault.Failure.rejected("ThrottlingException")
+                        }, cancel: {})
                     }
                     guard self.names.withLock({ $0.insert(name).inserted }) || ownedSecretARN != nil else {
                         return .init(response: { throw ManagedCredentialVault.Failure.rejected("ResourceExistsException") }, cancel: {})
@@ -51,7 +56,7 @@ extension InferenceProvisioningTests {
                         return remaining > 0
                     }
                     return .init(response: {
-                        try await self.runWriteHook()
+                        try await self.runHook(self.beforeNextWriteAnswer)
                         guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
                         return .init(resource: resource.name, version: version, secretARN: arn)
                     }, cancel: {})
@@ -59,7 +64,7 @@ extension InferenceProvisioningTests {
             } prepareRead: { reference in
                 {
                     .init(response: {
-                        try await self.runReadHook()
+                        try await self.runHook(self.beforeNextReadAnswer)
                         guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
                             throw ManagedCredentialVault.Failure.unavailable
                         }
@@ -70,8 +75,10 @@ extension InferenceProvisioningTests {
                 {
                     self.locates.withLock { $0 += 1 }
                     let version = attempt.uuidString.lowercased()
+                    let found = self.versions.withLock { $0[version] != nil }
                     return .init(response: {
-                        guard self.versions.withLock({ $0[version] }) != nil else {
+                        try await self.runHook(self.beforeNextLocateAnswer)
+                        guard found else {
                             throw ManagedCredentialVault.Failure.rejected("ResourceNotFoundException")
                         }
                         return .init(resource: resource.name, version: version, secretARN: arn)
@@ -87,16 +94,8 @@ extension InferenceProvisioningTests {
             }
         }
 
-        private func runWriteHook() async throws {
-            let hook = beforeNextWriteAnswer.withLock { hook in
-                defer { hook = nil }
-                return hook
-            }
-            try await hook?()
-        }
-
-        private func runReadHook() async throws {
-            let hook = beforeNextReadAnswer.withLock { hook in
+        private func runHook(_ next: borrowing Mutex<(@Sendable () async throws -> Void)?>) async throws {
+            let hook = next.withLock { hook in
                 defer { hook = nil }
                 return hook
             }
@@ -139,7 +138,8 @@ extension InferenceProvisioningTests {
             routes: [registration],
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: [Data("gateway".utf8): route]),
             readCredential: readCredential,
-            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment)
+            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment),
+            longestWrite: .zero
         )
     }
 
@@ -176,6 +176,9 @@ extension InferenceProvisioningTests {
             store.removeAll()
             let second = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(second.credentials == [.unconfirmed])
+            // Only the second lookup, after the longest write, is final.
+            #expect(store.locates.withLock { $0 } == 2)
+            #expect(store.versions.withLock { $0.isEmpty })
             #expect(provider.reads.withLock { $0 } == 1)
         }
     }

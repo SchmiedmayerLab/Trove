@@ -77,7 +77,9 @@ extension InferenceProvisioningTests {
                 "ARN": Self.arn(of: name, account: account), "Name": name, "VersionId": version
             ]
             if operation == "GetSecretValue" {
-                receipt["SecretBinary"] = try #require(versions.withLock { $0[version] })
+                let stored = versions.withLock { $0[version] }
+                let binary: String = try #require(stored)
+                receipt["SecretBinary"] = binary
             }
             return try JSONEncoder().encode(receipt)
         }
@@ -92,21 +94,42 @@ extension InferenceProvisioningTests {
         try await Self.withApp { app in
             let aws = SecretsManagerStandIn()
             aws.nextAnswer.withLock { $0 = (.internalServerError, #"{"__type":"InternalServiceError"}"#) }
-            #expect(try await Self.provisioning(aws, on: app).run().credentials == [.unconfirmed])
+            let report = try await Self.provisioning(aws, on: app).run()
+            #expect(report.credentials == [.unconfirmed])
 
             // A receipt from another account is not the credential's secret: nothing is recorded or assigned.
             aws.receiptAccount.withLock { $0 = "123456789013" }
             await #expect(throws: ManagedCredentialVault.Failure.unavailable) { try await Self.provisioning(aws, on: app).run() }
-            #expect(try await Self.strings("state", on: app, "SELECT state FROM integration_credential_versions") == ["uncertain"])
-            #expect(try await Self.strings("id", on: app, "SELECT id FROM integration_credential_assignments").isEmpty)
+            let states = try await Self.strings("state", on: app, "SELECT state FROM integration_credential_versions")
+            #expect(states == ["uncertain"])
+            let identifiers = try await Self.strings("id", on: app, "SELECT id FROM integration_credential_assignments")
+            #expect(identifiers.isEmpty)
 
             aws.receiptAccount.withLock { $0 = SecretsManagerStandIn.account }
-            #expect(try await Self.provisioning(aws, on: app).run().credentials == [.recovered])
+            let repeated = try await Self.provisioning(aws, on: app).run()
+            #expect(repeated.credentials == [.recovered])
             #expect(aws.versions.withLock { $0.count } == 1)
             // Recovery locates the version by the secret's name and reads it by the ARN of the receipt.
             #expect(aws.requests.withLock { $0 } == [
                 "CreateSecret by name", "GetSecretValue by name", "GetSecretValue by name", "GetSecretValue by ARN"
             ])
+        }
+    }
+
+    @Test(arguments: ["ThrottlingException", "AccessDeniedException"])
+    func aRefusedLookupLeavesTheWriteToTheNextRun(code: String) async throws {
+        try await Self.withApp { app in
+            let aws = SecretsManagerStandIn()
+            aws.nextAnswer.withLock { $0 = (.internalServerError, #"{"__type":"InternalServiceError"}"#) }
+            let report = try await Self.provisioning(aws, on: app).run()
+            #expect(report.credentials == [.unconfirmed])
+
+            aws.nextAnswer.withLock { $0 = (.badRequest, #"{"__type":"\#(code)"}"#) }
+            await #expect(throws: ManagedCredentialVault.Failure.rejected(code)) { try await Self.provisioning(aws, on: app).run() }
+            let states = try await Self.strings("state", on: app, "SELECT state FROM integration_credential_versions")
+            #expect(states == ["uncertain"])
+            let repeated = try await Self.provisioning(aws, on: app).run()
+            #expect(repeated.credentials == [.recovered])
         }
     }
 
@@ -119,11 +142,13 @@ extension InferenceProvisioningTests {
             }
             let refused = try await Self.provisioning(aws, on: app).run()
             #expect(refused == .init(registrations: [.registered], credentials: [.refused("AccessDeniedException")]))
-            #expect(try await Self.provisioning(aws, on: app).run().credentials == [.imported])
+            let report = try await Self.provisioning(aws, on: app).run()
+            #expect(report.credentials == [.imported])
             #expect(aws.requests.withLock { $0 } == ["CreateSecret by name", "CreateSecret by name"])
-            #expect(try await Self.strings("state", on: app, """
+            let states = try await Self.strings("state", on: app, """
                 SELECT state FROM integration_credential_versions ORDER BY state
-                """) == ["aborted", "active"])
+                """)
+            #expect(states == ["aborted", "active"])
         }
     }
 
@@ -135,8 +160,10 @@ extension InferenceProvisioningTests {
         ]
         let app = try await TestApp.makeApplication()
         do {
-            #expect(try InferenceCredentialSource.configured(application: app, environment: [:]) == nil)
-            #expect(try InferenceCredentialSource.configured(application: app, environment: workload) != nil)
+            let unset = try InferenceCredentialSource.configured(application: app, environment: [:])
+            #expect(unset == nil)
+            let configured = try InferenceCredentialSource.configured(application: app, environment: workload)
+            #expect(configured != nil)
             for change in [
                 ["AWS_ROLE_ARN": ""], ["AWS_ROLE_ARN": "arn:aws:iam::123456789012:user/fixture"],
                 ["AWS_ROLE_ARN": "arn:aws:sts::123456789012:assumed-role/fixture/session"], ["AWS_ROLE_ARN": "arn:aws:iam::1234:role/fixture"],
