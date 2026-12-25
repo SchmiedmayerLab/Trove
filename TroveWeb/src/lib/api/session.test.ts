@@ -179,6 +179,47 @@ describe("API session isolation", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels a write waiting for renewal even if Request loses the caller signal", async () => {
+    class RequestWithDetachedSignal extends Request {
+      readonly #detached = new AbortController().signal;
+
+      override get signal() {
+        return this.#detached;
+      }
+    }
+    vi.stubGlobal("Request", RequestWithDetachedSignal);
+    const fetch = vi.fn(() => Promise.resolve(result()));
+    vi.stubGlobal("fetch", fetch);
+    const refresh = deferred<string | undefined>();
+    const started = deferred<undefined>();
+    setAccessTokenProvider(() => {
+      started.resolve(undefined);
+      return refresh.promise;
+    });
+
+    const visit = new AbortController();
+    const write = client.put({
+      url: "/fixture",
+      signal: visit.signal,
+      throwOnError: true,
+    });
+    const rejected = expect(write).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await started.promise;
+    visit.abort();
+    refresh.resolve("current-token");
+    await rejected;
+    expect(fetch).not.toHaveBeenCalled();
+
+    await client.put({
+      url: "/fixture",
+      signal: new AbortController().signal,
+      throwOnError: true,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("does not send a request after logout during token refresh", async () => {
     const refresh = deferred<string | undefined>();
     const started = deferred<undefined>();
