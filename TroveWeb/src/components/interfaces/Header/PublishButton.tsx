@@ -22,7 +22,6 @@ import { Rocket } from "lucide-react";
 import { useState } from "react";
 import { getStudiesByStudyId } from "@/lib/api/generated/sdk.gen";
 import type { StudyDraftValidation } from "@/lib/api/generated/types.gen";
-import { useLocale } from "@/lib/locale";
 import { componentListQueryOptions } from "@/lib/queries/component";
 import { onMutationError } from "@/lib/queries/mutationCallbacks";
 import {
@@ -68,7 +67,6 @@ const PublicationDialog = ({
   onClose: () => void;
 }) => {
   const navigate = useNavigate();
-  const { setLocale } = useLocale();
   const { group } = useParams({ strict: false });
   const validateStudy = useValidateStudyMutation();
   const publishStudy = usePublishStudyMutation();
@@ -219,14 +217,14 @@ const PublicationDialog = ({
                     search: { language: destination.language },
                     hash,
                   });
-                else if (consentLocale) {
-                  setLocale(consentLocale);
+                else if (consentLocale)
                   await navigate({
                     to: "/$group/$study/configuration/consent",
                     params,
+                    search: { locale: consentLocale },
                     hash,
                   });
-                } else if (collection)
+                else if (collection)
                   await navigate({
                     to: "/$group/$study/configuration/collection",
                     params,

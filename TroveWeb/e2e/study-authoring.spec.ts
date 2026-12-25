@@ -906,6 +906,7 @@ test.describe("study authoring", () => {
 
     await page.getByTestId("edit-general").click();
     await completeReadiness(page);
+    await writeConsent(page);
     await page.getByRole("link", { name: "Components", exact: true }).click();
 
     await chooseComponentType(page, "Information");
@@ -1308,6 +1309,19 @@ test.describe("study authoring", () => {
       page.getByRole("textbox", { name: "Aims", exact: true }),
     ).toBeFocused();
 
+    // The link also selects the document locale the finding names.
+    await page
+      .getByRole("button", { name: "Documents en-US", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "Add locale" }).click();
+    const addLocale = page.getByRole("dialog", { name: "Add a locale" });
+    await addLocale
+      .getByRole("textbox", { name: /^Locale code/ })
+      .fill("de-DE");
+    await addLocale.getByRole("button", { name: "Add locale" }).click();
+    await expect(
+      page.getByRole("button", { name: "Documents de-DE", exact: true }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Publish", exact: true }).click();
     await page
       .getByRole("button", { name: "Validate draft", exact: true })
