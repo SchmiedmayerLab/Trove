@@ -228,7 +228,7 @@ extension InferenceConnectionService {
         let (rotation, binding) = try preparePlatformRotation(request, access: access)
         let located: ManagedCredentialVault.Reference?
         do {
-            located = try await rotation.vault.locateFirstWrite(binding.versionID) { submit in try submit() }
+            located = try await rotation.locateFirstWrite(binding)
         } catch ManagedCredentialVault.Failure.rejected {
             return false
         }

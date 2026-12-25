@@ -222,6 +222,10 @@ struct CreateIntegrationCredentials: AsyncMigration {
                 ON integration_credential_versions(credential_id) WHERE state IN ('dispatching', 'uncertain', 'confirmed')
             """,
             """
+            CREATE INDEX integration_credential_carried_version
+                ON integration_credential_versions(carried_from_credential_id) WHERE carried_from_credential_id IS NOT NULL
+            """,
+            """
             CREATE UNIQUE INDEX integration_credential_active_assignment
                 ON integration_credential_assignments(group_id, credential_id) WHERE revocation_audit_id IS NULL
             """
@@ -257,17 +261,6 @@ struct CreateIntegrationCredentials: AsyncMigration {
         )
         """
     }
-
-    private static func assignmentAudit(id: SQLQueryString, action: AuditEvent.Action) -> SQLQueryString {
-        """
-        EXISTS (
-            SELECT 1 FROM audit_events AS audit
-            WHERE audit.id = \(id) AND audit.scope_kind = 'platform' AND audit.outcome = 'succeeded'
-                AND audit.action = \(literal: action.rawValue) AND audit.target_id = NEW.id
-                AND audit.target_version = lower(CAST(NEW.credential_id AS TEXT)) || '/' || lower(CAST(NEW.group_id AS TEXT))
-        )
-        """
-    }
 }
 
 
@@ -297,6 +290,17 @@ extension CreateIntegrationCredentials {
             RETURN NULL;
         END IF;
         """
+
+    private static func assignmentAudit(id: SQLQueryString, action: AuditEvent.Action) -> SQLQueryString {
+        """
+        EXISTS (
+            SELECT 1 FROM audit_events AS audit
+            WHERE audit.id = \(id) AND audit.scope_kind = 'platform' AND audit.outcome = 'succeeded'
+                AND audit.action = \(literal: action.rawValue) AND audit.target_id = NEW.id
+                AND audit.target_version = lower(CAST(NEW.credential_id AS TEXT)) || '/' || lower(CAST(NEW.group_id AS TEXT))
+        )
+        """
+    }
 
     private static func installPostgres(_ guardRule: Guard, on sql: any SQLDatabase) async throws {
         let table = guardRule.table

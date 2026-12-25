@@ -101,34 +101,47 @@ extension InferenceProvisioning {
         } catch let ManagedCredentialVault.Failure.rejected(code) {
             return .refused(code)
         } catch where !(error is CancellationError) {
-            return try await outcome(of: error, route: route, credentialID: credentialID, on: sql)
+            return try await outcome(of: error, request: request, route: route, on: sql)
         }
     }
 
     /// The state of the credential after a first write that this run could not complete, because an administrator revoked a
     /// credential or another run settled the version meanwhile. Any other error is thrown again.
     private func outcome(
-        of error: any Error, route: RouteRegistration, credentialID: UUID, on sql: any SQLDatabase
+        of error: any Error,
+        request: InferenceConnectionService.PlatformCredentialRotationRequest,
+        route: RouteRegistration,
+        on sql: any SQLDatabase
     ) async throws -> Credential {
         if try await previousCredential(route, on: sql)?.revoked == true {
             return .previousRevoked
         }
         let revoked = try await sql.raw("""
-            SELECT id FROM integration_credentials WHERE id = \(bind: credentialID) AND revocation_audit_id IS NOT NULL
+            SELECT id FROM integration_credentials WHERE id = \(bind: request.credentialID) AND revocation_audit_id IS NOT NULL
             """)
             .first()
         if revoked != nil {
             return .revoked
         }
         let settled = try await sql.raw("""
-            SELECT id FROM integration_credential_versions WHERE credential_id = \(bind: credentialID) AND state IN ('active', 'retired')
+            SELECT id FROM integration_credential_versions
+            WHERE credential_id = \(bind: request.credentialID) AND state IN ('active', 'retired')
             """)
             .first()
         if settled != nil {
             return .kept
         }
         guard case ManagedCredentialVault.Failure.writeUnconfirmed = error else { throw error }
-        return .unconfirmed
+        let confirmed = try await sql.raw("""
+            SELECT id FROM integration_credential_versions WHERE id = \(bind: request.versionID) AND state = 'confirmed'
+            """)
+            .first()
+        guard confirmed != nil else {
+            return .unconfirmed
+        }
+        // Another run confirmed this attempt and stopped before the activation.
+        try await service.activateConfirmedPlatformCredential(request, access: access)
+        return request.carriedFrom == nil ? .imported : .carried
     }
 
     /// Reads the key of the previous generation's active version from the vault and checks its binding.

@@ -41,6 +41,28 @@ extension InferenceProvisioningTests {
             """)
     }
 
+    /// Refuses each audit event of the action, of any target or only the given one, while the body runs.
+    static func refusingAudits(
+        of action: String, target: UUID?, on app: Application, _ body: @Sendable () async throws -> Void
+    ) async throws {
+        let sql = try #require(app.db as? any SQLDatabase)
+        let postgres = sql.dialect.name == "postgresql"
+        var condition: SQLQueryString = "NEW.action = \(literal: action)"
+        if let target {
+            condition = "\(condition) AND lower(CAST(NEW.target_id AS TEXT)) = \(literal: target.uuidString.lowercased())"
+        }
+        let refusal: SQLQueryString = postgres
+            ? "EXECUTE FUNCTION trove_reject_audit_mutation()"
+            : "BEGIN SELECT RAISE(ABORT, 'Synthetic audit failure'); END"
+        try await sql.raw("""
+            CREATE TRIGGER refuse_provisioning_audit BEFORE INSERT ON audit_events FOR EACH ROW WHEN (\(condition)) \(refusal)
+            """)
+            .run()
+        try await body()
+        let table: SQLQueryString = postgres ? "ON audit_events" : ""
+        try await sql.raw("DROP TRIGGER refuse_provisioning_audit \(table)").run()
+    }
+
     @Test
     func aRunStoppedBeforeTheActivationIsCompletedByTheNextOne() async throws {
         try await Self.withApp { app in
@@ -150,6 +172,33 @@ extension InferenceProvisioningTests {
             let report = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(report == .init(registrations: [.registered], credentials: [.kept]))
             let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
+            #expect(try await Self.versionStates(credential, on: app) == ["active"])
+            #expect(store.versions.withLock { $0.count } == 1)
+            #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    @Test
+    func aRunActivatesItsWriteThatAnotherOneConfirmedAndLeft() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
+            store.beforeNextWriteAnswer.withLock {
+                $0 = {
+                    // The other run confirms the write and fails to activate it.
+                    try await Self.refusingAudits(of: "integration.platform.credential.activated", target: nil, on: app) {
+                        await #expect(throws: (any Error).self) {
+                            try await Self.provisioning(store, provider: provider, on: app).run()
+                        }
+                    }
+                    #expect(try await Self.versionStates(credential, on: app) == ["confirmed"])
+                }
+            }
+            let report = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(report == .init(
+                registrations: [.registered], credentials: [.imported], assignments: 1, defaultSelected: true, eligibilityGrants: 1
+            ))
             #expect(try await Self.versionStates(credential, on: app) == ["active"])
             #expect(store.versions.withLock { $0.count } == 1)
             #expect(provider.reads.withLock { $0 } == 1)

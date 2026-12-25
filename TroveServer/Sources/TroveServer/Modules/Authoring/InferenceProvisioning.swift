@@ -395,16 +395,22 @@ extension InferenceProvisioning {
             && row.actorSubject?.utf8.elementsEqual(actor.subject.utf8) == true
     }
 
+    /// Selects the route and grants its teams the default, each only while the credential is unrevoked.
     private func selectDefault(
         _ route: RouteRegistration, configured: InferenceConnectionService.Route, report: inout Report
     ) async throws {
         guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
+        let credentialID = Self.credentialID(routeID: route.id, generation: route.generation)
         var current = try await currentDefault(on: sql)
         let follows = try current.routeID?.utf8.elementsEqual(route.id.utf8) == true
             && (current.routeGeneration ?? route.generation) < route.generation && selectedByProvisioning(current)
         if current.routeID == nil || follows {
             _ = try await service.setPlatformDefault(.init(
-                expectedRevision: current.revision, routeID: route.id, generation: route.generation, evidenceSHA256: route.evidenceSHA256
+                expectedRevision: current.revision,
+                routeID: route.id,
+                generation: route.generation,
+                evidenceSHA256: route.evidenceSHA256,
+                credentialID: credentialID
             ), access: access)
             report.defaultSelected = true
             current = try await currentDefault(on: sql)
@@ -425,9 +431,9 @@ extension InferenceProvisioning {
             guard recorded == nil, try await !defaultWasRevoked(groupID, routeID: route.id, on: sql) else {
                 continue
             }
-            _ = try await service.setPlatformDefaultEligibility(
-                .init(groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true), access: access
-            )
+            _ = try await service.setPlatformDefaultEligibility(.init(
+                groupID: groupID, defaultRevision: current.revision, expectedSequence: 0, eligible: true, credentialID: credentialID
+            ), access: access)
             report.eligibilityGrants += 1
         }
     }

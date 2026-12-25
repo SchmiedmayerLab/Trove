@@ -175,6 +175,17 @@ extension PlatformCredentialRotation {
         }
     }
 
+    /// Locates the version that a first write created. The request is handed over under the locks of each later step.
+    func locateFirstWrite(_ binding: Binding) async throws -> ManagedCredentialVault.Reference? {
+        guard !database.inTransaction else { throw IntegrationCredentialRepository.Failure.unavailable }
+        return try await vault.locateFirstWrite(binding.versionID) { submit in
+            try await authorized(binding) { _, _, authorize in
+                _ = try authorize()
+                try submit()
+            }
+        }
+    }
+
     /// Reconciles a lost provider response by reading an exact version and verifying its original binding.
     /// AWS recovery reads require a full ARN from a previously recorded provider receipt, except for the first write of a
     /// credential, which no receipt precedes: `firstWrite` accepts the ARN that the vault located for the attempt when

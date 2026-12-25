@@ -1505,6 +1505,7 @@ Changing a value of `inference_provider` or the list of initial teams changes th
 The next generation gets its own platform credential with the key of the previous generation's active credential, and a platform default that the Job selected follows it.
 The latest decision of an administrator stays: after an administrator revoked the credential that held the key, the next generation gets none and an administrator registers one, and a team whose latest assignment or default grant is revoked does not get it back, while one that an administrator restored keeps it.
 Revoking an earlier credential at any time also revokes every later one that still holds the key carried from it, so register the provider's new key on the current generation before revoking an old credential of a route in use.
+A key that a person enters counts as a new key in every route, so the revocation does not find a key that was entered again by hand. To withdraw a key itself, revoke it at the provider as well.
 A credential that never held a key, such as an unconfirmed one that was revoked, does not count as a revoked key.
 A write that the secret store refuses fails the Job, so the sync runs it again.
 Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.

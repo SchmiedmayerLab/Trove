@@ -486,7 +486,9 @@ the command creates none for the new generation, reports it, and a platform admi
 registers one. The version records the credential that its key was carried from. Revoking that
 credential, at any time, also revokes every credential whose current version still carries its key,
 with one audit event each, and refuses a carry that is still running. A key that was imported from
-the source or that an administrator rotated since stays. A rotation cannot come in between, because
+the source or that an administrator rotated since stays. A key that a person enters counts as a new
+key in every route, also when it equals an earlier one, so a key that was entered again by hand is
+not found. To withdraw a key itself, revoke it at the provider as well. A rotation cannot come in between, because
 the earlier generation is no longer registered. Once a credential has an active or retired version
 or is revoked, later runs leave it unchanged; platform administrators rotate and revoke it like any platform credential.
 

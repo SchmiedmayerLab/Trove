@@ -85,6 +85,32 @@ extension InferenceProvisioningTests {
         )
     }
 
+    /// The provisioning with a further route, whose key comes from the source.
+    private static func withSecondRoute(
+        _ provisioning: InferenceProvisioning, readCredential: @escaping InferenceProvisioning.ReadCredential
+    ) throws -> InferenceProvisioning {
+        let json = routeJSON(teams: [lab]).replacingOccurrences(of: #""id":"gateway""#, with: #""id":"second""#)
+        let registration = try InferenceProvisioning.RouteRegistration(try #require(try configuration(json).routes.first))
+        let gateway = try #require(provisioning.service.routes[Data("gateway".utf8)])
+        var routes = provisioning.service.routes
+        routes[Data(registration.id.utf8)] = InferenceConnectionService.Route(
+            generation: registration.generation,
+            revision: registration.revision,
+            evidenceSHA256: registration.evidenceSHA256,
+            platformTeams: gateway.platformTeams,
+            platformCredentialVault: gateway.platformCredentialVault
+        )
+        return InferenceProvisioning(
+            allowances: [],
+            routes: provisioning.routes + [registration],
+            service: InferenceConnectionService(
+                database: provisioning.service.database, authorization: AuthorizationService(), routes: routes
+            ),
+            readCredential: readCredential,
+            access: provisioning.access
+        )
+    }
+
     @Test
     func aRevocationRevokesACarriedKeyWhoseRunStoppedAfterTheActivation() async throws {
         try await Self.withApp { app in
@@ -130,6 +156,54 @@ extension InferenceProvisioningTests {
             #expect(try await fourth.run().credentials == [.previousRevoked])
             #expect(store.versions.withLock { $0.count } == 3)
             #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    @Test
+    func aRevocationThatFailsAtALaterGenerationChangesNothing() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            let first = try Self.provisioning(store, provider: provider, on: app)
+            _ = try await first.run()
+            for generation in [Int64(2), 3] {
+                _ = try await Self.provisioning(store, provider: provider, on: app, generation: generation).run()
+            }
+            let revocation = "integration.platform.credential.revoked"
+            // The first two generations are revoked before the audit event of the third is refused.
+            try await Self.refusingAudits(of: revocation, target: Self.credential(of: 3), on: app) {
+                await #expect(throws: (any Error).self) { try await Self.revokeCredential(of: first, on: app) }
+            }
+            #expect(try await Self.usableCredentials(on: app).count == 3)
+            #expect(try await Self.auditActors(of: revocation, on: app).isEmpty)
+
+            try await Self.revokeCredential(of: first, on: app)
+            #expect(try await Self.usableCredentials(on: app).isEmpty)
+            #expect(try await Self.auditActors(of: revocation, on: app).count == 3)
+        }
+    }
+
+    @Test(arguments: ["inference.platform.default.changed", "inference.platform.default.eligibility.changed"])
+    func aResumedRunSelectsAndGrantsNothingForACredentialRevokedMeanwhile(_ refused: String) async throws {
+        try await Self.withApp { app in
+            let first = try Self.provisioning(SecretStore(), provider: Provider(), on: app)
+            // The run stops after the assignment, before it selects the default or before it grants the team the default.
+            try await Self.refusingAudits(of: refused, target: nil, on: app) {
+                await #expect(throws: (any Error).self) { try await first.run() }
+            }
+            let settings = try #require(app.db as? any SQLDatabase)
+            let selected = try await InferencePlatformDefault.read(on: settings)
+            #expect((selected.routeID == nil) == (refused == "inference.platform.default.changed"))
+
+            // The resumed run keeps the credential, which is revoked while the run provisions the next route.
+            let resumed = try Self.withSecondRoute(first) {
+                try await Self.revokeCredential(of: first, on: app)
+                return Data(Self.key.utf8)
+            }
+            await #expect(throws: IntegrationCredentialRepository.Failure.unavailable) { try await resumed.run() }
+            #expect(try await InferencePlatformDefault.read(on: settings).revision == selected.revision)
+            #expect(try await Self.grantedTeams(on: app).isEmpty)
+            #expect(try await first.run() == .init(registrations: [.unchanged], credentials: [.revoked]))
         }
     }
 
@@ -222,8 +296,13 @@ extension InferenceProvisioningTests {
             let (first, second) = try await Self.stoppedCarry(SecretStore(), provider: Provider(), on: app)
             let resumed = Task { try await second.run() }
             try await Self.revokeCredential(of: first, on: app)
-            // The run completes or is refused, depending on the step that the revocation reached.
-            _ = await resumed.result
+            // The run completes, reports the revocation or is refused, depending on the step that the revocation reached.
+            switch await resumed.result {
+            case let .success(report):
+                #expect([[.recovered], [.revoked]].contains(report.credentials))
+            case let .failure(error):
+                #expect(error as? IntegrationCredentialRepository.Failure == .unavailable)
+            }
             #expect(try await Self.usableCredentials(on: app).isEmpty)
             #expect(try await second.run().credentials == [.revoked])
         }
