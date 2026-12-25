@@ -44,7 +44,7 @@ import {
   HeaderSelectorMenuLabel,
 } from "./HeaderSelector";
 
-const LOCALE_PATTERN = /^[a-z]{2,3}-(?:[A-Z]{2}|[0-9]{3})$/;
+const LOCALE_PATTERN = /^[a-z]{2,3}-(?:[A-Z]{2}|\d{3})$/;
 
 const addLocaleSchema = z.object({
   locale: z

@@ -259,13 +259,13 @@ const PublicationDialog = ({
                   element?.focus();
                 });
               };
+              const editLabel =
+                collection ? "Edit collection settings" : "Edit questionnaire";
               return {
                 target: hash,
                 label:
                   destination?.label ??
-                  (consentLocale ? "Open consent"
-                  : collection ? "Edit collection settings"
-                  : "Edit questionnaire"),
+                  (consentLocale ? "Open consent" : editLabel),
                 show: () => {
                   void showFinding();
                 },
