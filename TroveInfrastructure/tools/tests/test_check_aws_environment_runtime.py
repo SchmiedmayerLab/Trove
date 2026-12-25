@@ -2016,7 +2016,7 @@ class RuntimeTests(unittest.TestCase):
                 ("a" * 43 + " b", "[redacted] b"), ("password=short next", "password=[redacted] next"),
                 ('"secret" : "short",', '"secret" : [redacted],'),
                 ('KEYCLOAK_CLIENT_SECRET="aaaa bbbb" next', "KEYCLOAK_CLIENT_SECRET=[redacted] next"),
-                ("password='aaaa bbbb", "password=[redacted]"), (r'{\"password\": \"aa bb\", \"x\": 1}', r'{\"password\": [redacted], \"x\": 1}'),
+                ("password='aaaa bbbb", "password=[redacted]"), (r'\"password\": \"aa bb\", \"x\": 1', r'\"password\": [redacted], \"x\": 1'),
                 ("secret value Ab1.8Q~xYz-abcdefghi.JKLmnoPQRst", "secret value [redacted]"),
                 ("Authorization: Bearer abcDEFghiJKLmno", "Authorization: Bearer [redacted]"),
                 ("token: basic YWJjOmRlZg==, next", "token: [redacted] [redacted], next"),
@@ -2041,21 +2041,37 @@ class RuntimeTests(unittest.TestCase):
         for line in ("tokens=aa", "passwords: aa", "secrets=[aa, bb]", "password1=aa", "PGPASSWORD2: aa", "tokenId: aa", "keyId=aa",
                      "apiKeyV2=aa", 'keyring: {"primary": "aa", "x": "bb"}', "secretKeyBase=aa", "credentialsJson=aa", "clientSecretV1Ids: aa"):
             self.assertRegex(runtime.redacted(line), r"[:=] ?\[redacted\]$")
-        # An entry holds the name and the value in two fields, and an argument follows its option.
+        # YAML and JSON that name a credential are left out, and an argument follows its option.
+        left_out = f"[{runtime.LEFT_OUT}"
         for entry, shown in (
-                ('{"name":"DB_PASSWORD","value":"aa bb"}', '{"name":"DB_PASSWORD","value":[redacted]}'),
-                ('{"value":"aa bb","name":"DB_PASSWORD"}', '{"value":[redacted],"name":"DB_PASSWORD"}'),
-                ('{"name": "API_TOKEN", "optional": true, "value": "aa"}', '{"name": "API_TOKEN", "optional": true, "value": [redacted]}'),
-                ("- name: KC_DB_PASSWORD value: aa", "- name: KC_DB_PASSWORD value: [redacted]"),
-                ("{Name:DB_PASSWORD Value:aa,bb ValueFrom:nil}", "{Name:DB_PASSWORD Value:[redacted] ValueFrom:nil}"),
+                ('{"name":"DB_PASSWORD","value":"aa bb"}', left_out), ('{"value":"aa bb","name":"DB_PASSWORD"}', left_out),
+                ('{"name": "API_TOKEN", "optional": true, "value": "aa"}', left_out), ('{"clientSecret": "aa"}', left_out),
+                ("- name: KC_DB_PASSWORD value: aa", f"- {left_out}"), ("- value: aa name: KC_DB_PASSWORD", f"- {left_out}"),
+                ("{Name:DB_PASSWORD Value:aa,bb ValueFrom:nil}", left_out), ('["--client-secret", "aa bb"]', left_out),
                 ("--password aa next", "--password [redacted] next"), ("--db-password 'aa bb' next", "--db-password [redacted] next"),
-                ('["--client-secret", "aa bb"]', '["--client-secret", [redacted]]'), ("-token aa", "-token [redacted]")):
+                ("-token aa", "-token [redacted]"), ('clientSecret: "aa"', "clientSecret: [redacted]")):
             self.assertEqual(runtime.redacted("ERROR " + entry), "ERROR " + shown)
-            for escaped in (runtime.json.dumps(entry), runtime.json.dumps(runtime.json.dumps(entry))):
-                escaped = runtime.redacted(escaped)
-                self.assertNotRegex(escaped, r"\b(aa|bb)\b")
-                self.assertIn("[redacted]", escaped)
-        for line in ('{"name":"DB_PASSWORD","valueFrom":{"x":"y"}},{"name":"LOG_LEVEL","value":"debug"}', '{"name":"keycloak","value":"on"}',
+            escaped = "ERROR " + entry
+            for _ in range(3):
+                escaped = runtime.json.dumps(escaped)
+                hidden = runtime.redacted(escaped)
+                self.assertNotRegex(hidden, r"\b(aa|bb)\b")
+                self.assertRegex(hidden, rf"\[redacted\]|{runtime.re.escape(runtime.LEFT_OUT)}")
+        # The name and the value can stand in different lines of a log or a message.
+        for text, shown in (
+                ("before\n- name: DB_PASSWORD\n  value: aa bb\nERROR after", ["before", f"[2 lines of {left_out[1:]}", "ERROR after"]),
+                ("before\n- value: aa\n  name: DB_PASSWORD\nafter", ["before", f"[2 lines of {left_out[1:]}", "after"]),
+                ("name: DB_PASSWORD\nvalue: aa", [f"[2 lines of {left_out[1:]}"]),
+                ("env:\n  - name: LOG\n    value: debug\n\n  - name: DB_TOKEN\n    value: >-\n      aa\n      bb", [f"[8 lines of {left_out[1:]}"]),
+                ('Cannot apply {\n  "name": "DB_PASSWORD",\n  "value": "aa"\n}\nafter', ["Cannot apply {", f"[3 lines of {left_out[1:]}", "after"]),
+                ("args:\n- --db-password\n- aa", [f"[3 lines of {left_out[1:]}"]),
+                ("ERROR env name: DB_PASSWORD\n  value: aa", [f"ERROR env {left_out}", f"[1 lines of {left_out[1:]}"]),
+                ('ERROR password: "cc\naa bb" next', ["ERROR password: [redacted] next"]),
+                ("env:\n- name: LOG\n  value: debug", ["env:", "- name: LOG", "value: debug"]),
+                ("ERROR:  password authentication failed\nDETAIL:  Role x", ["ERROR: password authentication failed", "DETAIL: Role x"])):
+            self.assertEqual(runtime.redacted_lines(text), shown)
+            self.assertEqual(runtime.redacted(text), " ".join(shown))
+        for line in ('{"name":"keycloak","value":"on"}',
                      "unknown option --verbose given", "the --password option is missing", "--realm trove --token"):
             shown = runtime.redacted(line)
             self.assertEqual(shown, line.replace("--password option", "--password [redacted]"))
@@ -2079,8 +2095,15 @@ class RuntimeTests(unittest.TestCase):
             "2026-01-01 INFO 1 --- [main] Importing\n2026-01-01 ERROR 1 --- [main] Unable to parse file 'realm.json'\n"
             '  "secret": "client-secr\n  et-part"\n')
         refusal = self.wait("cluster")[2]
-        self.assertIn("  2026-01-01 ERROR 1 --- [main] Unable to parse file 'realm.json'\nThe change of", refusal)
-        self.assertNotIn("et-part", refusal)
+        self.assertIn("  2026-01-01 ERROR 1 --- [main] Unable to parse file 'realm.json'\n"
+                      f"  [2 lines of {runtime.LEFT_OUT}\nThe change of", refusal)
+        # The limit of the log can cut YAML after the name of a credential.
+        self.logs[pod["metadata"]["name"], "keycloak-config-cli"] = "  value: short ERROR\n" + "ERROR line\n" * (runtime.LOG_TAIL - 1)
+        refusal = self.wait("cluster")[2]
+        self.assertIn("ERROR line", refusal)
+        self.assertNotIn("short", refusal)
+        with patch.object(runtime, "LOG_LINES", runtime.LOG_TAIL):
+            self.assertNotIn("short", self.wait("cluster")[2])
         state["name"] = "sidecar"
         self.assertIn("Its log is not shown.", self.wait("cluster")[2])
         state["name"] = "grant-runtime"
@@ -2226,10 +2249,10 @@ class CompletionTests(unittest.TestCase):
         fixture.commands.verified_tofu = lambda root, action, path, *args, **options: (
             fixtures.FakeCommands.verified_tofu(self, root, action, path, *args, **options))
         self.verified_calls, self.marker, self.applies = [], ["update"], []
-        # What the approved root renders. `test_the_root_renders_the_sources_of_its_children` covers the rendering itself.
+        # What the approved root renders. `test_the_root_renders_the_specs_of_its_children` covers the rendering itself.
         root, *children = fixture.objects["applications"]
-        rendered = {app["metadata"]["name"]: setup.normalize_source(setup.sources(deepcopy(app["spec"]))) for app in children}
-        self.operator.rendered_sources = Mock(return_value=rendered)
+        rendered = {app["metadata"]["name"]: setup.unpaused_spec(deepcopy(app["spec"])) for app in children}
+        self.operator.rendered_specs = Mock(return_value=rendered)
 
     def manifest(self):
         return fixtures.root_document(self.e.revision)
@@ -2387,7 +2410,7 @@ class CompletionTests(unittest.TestCase):
             path.write_bytes(data)
         self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
 
-    def test_a_repeated_apply_restarts_only_the_sources_of_the_applied_root(self):
+    def test_a_repeated_apply_restarts_only_the_specs_of_the_applied_root(self):
         apps = self.fixture.objects["applications"][1]
         self.on_apply = self.fixture.failed_operator_job
         record, _, _ = self.stage("first")
@@ -2396,7 +2419,12 @@ class CompletionTests(unittest.TestCase):
         for change in ({"targetRevision": "b" * 40}, {"path": "TroveInfrastructure/apps/other"}):
             with self.subTest(change=change), patch.dict(apps["spec"], source={**source, **change}), \
                  patch.object(setup, "synchronizes_spec", return_value=True):
-                self.assertRegex(self.repeat(record)[1], "live source differs from the one that the applied root.*names: apps")
+                self.assertRegex(self.repeat(record)[1], r"live spec differs from the one that the applied root.*names: apps \(source\)")
+        # The operation takes its options from the live policy.
+        for change, name in (({"syncPolicy": {**apps["spec"]["syncPolicy"], "syncOptions": ["Force=true", "Replace=true"]}}, "syncPolicy"),
+                             ({"destination": {"namespace": "other"}}, "destination")):
+            with self.subTest(change=change), patch.dict(apps["spec"], change):
+                self.assertRegex(self.repeat(record)[1], rf"names: apps \({name}\)")
         with patch.dict(self.fixture.objects["clusters"][0]["status"], systemID="9" * 19):
             self.assertRegex(self.repeat(record)[1], "is not the database")
         self.assertEqual((self.fixture.patches, len(self.applies)), ([], 1))
@@ -2482,7 +2510,7 @@ class CompletionTests(unittest.TestCase):
         traefik["status"] = {"operationState": {"phase": "Failed"}}
         for source in traefik["spec"]["sources"]:
             source.setdefault("targetRevision", "1.0.0")
-        self.operator.rendered_sources.return_value["traefik"] = setup.normalize_source(traefik["spec"]["sources"])
+        self.operator.rendered_specs.return_value["traefik"] = setup.unpaused_spec(deepcopy(traefik["spec"]))
         run, lost = self.fixture.commands.run.side_effect, [True]
 
         def conflict(*args, **kwargs):

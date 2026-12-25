@@ -220,6 +220,13 @@ def exclusive_file(path, data):
         os.close(directory)
 
 
+def replace_file(path, data):
+    """Replace the file with complete content or leave it as it is."""
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+    exclusive_file(temporary, data)
+    os.replace(temporary, path)
+
+
 @contextmanager
 def lock_file(path):
     with path.open("a") as lock:
@@ -538,17 +545,12 @@ class Environment:
 
     def begin_cluster_apply(self, plan, record_id=None):
         """Keep the approval of this apply, and the site values that the root still shows if it ends before it changes the root."""
-        def replace(path, value):
-            temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
-            exclusive_file(temporary, encode(value))
-            os.replace(temporary, path)
-
-        replace(self.last_cluster_apply, {"record_id": record_id})
+        replace_file(self.last_cluster_apply, encode({"record_id": record_id}))
         before, _ = site_values_change(plan)
         if before is not None:
             path = self.earlier_site_values
             known = json.loads(path.read_bytes()) if path.exists() else []
-            replace(path, ([item for item in known if item != before] + [before])[-8:])
+            replace_file(path, encode(([item for item in known if item != before] + [before])[-8:]))
 
     def oidc_registration(self):
         identity = self.data["site"]["identity_provider"]
@@ -799,6 +801,12 @@ def normalize_source(value):
     return value
 
 
+def unpaused_spec(spec):
+    """The normalized spec of an Application without its automated sync, which a reset or a restore turns off."""
+    policy = {key: value for key, value in (spec.get("syncPolicy") or {}).items() if key != "automated"}
+    return normalize_source({**spec, "syncPolicy": policy})
+
+
 def sources(value):
     return value.get("sources") or value.get("source")
 
@@ -1000,17 +1008,27 @@ def verify_root_change(change, initial, live):
 
 
 def root_changes(plan):
-    """The fields of the configured root Application that the plan changes. Its patches follow from the site values."""
-    def fields(before, after, path=()):
-        if path == ("spec", "source", "kustomize", "patches") or before == after:
+    """The fields of the root Application that the plan changes, in its configuration or on the live object.
+
+    Its patches follow from the site values. On the live object a deployment sets the revision and the annotations, and a
+    pause turns automated sync off.
+    """
+    patches = ("spec", "source", "kustomize", "patches")
+    live = {patches, ("spec", "source", "targetRevision"), ("spec", "source", "kustomize", "commonAnnotations"), ("spec", "syncPolicy", "automated")}
+
+    def fields(before, after, expected, path=()):
+        if path in expected or before == after:
             return []
-        if isinstance(before, dict) and isinstance(after, dict):
-            return [name for key in sorted(before.keys() | after.keys()) for name in fields(before.get(key), after.get(key), (*path, key))]
+        if all(value is None or isinstance(value, dict) for value in (before, after)):
+            before, after = before or {}, after or {}
+            return [name for key in before.keys() | after.keys() for name in fields(before.get(key), after.get(key), expected, (*path, key))]
         return [".".join(path)]
 
-    return [name for item in plan.get("resource_changes", []) if item["address"] == "kubernetes_manifest.root" and
-            item["change"]["actions"] == ["update"]
-            for name in fields(*(normalize_source(item["change"][key]["manifest"]) for key in ("before", "after")))]
+    changes = [item["change"] for item in plan.get("resource_changes", []) if item["address"] == "kubernetes_manifest.root" and
+               item["change"]["actions"] == ["update"]]
+    return sorted({name for change in changes for name in (
+        *fields(*(normalize_source(change[key]["manifest"]) for key in ("before", "after")), {patches}),
+        *fields(*({"spec": normalize_source(value["spec"])} for value in (change["before"]["object"], change["after"]["manifest"])), live))})
 
 
 def tofu_reasons(diagnostic):
@@ -1268,7 +1286,7 @@ class Setup:
                   "users": [{"name": e.role, "user": {"exec": {"apiVersion": "client.authentication.k8s.io/v1beta1",
                             "command": "aws", "args": ["eks", "get-token", "--region", e.region,
                                                         "--cluster-name", e.cluster, "--output", "json"]}}}]}
-        path.write_bytes(encode(config))
+        replace_file(path, encode(config))
         if check:
             self.ready(path)
         return path
@@ -2426,10 +2444,10 @@ class Setup:
         import check_aws_environment_runtime as observer
         saved = observer.resource(read_object(self.c.tofu("aws-cluster", "state", "pull")), "kubernetes_manifest", "root")
         require(root is not None and saved is not None, "The root Application is not applied.")
-        observer.require_applied_root(self, root, saved)
+        return observer.require_applied_root(self, root, saved)
 
-    def rendered_sources(self, root):
-        """The source of each Application that the root renders. Argo CD adds the patches and annotations of the root to its overlay."""
+    def rendered_specs(self, root):
+        """The spec of each Application that the root renders. Argo CD adds the patches and annotations of the root to its overlay."""
         try:
             import yaml
         except ImportError:
@@ -2445,10 +2463,10 @@ class Setup:
             configuration["commonAnnotations"] = {**configuration.get("commonAnnotations", {}), **source["kustomize"].get("commonAnnotations", {})}
             (overlay / "kustomization.yaml").write_bytes(encode(configuration))
             rendered = yaml.safe_load_all(self.c.run("kubectl", "kustomize", str(overlay)))
-            return {item["metadata"]["name"]: normalize_source(sources(item["spec"])) for item in rendered if item and item["kind"] == "Application"}
+            return {item["metadata"]["name"]: unpaused_spec(item["spec"]) for item in rendered if item and item["kind"] == "Application"}
 
     def restart_given_up_syncs(self, kubeconfig):
-        """Sync the source of each Application again whose sync Argo CD gave up, if it is the one that the applied root names."""
+        """Sync each Application again whose sync Argo CD gave up, if its spec is the one that the applied root names."""
         kubectl = ("kubectl", "--kubeconfig", str(kubeconfig))
         for _ in range(3):
             found = read_object(self.c.run(*kubectl, "get", "--raw", "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"))
@@ -2458,9 +2476,13 @@ class Setup:
                 return
             root = apps.get("root-aws")
             self.require_applied_root(root)
-            expected = self.rendered_sources(root) | {"root-aws": normalize_source(sources(root["spec"]))}
-            changed = [name for name, app in failed.items() if name not in expected or normalize_source(sources(app["spec"])) != expected[name]]
-            require(not changed, "The live source differs from the one that the applied root Application names: " + ", ".join(changed) +
+            # The spec also holds the destination, the project and the options of the sync.
+            expected, changed = self.rendered_specs(root) | {"root-aws": unpaused_spec(root["spec"])}, []
+            for name, app in failed.items():
+                spec, rendered = unpaused_spec(app["spec"]), expected.get(name, {})
+                if differing := sorted(key for key in spec.keys() | rendered.keys() if spec.get(key) != rendered.get(key)):
+                    changed.append(f"{name} ({', '.join(differing)})")
+            require(not changed, "The live spec differs from the one that the applied root Application names: " + ", ".join(changed) +
                     ". No sync was started. Correct the Application first.")
             for name in apps.keys() & {"root-aws", *failed}:
                 automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")

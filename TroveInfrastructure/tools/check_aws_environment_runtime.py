@@ -6,6 +6,7 @@
 """Observe a setup stage inside the existing provisioning session. Never apply or repair."""
 
 import argparse
+import itertools
 import json
 from pathlib import Path
 import re
@@ -375,8 +376,7 @@ def applied_root_spec(root):
     """The spec that OpenTofu applied. A deployment sets the revision and the candidate, and a pause the automated sync."""
     source = {key: value for key, value in root["spec"]["source"].items() if key != "targetRevision"}
     source["kustomize"] = {key: value for key, value in source["kustomize"].items() if key != "commonAnnotations"}
-    policy = {key: value for key, value in (root["spec"].get("syncPolicy") or {}).items() if key != "automated"}
-    return setup.normalize_source({**root["spec"], "source": source, "syncPolicy": policy})
+    return setup.unpaused_spec({**root["spec"], "source": source})
 
 
 # A quoted value with its escaped quotes, also inside a string that is itself escaped. The closing quote can be cut off.
@@ -384,35 +384,58 @@ QUOTED = r"""(?:\\"(?:\\\\(?:\\.)?|\\[^"\\]|[^\\])*(?:\\")?|"(?:\\.|[^"\\])*"?|'
 # Only these endings belong to the name of a credential. Others make another word, such as keycloak or secretsmanager.
 CREDENTIAL_NAME = (r"(?:password|passwd|pwd|passphrase|secret|token|key|credential)"
                    r"(?:s|\d|v(?=\d)|id|ring|base|string|value|data|hash|json|file)*(?:[_.-][\w.-]*)?")
-# An entry of a list of environment variables names the credential in one field and holds its value in another, in any order.
 QUOTE = r"""(?:\\*["'])?"""
 VALUE = rf"""(?:{QUOTED}|\\\\+"[^"]*"?|[^\s}}]+)"""
-ENTRY_NAME = rf"""\bname{QUOTE}\s*[:=]\s*{QUOTE}[\w.-]*{CREDENTIAL_NAME}(?![\w.-])"""
-ENTRY_VALUE = rf"""\bvalue{QUOTE}\s*[:=]\s*"""
+# How YAML or JSON names a credential: as a key, in the name of an entry whose value is another field, or as an option.
+NAMED = rf"""(?i){CREDENTIAL_NAME}{QUOTE}\s*[:=]|\bname{QUOTE}\s*[:=]\s*{QUOTE}[\w.-]*{CREDENTIAL_NAME}(?![\w.-])|(?<![\w-])--?[\w.-]*{CREDENTIAL_NAME}(?![\w.-])"""
+# A line of YAML or JSON is indented or begins with a key, a list item, a quote or a bracket that holds no log level.
+STRUCTURED = r"""\s*$|\s+\S|-\s|[\w.-]+:(?:\s|$)|(?!\[\s*[A-Z]+\s*\])[][{}"'\\]"""
+# Where YAML or JSON begins within a line.
+INLINE = rf"""(?i)\{{|\[(?=\s*[][{{"'\\])|\b(?:name|value){QUOTE}\s*[:=]"""
+LEFT_OUT = "structured output that names a credential left out]"
 
 
 def redacted(text):
-    """One line of cluster output for the operator, without what looks like a credential or an email address.
+    """A message of the cluster in one line. See redacted_lines."""
+    return " ".join(filter(None, redacted_lines(text)))[:300]
 
-    This covers values after a name such as password or token, also in quotes, with a list or object up to the end of the
-    line, after an option such as --password and in an entry that holds the name and the value in two fields, Bearer and
-    Basic credentials, and words of credential characters that are long: at least 40 characters, as the generated passwords
-    and keys have, or 20 with a digit. The line therefore also loses identifiers and digests. Names of Java classes remain.
+
+def redacted_lines(text):
+    """Cluster output for the operator, without what looks like a credential or an email address.
+
+    YAML and JSON that name a credential are left out completely, because the value can stand in another field or line. Of
+    the other text this covers values after a name such as password or token, also in quotes and over several lines, with a
+    list or object up to the end of the line and after an option such as --password, Bearer and Basic credentials, and
+    words of credential characters that are long: at least 40 characters, as the generated passwords and keys have, or 20
+    with a digit. The text therefore also loses identifiers and digests. Names of Java classes remain.
     """
-    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
-    if len(text) > 1000:
-        text = text[:1000].rpartition(" ")[0] or "[redacted]"
+    lines = []
+    for structured, block in itertools.groupby(text.splitlines(), lambda line: re.match(STRUCTURED, line) is not None):
+        block = list(block)
+        # What follows an entry of the line before can be its value.
+        if structured and (lines and lines[-1].endswith(LEFT_OUT) or len(block) > 1 and re.search(NAMED, "\n".join(block))):
+            lines.append(f"[{len(block)} lines of {LEFT_OUT}")
+        else:
+            lines.extend(map(shortened, block))
+    text = "\n".join(lines)
     text = re.sub(rf"""(?i)\b(bearer|basic)\s+(?:{QUOTED}|[^\s"',;\\]+)""", r"\1 [redacted]", text)
-    text = re.sub(rf"(?i)({ENTRY_NAME}[^{{}}]*?{ENTRY_VALUE}){VALUE}", r"\1[redacted]", text)
-    text = re.sub(rf"(?i)({ENTRY_VALUE}){VALUE}(?=[^{{}}]*?{ENTRY_NAME})", r"\1[redacted]", text)
     text = re.sub(rf"""(?i)((?<![\w-])--?[\w.-]*{CREDENTIAL_NAME}(?![\w.-])(?:\s+|{QUOTE}\s*,\s*))(?!--)(?:{VALUE}|\S+)""", r"\1[redacted]", text)
-    text = re.sub(rf"""(?i)({CREDENTIAL_NAME}\\?["']?\s*[:=]\s*)(?:{QUOTED}|[\[{{].*|\S+)""", r"\1[redacted]", text)
+    text = re.sub(rf"""(?i)({CREDENTIAL_NAME}{QUOTE}\s*[:=]\s*)(?:[\[{{].*|{VALUE}|\S+)""", r"\1[redacted]", text)
     text = re.sub(r"://[^/\s@]+@", "://[redacted]@", text)
     text = re.sub(r"[^\s@\"'<>()=,;]+@[^\s@\"'<>()=,;]+", "[redacted]", text)
     text = re.sub(r"[A-Za-z0-9+/=_~.-]{20,}", lambda word: "[redacted]" if re.search(r"\d", word[0]) or len(word[0]) >= 40 and
                   not re.fullmatch(r"([a-z]+\.){2,}[A-Za-z]+\.?", word[0]) else word[0], text)
-    return text[:300]
+    return [line[:300] for line in text.split("\n")]
+
+
+def shortened(line):
+    """One printable line up to the YAML or JSON in it that names a credential."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in line).split())
+    # The patterns take quadratic time on a long word. A word that the cut divides could be too short to be recognized.
+    if len(line) > 1000:
+        line = line[:1000].rpartition(" ")[0] or "[redacted]"
+    inline = re.search(INLINE, line)
+    return line[:inline.start()] + f"[{LEFT_OUT}" if inline and re.search(NAMED, line[inline.start():]) else line
 
 
 def failed_containers(operator, path, job):
@@ -438,7 +461,11 @@ def failed_containers(operator, path, job):
             except Stop:
                 lines.append("  Its log could not be read.")
                 continue
-            log = [line for line in map(redacted, log.decode(errors="replace").splitlines()) if line and re.search(shown, line)]
+            log = log.decode(errors="replace").splitlines()
+            if len(log) >= LOG_TAIL:
+                # The limit can cut YAML or JSON after the name of a credential.
+                log = list(itertools.dropwhile(lambda line: re.match(STRUCTURED, line), log))
+            log = [line for line in redacted_lines("\n".join(log)) if line and (re.search(shown, line) or line.endswith(LEFT_OUT))]
             lines.extend("  " + line for line in log[-LOG_LINES:])
         if lines:
             return lines

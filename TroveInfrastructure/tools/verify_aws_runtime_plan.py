@@ -1002,7 +1002,8 @@ def rendered_site_values(snapshots, outputs, earlier):
     setup_aws_environment.py kept before the apply. They then count as the applied ones in every comparison.
 
     An OpenTofu process that was killed after the API had accepted the new root leaves the earlier `manifest` in the state,
-    while the refreshed `object` shows the planned values.
+    while the refreshed `object` shows the planned values. The state can then also hold the earlier site values. Without
+    recorded values that match the root the result is None, and the root must show the applied ones.
     """
     planned, prior = ((snapshot.get("terraform_data.site_values", {}).get("values") or {}).get("input") for snapshot in snapshots)
     root = snapshots[1].get("kubernetes_manifest.root")
@@ -1016,7 +1017,7 @@ def rendered_site_values(snapshots, outputs, earlier):
             except (LookupError, TypeError, ValueError):
                 continue
             return values
-    return prior
+    return prior if prior in earlier else None
 
 
 def _root_shows(values, patches):
@@ -1055,12 +1056,13 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
     if planned_site.get("output") is not None and planned_site["output"] != planned_site["input"]:
         raise ValueError("Planned root site values are inconsistent.")
     recovery_mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
-    rendered = rendered or (prior_site or {}).get("input")
+    recorded, rendered = rendered is not None, rendered or (prior_site or {}).get("input")
     before_patches = canonical_site_patches(rendered, recovery_mode) if root_address in prior else None
     after_patches = (before_patches if before_patches is not None and rendered == planned_site["input"] else
                      canonical_site_patches(planned_site["input"], recovery_mode))
-    # Only the root of an earlier rendering can already show the planned one. See rendered_site_values.
-    patched = before_patches is not None and rendered != prior_site["input"] and _root_shows(prior[root_address]["values"], after_patches)
+    # Only the root of a recorded rendering can already show the planned one. See rendered_site_values.
+    patched = (recorded and before_patches is not None and before_patches != after_patches and
+               _root_shows(prior[root_address]["values"], after_patches))
     live_patches = after_patches if patched else before_patches
     verify_database_generation(after_patches, requested)
     changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])}
@@ -1518,14 +1520,20 @@ def ledger_entry(ledger, identifier, kind):
     return ledger / f"{identifier}.{kind}"
 
 
-def write_ledger_entry(path, record):
+def write_ledger_entry(path, record, mode=0o400):
     # Issue and consumption records are written once, flushed before proceeding,
-    # and never removed or overwritten by the wrapper.
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-    with os.fdopen(descriptor, "w") as stream:
-        json.dump(record, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
+    # and never removed or overwritten by the wrapper. The link publishes a
+    # complete record or none, and fails when the record exists.
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     descriptor = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -2384,8 +2392,7 @@ def operator_plan_locked(args, directory, plan_file):
         raise ValueError("The saved plan, configuration or variable inputs changed during validation.")
     if args.operator == "plan":
         write_ledger_entry(ledger_entry(ledger, identifier, "issued"), record)
-        with receipt_file.open("x") as stream:
-            json.dump(record, stream)
+        write_ledger_entry(receipt_file, record, 0o600)
         print("AWS saved plan verified and receipt recorded.", flush=True)
         return status
     if receipt != record:

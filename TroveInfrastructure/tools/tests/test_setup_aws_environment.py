@@ -2381,23 +2381,48 @@ class RecordTests(unittest.TestCase):
                 operator.exclusive_file(path, b"other")
             self.assertEqual([(item.name, item.read_bytes()) for item in path.parent.iterdir()], [("approval.json", b"{}")])
 
+    def test_an_interrupted_write_keeps_the_earlier_kubeconfig(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "kubeconfig.json").write_bytes(b"earlier")
+            environment = Mock(private_api=False, work=work, cluster="trove-dev", role="deployer", region=REGION)
+            setup = operator.Setup(environment, Mock())
+            setup.cluster_endpoint = lambda values: {"endpoint": "https://api.example.test", "certificateAuthority": {"data": "ca"}}
+            with patch.object(operator.os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                setup.kubeconfig({}, check=False)
+            self.assertEqual([(item.name, item.read_bytes()) for item in work.iterdir()], [("kubeconfig.json", b"earlier")])
+            self.assertIn(b"https://api.example.test", setup.kubeconfig({}, check=False).read_bytes())
+
     def test_names_the_changed_fields_of_the_configured_root(self):
         earlier = root_document()
         earlier["spec"]["syncPolicy"] = {"automated": {"prune": True}, "syncOptions": ["ServerSideApply=true"]}
 
-        def changes(change):
-            later = copy.deepcopy(earlier)
+        def changes(change, live=None):
+            later, observed = copy.deepcopy(earlier), copy.deepcopy(earlier)
             change(later["spec"])
-            item = root_change(["update"], before=earlier, after=later)
+            (live or (lambda spec: None))(observed["spec"])
+            item = root_change(["update"], before=observed, after=later, before_manifest=earlier)
             return operator.root_changes({"resource_changes": [item]})
 
         self.assertEqual(changes(lambda spec: spec["source"]["kustomize"].update(patches=[{"patch": "site"}])), [])
         self.assertEqual(changes(lambda spec: spec["syncPolicy"]["syncOptions"].append("Force=true")), ["spec.syncPolicy.syncOptions"])
         self.assertEqual(changes(lambda spec: spec.update(ignoreDifferences=[{"kind": "Secret"}])), ["spec.ignoreDifferences"])
-        self.assertEqual(changes(lambda spec: spec["syncPolicy"].pop("automated")), ["spec.syncPolicy.automated"])
+        self.assertEqual(changes(lambda spec: spec["syncPolicy"].pop("automated")), ["spec.syncPolicy.automated.prune"])
+
+        # The plan restores what someone changed on the live root. A pause and the candidate are no such change.
+        def paused(spec):
+            spec["syncPolicy"].pop("automated")
+            spec["source"].update(targetRevision="c" * 40)
+            spec["source"]["kustomize"].update(commonAnnotations={"troveplatform.org/revision": "c" * 40}, patches=[{"patch": "earlier"}])
+
+        unchanged = lambda spec: None  # noqa: E731
+        self.assertEqual(changes(unchanged, paused), [])
+        self.assertEqual(changes(unchanged, lambda spec: spec["syncPolicy"]["syncOptions"].extend(["Force=true", "Replace=true"])), ["spec.syncPolicy.syncOptions"])
+        self.assertEqual(changes(unchanged, lambda spec: spec["source"].update(path="other")), ["spec.source.path"])
+        self.assertEqual(changes(unchanged, lambda spec: spec.update(destination={"namespace": "other"})), ["spec.destination.namespace"])
 
     @unittest.skipUnless(shutil.which("kubectl"), "kubectl renders the overlay")
-    def test_the_root_renders_the_sources_of_its_children(self):
+    def test_the_root_renders_the_specs_of_its_children(self):
         def run(*args):
             return subprocess.run(args, cwd=operator.REPO, capture_output=True, check=True).stdout
 
@@ -2407,13 +2432,16 @@ class RecordTests(unittest.TestCase):
         source["kustomize"].update(operator.set_aws_revision.patch(
             "b" * 40, digests, "sha256:" + "7" * 64)["spec"]["source"]["kustomize"])
         source["targetRevision"] = "HEAD"
-        found = operator.Setup(Mock(), Mock(run=run)).rendered_sources(root)
+        found = operator.Setup(Mock(), Mock(run=run)).rendered_specs(root)
         self.assertLessEqual({"infrastructure", "apps", "traefik"}, found.keys())
-        apps = found["apps"]
+        self.assertEqual(found["apps"]["destination"], {"namespace": "trove", "server": "https://kubernetes.default.svc"})
+        self.assertNotIn("automated", found["apps"]["syncPolicy"])
+        self.assertIn("syncOptions", found["apps"]["syncPolicy"])
+        apps = found["apps"]["source"]
         self.assertEqual((apps["path"], apps["targetRevision"]), ("TroveInfrastructure/apps/closed", "b" * 40))
         self.assertEqual(apps["kustomize"]["images"], [f"{operator.set_aws_revision.CANDIDATE[name][1]}@{digest}" for name, digest in digests.items()])
         self.assertEqual(apps["kustomize"]["commonAnnotations"], {"troveplatform.org/fhir-validator-identity": "sha256:" + "7" * 64})
-        self.assertEqual(found["traefik"][1]["targetRevision"], "b" * 40)
+        self.assertEqual(found["traefik"]["sources"][1]["targetRevision"], "b" * 40)
 
 
 if __name__ == "__main__":

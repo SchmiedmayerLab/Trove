@@ -413,6 +413,8 @@ class GenerationGuardTests(unittest.TestCase):
 
         self.assertEqual(verify(old, new), recorded[0])
         self.assertEqual(verify(old, new, drift=False), recorded[0])
+        # The state can also hold the earlier site values. Then the saved manifest must be a recorded rendering.
+        self.assertEqual(verify(old, new, site_values=old), recorded[0])
 
         def edited(values):
             values["object"]["spec"]["source"]["kustomize"]["patches"][0]["patch"] += "\n# edited"
@@ -425,7 +427,9 @@ class GenerationGuardTests(unittest.TestCase):
                 "new manifest with an old object": {"manifest": new, "observed": old},
                 "new manifest with a foreign object": {"manifest": new, "observed": foreign},
                 "edited object": {"manifest": old, "observed": new, "change": edited},
-                "site values not applied": {"manifest": old, "observed": new, "site_values": old}}.items():
+                "unrecorded site values not applied": {"manifest": old, "observed": new, "site_values": old, "known": recorded[1:]},
+                "site values not applied, foreign object": {"manifest": old, "observed": foreign, "site_values": old},
+                "site values not applied, edited object": {"manifest": old, "observed": new, "site_values": old, "change": edited}}.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "differ from the canonical applied"):
                 verify(**arguments)
 
