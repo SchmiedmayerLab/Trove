@@ -2066,6 +2066,12 @@ class RuntimePlanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 validator.archive_binding(setup_plan(), root)
             self.assertIsNone(validator.archive_binding(removal_plan(), root))
+            # A checkout with another function, or without a built one, can record what the refresh read.
+            self.assertIsNone(validator.archive_binding(refresh_plan(), root))
+            archive.write_bytes(b"another function")
+            self.assertIsNone(validator.archive_binding(refresh_plan(), root))
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                validator.archive_binding(setup_plan(), root)
 
     def test_variable_input_binding_covers_implicit_and_explicit_files(self):
         with tempfile.TemporaryDirectory() as directory:

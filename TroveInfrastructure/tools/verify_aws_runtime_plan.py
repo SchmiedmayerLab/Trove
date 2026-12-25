@@ -1421,7 +1421,8 @@ def variable_inputs(directory, explicit):
 
 
 def archive_binding(plan, directory):
-    if not runtime_flag(plan, "runtime_enabled"):
+    """The local archive that the apply uploads. A refresh-only apply uploads none, and its state names the deployed one."""
+    if refreshes_only(plan) or not runtime_flag(plan, "runtime_enabled"):
         return None
     planned = planned_resources(plan)
     address = "aws_lambda_function.deploy"
