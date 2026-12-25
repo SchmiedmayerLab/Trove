@@ -1647,7 +1647,9 @@ The next deployment from `main` replaces a feature-branch commit.
 ## Development Database Reset
 
 Development schemas target fresh databases, so a commit whose schema sources differ from the deployed commit stops the Deploy workflow.
-[`reset_aws_database.py`](tools/reset_aws_database.py) deletes the Trove database with its volumes and all live artifacts and deploys the new commit on an empty database. The Keycloak database, the archives and the backup bucket remain.
+[`reset_aws_database.py`](tools/reset_aws_database.py) deletes the Trove database with its volumes, all live artifacts and the platform inference credentials, and deploys the new commit on an empty database. The Keycloak database, the archives, the backup bucket and every other secret remain.
+
+The [platform inference credentials](#inference-provider) are the secrets `trove-dev-inference-platform-UUID`. Their names derive from the route, so the new database creates secrets with the same names, and Secrets Manager refuses a name that exists or is scheduled for deletion. The reset therefore deletes them without a recovery window. Keys that an administrator registered or rotated are lost; the operator Job imports the key from `inference-provider-key` again. A database that is later restored from an archive of an earlier generation refers to deleted secrets; an administrator then revokes its platform credential and registers another.
 
 Complete a restore up to `recover open` before a reset. [Repeat a refused recovery](#repeating-a-refused-recovery) of `keycloak-db` first, because the reset keeps that database.
 
@@ -1662,9 +1664,9 @@ reset() {
 }
 ```
 
-1. Run `reset --record reset.json` and review the inventory. It requires empty archive prefixes for the new generation, databases that still use their earlier names and working WAL archiving of `keycloak-db`. Volumes that a restore kept must be removed first.
+1. Run `reset --record reset.json` and review the inventory. It lists the platform credentials with their ARNs and version identifiers, never their values. It requires empty archive prefixes for the new generation, databases that still use their earlier names and working WAL archiving of `keycloak-db`. Volumes that a restore kept must be removed first.
 2. Apply the infrastructure stage with the new generation.
-3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, checks the inventory again, deletes the database and the artifacts, and sets the new revision.
+3. After approval of the deletion, run `reset --inventory reset.json --yes`. It turns automated sync off, stops the server, checks the inventory again, deletes the database, the artifacts and the recorded platform credentials, waits until their names are gone, and sets the new revision. It refuses a credential that was added, rotated or removed since the inventory; record and review a new one. After an interruption, repeat the command; it deletes what is left.
 4. Apply the cluster stage with the new generation. Remove `trove-db` from `recovery_bootstrap` when an earlier restore set it, because the database would otherwise be created from the earlier archive.
 5. Run `reset --inventory reset.json --yes` again. It turns automated sync on, waits for both databases under their new names and starts a base backup of each.
 6. Run `recover reconcile --reset-record reset.json` and, when both base backups have completed, `recover verify --reset-record reset.json`. Update the [activation record](#reviewed-authority-records) before the next setup stage.

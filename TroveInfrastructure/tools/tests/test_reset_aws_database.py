@@ -13,10 +13,14 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import reset_aws_database  # noqa: E402
+
 SCRIPT = ROOT / "tools/reset_aws_database.py"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 ENDPOINT = "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com"
@@ -58,10 +62,19 @@ FAKE_KUBECTL = textwrap.dedent("""\
             show(state["stores"].get(kind.split("/")[1]))
         elif kind == "cronjob":
             show(state["cronjob"])
+        elif kind == "deployment":
+            show(state["deployment"])
+        elif kind == "job":
+            show(state.get("operator_job"))
+        elif kind == "pods":
+            show({{"items": state.get("pods", [])}})
         elif kind in ("scheduledbackups.postgresql.cnpg.io", "backups.postgresql.cnpg.io", "jobs.batch"):
             show(state["backup_lists"].get(kind))
         else:
             sys.exit("Unexpected kubectl read")
+    elif command == "scale":
+        state["deployment"]["spec"]["replicas"] = 0
+        state["secrets"].update(state.pop("secrets_after_stop", {{}}))
     elif command == "patch":
         app = state["apps"][arguments[2]]
         body = json.loads(arguments[arguments.index("--patch") + 1])
@@ -134,7 +147,38 @@ FAKE_AWS = textwrap.dedent("""\
         state["rm_fails"] = False
         json.dump(state, open(os.environ["FAKE_STATE"], "w"))
         sys.exit("upload failed: connection reset")
-    if arguments[:2] == ["sts", "get-caller-identity"]:
+    def save():
+        json.dump(state, open(os.environ["FAKE_STATE"], "w"))
+    if arguments[0] == "secretsmanager":
+        secrets = state["secrets"]
+        operation, target = arguments[1], arguments[arguments.index("--secret-id") + 1] if "--secret-id" in arguments else None
+        name = next((name for name, secret in secrets.items() if target in (name, secret["arn"])), None)
+        if operation == "list-secrets":
+            assert "--include-planned-deletion" in arguments
+            prefix = arguments[arguments.index("--filters") + 1].removeprefix("Key=name,Values=")
+            print(json.dumps({{"names": [name for name in [*secrets, *state.get("lagging", [])] if name.startswith(prefix)],
+                              "next": None}}))
+        elif operation == "describe-secret":
+            if name is None:
+                sys.exit("An error occurred (ResourceNotFoundException) when calling the DescribeSecret operation")
+            secret = secrets[name]
+            print(json.dumps({{"Name": name, "ARN": secret["arn"], "VersionIdsToStages": {{v: ["AWSCURRENT"] for v in secret["versions"]}},
+                              **({{"DeletedDate": "2026-12-25"}} if "scheduled" in secret else {{}})}}))
+            # A deletion without recovery finishes a moment later.
+            if secret.get("scheduled") == "deleting":
+                del secrets[name]
+                save()
+        elif operation == "delete-secret":
+            assert "--force-delete-without-recovery" in arguments and target.startswith("arn:")
+            if name is not None:
+                secrets[name] |= {{"scheduled": "deleting", "versions": []}}
+            if state.pop("secret_deletion_fails", False):
+                save()
+                sys.exit("Connection reset")
+            save()
+        else:
+            sys.exit("Unexpected Secrets Manager call")
+    elif arguments[:2] == ["sts", "get-caller-identity"]:
         print(json.dumps({{"Arn": state["identity"], "Account": state["identity"].split(":")[4]}}))
     elif arguments[:2] == ["eks", "describe-cluster"]:
         print(json.dumps({{"cluster": {{"endpoint": state["endpoint"]}}}}))
@@ -173,6 +217,16 @@ def volume(name, claim, handle, namespace="trove"):
                                                  "csi": {"volumeHandle": handle}}}
 
 
+def secret(name, suffix="AbC123", **changes):
+    return {name: {"arn": f"arn:aws:secretsmanager:us-west-2:111122223333:secret:{name}-{suffix}", "versions": ["version-1"], **changes}}
+
+
+FIRST = "trove-dev-inference-platform-0b6f1d4e-8c55-4f6a-9a51-2f6c1e0b3d42"
+SECOND = "trove-dev-inference-platform-6f0b1c55-8a67-4c50-9a5e-2f1c7e0b3d42"
+OTHER_SECRETS = {name: value for other in ("tls-certificate", "inference-provider-key", "inference-keyring", "server-credentials",
+                                           FIRST.replace("dev", "prod")) for name, value in secret(other).items()}
+
+
 def state(**changes):
     value = {
         "server": ENDPOINT, "endpoint": ENDPOINT, "identity": ROLE,
@@ -197,6 +251,8 @@ def state(**changes):
                     volume("pvc-2", "trove-db-1-wal", "vol-0bbbbbbbbbbbbbbbb"),
                     volume("pvc-3", "keycloak-db-1", "vol-0cccccccccccccccc")],
         "configmap": {"data": {"S3_BUCKET": "trove-dev-artifacts-example"}},
+        "deployment": {"spec": {"replicas": 1}},
+        "secrets": copy.deepcopy(OTHER_SECRETS),
     }
     value.update(changes)
     return value
@@ -288,7 +344,8 @@ class ResetTests(unittest.TestCase):
         self.assertIn("s3://trove-dev-artifacts-example", result.stdout)
         self.assertNotIn("pvc-3", result.stdout)
         self.assertEqual({tuple(call[:2]) for call in calls} - {
-            ("kubectl", "get"), ("kubectl", "config"), ("aws", "sts"), ("aws", "eks"), ("aws", "s3api"), ("aws", "ec2")}, set())
+            ("kubectl", "get"), ("kubectl", "config"), ("aws", "sts"), ("aws", "eks"), ("aws", "s3api"), ("aws", "ec2"),
+            ("aws", "secretsmanager")}, set())
         self.assertEqual({call[2] for call in calls if call[1] in ("s3api", "ec2")}, {"list-objects-v2", "describe-volumes"})
         self.assertEqual(after, state())
 
@@ -711,6 +768,122 @@ class ResetTests(unittest.TestCase):
             result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
             self.assertIn("before the reset recorded its deletion", result.stderr)
             self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+
+    def secret_calls(self, calls, operation):
+        return [call[call.index("--secret-id") + 1] for call in calls if call[1:3] == ["secretsmanager", operation]]
+
+    def assert_nothing_deleted(self, calls):
+        self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call or call[2] in ("delete-volume", "delete-secret")])
+
+    def test_deletes_the_inventoried_credentials_before_the_new_database_can_exist(self):
+        # The new database derives the same names, so a leftover secret would refuse its operator Job.
+        secrets = OTHER_SECRETS | secret(FIRST) | secret(SECOND, scheduled="window")
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / "new-generation.json"
+            inventory, calls, _ = self.run_reset(*NEW_GENERATION, "--record", str(record),
+                                                 fake=generation_state(applied=False, secrets=secrets, lagging=[FIRST[:-1] + "9"]))
+            self.assertEqual(inventory.returncode, 0, inventory.stderr)
+            self.assert_nothing_deleted(calls)
+            self.assertIn(f"deleted without recovery:\n    {secrets[FIRST]['arn']} (versions version-1)\n    {secrets[SECOND]['arn']}",
+                          inventory.stdout)
+            self.assertEqual([(item["name"], item["versions"]) for item in json.loads(record.read_text())["platform_credentials"]],
+                             [(FIRST, ["version-1"]), (SECOND, ["version-1"])])
+            fake = generation_state(secrets=secrets)
+            fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(after["secrets"], OTHER_SECRETS)
+            self.assertEqual(self.secret_calls(calls, "delete-secret"), [secrets[FIRST]["arn"], secrets[SECOND]["arn"]])
+            order = [" ".join(call[:3]) for call in calls]
+            stop, database, first = (order.index(step) for step in (
+                "kubectl scale deployment", "kubectl delete clusters.postgresql.cnpg.io/trove-db", "aws secretsmanager delete-secret"))
+            revision = next(index for index, call in enumerate(calls) if call[1] == "patch" and REVISION in call[-1])
+            gone = max(index for index, step in enumerate(order) if step == "aws secretsmanager describe-secret")
+            self.assertEqual(sorted((stop, database, first, gone, revision)), [stop, database, first, gone, revision])
+            self.assertNotIn("get-secret-value", json.dumps(calls))
+            # The new database created its credential after the cluster stage; the finish run keeps it.
+            created = OTHER_SECRETS | secret(FIRST, suffix="NeW456")
+            after["apps"]["root-aws"]["spec"]["source"]["kustomize"] = generation_state()["apps"]["root-aws"]["spec"]["source"]["kustomize"]
+            result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after | {"secrets": created})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("Platform inference credentials", result.stdout)
+            self.assertEqual(final["secrets"], created)
+
+    def test_refuses_credentials_that_changed_after_the_inventory(self):
+        reviewed = OTHER_SECRETS | secret(FIRST)
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=reviewed))
+            for name, secrets in (("added", reviewed | secret(SECOND)), ("rotated", reviewed | secret(FIRST, versions=["version-2"])),
+                                  ("replaced", reviewed | secret(FIRST, suffix="NeW456")), ("missing", OTHER_SECRETS)):
+                with self.subTest(change=name):
+                    fake = generation_state(secrets=secrets)
+                    result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertIn("changed after the reviewed inventory", result.stderr)
+                    self.assertEqual(after, fake)
+            # The server wrote a credential until it stopped.
+            fake = generation_state(secrets=reviewed, secrets_after_stop=secret(SECOND))
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertIn(SECOND, result.stderr)
+            self.assert_nothing_deleted(calls)
+            value = json.loads(record.read_text())
+            del value["platform_credentials"]
+            record.write_text(json.dumps(value))
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=generation_state())
+            self.assertIn("lists no platform credentials", result.stderr)
+            self.assert_nothing_deleted(calls)
+
+    def test_a_rerun_deletes_the_credentials_that_an_interruption_left(self):
+        secrets = OTHER_SECRETS | secret(FIRST) | secret(SECOND)
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory, fake=generation_state(applied=False, secrets=secrets))
+            fake = generation_state(secrets=secrets, secret_deletion_fails=True)
+            fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+            result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertIn("secretsmanager delete-secret failed", result.stderr)
+            self.assertNotIn("deleted", json.loads(record.read_text()))
+            self.assertIsNone(after["cluster"])
+            # A credential that is not in the record stays also now.
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=copy.deepcopy(after) | {
+                "secrets": after["secrets"] | secret(FIRST, suffix="NeW456")})
+            self.assertIn("The database is already deleted", result.stderr)
+            self.assert_nothing_deleted(calls)
+            result, _, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(after["secrets"], OTHER_SECRETS)
+            self.assertIn("deleted", json.loads(record.read_text()))
+
+    def test_a_disposable_reset_deletes_the_credentials(self):
+        result, calls, after = self.disposable_reset(secrets=OTHER_SECRETS | secret(FIRST))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(after["secrets"], OTHER_SECRETS)
+        result, calls, _ = self.disposable_reset(secrets=OTHER_SECRETS | secret(FIRST), secrets_after_stop=secret(SECOND))
+        self.assertIn("changed after the reviewed inventory", result.stderr)
+        self.assert_nothing_deleted(calls)
+
+    def test_refuses_a_secret_with_the_prefix_that_is_no_credential(self):
+        result, calls, _ = self.disposable_reset(secrets=secret("trove-dev-inference-platform-notes"))
+        self.assertIn("is not a platform credential", result.stderr)
+        self.assertFalse([call for call in calls if call[1] == "patch"])
+        self.assert_nothing_deleted(calls)
+
+    def test_waits_for_the_server_and_the_operator_job(self):
+        for changes, expected in (
+                ({"pods": [{"status": {"phase": "Running"}}]}, True), ({"operator_job": {"status": {"active": 1}}}, True),
+                ({"operator_job": {"status": {}}}, True), ({"operator_job": None, "pods": []}, False),
+                ({"pods": [{"status": {"phase": "Succeeded"}}],
+                  "operator_job": {"status": {"conditions": [{"type": "Failed", "status": "True"}]}}}, False)):
+            with self.subTest(changes=changes):
+                values = {"deployment": None, "job": changes.get("operator_job"), "pods": {"items": changes.get("pods", [])}}
+                with patch.object(reset_aws_database, "get", side_effect=lambda kind, *_: values[kind]):
+                    if expected:
+                        with self.assertRaisesRegex(RuntimeError, "still run"):
+                            reset_aws_database.stop_credential_writers(0)
+                    else:
+                        reset_aws_database.stop_credential_writers(0)
+
+    def test_uses_the_namespace_of_the_infrastructure(self):
+        self.assertIn('inference_platform_namespace = "${local.name}-inference-platform"', (ROOT / "terraform/aws/secrets.tf").read_text())
+        self.assertEqual(reset_aws_database.PLATFORM_CREDENTIALS, "trove-dev-inference-platform")
 
     def test_a_volume_without_a_claim_uid_is_named(self):
         fake = generation_state(applied=False)
