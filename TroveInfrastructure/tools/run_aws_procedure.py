@@ -245,32 +245,38 @@ class Session:
         self.tool("recover_aws_environment.py", "--environment", self.e.name, "--records", records, *arguments,
                   "--reset-record", self.p.directory / "reset.json")
 
-    def plan(self, root, variables, record, **options):
-        """A verified plan in a private directory of the reset."""
+    def plan(self, root, variables, record, *, verified=True, **options):
+        """A plan in a private directory of the reset. Only a verified one can be applied."""
         record.mkdir(mode=0o700, exist_ok=True)
         (record / "site.tfvars.json").write_bytes(encode(variables))
         plan = record / "saved.tfplan"
-        self.c.verified_tofu(root, "plan", plan, "plan", "-input=false", "-lock-timeout=60s", "-no-color",
-                             f"-var-file={record / 'site.tfvars.json'}", f"-out={plan}", **options)
+        arguments = ("plan", "-input=false", "-lock-timeout=60s", "-no-color", f"-var-file={record / 'site.tfvars.json'}", f"-out={plan}")
+        if verified:
+            self.c.verified_tofu(root, "plan", plan, *arguments, **options)
+        else:
+            self.c.tofu(root, *arguments)
         return plan, read_object(self.c.tofu(root, "show", "-json", str(plan)))
 
     def apply(self, root, plan, **options):
         receipt = plan.with_suffix(".tfplan.trove-receipt").read_bytes()
         self.c.verified_tofu(root, "apply", plan, receipt_sha256=sha(receipt), **options)
 
-    def closing_plan(self, record, generation):
+    def closing_plan(self, record, generation, *, verified=True):
         """The plan that closes the site. The setup stage cluster-closed refuses a site with an active certificate."""
         variables = self.e.variables("aws-cluster", "cluster-closed") | {"archive_generation": generation}
-        plan, document = self.plan("aws-cluster", variables, record, close_public_access=True)
+        options = {"close_public_access": True} if verified else {}
+        plan, document = self.plan("aws-cluster", variables, record, verified=verified, **options)
         changes = setup.safe_plan(document, "cluster-closed", revision=self.e.revision, live_root=self.s.live_root(self.kubeconfig),
                                   certificate_inputs={key: variables[key] for key in (
                                       "certificate_generation", "certificate_candidate", "certificate_serving_ready", "public_access")})
         environment = copy.copy(self.e)
         environment.data = self.e.data | {"site": self.e.data["site"] | {"archive_generation": generation}}
         require_cluster_change(environment, "closed", changes, setup.site_value_changes(document))
+        self.e.remember_site_values(document)
         return plan, any(item["section"] == "resource_changes" and item["actions"] == ["update"] for item in changes)
 
-    def require_no_backup_due(self):
+    def backups_due(self):
+        """The daily backups that start within the expected outage, or None."""
         schedules = {item["metadata"]["name"]: item["spec"]["schedule"]
                      for item in self.get("scheduledbackups.postgresql.cnpg.io", "--namespace", "trove")["items"]}
         artifacts = reset_aws_database.ARTIFACT_BACKUP
@@ -278,8 +284,12 @@ class Session:
         start = now()
         due = {name: next_run(schedule, start) for name, schedule in schedules.items()}
         due = {name: run for name, run in due.items() if run <= start + OUTAGE}
-        require(not due, "A daily backup starts within the expected outage: " + ", ".join(
-            f"{name} at {run:%H:%M} UTC" for name, run in sorted(due.items())) + ". Run the command again when it has completed.")
+        return "A daily backup starts within the expected outage: " + ", ".join(
+            f"{name} at {run:%H:%M} UTC" for name, run in sorted(due.items())) + "." if due else None
+
+    def require_no_backup_due(self):
+        due = self.backups_due()
+        require(due is None, f"{due} Run the command again when it has completed.")
 
     # Steps
 
@@ -314,13 +324,9 @@ class Session:
         renewal = self.certificate()
         self.source()
         observer.custody(self.s, "candidate-staging", "prepare")
-        credentials = self.s.credential_versions((*setup.write_aws_secrets.NAMES, *self.s.external_names()))
-        require(all(item["current"] for item in credentials.values()), "A required credential has no current version.")
-        require(self.e.external_kinds() == self.e.configured_external, "Name a credential source for every configured provider.")
-        # Reads every Keychain source once, so that no dialog can stop the run later.
-        require(not self.e.configured_external or self.c.external_credentials(apply=False),
-                "Run the external-credentials stage of setup_aws_environment.py first.")
+        self.credentials()
         self.applications()
+        self.publications()
         self.require_no_backup_due()
         infrastructure = self.p.directory / "preflight-aws"
         try:
@@ -362,6 +368,38 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
                 "renewal, because a Certificate that the reset creates again would request one.")
         return renewal
 
+    def credentials(self):
+        credentials = self.s.credential_versions((*setup.write_aws_secrets.NAMES, *self.s.external_names()))
+        require(all(item["current"] for item in credentials.values()), "A required credential has no current version.")
+        require(self.e.external_kinds() == self.e.configured_external, "Name a credential source for every configured provider.")
+        # Reads every Keychain source, so that no dialog can stop the run later.
+        require(not self.e.configured_external or self.c.external_credentials(apply=False),
+                "Run the external-credentials stage of setup_aws_environment.py first.")
+
+    def publications(self):
+        """The schedule keeps a failed run, and the internal stage would refuse it."""
+        jobs, pods = ({item["metadata"]["name"]: item for item in self.get(kind, "--namespace", "trove")["items"]} for kind in ("jobs", "pods"))
+        try:
+            observer.finished_publications(jobs, pods)
+        except setup.Publishing:
+            # It ends by itself, long before the site closes.
+            pass
+
+    def require_unchanged_facts(self):
+        """Repeat before the deletion what the preflight found, because the approvals can take any time."""
+        # An earlier run can have taken the site offline without deleting anything.
+        offline = (self.s.live_root(self.kubeconfig)["spec"].get("syncPolicy") or {}).get("automated") is None
+        self.certificate()
+        self.credentials()
+        if not offline:
+            self.applications()
+        self.publications()
+        self.require_no_backup_due()
+        with tempfile.TemporaryDirectory(dir=self.p.directory) as directory:
+            # The verifier would refuse this plan, because the infrastructure names the new generation already and the
+            # site still synchronizes. The plan is only read. The step `closed` makes its own verified plan.
+            self.closing_plan(Path(directory), self.p.state["archive_generation"], verified=False)
+
     def source(self):
         """The tools call the server's commands and read its schema, so both come from the same sources."""
         paths = ("TroveServer", "TroveInfrastructure", ":(exclude)TroveInfrastructure/tools", ":(exclude)TroveInfrastructure/*.md")
@@ -370,6 +408,7 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
                 ", ".join(changed[:10]))
 
     def applications(self):
+        """The site is synchronized, healthy and synchronizes by itself."""
         apps = {app["metadata"]["name"]: app for app in self.get("applications", "--namespace", "argocd")["items"]}
         for name in reset_aws_database.APPLICATIONS:
             policy = (apps.get(name, {}).get("spec", {}).get("syncPolicy") or {}).get("automated")
@@ -378,6 +417,9 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         require(not running, "Wait for the running sync of " + ", ".join(sorted(running)))
         failed = setup.given_up_syncs(apps)
         require(not failed, "Correct the failed sync of " + ", ".join(sorted(failed)))
+        for name in reset_aws_database.APPLICATIONS:
+            sync, health = (apps[name].get("status", {}).get(key, {}).get("status") for key in ("sync", "health"))
+            require((sync, health) == ("Synced", "Healthy"), f"The Application {name} is {sync} and {health}. Correct it first.")
 
     def infrastructure(self):
         if self.values["archive_generation"] == self.p.state["archive_generation"]:
@@ -407,12 +449,15 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
             found = self.get(f"clusters.postgresql.cnpg.io/{live}", "--namespace", "trove", "--ignore-not-found").get("metadata", {})
             if found.get("uid") == reviewed["trove_db_uid"] and not found.get("deletionTimestamp"):
                 # Nothing is deleted yet. The approval covers exactly the reviewed inventory.
-                if (self.s.live_root(self.kubeconfig)["spec"].get("syncPolicy") or {}).get("automated") is not None:
-                    # An earlier run has not taken the site offline.
-                    self.require_no_backup_due()
+                self.require_unchanged_facts()
                 self.inventory()
                 require(self.p.deletion() == self.p.state["approvals"]["deletion"],
                         "What the deletion covers has changed since its approval. Nothing was deleted. Review the new inventory.")
+            else:
+                # The database is gone, and only the rest of the reset brings the site back.
+                due = self.backups_due()
+                if due:
+                    print(f"Warning: {due} It can fail while the databases change, and the reset starts its own base backups.")
             self.reset("--inventory", record, "--yes")
         self.p.describe(database_evidence=self.p.reference(record))
 
@@ -433,8 +478,6 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         self.recover("reconcile")
 
     def verify(self):
-        # Starts another base backup when one has failed, and none otherwise.
-        self.finish()
         self.recover("verify")
 
     def activation(self):
@@ -461,6 +504,8 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         while True:
             jobs = {job["metadata"]["name"]: job for job in self.get("jobs", "--namespace", "trove")["items"]
                     if job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER and
+                    # The earlier candidate can still publish between the deletion and the closed site.
+                    job["spec"]["template"]["spec"]["containers"][0]["image"] == observer.image(self.e) and
                     job["metadata"]["creationTimestamp"] > deleted}
             failed = [name for name, job in jobs.items() if job.get("status", {}).get("failed")]
             require(not failed, f"The certificate publisher failed: {', '.join(failed)}. Inspect and remove the Job first.")
@@ -563,6 +608,10 @@ class Reset:
                     self.stage(name)
                 elif name == "site":
                     self.site_check()
+                elif name == "verify":
+                    # Starts another base backup when one has failed, and none otherwise. Each waits in a session of its own.
+                    self.step("finish")
+                    self.step(name)
                 else:
                     self.step(name)
             except Stop as error:
@@ -587,21 +636,18 @@ class Reset:
                 f"{new[0] if new else ''} --namespace trove before anything else.")
 
     def stage(self, name):
-        """Plan and apply one setup stage. The approval of an applied stage also completes it."""
-        ledger = setup.GLOBAL_ROOT / f"{setup.Environment(self.p.site).account}-{self.p.environment}"
+        """Plan and apply one setup stage. The approval of a stage also finishes its interrupted or unsettled apply."""
         record = self.p.state["records"].get(name)
         record = Path(record) if record else None
         if record and (record / "apply-completed").exists():
             return
         if record and (record / "apply-started").exists():
-            manifest = (record / "approval.json").read_bytes()
-            if (ledger / f"applied-{read_object(manifest)['record_id']}").exists():
-                try:
-                    self.setup("apply", STAGES[name], "--record", record, "--approve", sha(manifest))
-                    return
-                except Stop as error:
-                    if "plan again" not in str(error):
-                        raise
+            try:
+                self.setup("apply", STAGES[name], "--record", record, "--approve", sha((record / "approval.json").read_bytes()))
+                return
+            except Stop as error:
+                if "plan again" not in str(error):
+                    raise
             record = None
         # Without a person's review a prepared plan has no value, so an interrupted stage is planned again.
         if name != "public" or record is None or not (record / "approval.json").exists():

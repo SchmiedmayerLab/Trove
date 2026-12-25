@@ -4,8 +4,9 @@
 
 """Run successive resets of one environment against stand-ins for the cluster, AWS and OpenTofu that keep their state.
 
-The procedure, the setup command and the reset tool are the real ones. Stand-ins replace the runtime observer, the
-recovery tool and the certificate verifiers, whose own tests cover them.
+The procedure, the setup command and the reset tool are the real ones, and so is the runtime observer of the closed site.
+Stand-ins replace the observer of the running site, the recovery tool, the plan verifier and the certificate verifiers, whose
+own tests cover them.
 """
 
 import contextlib
@@ -20,17 +21,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_aws_procedure as procedure  # noqa: E402
 import setup_aws_environment as operator  # noqa: E402
+import test_check_aws_environment_runtime as runtimes  # noqa: E402
 import test_reset_aws_database as resets  # noqa: E402
 import test_setup_aws_environment as setups  # noqa: E402
 
 FIRST = "10000000-0000-4000-8000-000000000001"
 NOON = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)
 CREDENTIAL = resets.FIRST
+PREVIOUS_IMAGE = "ghcr.io/schmiedmayerlab/trove-server@sha256:" + "e" * 64
+certificate_bootstrap = operator.Setup.certificate_bootstrap
 READY = {"conditions": [{"type": kind, "status": "True"} for kind in ("Ready", "ContinuousArchiving")]}
 
 
@@ -56,6 +60,48 @@ def rendered(before, variables):
         "infrastructure_components": json.dumps(["../components/certificate-publication"] + ["../components/certificate-issuance"] * issuing +
                                                 ["../components/consumers-closed"] * (not consumers) + internal),
         "apps_components": json.dumps(internal)}
+
+
+def publication(name, image, *, failed=False, created="2999-01-01T00:00:00Z"):
+    """A finished Job of the publisher's schedule, which stays until enough later ones have finished, and its Pod."""
+    spec = {"serviceAccountName": procedure.PUBLISHER, "containers": [{"name": "publish-certificate", "image": image}]}
+    uid = f"00000000-0000-0000-0001-{int(name.rpartition('-')[2]):012d}"
+    status = {"failed": 1} if failed else {"succeeded": 1}
+    status["conditions"] = [{"type": "Failed" if failed else "Complete", "status": "True"}]
+    job = {"metadata": {"name": name, "namespace": "trove", "uid": uid, "resourceVersion": "7", "creationTimestamp": created, "ownerReferences": [
+        {"controller": True, "kind": "CronJob", "name": procedure.PUBLISHER, "uid": runtimes.POD_UID}]},
+        "spec": {"template": {"spec": spec}}, "status": status}
+    pod = {"metadata": {"name": f"{name}-x7k2p", "namespace": "trove", "uid": uid.replace("-0001-", "-0002-"), "resourceVersion": "7",
+                        "ownerReferences": [{"controller": True, "kind": "Job", "name": name, "uid": uid}]},
+           "spec": spec, "status": {"phase": "Failed" if failed else "Succeeded"}}
+    return job, pod
+
+
+def closed_site(setup, jobs, pods, issuing):
+    """The closed site of the descriptor for the real observer, with the Jobs and Pods that the public site left."""
+    site, e = runtimes.RuntimeTests(), setup.e
+    site.e, site.config, site.fake = e, e.work / "kubeconfig.json", setups.FakeCommands(e)
+    site.files, site.plan_changes, site.resources, site.infrastructure_resources, site.objects = {}, {}, [], [], {}
+    site.initialized = lambda: None
+    site.commands = runtimes.runtime.Observations(e)
+    site.commands.env = setup.c.env | dict.fromkeys(("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"), "mock")
+    site.commands.run = Mock(side_effect=site.run_read)
+    site.operator = operator.Setup(e, site.commands)
+    site.operator.checked_tool = lambda name: operator.TOOLS / name
+    site.operator.certificate_bootstrap = lambda *arguments: certificate_bootstrap(site.operator, *arguments)
+    site.service_account = setups.publisher_account()
+    site.fake.versions = dict.fromkeys(site.fake.versions, "e" * 32)
+    site.fake.values.update(setup.outputs(), certificate_secret_arn=setups.CERT_ARN, recovery_policy=e.data["recovery_policy"],
+                            **e.data["runtime_lifecycle"])
+    # The descriptor of a retained certificate needs no change for the fixture.
+    certificate = copy.deepcopy(e.certificate)
+    e.certificate["first_use_job"] = "removed-by-the-fixture"
+    site.retained_site(issuing)
+    assert e.certificate == certificate
+    cron, = site.objects["cronjobs"]
+    cron["metadata"]["uid"] = runtimes.POD_UID
+    site.objects.update(jobs=jobs, pods=pods)
+    return site
 
 
 def marker(variables):
@@ -91,12 +137,17 @@ class World:
         # A public site with an active certificate.
         state["site"] = rendered({"hostname": setups.HOST}, self.variables)
         state["marker"] = {"candidate": None, "generation": generation, "ready": True}
-        state["requests"], state["jobs"], state["reconciled"] = [], [], FIRST
+        state["requests"], state["reconciled"] = [], FIRST
+        # The schedule of the public site keeps its last run.
+        state["publications"] = [publication("publisher-1", PREVIOUS_IMAGE, created="2026-01-05T11:58:00Z")]
+        # The site values that the live root shows. An interrupted apply leaves them behind the applied ones.
+        state["shown"] = state["site"]
+        self.image = PREVIOUS_IMAGE
         root = setups.root_document(annotations={"troveplatform.org/revision": candidate["sourceRevision"]})
         root["metadata"].update(name="root-aws", resourceVersion="5")
         root["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True}}
         state["apps"]["root-aws"] = root
-        self.attempts, self.unsettled, self.extra_change = 0, set(), None
+        self.attempts, self.unsettled, self.extra_change, self.lost_applies, self.observed = 0, set(), None, 0, []
         self.save(state)
         self.sync()
 
@@ -127,6 +178,8 @@ class World:
             assert root["spec"]["syncPolicy"].get("automated")
             site, source = state["site"], root["spec"]["source"]
             root["status"] = {"operationState": {"phase": "Succeeded", "syncResult": {"source": copy.deepcopy(source)}}}
+            for app in state["apps"].values():
+                app.setdefault("status", {}).update(sync={"status": "Synced"}, health={"status": "Healthy"})
             for name in ("infrastructure", "apps"):
                 state["apps"][name]["spec"]["syncPolicy"]["automated"] = {"prune": True, "selfHeal": True}
             generation, consumers = site["archive_generation"], site["apps_overlay"] != "closed"
@@ -151,8 +204,8 @@ class World:
                 state["secrets"].update(resets.secret(CREDENTIAL, suffix=f"AbC{self.attempts:03d}"))
                 state["provisioned"] = generation
             if consumers:
-                state["jobs"] = [{"metadata": {"name": "publisher-1", "creationTimestamp": "2999-01-01T00:00:00Z"}, "status": {"succeeded": 1},
-                                  "spec": {"template": {"spec": {"serviceAccountName": procedure.PUBLISHER}}}}]
+                state["publications"] = [item for item in state["publications"] if item[0]["status"].get("failed")] + [
+                    publication(f"publisher-{self.attempts + 2}", self.image)]
 
     # Stand-ins for the parts of the setup command that have their own tests
 
@@ -160,9 +213,17 @@ class World:
         if phase == "verify" and stage in self.unsettled:
             self.unsettled.remove(stage)
             raise operator.Stop(f"{stage} did not settle within 20 minutes.")
-        if stage == "candidate-staging":
-            assert self.gate() == "closed" and setup.live_root(kubeconfig)["spec"]["source"]["targetRevision"] == setup.e.revision
-        return {"consumer_gate": self.gate()}
+        jobs, pods = (copy.deepcopy([item[index] for item in self.load()["publications"]]) for index in (0, 1))
+        if stage not in ("candidate-staging", "certificate-issuance"):
+            runtimes.runtime.finished_publications(*({item["metadata"]["name"]: item for item in items} for items in (jobs, pods)))
+            return {"consumer_gate": self.gate()}
+        assert self.gate() == "closed" and setup.live_root(kubeconfig)["spec"]["source"]["targetRevision"] == setup.e.revision
+        issuing = self.load()["site"]["certificate_generation"] != "disabled"
+        site = closed_site(setup, jobs, pods, issuing)
+        found = runtimes.runtime.observe(site.operator, stage, phase, kubeconfig)["evidence"]
+        assert found["consumer_gate"] == "closed"
+        self.observed.append((stage, phase, len(jobs)))
+        return {"consumer_gate": "closed"}
 
 
 class Commands(setups.FakeCommands):
@@ -170,7 +231,8 @@ class Commands(setups.FakeCommands):
 
     def __init__(self, world, environment):
         super().__init__(environment)
-        self.world = world
+        self.world, self.verified = world, False
+        world.image = procedure.observer.image(environment)
         self.versions = dict.fromkeys(self.versions, "e" * 32)
         generation = environment.certificate["generation"]
         self.certificate_version = setups.CERT_VERSION
@@ -181,7 +243,7 @@ class Commands(setups.FakeCommands):
     def verified_tofu(self, root, action, path, *args, close_public_access=False, **options):
         state = self.world.load()
         if action == "plan":
-            self.closing = close_public_access
+            self.verified, self.closing = True, close_public_access
         else:
             assert options.get("open_public_access", False) == (self.after["public_access"] == "true") if root == "aws-cluster" else True
         return super().verified_tofu(root, action, path, *args, **options) if state else None
@@ -200,14 +262,19 @@ class Commands(setups.FakeCommands):
                     "actions": ["update"] if before != after else ["no-op"], "before": before, "after": after}}
             else:
                 self.before, self.after = state["site"], rendered(state["site"], variables)
+                shown = state["shown"]
                 live = state["apps"]["root-aws"]
                 # verify_aws_runtime_plan.py keeps the generation of a site that synchronizes and closes a site only on request.
-                assert self.before["archive_generation"] == self.after["archive_generation"] or not live["spec"]["syncPolicy"].get("automated")
-                assert self.closing or not (self.before["apps_overlay"] != "closed" and self.after["apps_overlay"] == "closed")
+                if self.verified:
+                    assert shown["archive_generation"] == self.after["archive_generation"] or not live["spec"]["syncPolicy"].get("automated")
+                    assert self.closing or not (shown["apps_overlay"] != "closed" and self.after["apps_overlay"] == "closed")
+                    if shown != self.before:
+                        # Only a plan that finishes the interrupted apply passes, and only from recorded values.
+                        assert self.before == self.after and shown in json.loads(self.e.earlier_site_values.read_bytes())
                 self.marker = marker(variables)
                 action = ["update"] if self.before != self.after else ["no-op"]
                 self.current_plan = setups.plan(
-                    setups.initial_change(), setups.root_change(action, before=live, after=live, before_manifest=setups.root_document(),
+                    setups.initial_change(), setups.root_change(["update"] if shown != self.after else ["no-op"], before=live, after=live, before_manifest=setups.root_document(),
                                                                 after_manifest=setups.root_document()),
                     {"address": "terraform_data.site_values", "change": {
                         "actions": action, "before": {"input": self.before}, "after": {"input": self.after}}})
@@ -218,7 +285,8 @@ class Commands(setups.FakeCommands):
                 if item["address"] == "terraform_data.certificate_activation[0]":
                     item["change"]["actions"] = ["update"] if state["marker"] != self.marker else ["no-op"]
             Path(next(item for item in args if item.startswith("-out=")).split("=", 1)[1]).write_bytes(
-                operator.encode({"plan": self.current_plan, "variables": variables, "id": os.urandom(8).hex()}))
+                operator.encode({"plan": self.current_plan, "variables": variables, "id": os.urandom(8).hex(), "verified": self.verified}))
+            self.verified = False
             return b""
         if args[:2] == ("show", "-json") and len(args) == 3:
             saved = json.loads(Path(args[2]).read_bytes())
@@ -228,6 +296,7 @@ class Commands(setups.FakeCommands):
             return operator.encode(self.current_plan)
         if args[0] == "apply":
             saved = json.loads(Path(args[-1]).read_bytes())
+            assert saved["verified"]
             with world.state() as state:
                 state["applies"] = [*state.get("applies", []), root]
                 if root == "aws":
@@ -236,6 +305,16 @@ class Commands(setups.FakeCommands):
                 state["site"], state["marker"] = rendered(state["site"], saved["variables"]), marker(saved["variables"])
                 generation = state["site"]["archive_generation"]
                 assert generation == state["outputs"]["archive_generation"]
+                if world.lost_applies:
+                    # The new site values are applied, and the patch of the root is not.
+                    world.lost_applies -= 1
+                    state["applies"].pop()
+                    interrupted = True
+                else:
+                    state["shown"], interrupted = state["site"], False
+            if interrupted:
+                raise operator.Stop("OpenTofu apply of aws-cluster failed (exit 1).")
+            with world.state() as state:
                 source = state["apps"]["root-aws"]["spec"]
                 source["source"]["kustomize"]["patches"] = [{"patch": "".join(
                     f'value: "{name}-{generation}"\n' for name in ("trove-db", "keycloak-db"))}]
@@ -275,7 +354,8 @@ class Commands(setups.FakeCommands):
         for pattern, value in (
                 ("get certificates.cert-manager.io", {"status": {"conditions": [{"type": "Ready", "status": "True"}],
                                                                  "renewalTime": state.get("renewal", "2026-03-01T00:00:00Z")}}),
-                ("get certificaterequests", {"items": state["requests"]}), ("get jobs", {"items": state["jobs"]}),
+                ("get certificaterequests", {"items": state["requests"]}), ("get jobs", {"items": [job for job, _ in state["publications"]]}),
+                ("get pods", {"items": [pod for _, pod in state["publications"]]}),
                 ("get scheduledbackups", state["backup_lists"]["scheduledbackups.postgresql.cnpg.io"]),
                 ("get cronjob", state["cronjob"]), ("get clusters.postgresql.cnpg.io/trove-db", state["cluster"] or {}),
                 ("get applications", {"items": list(state["apps"].values())}), ("application root-aws", state["apps"]["root-aws"])):
@@ -329,8 +409,7 @@ class Run(procedure.Reset):
             assert self.world.gate() == "ready" and served == arguments[arguments.index("--revision") + 1]
             self.world.checked = served
         if self.interrupted is not None:
-            step = (name, arguments[-1] if name != "setup_aws_environment.py" else (
-                *arguments[1:3], tuple(self.p.state["completed"])))
+            step = (name, arguments[-1] if name != "setup_aws_environment.py" else tuple(arguments[1:3]), tuple(self.p.state["completed"]))
             if step not in self.interrupted:
                 self.interrupted.append(step)
                 raise Interrupted("the connection was lost")
@@ -445,8 +524,13 @@ class ProcedureTests(unittest.TestCase):
                 "store_arn": setups.CERT_ARN, "generation": "generation-example", "source": "retained", "trust_roots": site["certificate"]["trust_roots"],
                 "current_version": setups.CERT_VERSION, "leaf_sha256": setups.CERT_FINGERPRINT})
             operator.Environment(self.site)
-            # The preflight and eight steps in sessions, a plan and an apply for each of three stages, and the site check.
-            self.assertEqual(len(interrupted), 9 + 6 + 1)
+            # The preflight and eight steps in sessions, `finish` once more before `verify`, a plan and an apply for each of
+            # three stages, and the site check.
+            self.assertEqual(len(interrupted), 9 + 1 + 6 + 1)
+            # The real observer accepted the closed site with the last publication of the public one.
+            self.assertEqual({(stage, phase) for stage, phase, jobs in self.world.observed if jobs == 1}, {
+                ("candidate-staging", "verify"), ("certificate-issuance", "prepare"), ("certificate-issuance", "verify")})
+            self.world.observed.clear()
         self.assertEqual(len(set(generations)), 3)
         # Every archive remains, and only the artifact bucket was emptied.
         self.assertEqual({name.rpartition("trove-db-")[2] for name in self.world.load()["occupied"] if "/trove-db-" in name}, set(generations))
@@ -504,6 +588,115 @@ class ProcedureTests(unittest.TestCase):
         # The failed base backup is replaced, and the other one is kept.
         self.assertEqual(len(self.world.load()["created"]), 3)
 
+    def test_a_changed_descriptor_plans_an_unsettled_stage_again(self):
+        """A repaired tool changes the descriptor's configuration revision, which the approval of the stage names."""
+        deletion = self.until("deletion")
+        self.world.unsettled = {"cluster"}
+        with self.assertRaisesRegex(operator.Stop, "cluster did not settle"):
+            self.attempt(deletion)
+        site = json.loads(self.site.read_bytes())
+        site["cost"]["basis"] += " Changed."
+        self.site.write_bytes(operator.encode(site))
+        self.assertIsNotNone(self.attempt())
+        self.assertIn("Approval of public", self.output)
+
+    def test_an_interrupted_apply_of_each_cluster_step_is_finished(self):
+        approval = self.until("deletion")
+        for step, message in (("closed", "aws-cluster failed"), ("certificate-issuance", "aws-cluster failed"), ("internal", "aws-cluster failed")):
+            with self.subTest(step=step):
+                # The first apply of the step ends early. The next run finishes it and stops in the following step.
+                self.world.lost_applies = 1
+                with self.assertRaisesRegex(operator.Stop, message):
+                    self.attempt(approval)
+                self.assertEqual(procedure.Procedure(self.site).state["completed"][-1], {
+                    "closed": "deletion", "certificate-issuance": "closed", "internal": "certificate-issuance"}[step])
+                approval = None
+                original = Run.stage
+                following = {"closed": "certificate-issuance", "certificate-issuance": "internal"}.get(step)
+
+                def stage(run, name):
+                    if name == following:
+                        raise operator.Stop("following step")
+                    return original(run, name)
+
+                with patch.object(Run, "stage", stage):
+                    if following:
+                        with self.assertRaisesRegex(operator.Stop, "following step"):
+                            self.attempt()
+                    else:
+                        approval = self.attempt()
+        self.world.lost_applies = 1
+        with self.assertRaisesRegex(operator.Stop, "aws-cluster failed"):
+            self.attempt(approval)
+        self.assertEqual(self.world.load()["shown"]["public_access"], "false")
+        # The approval of the opening still covers what is left of it. test_check_aws_environment_runtime.py compares databases.
+        with patch.object(operator.Setup, "require_reviewed_databases") as compared:
+            self.assertIsNone(self.attempt())
+        compared.assert_called_once()
+        self.assertEqual((self.world.load()["applies"], self.world.gate()), (["aws"] + ["aws-cluster"] * 4, "ready"))
+
+    def test_a_failed_publication_is_inspected_before_the_start_or_the_internal_stage(self):
+        failed = publication("publisher-90", PREVIOUS_IMAGE, failed=True)
+        with self.world.state() as state:
+            state["publications"].append(failed)
+        with self.assertRaisesRegex(operator.Stop, "publisher-90 failed. Inspect and remove it first"):
+            self.attempt()
+        with self.world.state() as state:
+            state["publications"].remove(json.loads(json.dumps(failed)))
+        deletion, run = self.until("deletion"), Commands.run
+
+        def fails_after_the_deletion(commands, *arguments, **options):
+            result = run(commands, *arguments, **options)
+            if "--yes" in arguments:
+                with self.world.state() as state:
+                    if not any(job["metadata"]["name"] == "publisher-90" for job, _ in state["publications"]):
+                        state["publications"].append(failed)
+            return result
+
+        with patch.object(Commands, "run", fails_after_the_deletion), \
+             self.assertRaisesRegex(operator.Stop, "publisher-90 failed. Inspect and remove it first"):
+            self.attempt(deletion)
+        self.assertEqual(procedure.Procedure(self.site).state["completed"][-1], "certificate-issuance")
+        self.assertIn(("certificate-issuance", "verify", 2), self.world.observed)
+        with self.world.state() as state:
+            state["publications"] = [item for item in state["publications"] if item[0]["metadata"]["name"] != "publisher-90"]
+        self.assertIsNotNone(self.attempt())
+        self.assertIn("Approval of public", self.output)
+
+    def test_facts_that_changed_since_the_start_stop_the_deletion(self):
+        deletion = self.until("deletion")
+        original = self.world.load()
+
+        def app(status):
+            apps = copy.deepcopy(original["apps"])
+            apps["apps"]["status"].update(status)
+            return {"apps": apps}
+
+        for change, message in (
+                ({"renewal": "2026-01-06T06:00:00Z"}, "renews the certificate"),
+                (app({"health": {"status": "Degraded"}}), "The Application apps is Synced and Degraded"),
+                (app({"sync": {"status": "OutOfSync"}}), "The Application apps is OutOfSync and Healthy"),
+                ({"publications": [publication("publisher-90", PREVIOUS_IMAGE, failed=True)]}, "publisher-90 failed")):
+            with self.subTest(message=message):
+                self.world.save(original | change)
+                with self.assertRaisesRegex(operator.Stop, message):
+                    self.attempt(deletion)
+                deletion = deletion if self.world.load()["cluster"] else self.fail("The database was deleted.")
+        self.world.save(original)
+        for name, target, value, message in (
+                ("credential", operator.Setup, {"credential_versions": lambda *_: {"trove-dev/x": {"current": None}}}, "no current version"),
+                ("version", operator.Setup, {"certificate_bootstrap": Mock(side_effect=operator.Stop("Another certificate version."))},
+                 "Another certificate version")):
+            with self.subTest(changed=name), patch.multiple(target, **value), self.assertRaisesRegex(operator.Stop, message):
+                self.attempt(deletion)
+        self.world.extra_change = ("aws-cluster", "helm_release.argocd")
+        with self.assertRaisesRegex(operator.Stop, "step closed has unexpected changes: update helm_release.argocd"):
+            self.attempt(deletion)
+        self.world.extra_change = None
+        self.assertEqual(self.world.load()["cluster"], original["cluster"])
+        self.assertEqual(self.world.load()["applies"], ["aws"])
+        self.assertIsNotNone(self.attempt())
+
     def test_unexpected_changes_stop_before_the_site_goes_offline(self):
         before = self.world.load()
         for root, address in (("aws", "aws_iam_role_policy.workload"), ("aws-cluster", "helm_release.argocd")):
@@ -515,8 +708,14 @@ class ProcedureTests(unittest.TestCase):
 
     def test_unexpected_changes_stop_an_automatic_stage(self):
         deletion = self.until("deletion")
-        self.world.extra_change = ("aws-cluster", "helm_release.argocd")
-        with self.assertRaisesRegex(operator.Stop, "step closed has unexpected changes: update helm_release.argocd"):
+        recheck = procedure.Session.require_unchanged_facts
+
+        def changes_after_the_check(session):
+            recheck(session)
+            self.world.extra_change = ("aws-cluster", "helm_release.argocd")
+
+        with patch.object(procedure.Session, "require_unchanged_facts", changes_after_the_check), \
+             self.assertRaisesRegex(operator.Stop, "step closed has unexpected changes: update helm_release.argocd"):
             self.attempt(deletion)
         self.assertEqual((self.world.load()["applies"], self.world.load()["cluster"]), (["aws"], None))
         self.world.extra_change = None
@@ -582,8 +781,23 @@ class ProcedureTests(unittest.TestCase):
         with self.assertRaisesRegex(operator.Stop, "within the expected outage"):
             self.attempt(deletion)
         self.assertIsNotNone(self.world.load()["cluster"])
+        # An earlier run paused the site and stopped before it deleted anything.
+        with self.world.state() as state:
+            del state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"]
+        with self.assertRaisesRegex(operator.Stop, "within the expected outage"):
+            self.attempt()
+        self.assertIsNotNone(self.world.load()["cluster"])
+        with self.world.state() as state:
+            state["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = {"prune": True, "selfHeal": True}
+            state["secret_deletion_fails"] = True
         self.clock += timedelta(hours=6)
+        with self.assertRaisesRegex(operator.Stop, "Connection reset"):
+            self.attempt()
+        # Once the database is gone, a backup that starts soon delays nothing.
+        self.assertIsNone(self.world.load()["cluster"])
+        self.clock = NOON.replace(hour=2) + timedelta(days=1)
         self.assertIsNotNone(self.attempt())
+        self.assertIn("Warning: A daily backup starts within the expected outage", self.output)
         self.assertEqual(self.world.gate(), "internal")
 
     def test_the_publisher_must_confirm_the_registered_version(self):
@@ -593,6 +807,15 @@ class ProcedureTests(unittest.TestCase):
             with self.assertRaisesRegex(operator.Stop, "did not confirm the registered version"):
                 self.attempt(deletion)
         self.assertNotIn("activation_evidence", json.loads(self.site.read_bytes()))
+        # The earlier candidate can publish between the deletion and the closed site.
+        current = self.world.load()["publications"]
+        with self.world.state() as state:
+            state["publications"] = [publication("publisher-80", PREVIOUS_IMAGE)]
+        with patch.object(procedure, "PUBLICATION_LIMIT", 0), self.assertRaisesRegex(operator.Stop, "has not completed a run in time"):
+            self.attempt()
+        with self.world.state() as state:
+            state["publications"] = current
+        self.assertIn("Approval of public", self.attempt() and self.output)
 
     def test_every_other_environment_keeps_its_own_approvals(self):
         data = json.loads(self.site.read_bytes())
