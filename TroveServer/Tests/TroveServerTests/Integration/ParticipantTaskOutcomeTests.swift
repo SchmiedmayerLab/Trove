@@ -173,7 +173,7 @@ struct ParticipantTaskOutcomeTests {
             let task = try await Self.sameDayOccurrence(like: assignment.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app)
             let cutoff = try #require(task.cutoffAt)
             let clock = MovableClock(cutoff.addingTimeInterval(-60))
-            try await TaskClock.$now.withValue({ clock.now }) {
+            try await TaskClock.$source.withValue({ clock.now }) {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     let session = try await Fixture.start(task, on: app)
                     let bytes = try Fixture.response(for: session)
@@ -195,8 +195,8 @@ struct ParticipantTaskOutcomeTests {
             let task = try await Self.sameDayOccurrence(like: assignment.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app)
             let cutoff = try #require(task.cutoffAt)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let session = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(-60) }) { try await Fixture.start(task, on: app) }
-                try await TaskClock.$now.withValue({ cutoff }) {
+                let session = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(-60) }) { try await Fixture.start(task, on: app) }
+                try await TaskClock.$source.withValue({ cutoff }) {
                     #expect(await Fixture.refuses(.conflict) {
                         try await app.grove[ConsentService.self].failTask(task: task.id, session: session.id.requireId(), command: UUID())
                     })
@@ -204,7 +204,7 @@ struct ParticipantTaskOutcomeTests {
                 #expect(try await Fixture.count("task_failures", on: app) == 0)
                 #expect(try await Fixture.stored(task.id, on: app).version == task.version)
                 let last = cutoff.addingTimeInterval(-0.001)
-                let receipt = try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(3600) }) {
+                let receipt = try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(3600) }) {
                     try await app.grove[ConsentService.self].failTask(task: task.id, session: session.id.requireId(), command: UUID(), failedAt: last)
                 }
                 #expect(receipt.failedAt == last)
@@ -228,7 +228,7 @@ struct ParticipantTaskOutcomeTests {
                 let service = app.grove[ConsentService.self]
                 let german = try #require(LanguageTag(rawValue: "de"))
                 for instant in instants {
-                    try await TaskClock.$now.withValue({ instant }) {
+                    try await TaskClock.$source.withValue({ instant }) {
                         guard instant < cutoff else {
                             #expect(await Fixture.refuses(.conflict) {
                                 try await service.startTaskSession(task: task.id, tag: "\"\(task.version)\"", language: german)

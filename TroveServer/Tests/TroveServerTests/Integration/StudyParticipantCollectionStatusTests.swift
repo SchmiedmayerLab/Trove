@@ -17,7 +17,7 @@ struct StudyParticipantCollectionStatusTests {
     private typealias Window = Components.Schemas.StudyParticipantCollectionStatus
 
     private static func collection(_ study: UUID, on app: Application, at instant: Date? = nil) async throws -> [Window] {
-        try await TaskClock.$now.withValue({ instant ?? Date() }) {
+        try await TaskClock.$source.withValue({ instant ?? Date() }) {
             try await AuthContext.$current.withValue(StudyParticipantStatusTests.reader) {
                 let page = try await app.grove[StudyService.self].participantStatusPage(studyID: study, after: nil, limit: 1)
                 return try #require(page.items.first?.collection)

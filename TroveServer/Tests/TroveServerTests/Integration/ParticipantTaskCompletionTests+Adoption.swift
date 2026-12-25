@@ -22,7 +22,7 @@ extension ParticipantTaskCompletionTests {
         let clock = MovableClock(TaskClock.now())
         let service = app.grove[ConsentService.self]
         let before = try await AdoptionFixture.stored(task.id, on: app)
-        try await TaskClock.$now.withValue({ clock.now }) {
+        try await TaskClock.$source.withValue({ clock.now }) {
             let session = try await AdoptionFixture.start(task, on: app)
             let authored = StudyPointExport.timestamp(session.startedAt)
             let bytes = try AdoptionFixture.response(for: session, authored: authored)

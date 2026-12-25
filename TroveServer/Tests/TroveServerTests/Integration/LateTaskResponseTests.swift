@@ -63,7 +63,7 @@ struct LateTaskResponseTests {
         _ task: TaskOccurrenceStore.Item, _ body: @Sendable (Date) async throws -> Value
     ) async throws -> Value {
         let now = try #require(task.cutoffAt).flooredToSecond.addingTimeInterval(30 * 86_400)
-        return try await TaskClock.$now.withValue({ now }) {
+        return try await TaskClock.$source.withValue({ now }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) { try await body(now) }
         }
     }

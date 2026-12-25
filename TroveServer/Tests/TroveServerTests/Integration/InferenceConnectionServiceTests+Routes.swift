@@ -6,6 +6,7 @@ import Fluent
 import Foundation
 import SQLKit
 import Testing
+import TroveAPITypes
 @testable import TroveServer
 import Vapor
 
@@ -76,6 +77,29 @@ extension InferenceConnectionServiceTests {
             let row = try #require(try await sql.raw(counts).first())
             #expect(try row.decode(column: "writes", as: Int.self) == 0)
             #expect(fixture.starts == 0)
+        }
+    }
+
+    @Test
+    func anApprovalTimeFinerThanTheDatabaseStoresReadsTheSameLater() async throws {
+        let fixture = Fixture(revokeOnSecondSend: false)
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            let service = try await Self.service(fixture, database: app.db)
+            try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                let connection = try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
+                _ = try await service.rotate(groupID: group, connectionID: connection, credential: Data("synthetic-fixture".utf8))
+                let instant = TaskClock.now()
+                let approval = try await TaskClock.$source.withValue({ instant.addingTimeInterval(0.000_000_7) }) {
+                    try await service.approvePolicy(
+                        groupID: group, connectionID: connection, request: Self.approval(validUntil: Date().addingTimeInterval(300))
+                    )
+                }
+                let stored = try #require(try await service.metadata(groupID: group, connectionID: connection).approval)
+                let expected = try TroveDateTranscoder().encode(instant)
+                #expect(try TroveDateTranscoder().encode(approval.validFrom) == expected)
+                #expect(try TroveDateTranscoder().encode(stored.validFrom) == expected)
+            }
         }
     }
 }

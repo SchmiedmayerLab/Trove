@@ -55,7 +55,7 @@ struct StudyParticipantTaskStatusTests {
                 like: fixture.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app
             )
             let cutoff = try #require(lateTask.cutoffAt)
-            try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(30) }) {
+            try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(30) }) {
                 let before = try await Self.taskStatus(studyID: fixture.study, on: app)
                 #expect(before.due > 0 && before.missed == 1 && before.completed == 0 && before.completedDue == 0)
                 #expect(before.computedThrough == cutoff.addingTimeInterval(30))
@@ -86,7 +86,7 @@ struct StudyParticipantTaskStatusTests {
                 like: fixture.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app
             )
             let cutoff = try #require(task.cutoffAt)
-            try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(-30) }) {
+            try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(-30) }) {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     let session = try await app.grove[ConsentService.self].startTaskSession(
                         task: task.id,
@@ -114,7 +114,7 @@ struct StudyParticipantTaskStatusTests {
                 like: fixture.task, day: DateComponents(year: 2027, month: 6, day: 15), on: app
             )
             let cutoff = try #require(missed.cutoffAt)
-            try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(30) }) {
+            try await TaskClock.$source.withValue({ cutoff.addingTimeInterval(30) }) {
                 let before = try await Self.taskStatus(studyID: fixture.study, on: app)
                 #expect(before.missed == 1 && before.excused == 0)
                 try await AuthContext.$current.withValue(StudyParticipantStatusTests.reader) {
@@ -144,7 +144,7 @@ struct StudyParticipantTaskStatusTests {
                         )
                     }
                 }
-                let closed = try await TaskClock.$now.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
+                let closed = try await TaskClock.$source.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
                 #expect(closed.computedThrough < later && closed.upcoming == 0 && closed.missed == 0 && closed.open == 0)
                 #expect(closed.due == before.due && closed.cancelled == before.cancelled + before.upcoming + before.open)
             }
@@ -157,16 +157,16 @@ struct StudyParticipantTaskStatusTests {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let fixture = try await Fixture.assign(app: app, researcher: researcher)
             let later = Date().addingTimeInterval(20 * 86_400)
-            let before = try await TaskClock.$now.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
+            let before = try await TaskClock.$source.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
             #expect(before.due > 0)
             try await StudyLifecycleFixture.apply(.pause, study: fixture.study, researcher: researcher, on: app)
-            let paused = try await TaskClock.$now.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
+            let paused = try await TaskClock.$source.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
             // Every due assignment of the fixture fell due during the pause; later work stays upcoming.
             #expect(paused.due == 0 && paused.open == 0 && paused.missed == 0 && paused.upcoming == before.upcoming)
             #expect(paused.cancelled == before.cancelled + before.due)
             // Closing data collection ends the pause without a resume; the paused work stays cancelled.
             try await StudyLifecycleFixture.apply(.closeDataCollection, study: fixture.study, researcher: researcher, on: app)
-            let closed = try await TaskClock.$now.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
+            let closed = try await TaskClock.$source.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
             #expect(closed.due == 0 && closed.upcoming == 0 && closed.cancelled == before.cancelled + before.due + before.upcoming)
         }
     }
@@ -179,7 +179,7 @@ struct StudyParticipantTaskStatusTests {
             let enrollment = try assignment.task.enrollmentId.requireId()
             let end = try #require(assignment.task.cutoffAt)
             let head = try await Self.reconcileTasks(enrollmentID: enrollment, studyID: assignment.study, at: end, on: app)
-            try await TaskClock.$now.withValue({ end }) {
+            try await TaskClock.$source.withValue({ end }) {
                 let closed = try await Self.taskStatus(studyID: assignment.study, on: app, expectedState: .ended)
                 #expect(closed.completed == 0 && closed.upcoming == 0 && closed.watermark == head && head > 0)
                 #expect(closed.open == 0 && closed.due == closed.missed)
@@ -252,7 +252,7 @@ extension StudyParticipantTaskStatusTests {
                 if synchronized {
                     try await Self.synchronizeClosure(fixture, at: later, on: app)
                 }
-                let status = try await TaskClock.$now.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
+                let status = try await TaskClock.$source.withValue({ later }) { try await Self.taskStatus(studyID: fixture.study, on: app) }
                 #expect(status.due == 0 && status.upcoming == 0 && status.cancelled == before.cancelled + before.upcoming + before.due)
                 let exported = try await Self.exportedTask(task.id, study: fixture.study, at: later, on: app)
                 #expect(exported["lastModified"]?.string == (try TroveDateTranscoder().encode(max(pause.lowerBound, task.assignedAt))))

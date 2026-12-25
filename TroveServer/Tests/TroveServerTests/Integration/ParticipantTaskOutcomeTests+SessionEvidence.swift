@@ -82,7 +82,7 @@ extension ParticipantTaskOutcomeTests {
                 // An unbounded forged window would admit a newly authored outcome after the original cutoff.
                 let attemptedAt = field == .cutoff ? cutoff.addingTimeInterval(60) : session.startedAt
                 let bytes = try TaskCompletionFixture.response(for: session, authored: StudyPointExport.timestamp(attemptedAt))
-                await TaskClock.$now.withValue({ cutoff.addingTimeInterval(120) }) {
+                await TaskClock.$source.withValue({ cutoff.addingTimeInterval(120) }) {
                     await #expect {
                         try await TaskCompletionFixture.complete(task.id, session: session, bytes: bytes, on: app)
                     } throws: { ($0 as? ServerError)?.detail == "The session evidence changed" }

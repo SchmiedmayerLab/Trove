@@ -34,7 +34,7 @@ struct ParticipantTaskOfflineSessionTests {
     private static func refusal(
         of task: TaskOccurrenceStore.Item, session: UUID, startedAt: Date, at now: Date, on app: Application
     ) async -> String? {
-        await TaskClock.$now.withValue({ now }) {
+        await TaskClock.$source.withValue({ now }) {
             await detail { try await confirm(task, session: session, startedAt: startedAt, on: app) }
         }
     }
@@ -76,7 +76,7 @@ struct ParticipantTaskOfflineSessionTests {
         let id = try session.id.requireId()
         let outcomeAt = session.startedAt.addingTimeInterval(1)
         let command = UUID()
-        try await TaskClock.$now.withValue({ outcomeAt }) {
+        try await TaskClock.$source.withValue({ outcomeAt }) {
             let replay = try await service.startTaskSession(
                 task: task, tag: tag, session: id, language: session.language, startedAt: session.startedAt
             )
@@ -112,7 +112,7 @@ struct ParticipantTaskOfflineSessionTests {
             let started = cutoff.addingTimeInterval(-600)
             let sync = cutoff.addingTimeInterval(3 * 86_400)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await TaskClock.$now.withValue({ sync }) {
+                try await TaskClock.$source.withValue({ sync }) {
                     try await Self.expectRefusedStarts(task, at: [cutoff, sync.addingTimeInterval(TaskResultEvidence.clockTolerance + 1)], on: app)
                     let id = UUID()
                     let session = try await service.startTaskSession(task: task.id, tag: tag, session: id, language: english, startedAt: started)
@@ -182,11 +182,11 @@ struct ParticipantTaskOfflineSessionTests {
                 let confirmation = try TaskOccurrenceStore.microseconds(TaskClock.now())
                 let startedAt = confirmation.addingTimeInterval(TaskResultEvidence.clockTolerance - 1)
                 // This replica's clock runs ahead of the one that records the adoption.
-                let session = try await TaskClock.$now.withValue({ startedAt.addingTimeInterval(1) }) {
+                let session = try await TaskClock.$source.withValue({ startedAt.addingTimeInterval(1) }) {
                     try await service.startTaskSession(task: task.id, tag: tag, session: id, language: language, startedAt: startedAt)
                 }
                 #expect(UUID(uuidString: session.consentId) == assignment.consent)
-                await TaskClock.$now.withValue({ confirmation }) {
+                await TaskClock.$source.withValue({ confirmation }) {
                     #expect(await Self.detail {
                         try await service.failTask(task: task.id, session: id, command: UUID(), failedAt: startedAt.flooredToSecond)
                     } == "Retry when the recorded session start has passed")
@@ -250,7 +250,7 @@ struct ParticipantTaskOfflineSessionTests {
             // decimal value, so an outcome at a fractional clock would not yet have passed. A whole second is exact.
             let now = TaskClock.now().addingTimeInterval(5).flooredToSecond
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await TaskClock.$now.withValue({ now }) {
+                try await TaskClock.$source.withValue({ now }) {
                     let ahead = now.addingTimeInterval(TaskResultEvidence.clockTolerance + 1)
                     let skewed = await Fixture.attempt {
                         try await service.startTaskSession(task: task.id, tag: tag, session: UUID(), language: english, startedAt: ahead)
@@ -295,7 +295,9 @@ extension ParticipantTaskOfflineSessionTests {
                 let start = confirmation.addingTimeInterval(TaskResultEvidence.clockTolerance)
                 let early = await Self.refusal(of: task, session: id, startedAt: start, at: confirmation, on: app)
                 #expect(early == "Retry when the recorded session start has passed")
-                let session = try await TaskClock.$now.withValue({ start }) { try await Self.confirm(task, session: id, startedAt: start, on: app) }
+                let session = try await TaskClock.$source.withValue({ start }) {
+                    try await Self.confirm(task, session: id, startedAt: start, on: app)
+                }
                 #expect(UUID(uuidString: session.consentId) == assignment.consent)
                 let bytes = try Fixture.response(for: session, authored: StudyPointExport.timestamp(start))
                 let submit: @Sendable () async throws -> String = {
@@ -304,12 +306,12 @@ extension ParticipantTaskOfflineSessionTests {
                     }
                     return try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command).id
                 }
-                await TaskClock.$now.withValue({ start.addingTimeInterval(-1) }) {
+                await TaskClock.$source.withValue({ start.addingTimeInterval(-1) }) {
                     #expect(await Self.detail { try await submit() } == "Retry when the recorded session start has passed")
                 }
                 let table = reportFailure ? "task_failures" : "task_completions"
                 #expect(try await Fixture.count(table, on: app) == 0)
-                try await TaskClock.$now.withValue({ start.addingTimeInterval(1) }) {
+                try await TaskClock.$source.withValue({ start.addingTimeInterval(1) }) {
                     #expect(try await Self.confirm(task, session: id, startedAt: start, on: app) == session)
                     let receipt = try await submit()
                     #expect(try await submit() == receipt)

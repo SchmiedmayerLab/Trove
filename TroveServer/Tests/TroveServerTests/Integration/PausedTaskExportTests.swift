@@ -58,7 +58,7 @@ struct PausedTaskExportTests {
 
     private static func confirmBeforePause(_ task: TaskExportMember.Item, pauseStart: Date, on app: Application) async throws {
         let startedAt = pauseStart.addingTimeInterval(-60)
-        _ = try await TaskClock.$now.withValue({ startedAt }) {
+        _ = try await TaskClock.$source.withValue({ startedAt }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await confirmSession(task, startedAt: startedAt, on: app)
             }
@@ -77,7 +77,7 @@ struct PausedTaskExportTests {
     private static func syncAfterPause(
         _ pause: Pause, fixture: Fixture.Assignment, resume: Date, on app: Application
     ) async throws {
-        try await TaskClock.$now.withValue({ resume.addingTimeInterval(1) }) {
+        try await TaskClock.$source.withValue({ resume.addingTimeInterval(1) }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let task = fixture.task
                 if pause == .startsAtDue {
@@ -340,7 +340,7 @@ extension PausedTaskExportTests {
                 try await Export.execute(try await Export.capture(fixture.study, at: resume, app: app), app: app, bearer: bearer)
             }
 
-            let excused = try await TaskClock.$now.withValue({ at }) {
+            let excused = try await TaskClock.$source.withValue({ at }) {
                 try await AuthContext.$current.withValue(Export.exportActor()) {
                     try await app.grove[ConsentService.self].excuseTask(studyID: fixture.study, task: task.id, tag: "\"\(task.version)\"")
                 }

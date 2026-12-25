@@ -397,7 +397,7 @@ extension InferenceConnectionServiceTests {
         }
     }
 
-    private static func approval(
+    static func approval(
         validUntil: Date,
         routeGeneration: Int64 = 1,
         routeRevision: String = "approved-revision",

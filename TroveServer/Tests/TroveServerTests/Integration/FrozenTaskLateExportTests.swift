@@ -20,7 +20,7 @@ struct FrozenTaskLateExportTests {
         let sync = early ? opens.addingTimeInterval(20) : cutoff.addingTimeInterval(3 * 86_400)
         let startedAt = early ? opens.addingTimeInterval(10) : cutoff.addingTimeInterval(-300)
         let authored = early ? opens.addingTimeInterval(40) : cutoff.addingTimeInterval(-60)
-        return try await TaskClock.$now.withValue({ sync }) {
+        return try await TaskClock.$source.withValue({ sync }) {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let session = try await app.grove[ConsentService.self].startTaskSession(
                     task: task.id,
@@ -38,7 +38,7 @@ struct FrozenTaskLateExportTests {
                     #expect(try await Fixture.count("task_completions", on: app) == 0)
                 }
                 let acceptance = early ? authored : sync
-                return try await TaskClock.$now.withValue({ acceptance }) {
+                return try await TaskClock.$source.withValue({ acceptance }) {
                     try await Fixture.complete(task.id, session: session, bytes: bytes, on: app, command: command)
                 }
             }
