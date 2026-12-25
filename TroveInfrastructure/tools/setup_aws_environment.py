@@ -803,16 +803,17 @@ def given_up_syncs(apps):
     """The Applications whose sync Argo CD gave up, the root last, because it fails with its children.
 
     Until the root has synchronized a child, the child has the source from before the change, whose failure says nothing.
+    That holds also when the root itself failed.
     """
     failed = {name: app for name, app in sorted(apps.items(), key=lambda entry: entry[0] == "root-aws") if given_up_sync(app)}
     root = apps.get("root-aws")
-    if not root or "root-aws" in failed:
+    if not root:
         return failed
     sync = root.get("status", {}).get("sync", {})
     current = {item["name"] for item in root.get("status", {}).get("resources") or []
                if item["kind"] == "Application" and item.get("status") == "Synced"}
     return {name: app for name, app in failed.items()
-            if compared_spec(root) and (sync.get("status") == "Synced" or name in current)}
+            if app is root or compared_spec(root) and (sync.get("status") == "Synced" or name in current)}
 
 
 def root_source(document):

@@ -1794,6 +1794,38 @@ class RuntimeTests(unittest.TestCase):
             sync["comparedTo"]["source"]["targetRevision"] = "b" * 40
             self.assertIn("root-aws has not reconciled: operation running", self.wait("cluster")[2])
 
+    def test_a_failed_root_does_not_make_the_earlier_failure_of_a_child_final(self):
+        self.ready_runtime()
+        root, apps = self.failed_operator_job()
+        self.operation(root, "Failed")
+        root["status"]["sync"]["status"] = "OutOfSync"
+        root["status"]["resources"] = [{"kind": "Application", "name": "apps", "status": "OutOfSync"}]
+        clock, _, refusal = self.wait("cluster")
+        self.assertEqual(clock.waits, [])
+        self.assertIn("Application root-aws: Failed", refusal)
+        self.assertNotIn("Application apps", refusal)
+        root["status"]["resources"][0]["status"] = "Synced"
+        self.assertRegex(self.wait("cluster")[2], "(?s)Application apps: Failed.*Application root-aws: Failed")
+
+    def test_a_wrong_source_is_final_while_argo_cd_retries(self):
+        self.ready_runtime()
+        root, apps = self.failed_operator_job()
+        apps["operation"] = {"sync": {}}
+        apps["status"]["operationState"]["phase"] = "Running"
+        self.assertIn("retries the failed sync", self.wait("cluster")[2])
+        with patch.object(self.operator, "candidate_matches", side_effect=setup.Stop("another candidate")):
+            clock, _, refusal = self.wait("cluster")
+        self.assertIn("another candidate", refusal)
+        self.assertEqual(clock.waits, [])
+
+    def test_the_plan_refuses_the_same_given_up_syncs_as_the_apply(self):
+        self.ready_runtime()
+        traefik = self.objects["applications"][-1]
+        traefik["status"] = {"operationState": {"phase": "Failed"}}
+        for phase in ("prepare", "verify"):
+            with self.assertRaisesRegex(setup.Stop, "gave up the sync of the Application traefik"):
+                self.observe("cluster", phase)
+
     def test_every_application_is_checked_and_the_root_comes_last(self):
         self.ready_runtime()
         root, apps, _, traefik = self.objects["applications"]
@@ -2086,6 +2118,40 @@ class CompletionTests(unittest.TestCase):
         self.assertTrue((record / "apply-completed").exists())
         self.assertEqual(len(self.applies), 1)
         self.assertRegex(self.repeat(record)[1], "already used")
+
+    def test_the_repeat_restarts_only_a_failed_root_whose_child_has_the_earlier_source(self):
+        root, apps, *_ = self.fixture.objects["applications"]
+        healthy = [deepcopy(app["status"]) for app in (root, apps)]
+        source, pods = apps["spec"]["source"], self.fixture.objects["pods"]
+
+        def fail():
+            """The root failed before it reached the child, whose hook Jobs belong to the earlier candidate."""
+            self.fixture.objects["pods"] = list(pods)
+            self.fixture.failed_operator_job()
+            self.fixture.operation(root, "Failed")
+            root["status"]["sync"]["status"] = "OutOfSync"
+            root["status"]["resources"] = [{"kind": "Application", "name": "apps", "status": "OutOfSync"}]
+            apps["spec"]["source"] = {**deepcopy(source), "targetRevision": "b" * 40}
+            self.fixture.operation(apps, "Failed")
+
+        def synchronize():
+            root.pop("operation")
+            root["status"], apps["status"] = deepcopy(healthy)
+            apps["spec"].update(source=source, syncPolicy=policy)
+
+        policy = apps["spec"]["syncPolicy"]
+        self.on_apply = fail
+        for name, automated in (("on", policy["automated"]), ("off", {"prune": True, "enabled": False})):
+            with self.subTest(child_sync=name):
+                self.fixture.patches.clear()
+                apps["spec"]["syncPolicy"] = policy
+                record, _, refusal = self.stage(name)
+                self.assertIn("Application root-aws: Failed", refusal)
+                apps["spec"]["syncPolicy"] = {**policy, "automated": automated}
+                output, refusal = self.repeat(record, synchronize)
+                self.assertIsNone(refusal, output)
+                self.assertEqual([patched for patched, _ in self.fixture.patches], ["root-aws"])
+                self.assertTrue((record / "apply-completed").exists())
 
     def test_a_repeated_apply_refuses_a_changed_site_and_starts_nothing(self):
         root, apps, *_ = self.fixture.objects["applications"]

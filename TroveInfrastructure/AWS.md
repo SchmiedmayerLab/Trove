@@ -451,21 +451,23 @@ completed stage.
 
 After an apply, the command repeats its live check for up to 20 minutes until Argo CD, the rollouts, the load balancer
 and the certificate publisher have settled, and prints the current reason. The wait ends early when Argo CD has given up
-the sync of an Application. The command then names the Application, the failed resources and, for the operator Job and the
-realm import, the failed containers with the last lines of their logs. It shows no log of another container, only the error
-lines of the realm import, and replaces email addresses and values that look like credentials with `[redacted]`. While
-Argo CD still retries, the failure is reported and the wait continues.
+the sync of an Application. The command then names the Application, the failed resources and, for the operator Job and
+the realm import, the failed containers with the last lines of their logs. It shows no log of another container, only
+the error lines of the realm import, and replaces email addresses and values that look like credentials with
+`[redacted]`. This matches patterns, so review the output before sharing it. While Argo CD still retries, the failure is
+reported and the wait continues.
 
 If an apply of `argocd`, `cluster-closed`, `candidate-staging`, `certificate-issuance` or `cluster` ends without
 `apply-completed`, correct the reported cause and repeat the same `apply` command with its record and approval. When the
-output said that the change is applied, the command starts each sync that Argo CD gave up again, waits, and completes the
-stage without another OpenTofu run. It refuses if the descriptor, candidate, configuration revision, state, cluster,
-deployment credentials or root Application changed since the apply, and while automated sync is off. In these cases, after
-an interrupted apply and for every other stage, plan and apply the stage again. A new plan also refuses a sync that was
-given up, so start that sync first, for example with `argocd app sync NAME`. A submitted
-first-use Job is not repeated; continue with `certificate-ready`. The wait fits into the one-hour session that each plan
-and apply obtains. With the private API setting, an interactive `run` keeps its connection open in one further session
-for all stages; when a long run outlasts it, end the run and resume with `run --from-stage STAGE`.
+output said that the change is applied, the command starts each sync that Argo CD gave up again, waits, and completes
+the stage without another OpenTofu run. It refuses if the descriptor, candidate, configuration revision, state, cluster,
+deployment credentials or root Application changed since the apply, and if a sync was given up while automated sync is
+off. With the private API setting, the repeated command needs an open `connect` session, as described below. After such
+a refusal, after an interrupted apply and for every other stage, plan and apply the stage again. A new plan also refuses
+a sync that was given up, so start that sync first, for example with `argocd app sync NAME`. A submitted first-use Job
+is not repeated; continue with `certificate-ready`. The wait fits into the one-hour session that each plan and apply
+obtains. With the private API setting, an interactive `run` keeps its connection open in one further session for all
+stages; when a long run outlasts it, end the run and resume with `run --from-stage STAGE`.
 
 Generated credential plans bind exact container ARNs, account and environment
 tags, complete version history and the missing set. Initialization uses an

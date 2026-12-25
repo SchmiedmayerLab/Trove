@@ -432,20 +432,16 @@ def failed_sync(operator, path, app):
     return lines
 
 
-def require_no_given_up_sync(operator, path, apps):
-    """Refuse the Applications whose failed sync Argo CD does not retry, with the cause."""
-    if apps:
-        raise Stop("\n".join(line for name, app in apps.items() for line in (
-            f"Argo CD gave up the sync of the Application {name}: {setup.given_up_sync(app)}. Correct the cause and sync it again.",
-            *failed_sync(operator, path, app))))
-
-
 def require_no_failed_sync(operator, path, apps):
     """Look at every Application before the wait stops at the first one that is not settled, usually the root.
 
-    While Argo CD retries, the failure is only reported.
+    A failed sync that Argo CD does not retry is final. While it retries, the failure is only reported.
     """
-    require_no_given_up_sync(operator, path, setup.given_up_syncs(apps))
+    failed = setup.given_up_syncs(apps)
+    if failed:
+        raise Stop("\n".join(line for name, app in failed.items() for line in (
+            f"Argo CD gave up the sync of the Application {name}: {setup.given_up_sync(app)}. Correct the cause and sync it again.",
+            *failed_sync(operator, path, app))))
     for name, app in apps.items():
         state = app.get("status", {}).get("operationState") or {}
         if app.get("operation") and state.get("phase") == "Running" and state.get("retryCount"):
@@ -506,9 +502,6 @@ def applications(operator, path, state, apps, stage, phase):
     require(all(saved["object"]["metadata"][key] == root["metadata"][key] for key in ("name", "namespace"))
             and isinstance(patches, list) and patches and applied_root_spec(root) == applied_root_spec(saved["object"]),
             "Live root identity or applied specification differs.")
-    if phase == "verify":
-        require_no_failed_sync(operator, path, apps)
-    settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     staged = bool(source["kustomize"].get("commonAnnotations"))
     expected_source = setup.configured_root_source(e.revision)
     if staged:
@@ -518,6 +511,9 @@ def applications(operator, path, state, apps, stage, phase):
         require(stage in ("argocd", "cluster-closed") or stage == "candidate-staging" and phase == "prepare",
                 "Closed root has no immutable candidate.")
     require(setup.root_source(root) == expected_source, "Unexpected root source or revision.")
+    if staged or phase == "verify":
+        require_no_failed_sync(operator, path, apps)
+    settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     overlay = e.data["site"]["overlay"]
     if staged:
         settled({"infrastructure", "apps", "traefik"} <= apps.keys(), "Missing candidate Applications.")
@@ -541,7 +537,6 @@ def applications(operator, path, state, apps, stage, phase):
             compared = sync.get("comparedTo", {}).get("source")
             settled(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
                     f"Argo CD has not compared the current source of the Application {name}.")
-            require_no_given_up_sync(operator, path, {name: app} if setup.given_up_sync(app) else {})
             settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
                     f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
                     f"{'operation running' if app.get('operation') else 'no operation'}.")
