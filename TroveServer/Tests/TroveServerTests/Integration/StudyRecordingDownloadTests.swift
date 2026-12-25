@@ -39,7 +39,7 @@ struct StudyRecordingDownloadTests {
             #expect(location == StudyRecordingLocation.path(studyID: study, grantID: fixture.grantID, versions: .current))
             let response = try await client.getStudyRecording(.init(path: .init(studyId: study.uuidString, grantId: fixture.grantID.uuidString))).ok
             #expect(response.headers.cacheControl == .noStore)
-            #expect(response.headers.xRecordingContentType == .textCsv)
+            #expect(response.headers.xRecordingContentType == "text/csv")
             #expect(response.headers.contentDisposition == "attachment; filename=recording.csv")
             let bytes = try await Data(collecting: response.body.binary, upTo: 1024 * 1024)
             #expect(Int64(bytes.count) == fixture.recording.declaration.content.sourceByteCount)

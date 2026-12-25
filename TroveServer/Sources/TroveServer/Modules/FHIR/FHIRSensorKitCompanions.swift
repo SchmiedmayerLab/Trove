@@ -9,6 +9,7 @@
 import GroveFHIRContract
 import GroveSensorKitFHIR
 import ModelsR4
+import TroveAPITypes
 
 
 /// Complete source custody is distinct from each study's independent access to its outputs.
@@ -40,7 +41,9 @@ enum FHIRSensorKitCompanions {
 
     static func validate(_ outputs: [ValidatedExchangeEvent.Output]) throws {
         guard outputs.contains(where: { $0.sourceRepositoryKind == .sensorKit }) else {
-            guard !outputs.contains(where: { $0.value == .recording }) || outputs.count == 1 else { throw FHIRValidationClient.invalid }
+            guard !outputs.contains(where: { $0.value == .recording }) || outputs.count == 1 || isClinicalRecordWithAttachments(outputs) else {
+                throw FHIRValidationClient.invalid
+            }
             return
         }
         guard let token = outputs.first?.sourceTypeIdentifier,
@@ -58,6 +61,14 @@ enum FHIRSensorKitCompanions {
         if definition.observation?.requiresRecording == true {
             guard recordings.count == 1, observations.count == 1 else { throw FHIRValidationClient.invalid }
         }
+    }
+
+    /// A clinical record's document and the files HealthKit stores with it, the one other recording event with several outputs.
+    private static func isClinicalRecordWithAttachments(_ outputs: [ValidatedExchangeEvent.Output]) -> Bool {
+        let attachments = outputs.filter { $0.profile == FHIRRecordingProjection.clinicalAttachmentProfile }
+        let documents = outputs.filter { $0.profile == CollectionObservationProfile.clinicalDocument.rawValue }
+        return !attachments.isEmpty && documents.count == 1 && attachments.count + 1 == outputs.count
+            && outputs.allSatisfy { $0.value == .recording && $0.sourceRepositoryKind == .healthKit }
     }
 
     static func validateDependencies(_ event: ValidatedExchangeEvent) throws {

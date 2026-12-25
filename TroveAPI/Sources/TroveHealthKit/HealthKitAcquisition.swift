@@ -42,7 +42,7 @@ public struct HealthKitAcquisition: Sendable {
         let deletedIDs: [UUID]
         let nextAnchor: QueryAnchor
         let readHeartbeatSeries: @Sendable (HKHeartbeatSeriesSample) async throws -> HealthKitRecordingFile
-        let readDocument: @Sendable (HKSample) async throws -> HealthKitRecordingFile
+        let readDocument: @Sendable (HKSample) async throws -> DocumentRead
         let readRoute: @Sendable (HKWorkoutRoute) async throws -> HealthKitRecordingFile
         let readElectrocardiogram: @Sendable (HKElectrocardiogram) async throws -> HealthKitFHIRExporter.Record
 
@@ -53,7 +53,7 @@ public struct HealthKitAcquisition: Sendable {
             readHeartbeatSeries: @escaping @Sendable (HKHeartbeatSeriesSample) async throws -> HealthKitRecordingFile = { _ in
                 throw AcquisitionError.unsupportedDelta
             },
-            readDocument: @escaping @Sendable (HKSample) async throws -> HealthKitRecordingFile = { _ in throw AcquisitionError.unsupportedDelta },
+            readDocument: @escaping @Sendable (HKSample) async throws -> DocumentRead = { _ in throw AcquisitionError.unsupportedDelta },
             readRoute: @escaping @Sendable (HKWorkoutRoute) async throws -> HealthKitRecordingFile = { _ in throw AcquisitionError.unsupportedDelta },
             readElectrocardiogram: @escaping @Sendable (HKElectrocardiogram) async throws -> HealthKitFHIRExporter.Record = { _ in
                 throw AcquisitionError.unsupportedDelta

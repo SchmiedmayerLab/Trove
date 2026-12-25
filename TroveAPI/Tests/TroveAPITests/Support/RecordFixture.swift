@@ -16,7 +16,13 @@ enum RecordFixture {
     /// The Grove 0.3.0-beta.11 minimal heart-rate record with synthetic test identities.
     /// These test values exercise graph shape and custody, not keyed producer-conformance verification.
     static func make(
-        sourceID: UUID, registrationID: UUID, seed: String, note: String? = nil, sourceSeed: String? = nil, fixture: String = "record-heart-rate"
+        sourceID: UUID,
+        registrationID: UUID,
+        seed: String,
+        note: String? = nil,
+        notes: [String] = [],
+        sourceSeed: String? = nil,
+        fixture: String = "record-heart-rate"
     ) throws -> ExchangeRecord {
         let url = try #require(Bundle.module.url(forResource: fixture, withExtension: "json"))
         let original = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -49,10 +55,11 @@ enum RecordFixture {
             )
             addresses[oldAddress] = try #require(identity.fullURL.value?.url.absoluteString)
         }
-        if let note {
+        let notes = note.map { [$0] } ?? notes
+        if !notes.isEmpty {
             let outputIndex = try #require(entries.firstIndex { ($0["resource"] as? [String: Any])?["resourceType"] as? String == "Observation" })
             var resource = try #require(entries[outputIndex]["resource"] as? [String: Any])
-            resource["note"] = [["text": note]]
+            resource["note"] = notes.map { ["text": $0] }
             entries[outputIndex]["resource"] = resource
         }
         bundle["entry"] = mapStrings(entries) { addresses[$0] ?? $0 }

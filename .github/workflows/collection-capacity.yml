@@ -1,0 +1,48 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+name: Collection Capacity
+
+on:
+  schedule:
+    - cron: "0 7 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  large-backlog:
+    name: Large Backlog Workload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # Synthetic records and a synthetic HTTP peer only: the job uses no secrets or deployment.
+    container:
+      image: swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install client journal build dependencies
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends python3 pkg-config libsqlite3-dev
+      - name: Run the large-backlog workload
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B TroveServer/Benchmarks/collection_capacity.py --workload large-backlog \
+            --output collection-capacity/collection-capacity.json
+          cat collection-capacity/collection-capacity.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload capacity results
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collection-capacity-${{ github.run_id }}
+          path: collection-capacity/
+          if-no-files-found: warn
+          retention-days: 90

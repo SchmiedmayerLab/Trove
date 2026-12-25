@@ -12,6 +12,7 @@ import GroveFHIRContract
 import GroveSensorKitFHIR
 import ModelsR4
 import Testing
+@testable import TroveServer
 
 
 /// Exact Grove-produced graphs for receiver tests, independent of native query availability.
@@ -66,26 +67,33 @@ enum FHIRSensorKitFixture {
         try await bytes(record(contract))
     }
 
-    static func bytes(_ record: SensorKitRecord) async throws -> Data {
+    /// Exports `record` with the synthetic producer, or with the participant and identity scope of a registered `source`.
+    static func bytes(
+        _ record: SensorKitRecord, source: SourceBinding? = nil, options: SensorKitFHIRExporter.Options = .init(), at instant: Date? = nil
+    ) async throws -> Data {
         let producer = try ExchangeProducer(
             identityScope: .init(
-                root: IdentifierSystem("https://example.test/sensor-source"),
-                keyID: "synthetic",
+                root: IdentifierSystem(source?.identifierRoot ?? "https://example.test/sensor-source"),
+                keyID: source?.keyID.uuidString.lowercased() ?? "synthetic",
                 epoch: KeyEpoch(1),
                 key: SymmetricKey(data: Data(repeating: 0x35, count: 32))
             ),
-            subject: .logical(.init(system: IdentifierSystem("https://example.test/participants"), value: "synthetic-participant")),
+            subject: .logical(.init(
+                system: IdentifierSystem(source?.participantIdentifierSystem ?? "https://example.test/participants"),
+                value: source?.participantIdentifierValue ?? "synthetic-participant"
+            )),
             application: .init(name: "Trove", bundleIdentifier: "org.example.Trove", version: "1"),
             host: .init(operatingSystemName: "Linux", operatingSystemVersion: "6")
         )
         let exporter = try SensorKitFHIRExporter(
             producer: producer,
             repositoryScope: .init(system: IdentifierSystem("https://example.test/sensor-repository"), value: "primary"),
-            visitLocationIdentifierSystem: IdentifierSystem("https://example.test/sensor-location")
+            visitLocationIdentifierSystem: IdentifierSystem("https://example.test/sensor-location"),
+            options: options
         )
         var results: [Data] = []
         try await exporter.export(
-            [record], sourceTimeZone: #require(TimeZone(secondsFromGMT: 0)), recordingDevice: nil, at: end.addingTimeInterval(10)
+            [record], sourceTimeZone: #require(TimeZone(secondsFromGMT: 0)), recordingDevice: nil, at: instant ?? end.addingTimeInterval(10)
         ) { result in
             switch result.outcome {
             case .record(let record): results.append(record.json)

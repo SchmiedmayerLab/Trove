@@ -12,11 +12,16 @@ import Testing
 
 
 struct StudyRecordingMediaTests {
-    @Test(arguments: StudyRecordingMedia.ContentType.allCases)
-    func registeredMediaPreservesItsExactRepresentation(media: StudyRecordingMedia.ContentType) throws {
-        let format = try #require(RegisteredRecordingFormat.allCases.first { $0 != .sourceFile && $0.admits(mediaType: media.rawValue) })
-        let result = try StudyRecordingMedia(format: format, mediaType: media.rawValue)
-        #expect(result.contentType == media)
+    static let registered = [
+        "text/csv", "application/json", "application/octet-stream", "application/fhir+json",
+        "application/fhir+json; fhirVersion=1.0", "application/fhir+json; fhirVersion=4.0", "application/hl7-cda+xml"
+    ]
+
+    @Test(arguments: registered)
+    func registeredMediaPreservesItsExactRepresentation(media: String) throws {
+        let format = try #require(RegisteredRecordingFormat.allCases.first { $0 != .sourceFile && $0.admits(mediaType: media) })
+        let result = try StudyRecordingMedia(format: format, mediaType: media)
+        #expect(result.contentType == media && !result.isClinicalAttachment)
         #expect(result.contentDisposition.hasPrefix("attachment; filename=recording."))
         #expect(!result.contentDisposition.contains("; fhirVersion"))
     }
@@ -28,10 +33,24 @@ struct StudyRecordingMediaTests {
         }
     }
 
-    @Test(arguments: StudyRecordingMedia.ContentType.allCases)
-    func sourceFilesAreRefusedWhateverTheirMedia(media: StudyRecordingMedia.ContentType) {
+    @Test(arguments: registered + ["application/pdf"])
+    func sourceFilesAreRefusedOutsideAClinicalRecordAttachment(media: String) {
         #expect(throws: (any Error).self) {
-            try StudyRecordingMedia(format: .sourceFile, mediaType: media.rawValue)
+            try StudyRecordingMedia(format: .sourceFile, mediaType: media)
+        }
+    }
+
+    @Test(arguments: [("application/pdf", "pdf"), ("image/png", "png"), ("text/plain; charset=\"utf-8\"", "txt"), ("model/x-example", "bin")])
+    func clinicalRecordAttachmentKeepsTheMediaTypeItsSourceDeclared(media: String, suffix: String) throws {
+        let result = try StudyRecordingMedia(format: .sourceFile, mediaType: media, isClinicalAttachment: true)
+        #expect(result.contentType == media && result.isClinicalAttachment)
+        #expect(result.contentDisposition == "attachment; filename=recording.\(suffix)")
+    }
+
+    @Test(arguments: ["Application/PDF", "application/pdf;name=x", "pdf", "text/plain; name=\"a\u{7}b\"", "a/" + String(repeating: "b", count: 300)])
+    func clinicalRecordAttachmentRefusesMediaOutsideTheRegistryPattern(media: String) {
+        #expect(throws: (any Error).self) {
+            try StudyRecordingMedia(format: .sourceFile, mediaType: media, isClinicalAttachment: true)
         }
     }
 }

@@ -31,7 +31,7 @@ extension SensorKitAcquisition {
         let end: Date?
     }
 
-    /// Collects sleep sessions. The native session identifier enters the local retry identity and is not uploaded.
+    /// Collects sleep sessions. The native session identifier enters the local retry identity and is uploaded only as canonical UUID text.
     @available(iOS 26, *)
     public func collectSleepSessions(
         _ batch: GroveSensorKit.SensorKit.AnchoredBatch<SRSleepSession.SafeRepresentation>,

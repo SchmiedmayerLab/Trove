@@ -51,6 +51,9 @@ struct ClinicalGrantStore: Sendable {
         var collectionProfile: String? {
             if profile == FHIRRecordingProjection.profile {
                 isWorkoutRoute ? CollectionObservationProfile.workout.rawValue : profile
+            } else if profile == FHIRRecordingProjection.clinicalAttachmentProfile {
+                // A clinical record's attachment is collected under the record's own requirement.
+                CollectionObservationProfile.clinicalDocument.rawValue
             } else {
                 profile
             }
@@ -264,8 +267,7 @@ extension ClinicalGrantStore {
         }
         .map(\.fullURL))
         let selected = Set(target.outputFullURLs)
-        try FHIRWorkoutProjection.requireCompleteSelection(selected, outputs: outputs)
-        try FHIRHealthKitECGBoundary.requireCompleteSelection(selected, outputs: outputs)
+        try Self.requireCompleteSelection(selected, outputs: outputs)
         guard selected.isSubset(of: permitted) else {
             throw ServerError.forbidden("Requested output is absent or outside the exact consent's collection interval")
         }
@@ -279,5 +281,15 @@ extension ClinicalGrantStore {
             outputs: selected,
             custody: permitted
         )
+    }
+}
+
+
+extension ClinicalGrantStore {
+    /// A workout, an ECG and a clinical record with its attachments are each selected whole or not at all.
+    static func requireCompleteSelection(_ selected: Set<String>, outputs: [Output]) throws {
+        try FHIRWorkoutProjection.requireCompleteSelection(selected, outputs: outputs)
+        try FHIRHealthKitECGBoundary.requireCompleteSelection(selected, outputs: outputs)
+        try FHIRRecordingProjection.requireCompleteSelection(selected, outputs: outputs)
     }
 }

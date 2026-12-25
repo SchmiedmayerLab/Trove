@@ -26,6 +26,9 @@ extension HealthKitAcquisition {
     struct InputRecords {
         var records: [HealthKitFHIRExporter.Record] = []
         var recordings: [UUID: HealthKitRecordingFile] = [:]
+        #if !os(watchOS)
+        var clinicalRecords: [UUID: ClinicalRecordFiles] = [:]
+        #endif
         var companions: Set<UUID> = []
     }
 
@@ -143,7 +146,7 @@ extension HealthKitAcquisition {
                     stream: stream,
                     snapshot: snapshot,
                     consents: consents,
-                    recording: input.recordings[result.source.uuid]
+                    input: input.documentInput(for: result.source.uuid)
                 )
                 payloads += outcome.payloads
                 declarations += outcome.recordingDeclarations
@@ -168,7 +171,7 @@ extension HealthKitAcquisition {
         stream: HealthKitQueryDefinition.Stream,
         snapshot: ParticipantCollectionSnapshot,
         consents: Set<UUID>,
-        recording: HealthKitRecordingFile? = nil
+        input: DocumentRead? = nil
     ) throws -> PreparedPage {
         switch result.outcome {
         case .refused(let error):
@@ -177,11 +180,13 @@ extension HealthKitAcquisition {
             }
             return PreparedPage(payloads: [], recordingDeclarations: [], omissions: [omission])
         case .record(let record):
-            guard let prepared = try payload(for: record, stream: stream, snapshot: snapshot, nativeConsents: consents, recording: recording) else {
+            guard let prepared = try payload(for: record, stream: stream, snapshot: snapshot, nativeConsents: consents, input: input) else {
                 return PreparedPage(payloads: [], recordingDeclarations: [])
             }
             let targeted = Set(prepared.payload.targets.map(\.consentID))
-            let omission = try fieldOmission(result.warnings, sample: sample, stream: stream, consents: targeted)
+            let omission = try fieldOmission(
+                result.warnings, sample: sample, stream: stream, consents: targeted, omittedFiles: input?.omittedFiles ?? []
+            )
             return PreparedPage(
                 payloads: [prepared.payload],
                 recordingDeclarations: [prepared.declarations],
@@ -195,6 +200,20 @@ extension HealthKitAcquisition {
     private static func inputRecords(_ samples: [HKSample], stream: HealthKitQueryDefinition.Stream, delta: Delta) async throws -> InputRecords {
         var input = InputRecords()
         for sample in samples {
+            if stream.timeBasis != .measurementTime {
+                switch try await delta.readDocument(sample) {
+                case .file(let recording):
+                    input.recordings[sample.uuid] = recording
+                    input.records.append(.fileRecording(recording))
+                #if !os(watchOS)
+                case .clinicalRecord(let files):
+                    guard files.record.uuid == sample.uuid else { throw AcquisitionError.unsupportedDelta }
+                    input.clinicalRecords[sample.uuid] = files
+                    input.records.append(files.exportRecord)
+                #endif
+                }
+                continue
+            }
             let record = try await inputRecord(sample, stream: stream, delta: delta)
             switch record {
             case .fileRecording(let recording): input.recordings[sample.uuid] = recording
@@ -209,9 +228,6 @@ extension HealthKitAcquisition {
     private static func inputRecord(
         _ sample: HKSample, stream: HealthKitQueryDefinition.Stream, delta: Delta
     ) async throws -> HealthKitFHIRExporter.Record {
-        if stream.timeBasis != .measurementTime {
-            return .fileRecording(try await delta.readDocument(sample))
-        }
         if stream.profile == .healthKitRecording {
             guard let series = sample as? HKHeartbeatSeriesSample else { throw AcquisitionError.unsupportedDelta }
             return .fileRecording(try await delta.readHeartbeatSeries(series))
@@ -289,13 +305,10 @@ extension HealthKitAcquisition {
         stream: HealthKitQueryDefinition.Stream,
         snapshot: ParticipantCollectionSnapshot,
         nativeConsents: Set<UUID>,
-        recording: HealthKitRecordingFile?
+        input: DocumentRead?
     ) throws -> (payload: EventDeliveryJournal.Payload, declarations: [Components.Schemas.RecordingTransferDeclaration])? {
         if stream == .workoutRoute || stream.profile.isDocument {
-            guard let recording else { throw AcquisitionError.unsupportedDelta }
-            return try recordingPayload(for: record, recording: recording, stream: stream, snapshot: snapshot, nativeConsents: nativeConsents).map {
-                ($0.payload, [$0.declaration])
-            }
+            return try filePayload(for: record, stream: stream, snapshot: snapshot, nativeConsents: nativeConsents, input: input)
         }
         guard record.json.count <= EventSubmissionLimits.maximumEventBytes else { throw EventDeliveryJournal.JournalError.recordTooLarge }
         let profile = stream.profile
@@ -362,6 +375,54 @@ extension HealthKitAcquisition {
             timing: ConversionTiming(batchInstant: instant, records: records, deletions: detections),
             stream: definition.stream
         )
+    }
+}
+
+
+extension HealthKitAcquisition {
+    /// The payload of a record whose bytes travel as uploaded recordings: one file, or a clinical record's files.
+    private static func filePayload(
+        for record: ExchangeRecord,
+        stream: HealthKitQueryDefinition.Stream,
+        snapshot: ParticipantCollectionSnapshot,
+        nativeConsents: Set<UUID>,
+        input: DocumentRead?
+    ) throws -> (payload: EventDeliveryJournal.Payload, declarations: [Components.Schemas.RecordingTransferDeclaration])? {
+        #if !os(watchOS)
+        if case .clinicalRecord(let files) = input {
+            return try clinicalRecordPayload(for: record, files: files, stream: stream, snapshot: snapshot, nativeConsents: nativeConsents)
+        }
+        #endif
+        guard case .file(let recording) = input else { throw AcquisitionError.unsupportedDelta }
+        return try recordingPayload(for: record, recording: recording, stream: stream, snapshot: snapshot, nativeConsents: nativeConsents).map {
+            ($0.payload, [$0.declaration])
+        }
+    }
+}
+
+
+extension HealthKitAcquisition.InputRecords {
+    /// The staged bytes the exporter's record of `sample` carries, if any.
+    func documentInput(for sample: UUID) -> HealthKitAcquisition.DocumentRead? {
+        #if !os(watchOS)
+        if let files = clinicalRecords[sample] {
+            return .clinicalRecord(files)
+        }
+        #endif
+        return recordings[sample].map { .file($0) }
+    }
+}
+
+
+extension HealthKitAcquisition.DocumentRead {
+    /// The files of a clinical record that Trove could not carry, each with its reason.
+    var omittedFiles: [CollectionOmission.Reason] {
+        #if !os(watchOS)
+        if case .clinicalRecord(let files) = self {
+            return files.omissions
+        }
+        #endif
+        return []
     }
 }
 

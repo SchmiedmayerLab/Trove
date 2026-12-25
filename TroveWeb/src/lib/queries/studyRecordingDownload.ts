@@ -107,8 +107,17 @@ export const downloadStudyRecording = async (
       .pipeThrough(bounded)
       .pipeTo(destination, { signal: active });
     active.throwIfAborted();
+    // A source file's declared type never decides how the app origin treats the saved bytes.
     if (!handle)
-      downloadBlob(new Blob(chunks, { type: recording.contentType }), name);
+      downloadBlob(
+        new Blob(chunks, {
+          type:
+            recording.format === "source-file" ?
+              "application/octet-stream"
+            : recording.contentType,
+        }),
+        name,
+      );
     complete = true;
     return handle ? "saved" : "started";
   } finally {

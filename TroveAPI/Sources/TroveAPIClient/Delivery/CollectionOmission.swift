@@ -51,6 +51,12 @@ public struct CollectionOmission: Codable, Sendable, Equatable {
         }
     }
 
+    /// The most reasons one omission states: every file of a clinical record that was not carried, and one more.
+    public static let maximumReasons = 129
+    /// The most UTF-8 bytes of all reason codes and locations together, so a stored omission stays within the journal's
+    /// 32 KiB entry.
+    public static let maximumReasonBytes = 22_000
+
     public let kind: Kind
     public let profile: String
     public let sourceTypeIdentifier: String
@@ -107,7 +113,8 @@ public struct CollectionOmission: Codable, Sendable, Equatable {
         let consents = Array(Set(consentIDs)).sorted { $0.uuidString < $1.uuidString }
         guard (1...512).contains(profile.utf8.count), (1...512).contains(sourceTypeIdentifier.utf8.count),
               (1...1024).contains(recordSystem.utf8.count), (1...256).contains(recordValue.utf8.count),
-              (1...32).contains(reasons.count), (1...16).contains(consents.count),
+              (1...Self.maximumReasons).contains(reasons.count), (1...16).contains(consents.count),
+              reasons.reduce(0, { $0 + $1.code.utf8.count + $1.location.utf8.count }) <= Self.maximumReasonBytes,
               (0...253_402_300_799).contains(effectiveStart.timeIntervalSince1970),
               effectiveEnd.map({ $0 >= effectiveStart && $0.timeIntervalSince1970 <= 253_402_300_799 }) ?? true else {
             throw DeliveryJournalError.invalidConfiguration

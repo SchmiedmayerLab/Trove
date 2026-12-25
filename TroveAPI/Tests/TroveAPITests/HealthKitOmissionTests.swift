@@ -149,6 +149,22 @@ struct HealthKitOmissionTests {
             clinical, sample: Self.sample(fraction: 0.01, zone: true), stream: document, consents: [UUID()]
         ) == nil)
     }
+
+    @Test
+    func exporterWarningsAreTrimmedToTheBytesTheOmittedFilesLeave() throws {
+        // Every location is 256 bytes: 60 files of 296 bytes leave 4,240 of 22,000 bytes, room for 11 warnings of 384 bytes.
+        let location = { (index: Int) in String(format: "%03d", index) + String(repeating: "x", count: 253) }
+        let code = "mobile-omission." + String(repeating: "a", count: 112)
+        let warnings = (0..<32).map { ProducerDiagnostic(code: code, reason: "Synthetic", location: location($0), severity: .warning) }
+        let files = try (0..<60).map { try CollectionOmission.Reason(code: "mobile-input.recording-payload-too-large", location: location($0)) }
+        let draft = try #require(try HealthKitAcquisition.fieldOmission(
+            warnings, sample: Self.sample(fraction: 0.275, zone: true), stream: Self.bodyFatStream, consents: [UUID()], omittedFiles: files
+        ))
+        let omission = try draft.omission(recordSystem: "https://example.org/native")
+        let kept = omission.reasons.filter { $0.code == code }
+        #expect(Set(files).isSubset(of: omission.reasons))
+        #expect(kept.map(\.location) == (0..<11).map(location))
+    }
 }
 
 

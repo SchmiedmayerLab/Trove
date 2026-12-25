@@ -246,6 +246,37 @@ Every event and replay still undergoes full validation; startup and admission co
 must remain separate. Bulk-COPY throughput does not describe this path. Larger
 scheduled workloads belong to the same benchmark family once this boundary is established.
 
+## Collection capacity
+`collection_capacity.py` runs the collection capacity workloads and records each
+report with the host that produced it: operating system, processor, memory, Swift
+toolchain, build configuration and source commit. Run it from the repository root
+with the pinned Swift toolchain:
+
+```sh
+python3 -B TroveServer/Benchmarks/collection_capacity.py \
+  --output /private/tmp/collection-capacity/collection-capacity.json
+```
+
+Choose a fresh output name for each run. The harness streams the test log to the console and saves it
+during execution, then saves the JSON and Markdown reports when every workload
+succeeds. A workload that fails, is skipped or prints no single report fails
+the run. The `large-backlog` workload runs
+`CollectionBacklogWorkloadTests.pendingHistoryAbove64MiBCoexistsWithLiveCaptureAndRecoversReceiptsAfterRestart`
+with `TROVE_TEST_LARGE_BACKLOG=1`; the
+[API collection capacity guide](../../TroveAPI/README.md#collection-capacity)
+describes the workload and records its measurement. The `record-maximum` and
+`batch-maximum` workloads each deliver one request that fills the largest Bundle, with
+one record or with the largest number of records. The report holds the resulting
+envelope size. Each workload runs in a process of its own. Its peak memory is an upper
+bound for the client, because the same process builds the records and answers as the
+synthetic HTTP peer.
+
+The [Collection Capacity](../../.github/workflows/collection-capacity.yml) workflow
+runs the large-backlog workload every week and on manual dispatch in the pinned
+Swift container, adds the summary to the job and keeps the files for 90 days. It
+uses synthetic records and a synthetic HTTP peer; it has no secrets and reaches no
+deployment or study data.
+
 ## Frozen study export
 
 Run `python3 frozen_export.py --port PORT --study STUDY_UUID` with the local

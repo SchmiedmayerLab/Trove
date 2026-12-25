@@ -241,6 +241,9 @@ struct StudyDeviceUnitDisclosureTests {
     func onlyClosedSampleGrammarsAndClinicalDocumentsAreReleasedUnchanged(format: RegisteredRecordingFormat) {
         let opaque: Set<RegisteredRecordingFormat> = [.nativeRecordingJSON, .providerResponseJSON, .sensorSampleCollectionBundle, .sourceFile]
         #expect(StudyDeviceUnitDisclosure.releasesUnchanged(format) == !opaque.contains(format))
+        // A file HealthKit stores with a clinical record is part of that care record; no other format changes.
+        let attachment = StudyDeviceUnitDisclosure.releasesUnchanged(format, isClinicalAttachment: true)
+        #expect(attachment == (format == .sourceFile || !opaque.contains(format)))
     }
 }
 

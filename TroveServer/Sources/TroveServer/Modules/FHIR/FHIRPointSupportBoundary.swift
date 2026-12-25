@@ -84,7 +84,7 @@ enum FHIRPointSupportBoundary {
     }
 
     private static func recordingContext(_ document: DocumentReference, resources: [String: ResourceProxy]) throws {
-        guard document.authenticator == nil, document.custodian == nil, document.relatesTo?.isEmpty != false,
+        guard document.authenticator == nil, document.custodian == nil, try clinicalAttachmentRelation(document, resources: resources),
               document.context?.encounter?.isEmpty != false, document.context?.sourcePatientInfo == nil else {
             throw FHIRValidationClient.invalid
         }
@@ -93,6 +93,27 @@ enum FHIRPointSupportBoundary {
             if try FHIRClinicalDerivations.outputTarget(related, resources: resources) != nil { continue }
             try literal(related, type: "ResearchStudy", resources: resources)
         }
+    }
+
+    /// Only a clinical record attachment relates to another document: it appends to its own record's clinical-record
+    /// document in the same event, which carries the same source-record identifier.
+    private static func clinicalAttachmentRelation(_ document: DocumentReference, resources: [String: ResourceProxy]) throws -> Bool {
+        guard document.meta?.profile?.contains(Profile.healthkitClinicalRecordAttachment) == true else {
+            return document.relatesTo?.isEmpty != false
+        }
+        guard let relations = document.relatesTo, relations.count == 1, let relation = relations.first,
+              relation.code.value == .appends, relation.target.identifier == nil,
+              let address = relation.target.reference?.value?.string,
+              case .documentReference(let target)? = resources[address],
+              target.meta?.profile?.contains(Profile.healthkitClinicalRecordDocument) == true else { return false }
+        let records = { (document: DocumentReference) in
+            try FHIRNativeRecordIdentifiers.output(document.identifier ?? [], extensions: document.extension ?? [])
+                .roles
+                .filter { $0.role == .sourceRecord }
+                .map(\.identifier)
+        }
+        let own = try records(document), linked = try records(target)
+        return own.count == 1 && own == linked
     }
 
     private static func deviceContext(_ device: Device, resources: [String: ResourceProxy]) throws {

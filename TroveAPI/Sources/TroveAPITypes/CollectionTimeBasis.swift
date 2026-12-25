@@ -24,8 +24,10 @@ extension CollectionTimeBasis {
               let source = FHIRMeasurementCatalog.healthKitSource(identifier: sourceTypeIdentifier) else {
             return .measurementTime
         }
+        // A clinical record's attachments are outputs of the same record and share its download clock.
         if source.profiles.contains(Profile.healthkitClinicalRecordDocument),
-           profile == Profile.healthkitClinicalRecordDocument.value?.url.absoluteString {
+           [Profile.healthkitClinicalRecordDocument, Profile.healthkitClinicalRecordAttachment]
+            .contains(where: { profile == $0.value?.url.absoluteString }) {
             return .clinicalRecordDownload
         }
         if sourceTypeIdentifier == HKDocumentType(.CDA).identifier,

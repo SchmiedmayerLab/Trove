@@ -30,6 +30,11 @@ extension CollectionOmissionEntry {
         switch (rule, location) {
         case (.mobileOmissionUnmodeledMetadata, "HKSample.metadata"):
             return true
+        case (.mobileOmissionUnmodeledMetadata, "HKAttachment.metadata"):
+            return timeBasis == .clinicalRecordDownload
+        case (.mobileInputRecordingPayloadTooLarge, _), (.mobileInputEmptyRecordingSeries, _):
+            // A clinical record kept without one of its stored files names that file and why it was left out.
+            return timeBasis == .clinicalRecordDownload && Self.isAttachmentLocation(location)
         case (.mobileOmissionRecordingMethod, "Observation.extension"):
             return profile == .bloodPressure
         case (.mobileOmissionSourceOffset, "Observation.effectiveDateTime"):
@@ -110,5 +115,17 @@ extension CollectionOmissionEntry {
               reasons.allSatisfy({ supportsHealthKitDiagnostic($0, profile: profile) }) else {
             throw ServerError.badRequest("Unsupported native omission diagnostic")
         }
+    }
+}
+
+
+extension CollectionOmissionEntry {
+    /// `HKAttachment[<identifier>]`, the lowercase canonical identifier of the file HealthKit stores with a record.
+    static func isAttachmentLocation(_ location: String) -> Bool {
+        guard location.hasPrefix("HKAttachment["), location.hasSuffix("]") else {
+            return false
+        }
+        let identifier = String(location.dropFirst("HKAttachment[".count).dropLast())
+        return UUID(uuidString: identifier)?.uuidString.lowercased() == identifier
     }
 }

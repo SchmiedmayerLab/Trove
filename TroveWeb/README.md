@@ -99,7 +99,8 @@ the `application/octet-stream` transport, the original media type declared in
 `X-Recording-Content-Type` and the exact attachment byte count without parsing or
 rewriting the payload. The closed recording-format/media registry permits CSV,
 native and provider JSON, binary PPG, FHIR JSON (preserving its declared FHIR
-version parameter), and CDA XML; unknown or mismatched representations fail. Files
+version parameter), CDA XML, and clinical record attachments under the media type
+their source declared; unknown or mismatched representations fail. Files
 receive a safe media-derived suffix and are downloaded without inline previews.
 FHIR downloads retain the original numeric tokens even when the page inspects
 attachment metadata.

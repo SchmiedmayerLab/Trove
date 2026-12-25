@@ -467,6 +467,21 @@ encoded as one URI component. Generated clients decode it automatically; direct
 HTTP clients decode it once before checking the registered media type.
 The filename suffix comes from that registered type.
 
+A file HealthKit stores with a clinical record arrives as a Clinical Record Attachment
+document in the registry's `source-file` format, one verified upload per file, beside the
+record's document, which references the record's provider resource as another verified upload,
+as it does for a record without files. A record binds its resource and at most 128 files, and
+an omission names at most 129 reasons, enough for every file left out of such a record.
+Admission accepts that format only under the HealthKit attachment profile and a clinical
+record's source type, checks the declared media type against the registry
+pattern, and verifies size, SHA-256 and the document's SHA-1 against the uploaded bytes. A
+record whose attachment or resource upload is missing or differs, or whose document carries
+the resource inline beside file uploads, is refused as a whole. Each attachment has its
+own grant under the record's requirement and download clock, a consent selects the record and
+all its files together, and downloads, withdrawal, retraction and exports apply to it as to
+any other recording. Like the record itself, its file is released unchanged to a study that
+does not receive device unit identifiers; the response states its declared media type.
+
 ## Study Audit Access
 
 `GET /api/v0/studies/{studyId}/audit-events?limit=50&before={auditEventId}`
@@ -653,6 +668,12 @@ these exact bytes and checks the store namespace; native UUIDs never supply
 source ownership, consent, retraction authority or revision selection. Existing
 records without this optional evidence remain admissible. The study data endpoint
 preserves this evidence in authorized derived exports.
+
+A SensorKit sleep-session Observation may instead carry its `SRSleepSession.identifier`
+under the SensorKit source's `<identifierRoot>/NamingSystem/sensorkit-sleep-session`
+namespace. The receiver accepts it only as canonical UUID text, entirely uppercase or
+entirely lowercase, retains it verbatim like the native UUID and preserves it in
+authorized derived exports. It takes the place of the record UUID on that Observation.
 
 A primary HealthKit Observation or DocumentReference that carries its native
 UUID, the writer-record identity and exactly one writer-record version may also
@@ -1028,6 +1049,10 @@ outputs or references. `RECORDING_MAX_STORED_BYTES`,
 `RECORDING_MAX_SOURCE_BYTES` and `RECORDING_MAX_DOWNLOAD_BYTES` are independent.
 No setting authorizes collection, grants study access, or splits a source record.
 
-Larger options are bounded implementation choices, not measured memory guarantees. Complete-record and combined compressed
-recording/backlog workload evidence is needed when selecting deployment values;
-chunked storage measurements alone do not establish JSON graph memory use.
+The [synthetic client backlog run](../TroveAPI/README.md#collection-capacity)
+used envelopes up to 4,225,283 bytes and four records per batch. The
+default 6 MiB envelope and 16-record batch cover that workload. The
+96 MiB recording upload tests above kept server resident growth below
+64 MiB on Linux. These exercise journal packing and chunked transfer.
+Measure whole-record graph processing and combined compressed-recording
+and backlog behavior when selecting larger deployment values.

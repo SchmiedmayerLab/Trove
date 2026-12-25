@@ -122,11 +122,25 @@ describe("recording representations", () => {
       ).toMatchObject({ format, contentType });
     },
   );
+  it.each(["application/pdf", "image/png", 'text/plain; charset="utf-8"'])(
+    "offers a clinical record attachment under the media type its source declared: %s",
+    (contentType) => {
+      expect(
+        studyRecordings(
+          record({ url: location, contentType }, true, "source-file"),
+          study,
+          "current",
+        )[0],
+      ).toMatchObject({ format: "source-file", contentType });
+    },
+  );
   it.each([
     ["native-recording-json", "text/csv"],
     ["unknown", "text/csv"],
     ["native-recording", "application/json"],
-    ["source-file", "application/octet-stream"],
+    ["source-file", "Application/PDF"],
+    ["source-file", "application/pdf;name=scan"],
+    ["source-file", "pdf"],
     ["provider-issued-fhir-json", "application/fhir+json"],
     ["provider-issued-fhir-json", "application/fhir+json; fhirVersion=3.0"],
     ["cda-document", "text/html"],

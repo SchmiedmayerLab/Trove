@@ -277,11 +277,13 @@ describe("recording download streaming", () => {
 });
 
 describe("opaque recording downloads", () => {
-  it.each(
-    Object.entries(recordingMediaTypes).flatMap(([format, types]) =>
+  it.each([
+    ...Object.entries(recordingMediaTypes).flatMap(([format, types]) =>
       types.map((contentType) => ({ format, contentType })),
     ),
-  )(
+    { format: "source-file", contentType: "application/pdf" },
+    { format: "source-file", contentType: 'text/plain; charset="utf-8"' },
+  ])(
     "streams $format as $contentType without JSON decoding or content rewriting",
     async ({ format, contentType }) => {
       const target = destination();
@@ -399,7 +401,14 @@ describe("recording binary transport contract", () => {
 });
 
 describe("original recording media header encoding", () => {
-  it.each(Object.values(recordingMediaTypes).flat())(
+  it("names a clinical record attachment by its declared media type", () => {
+    expect(recordingFileExtension("application/pdf")).toBe(".pdf");
+    expect(recordingFileExtension("application/vnd.example")).toBe(".bin");
+    expect(
+      recordingFileExtension("application/fhir+json; fhirVersion=4.0"),
+    ).toBe(".json");
+  });
+  it.each([...Object.values(recordingMediaTypes).flat(), "application/pdf"])(
     "decodes the generated URI representation for %s once",
     (media) => {
       expect(

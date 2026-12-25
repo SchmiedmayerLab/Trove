@@ -19,6 +19,7 @@ enum FHIRPointProjection {
         let participants: Set<Identity>
         let outputs: [ValidatedExchangeEvent.Output]
         let nativeIdentifiers: [Identity]
+        let sleepSessionIdentifiers: [Identity]
         let syncIdentifiers: [Identity]
     }
 
@@ -64,7 +65,10 @@ enum FHIRPointProjection {
         try FHIRRecordingSourcePeriod.validate(resources: resources)
         let clinical = try clinicalOutputs(nodes, resources: resources, quantities: quantities, recordings: recordings)
         try validateOutputs(
-            clinical.outputs, participants: clinical.participants, nativeIdentifiers: clinical.nativeIdentifiers, recordings: recordings
+            clinical.outputs,
+            participants: clinical.participants,
+            nativeIdentifiers: clinical.nativeIdentifiers + clinical.sleepSessionIdentifiers,
+            recordings: recordings
         )
         let deploymentIdentifiers = try JSONDecoder().decode(FHIRDeploymentIdentifiers.self, from: bytes)
         // One readable sync identifier at most, only where a primary admitted it, never under a Grove identity system.
@@ -82,6 +86,7 @@ enum FHIRPointProjection {
             nodes: nodes,
             outputs: clinical.outputs,
             nativeRecordIdentifiers: clinical.nativeIdentifiers,
+            sleepSessionIdentifiers: clinical.sleepSessionIdentifiers,
             syncRecordIdentifiers: clinical.syncIdentifiers,
             recordings: recordings
         )
@@ -100,6 +105,7 @@ enum FHIRPointProjection {
         var participants: Set<Identity> = []
         var outputs: [ValidatedExchangeEvent.Output] = []
         var nativeIdentifiers: [ValidatedExchangeEvent.Identifier] = []
+        var sleepSessionIdentifiers: [ValidatedExchangeEvent.Identifier] = []
         var syncIdentifiers: [ValidatedExchangeEvent.Identifier] = []
         for node in nodes {
             guard let resource = resources[node.fullURL] else { throw FHIRValidationClient.invalid }
@@ -107,12 +113,15 @@ enum FHIRPointProjection {
             if case .observation(let observation) = resource {
                 let identifiers = try FHIRNativeRecordIdentifiers.output(observation.identifier ?? [], extensions: observation.extension ?? [])
                 nativeIdentifiers.append(contentsOf: identifiers.native)
+                sleepSessionIdentifiers.append(contentsOf: identifiers.sleepSession)
                 syncIdentifiers.append(contentsOf: identifiers.sync)
                 outputs.append(try output(
                     observation, identifiers: identifiers.roles, fullURL: node.fullURL, quantityText: quantities[node.ordinal]
                 ))
             } else if case .documentReference(let document) = resource {
                 let identifiers = try FHIRNativeRecordIdentifiers.output(document.identifier ?? [], extensions: document.extension ?? [])
+                // A sleep session's identifier belongs on its Observation only.
+                guard identifiers.sleepSession.isEmpty else { throw FHIRValidationClient.invalid }
                 nativeIdentifiers.append(contentsOf: identifiers.native)
                 syncIdentifiers.append(contentsOf: identifiers.sync)
                 outputs.append(try recording(
@@ -120,7 +129,13 @@ enum FHIRPointProjection {
                 ))
             }
         }
-        return .init(participants: participants, outputs: outputs, nativeIdentifiers: nativeIdentifiers, syncIdentifiers: syncIdentifiers)
+        return .init(
+            participants: participants,
+            outputs: outputs,
+            nativeIdentifiers: nativeIdentifiers,
+            sleepSessionIdentifiers: sleepSessionIdentifiers,
+            syncIdentifiers: syncIdentifiers
+        )
     }
 
     private static func validateOutputs(
@@ -134,6 +149,7 @@ enum FHIRPointProjection {
               recordings.allSatisfy({ attachment in
                   outputs.contains { $0.fullURL == attachment.declaration.output.fullURL && $0.value == .recording }
               }) else { throw FHIRValidationClient.invalid }
+        try FHIRRecordingProjection.requireUploadedResource(outputs, recordings: recordings)
         try FHIRSensorKitCompanions.validate(outputs)
     }
 

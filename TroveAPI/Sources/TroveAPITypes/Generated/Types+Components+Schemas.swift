@@ -4832,7 +4832,7 @@ extension Components {
         public struct RecordBundleMember: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/RecordBundleMember/commitment`.
             public var commitment: Components.Schemas.EventReceiptLookup
-            /// Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
+            /// Exact uploaded artifacts for this record's relative recording attachments, such as a clinical record's resource and up to 128 files stored with it. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
             ///
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleMember/recordings`.
@@ -4845,7 +4845,7 @@ extension Components {
             ///
             /// - Parameters:
             ///   - commitment:
-            ///   - recordings: Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
+            ///   - recordings: Exact uploaded artifacts for this record's relative recording attachments, such as a clinical record's resource and up to 128 files stored with it. Paths, transfer IDs and artifact IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current consent before retaining artifacts with clinical custody. Omit for records without external recordings, and to use the recordings the server retains for a record version it already accepted.
             ///   - entryFullUrls: Original staged record entry order, including shared nodes; this list confers no collection or study authority.
             public init(
                 commitment: Components.Schemas.EventReceiptLookup,
