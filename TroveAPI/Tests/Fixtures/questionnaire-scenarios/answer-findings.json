@@ -1,6 +1,6 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-2",
-  "description": "Synthetic answers that do not fit the Questionnaire are reported at their response paths and left out of the evaluation and the response.",
+  "evaluator": "trove-questionnaire-scenarios-3",
+  "description": "Synthetic answers that do not fit the Questionnaire are reported at their response paths and left out of the evaluation and the response. A value that is not valid FHIR is reported and still counts, as an answer no condition can compare.",
   "questionnaire": {
     "resourceType": "Questionnaire",
     "url": "https://example.org/fhir/Questionnaire/scenario-answers",
@@ -71,6 +71,7 @@
           { "path": "Questionnaire.item[5].item[0]", "instance": [{ "path": "Questionnaire.item[5]", "index": 0 }], "state": "enabled" }
         ],
         "response": [
+          { "linkId": "visits", "item": [{ "linkId": "when", "answer": [{ "valueDate": "2024-02-30" }] }] },
           { "linkId": "colors", "answer": [{ "valueCoding": { "system": "http://example.org/colors", "code": "red" } }] },
           { "linkId": "smoker", "answer": [{ "valueBoolean": true, "item": [{ "linkId": "packs", "answer": [{ "valueInteger": 1 }] }] }] }
         ],
@@ -78,8 +79,8 @@
           { "severity": "error", "source": "trove", "rule": "answer-item", "path": "QuestionnaireResponse.item[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-type", "path": "QuestionnaireResponse.item[1].answer[0].valueInteger" },
           { "severity": "error", "source": "trove", "rule": "answer-item", "path": "QuestionnaireResponse.item[1].answer[0].item[0]" },
-          { "severity": "error", "source": "trove", "rule": "answer-duplicate", "path": "QuestionnaireResponse.item[3]" },
           { "severity": "error", "source": "trove", "rule": "answer-value", "path": "QuestionnaireResponse.item[2].answer[0]" },
+          { "severity": "error", "source": "trove", "rule": "answer-duplicate", "path": "QuestionnaireResponse.item[3]" },
           { "severity": "error", "source": "trove", "rule": "answer-repeats", "path": "QuestionnaireResponse.item[5]" },
           { "severity": "error", "source": "trove", "rule": "answer-on-group", "path": "QuestionnaireResponse.item[4].answer[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-value", "path": "QuestionnaireResponse.item[4].item[0].answer[0].valueDate" },

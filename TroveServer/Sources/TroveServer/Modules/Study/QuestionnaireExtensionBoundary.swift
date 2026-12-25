@@ -39,7 +39,7 @@ private struct Translation: Decodable {
 private struct ItemExtension: Decodable {
     // The pinned Grove modules keep these canonical URLs private.
     private static let urls: Set<String> = [
-        "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract",
+        QuestionnaireExtensionBoundary.observationExtract,
         "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observation-extract-category",
         "http://hl7.org/fhir/StructureDefinition/questionnaire-unit",
         "http://hl7.org/fhir/StructureDefinition/questionnaire-unitOption",
@@ -110,6 +110,9 @@ struct QuestionnaireExtensionBoundary: Decodable {
             self.init(stringValue: String(intValue))
         }
     }
+
+    /// Marks an item whose answer becomes an observation.
+    static let observationExtract = "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-observationExtract"
 
     // swiftlint:disable:next force_unwrapping
     private static let collectorKey = CodingUserInfoKey(rawValue: "questionnaireExtensionBoundary")!

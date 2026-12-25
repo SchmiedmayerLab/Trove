@@ -65,6 +65,38 @@ def response():
     }
 
 
+# Two options of every type that a choice question can offer.
+OPTIONS = {
+    "valueCoding": (RACE, {**RACE, "code": "2028-9"}),
+    "valueString": ("Coffee", "Tea"),
+    "valueInteger": (1, 2),
+    "valueDate": ("2026-01-01", "2026-01-02"),
+    "valueTime": ("12:00:00", "13:00:00"),
+}
+
+
+def choices():
+    """Questions with every option type, and an answer with the first option, with the second one and with the participant's own text.
+
+    The first option enables a required follow-up. The own text comes without a condition on its question: the official
+    validator stops without a result when a condition and the answer have different types.
+    """
+    items, answers = [], []
+    for kind, selected in (("choice", 0), ("open-choice", 1), ("open-choice", None)):
+        for key, options in OPTIONS.items():
+            link = f"{kind}-{selected}-{key}"
+            items.append({"linkId": link, "text": "Selection", "type": kind, "answerOption": [{key: option} for option in options]})
+            if selected is None:
+                answers.append({"linkId": link, "answer": [{"valueString": "Other"}]})
+                continue
+            items.append({"linkId": f"{link}-reason", "text": "Reason", "type": "string", "required": True, "enableWhen": [
+                {"question": link, "operator": "=", key.replace("value", "answer"): options[0]}]})
+            answers.append({"linkId": link, "answer": [{key: options[selected]}]})
+            if selected == 0:
+                answers.append({"linkId": f"{link}-reason", "answer": [{"valueString": "Synthetic"}]})
+    return {**questionnaire(), "item": items}, {**response(), "item": answers}
+
+
 def pair(questionnaire, response):
     return "".join((worker.PAIR_PREFIX, json.dumps(questionnaire), worker.PAIR_INFIX, json.dumps(response),
                     worker.PAIR_SUFFIX)).encode()
@@ -122,6 +154,15 @@ class ExternalPackageTests(unittest.TestCase):
         self.assertEqual((status, result["status"]), (200, "valid"), result["diagnostics"][:5])
         status, result = self.validate(worker.ROUTES[3], json.dumps(response()).encode())
         self.assertEqual((status, result["valid"]), (200, True), result)
+
+    def test_answers_of_every_option_type_are_valid(self):
+        definition, answers = choices()
+        status, result = self.validate(worker.ROUTES[1], json.dumps(definition).encode())
+        self.assertEqual((status, result["status"]), (200, "valid"), result["diagnostics"][:5])
+        status, result = self.validate(worker.ROUTES[3], json.dumps(answers).encode())
+        self.assertEqual((status, result["valid"]), (200, True), result)
+        status, result = self.validate(worker.ROUTES[2], pair(definition, answers))
+        self.assertEqual((status, result["status"]), (200, "valid"), result["diagnostics"][:5])
 
     def test_external_questionnaire_profile_is_incomplete(self):
         resource = questionnaire()

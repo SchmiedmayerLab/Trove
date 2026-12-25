@@ -13,6 +13,13 @@ import TroveAPIServer
 
 
 struct QuestionnaireScenarioTests {
+    struct ComparedDose: Sendable {
+        let quantity: Components.Schemas.QuestionnaireScenarioQuantity
+        let state: Components.Schemas.QuestionnaireScenarioItemState.StatePayload
+    }
+
+    private static let ucum = "http://unitsofmeasure.org"
+
     private static func questionnaire(_ items: [[String: Any]]) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["resourceType": "Questionnaire", "status": "active", "item": items])
     }
@@ -94,15 +101,80 @@ struct QuestionnaireScenarioTests {
         #expect(condition.answers.count == (enabled ? 1 : 0))
     }
 
+    /// The exchange contract of Grove has no reference answers, so a condition on one is not evaluated.
     @Test
-    func referenceConditionNeedsAReference() throws {
+    func referenceConditionIsReported() throws {
         let bytes = try Self.questionnaire([
             ["linkId": "source", "type": "reference"],
-            ["linkId": "gated", "type": "display", "enableWhen": [["question": "source", "operator": "=", "answerReference": ["display": "Clinic"]]]]
+            [
+                "linkId": "gated", "type": "display",
+                "enableWhen": [["question": "source", "operator": "=", "answerReference": ["reference": "Organization/clinic"]]]
+            ]
         ])
         let graph = try QuestionnaireScenarios.evaluate(bytes, scenarios: []).graph
-        #expect(graph.diagnostics.map(\.rule) == ["enable-when-answer"])
-        #expect(graph.diagnostics.map(\.path) == ["Questionnaire.item[1].enableWhen[0].answerReference"])
+        #expect(graph.diagnostics.map(\.rule) == ["enable-when-not-answerable"])
+        #expect(graph.diagnostics.map(\.path) == ["Questionnaire.item[1].enableWhen[0].question"])
+    }
+
+    /// Trove reports how Grove compares these answers. Text-only units have no order, and an answer with a comparator
+    /// states a bound, which compares with no condition.
+    @Test(arguments: [
+        ComparedDose(quantity: .init(value: 2, unit: "gram", system: ucum, code: "g"), state: .enabled),
+        ComparedDose(quantity: .init(value: 100, system: ucum, code: "mg"), state: .notEvaluated),
+        ComparedDose(quantity: .init(value: 2, comparator: ._lt_, system: ucum, code: "g"), state: .notEvaluated),
+        ComparedDose(quantity: .init(value: 2, unit: "g"), state: .notEvaluated)
+    ])
+    func quantityUnitsDecideWhetherAConditionIsEvaluated(compared: ComparedDose) throws {
+        let dose = compared.quantity
+        let state = compared.state
+        let threshold = dose.code != nil ? #"{"value": 1, "system": "http://unitsofmeasure.org", "code": "g"}"# : #"{"value": 1, "unit": "g"}"#
+        let questionnaire = Data("""
+            {"resourceType": "Questionnaire", "status": "active", "item": [
+                {"linkId": "dose", "type": "quantity"},
+                {"linkId": "follow-up", "type": "string", "enableWhen": [{"question": "dose", "operator": ">", "answerQuantity": \(threshold)}]}
+            ]}
+            """.utf8)
+        let scenario = Components.Schemas.QuestionnaireScenario(name: "Dose", item: [.init(linkId: "dose", answer: [.init(valueQuantity: dose)])])
+        let result = try #require(try QuestionnaireScenarios.evaluate(questionnaire, scenarios: [scenario]).results.first)
+        #expect(result.items.map(\.state) == [.enabled, state])
+        #expect(result.items[1].conditions.first?.answers == [.init(valueQuantity: dose)])
+        #expect(result.complete == (state == .enabled))
+    }
+
+    /// An answer that is not a valid FHIR value is reported, and counts as one no condition can compare.
+    @Test(arguments: [
+        ("date", .init(valueDate: "2023-02-29")), ("date", .init(valueDate: "2024-13")),
+        ("dateTime", .init(valueDateTime: "2023-02-29T12:00:00Z")), ("dateTime", .init(valueDateTime: "2024-03-01T12:00:00")),
+        ("time", .init(valueTime: "24:00:00")), ("time", .init(valueTime: "07:30")), ("integer", .init(valueInteger: 3_000_000_000))
+    ] as [(String, Components.Schemas.QuestionnaireScenarioAnswer)])
+    func invalidAnswerValuesAreReported(type: String, answer: Components.Schemas.QuestionnaireScenarioAnswer) throws {
+        let bytes = try Self.questionnaire([
+            ["linkId": "source", "type": type],
+            ["linkId": "gated", "type": "display", "enableWhen": [["question": "source", "operator": "exists", "answerBoolean": true]]]
+        ])
+        let scenario = Components.Schemas.QuestionnaireScenario(name: "invalid", item: [.init(linkId: "source", answer: [answer])])
+        let result = try #require(try QuestionnaireScenarios.evaluate(bytes, scenarios: [scenario]).results.first)
+        #expect(result.diagnostics.map(\.rule) == ["answer-value"])
+        #expect(result.diagnostics.map(\.path) == ["QuestionnaireResponse.item[0].answer[0].value\(type.prefix(1).uppercased() + type.dropFirst())"])
+        #expect(result.items.map(\.state) == [.enabled, .enabled])
+        #expect(!result.complete)
+    }
+
+    /// A condition quantity whose unit code lacks its system, or that has a comparator, has no outcome, and publication
+    /// refuses it.
+    @Test(arguments: [
+        #"{"value": 1, "code": "g"}"#, #"{"value": 1, "comparator": "<", "system": "http://unitsofmeasure.org", "code": "g"}"#
+    ])
+    func conditionQuantityWithoutOutcomeIsAnError(threshold: String) throws {
+        let questionnaire = Data("""
+            {"resourceType": "Questionnaire", "status": "active", "item": [
+                {"linkId": "dose", "type": "quantity"},
+                {"linkId": "follow-up", "type": "string", "enableWhen": [{"question": "dose", "operator": "=", "answerQuantity": \(threshold)}]}
+            ]}
+            """.utf8)
+        let structure = try QuestionnaireStructure(bytes: questionnaire)
+        #expect(structure.enablementFindings.map(\.rule) == ["enable-when-answer"])
+        #expect(structure.enablementFindings.map(\.path) == ["Questionnaire.item[1].enableWhen[0].answerQuantity"])
     }
 
     @Test

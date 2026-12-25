@@ -19,7 +19,7 @@ struct QuestionnaireScenarioNestingTests {
 
     private static var enableWhenExpression: [String: Any] {
         [
-            "url": QuestionnaireStructure.enableWhenExpressionURL,
+            "url": "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression",
             "valueExpression": ["language": "text/fhirpath", "expression": "true"]
         ]
     }
@@ -136,13 +136,14 @@ struct QuestionnaireScenarioNestingTests {
         #expect(result.complete == !answered)
     }
 
+    /// An answer of another type does not count, but the question has an answer, so the nested item is shown.
     @Test
-    func unreadableAnswerDoesNotCount() throws {
+    func unreadableAnswerStillAnswersTheQuestion() throws {
         let result = try Self.evaluate(
             [["linkId": "parent", "type": "boolean", "item": [["linkId": "child", "type": "string"]]]],
             answers: [.init(linkId: "parent", answer: [.init(valueString: "yes")])]
         )
-        #expect(result.items.map(\.reason) == [.unconditional, .parentUnanswered])
+        #expect(result.items.map(\.reason) == [.unconditional, .unconditional])
         #expect(result.diagnostics.map(\.rule) == ["answer-type"])
         #expect(!result.complete)
     }
@@ -178,11 +179,14 @@ struct QuestionnaireScenarioNestingTests {
         #expect(result.items[2].conditions.map(\.questionInstance) == [result.items[1].instance])
     }
 
-    /// The participant app shows help text beside its question; every other nested display item needs the answer.
+    /// A display beneath a question, such as its help text, is shown with it, also before an answer, while its own
+    /// conditions hold. A group beneath the question waits for an answer.
     @Test(arguments: [false, true])
     func helpTextFollowsItsQuestion(answered: Bool) throws {
         var conditional = Self.display("conditional-help", control: "help")
         conditional["enableWhen"] = Self.condition("parent", is: false)
+        var unlessYes = Self.display("unless-yes", control: "help")
+        unlessYes["enableWhen"] = [["question": "parent", "operator": "!=", "answerBoolean": true]]
         let result = try Self.evaluate(
             [
                 [
@@ -191,6 +195,7 @@ struct QuestionnaireScenarioNestingTests {
                         Self.display("help", control: "help"),
                         Self.display("help-button", control: "help-button"),
                         conditional,
+                        unlessYes,
                         Self.display("plain", control: nil),
                         Self.display("flyover", control: "flyover"),
                         ["linkId": "group", "type": "group", "item": [Self.display("group-help", control: "help")]]
@@ -202,11 +207,12 @@ struct QuestionnaireScenarioNestingTests {
         #expect(result.complete)
         let needsAnswer: ItemState.StatePayload = answered ? .enabled : .disabled
         let expected: [String: ItemState.StatePayload] = [
-            "parent": .enabled, "help": .enabled, "help-button": .enabled, "conditional-help": .enabled,
-            "plain": needsAnswer, "flyover": needsAnswer, "group": needsAnswer, "group-help": needsAnswer
+            "parent": .enabled, "help": .enabled, "help-button": .enabled, "conditional-help": .disabled,
+            "unless-yes": answered ? .disabled : .enabled,
+            "plain": .enabled, "flyover": .enabled, "group": needsAnswer, "group-help": needsAnswer
         ]
         #expect(Dictionary(uniqueKeysWithValues: result.items.map { ($0.linkId ?? "", $0.state) }) == expected)
-        #expect(result.items[1...3].allSatisfy { $0.reason == .unconditional })
+        #expect(result.items[1...3].map(\.reason) == [.unconditional, .unconditional, .conditionsNotMet])
     }
 
     /// A review is accepted only when it states that the nested item is not shown before its question is answered.

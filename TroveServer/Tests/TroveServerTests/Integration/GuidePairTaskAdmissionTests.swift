@@ -181,7 +181,9 @@ struct GuidePairTaskAdmissionTests {
         Example(answers: ["a", "b"], includesFollowUp: false, rule: nil),
         Example(answers: ["a", "b"], includesFollowUp: true, rule: "itemDisabled"),
         Example(answers: ["b"], includesFollowUp: false, rule: "requiredItem"),
-        Example(answers: ["b"], includesFollowUp: true, rule: nil)
+        Example(answers: ["b"], includesFollowUp: true, rule: nil),
+        Example(answers: [], includesFollowUp: true, rule: nil),
+        Example(answers: [], includesFollowUp: false, rule: "requiredItem")
     ])
     func inequalityUsesAllAnswersOfOneOccurrence(example: Example) throws {
         let system = "https://measurements.trove.test/answer-options"
@@ -201,7 +203,7 @@ struct GuidePairTaskAdmissionTests {
                 "enableWhen": [["question": "source", "operator": "!=", "answerCoding": ["system": system, "code": "a"]]]
             ]
         ]
-        var items: [[String: Any]] = [
+        var items: [[String: Any]] = example.answers.isEmpty ? [] : [
             ["linkId": "source", "answer": example.answers.map { ["valueCoding": ["system": system, "code": $0]] }]
         ]
         if example.includesFollowUp {
@@ -214,6 +216,31 @@ struct GuidePairTaskAdmissionTests {
         } else {
             #expect(result.status == .valid, "\(result.diagnostics)")
         }
+    }
+}
+
+
+extension GuidePairTaskAdmissionTests {
+    @Test(arguments: [true, false])
+    func inequalityHoldsForADisabledQuestion(includesFollowUp: Bool) throws {
+        let definition: [[String: Any]] = [
+            ["linkId": "gate", "text": "Gate", "type": "boolean"],
+            [
+                "linkId": "source", "text": "Source", "type": "boolean",
+                "enableWhen": [["question": "gate", "operator": "=", "answerBoolean": true]]
+            ],
+            [
+                "linkId": "follow-up", "text": "Follow-up", "type": "string", "required": true,
+                "enableWhen": [["question": "source", "operator": "!=", "answerBoolean": true]]
+            ]
+        ]
+        var items: [[String: Any]] = [["linkId": "gate", "answer": [["valueBoolean": false]]]]
+        if includesFollowUp {
+            items.append(["linkId": "follow-up", "answer": [["valueString": "Answered"]]])
+        }
+        let result = try Self.check(definition: definition, items: items)
+        #expect(result.status == (includesFollowUp ? .valid : .invalid), "\(result.diagnostics)")
+        #expect(result.diagnostics.contains { $0.rule == "requiredItem" } == !includesFollowUp)
     }
 
     // Grove compares integer and decimal answers numerically, as FHIR R4 does: 80.0 meets `= 80`.

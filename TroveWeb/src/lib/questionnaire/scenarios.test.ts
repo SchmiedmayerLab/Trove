@@ -133,7 +133,7 @@ describe("questionnaire scenario fixtures", () => {
       "typed-comparisons.json",
     ]);
     for (const fixture of fixtures) {
-      expect(fixture.evaluator).toBe("trove-questionnaire-scenarios-2");
+      expect(fixture.evaluator).toBe("trove-questionnaire-scenarios-3");
     }
   });
 

@@ -5968,9 +5968,9 @@ components:
           type: string
           description: >
             `unconditional`: no condition decides, every enclosing item is enabled and a question
-            the item is nested under has an answer. Help text of a question is `unconditional`
-            whenever the question is enabled, also without an answer and whatever its own conditions
-            say. `conditionsMet` or `conditionsNotMet`: the item's own conditions decide.
+            the item is nested under has an answer. A display nested under a question is shown
+            whenever the question is enabled, also without an answer, while its own conditions hold.
+            `conditionsMet` or `conditionsNotMet`: the item's own conditions decide.
             `ancestorDisabled` or `ancestorNotEvaluated`: an enclosing item decides.
             `parentUnanswered`: the item is nested under a question without an answer.
             `conditionNotEvaluated`: a condition or the item's `enableBehavior` cannot be evaluated.
