@@ -27,8 +27,9 @@ extension Environment {
         commandInput.arguments.first == TaskObservationDrainCommand.name
     }
 
-    var isInferenceProvisioning: Bool {
-        commandInput.arguments.first == ProvisionInferenceCommand.name
+    /// Every command except the serving process. `reverse-retraction` runs with the serving configuration, so `isServing` includes it.
+    var isOperatorCommand: Bool {
+        !isServing || commandInput.arguments.first == ReverseRetractionCommand.name
     }
 
     var isDatabaseMigration: Bool {

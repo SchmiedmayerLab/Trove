@@ -36,7 +36,15 @@ struct InboundTransportTests {
         #expect(environment.isDatabaseMigration == migration)
         #expect(environment.usesSchemaOwnerLogin == (migration || ["provision-inference", "restore"].contains(arguments.dropFirst().first)))
         #expect(environment.isTaskObservationDrain == (arguments.dropFirst().first == TaskObservationDrainCommand.name))
-        #expect(environment.isInferenceProvisioning == (arguments.dropFirst().first == ProvisionInferenceCommand.name))
+        #expect(environment.isOperatorCommand == !serving)
+    }
+
+    @Test
+    func reverseRetractionIsAnOperatorCommandWithTheServingConfiguration() {
+        let environment = Environment(name: "production", arguments: ["TroveServer", "reverse-retraction", "--event", "x"])
+        #expect(environment.isServing)
+        #expect(environment.isOperatorCommand)
+        #expect(!Environment(name: "production", arguments: ["TroveServer", "serve", "--hostname", "reverse-retraction"]).isOperatorCommand)
     }
 
     @Test(arguments: [
