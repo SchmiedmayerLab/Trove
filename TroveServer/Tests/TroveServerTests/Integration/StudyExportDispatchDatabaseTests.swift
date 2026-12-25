@@ -121,7 +121,8 @@ struct StudyExportDispatchDatabaseTests {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        Issue.record("No session waited for the lock")
+        // An issue recorded inside a database transaction would not name the test.
+        throw ServerError.internalServerError("No session waited for the lock")
     }
 
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires concurrent PostgreSQL transactions"))
