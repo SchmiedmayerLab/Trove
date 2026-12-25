@@ -1858,9 +1858,10 @@ kubectl exec -n trove trove-network-check-unlisted -- nslookup trove-db-rw.trove
 | `trove-server-service`, port 8080 | blocked | blocked | blocked |
 | Load balancer addresses, port 443 | not restricted | blocked | connected |
 | Storage endpoint addresses, port 443 | not restricted | blocked | connected |
-| `example.com`, port 443 | not restricted | blocked | blocked |
+| `example.com`, port 443 | not restricted | blocked | connected with an [inference provider](#inference-provider), otherwise blocked |
 
 `default` has no NetworkPolicies, so they do not restrict the egress of the `outside` pod.
+With an inference provider the server may connect to every public address on the port of `base_url`, 443 unless the URL names another. With `egress_cidrs` it reaches only those ranges, so `example.com` stays blocked; add an address of the provider and its port to `targets`, which `server-label` reaches and `unlisted` does not.
 The name lookup from `unlisted` succeeds: every pod in `trove` except the validator may query DNS.
 
 The validator has no egress and resolves names only through the loopback address.
