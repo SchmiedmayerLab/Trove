@@ -24,23 +24,26 @@ struct StudyExportDispatch: Sendable {
     }
 
     /// Do not change dispatch after another worker claims or publishes it, or the requester retries.
-    static func recordFailure(_ candidate: Candidate, denied: Bool, on database: any Database) async throws {
+    /// A temporary failure keeps the shortest wait.
+    static func recordFailure(
+        _ candidate: Candidate, denied: Bool, on database: any Database, temporary: Bool = false, now: Date = .now
+    ) async throws {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         if sql.dialect.name == "sqlite" {
             // SQLite serializes writers before the UPDATE reads the lease.
-            try await Self(sql: sql).updateFailure(candidate, denied: denied)
+            try await Self(sql: sql).updateFailure(candidate, denied: denied, temporary: temporary, now: now)
             return
         }
         try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let dispatch = Self(sql: sql)
-            guard try await dispatch.lockEligible(candidate) else {
+            guard try await dispatch.lockEligible(candidate, now: now) else {
                 return
             }
             // Claims lock dispatch before execution. Renewals and publication lock execution only.
             try await sql.raw("SELECT public.trove_lock_study_export_execution(\(bind: candidate.jobID))").run()
             // A new statement sees both the lease and any ready file committed while waiting.
-            try await dispatch.updateFailure(candidate, denied: denied)
+            try await dispatch.updateFailure(candidate, denied: denied, temporary: temporary, now: now)
         }
     }
 
@@ -110,10 +113,10 @@ struct StudyExportDispatch: Sendable {
         _ = try await sql.raw("SELECT job_id FROM study_export_dispatch WHERE job_id = \(bind: jobID) FOR UPDATE").first()
     }
 
-    private func updateFailure(_ candidate: Candidate, denied: Bool) async throws {
+    private func updateFailure(_ candidate: Candidate, denied: Bool, temporary: Bool, now: Date) async throws {
         // Every change of the request raises its version. An export that keeps failing locks its participants less and less often.
-        let delay = min(30 * pow(2, Double(min(candidate.version, 10) - 1)), 900)
-        let next = Date().addingTimeInterval(delay)
+        let delay = temporary ? 30 : min(30 * pow(2, Double(min(candidate.version, 10) - 1)), 900)
+        let next = now.addingTimeInterval(delay)
         try await sql.raw("""
             UPDATE study_export_dispatch SET not_before = \(bind: next), denied = \(bind: denied), dispatch_version = dispatch_version + 1
             WHERE job_id = \(bind: candidate.jobID) AND dispatch_version = \(bind: candidate.version) AND denied = FALSE

@@ -130,17 +130,18 @@ extension StudyService {
         let checkpoint = ArchiveRetractionCheckpoint(try await Self.tombstoneCount(on: job.sql))
         let authorizeSegment: @Sendable () async throws -> Void = {
             let previous = checkpoint.count.withLock { $0 }
-            var checked: Int64?
-            for remaining in (0..<6).reversed() where checked == nil {
+            var waits = 0
+            while true {
                 do {
-                    checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
-                } catch is ConnectionPoolTimeoutError where remaining > 0 {
-                    // The response has started, so the client could not repeat this request. Each wait takes ten seconds.
+                    let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
+                    checkpoint.count.withLock { $0 = checked }
+                    return
+                } catch is ConnectionPoolTimeoutError where waits < 5 {
+                    // The response has started, so the client cannot repeat only this part. Each wait takes ten seconds.
+                    waits += 1
                     try Task.checkCancellation()
                 }
             }
-            guard let checked else { throw ServerError.unexpectedError }
-            checkpoint.count.withLock { $0 = checked }
         }
         return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
     }

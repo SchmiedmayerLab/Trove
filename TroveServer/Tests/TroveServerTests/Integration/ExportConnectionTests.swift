@@ -193,12 +193,12 @@ struct ExportConnectionTests {
                     try await app.test(.POST, withdrawal, beforeRequest: { $0.bearerAuth(token) }) {
                         #expect($0.status == .serviceUnavailable)
                     }
-                    // A provider worker meets the same lock and repeats its page. Batches report the same status for a member.
+                    try await Self.expectMembersRefusedAsBusy(fixture: fixture, token: token, on: app)
+                    // A provider worker meets the same lock and repeats its page.
                     let refusal = await #expect(throws: PSQLError.self) {
                         try await StudyDataFixture.accept(fixture, on: app, sequence: 2, recordID: "from-provider")
                     }
                     #expect(refusal.map(ProviderAttemptFailure.classify) == .transient(notBefore: nil))
-                    #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
                 }
 
                 #expect(try await journal.pendingOmissionIDs().isEmpty)
@@ -279,6 +279,23 @@ extension ExportConnectionTests {
         let checkpoint = try await journal.checkpoint(for: fixture.source.id)
         let staged = try await journal.stage(from: checkpoint, nextCursor: Data([2]), payloads: [payload])
         return (try #require(staged.first), bytes)
+    }
+
+    private static func expectMembersRefusedAsBusy(
+        fixture: ClinicalEventStoreTests.Fixture, token: String?, on app: Application
+    ) async throws {
+        let bytes = try LocalPointEventFixture.bytes(source: fixture.source, sequence: 3, recordID: "batch-member")
+        let submission = try ClinicalEventBatchTests.submission(bytes, fixture: fixture)
+        try await app.test(.POST, "\(apiBasePath)/participant/sources/\(fixture.source.id)/events/batch", beforeRequest: {
+            $0.bearerAuth(token)
+            $0.sourceInstallation(fixture.installationID)
+            try $0.encodeJSONBody(Components.Schemas.EventBatchSubmission(events: [submission]))
+        }) {
+            #expect($0.status == .ok)
+            #expect(try $0.content.decode([Components.Schemas.EventBatchResult].self).map(\.problemStatus) == [503])
+        }
+        let omission = CollectionOmissionTests.omission(source: fixture.source, consents: [fixture.consentIDs[0]])
+        #expect(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).map(\.status) == [503])
     }
 
     /// Runs the body while the publication of an export of the participant holds its locks, and requires that it then completes.

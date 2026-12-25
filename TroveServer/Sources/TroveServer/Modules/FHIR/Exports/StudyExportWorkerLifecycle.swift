@@ -104,7 +104,9 @@ actor StudyExportWorkerLoop {
         } catch {
             try Task.checkCancellation()
             let denied = (error as? ServerError)?.status == .forbidden
-            try await StudyExportDispatch.recordFailure(candidate, denied: denied, on: studies.repository.database)
+            try await StudyExportDispatch.recordFailure(
+                candidate, denied: denied, on: studies.repository.database, temporary: ServerError.busy(for: error) != nil
+            )
             if !denied {
                 throw error
             }

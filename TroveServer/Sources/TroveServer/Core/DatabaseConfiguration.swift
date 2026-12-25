@@ -71,7 +71,7 @@ public enum DatabaseConfiguration: Sendable {
         // Dates bind as UTC instants. A DATE column keeps the UTC calendar day only in a UTC session.
         configuration.coreConfiguration.options.additionalStartupParameters.append(("TimeZone", "UTC"))
         var requests = configuration
-        if app.environment.isServing {
+        if !app.environment.runsOneCommand {
             // An export can lock its participants for longer. The request then fails with 503 and the client repeats it,
             // instead of holding a connection that other requests need.
             requests.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "5s"))
@@ -171,7 +171,7 @@ public enum DatabaseConfiguration: Sendable {
             Self.configurePostgres(
                 for: app,
                 configuration: sqlConfig,
-                requestConnections: app.environment.isServing ? ConnectionLimit.requests : ConnectionLimit.command
+                requestConnections: app.environment.runsOneCommand ? ConnectionLimit.command : ConnectionLimit.requests
             )
         }
     }

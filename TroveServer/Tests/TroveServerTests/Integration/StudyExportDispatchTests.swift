@@ -395,12 +395,13 @@ extension StudyExportDispatchTests {
             var due = Date()
             for wait in [30.0, 60, 120, 240, 480, 900, 900] {
                 let candidate = try #require(try await dispatch.next(now: due))
-                let failedAt = Date()
-                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db)
-                #expect(try await dispatch.next(now: failedAt.addingTimeInterval(wait - 1)) == nil)
-                due = Date().addingTimeInterval(wait + 1)
+                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, now: due)
+                #expect(try await dispatch.next(now: due.addingTimeInterval(wait - 1)) == nil)
+                due = due.addingTimeInterval(wait + 1)
             }
-            #expect(try await dispatch.next(now: due) != nil)
+            let candidate = try #require(try await dispatch.next(now: due))
+            try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db, temporary: true, now: due)
+            #expect(try await dispatch.next(now: due.addingTimeInterval(31)) != nil)
         }
     }
 

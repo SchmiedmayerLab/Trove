@@ -148,7 +148,7 @@ public func configure(_ app: Application) async throws {
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
-    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: ReverseRetractionCommand.name)
     let logger = app.logger
     let usesEphemeralServices = usesEphemeralUITestServices(app)
     let sourceKeyring = try configuredSourceIdentityKeyring(app, ephemeral: usesEphemeralServices)

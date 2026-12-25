@@ -346,10 +346,12 @@ for disclosures. An export has no time limit, but PostgreSQL ends a transaction 
 no statement for five minutes or runs one statement for 15 minutes. Rendering locks no
 participant. Creation, publication, manifests, index pages and the start of a download lock
 the study and the participants of the export while they check its records and ask Keycloak
-for the current access. Uploads of these participants, new enrollments, and the status, data
-and draft requests of the study can wait for these locks. After five seconds they are
-answered with 503 and can be repeated. A failed preparation is repeated after 30 seconds,
-and after each further failure the wait doubles up to 15 minutes.
+for the current access. Each further part of a download locks them again for a short check. Uploads of these
+participants, new enrollments, and the status, data and draft requests of the study can wait
+for these locks. After five seconds they are answered with 503 and can be repeated. An export
+request that finds no free connection within ten seconds is also answered with 503. A download
+that has started waits up to a minute for one and then ends. A failed preparation is repeated
+after 30 seconds, and after each further failure the wait doubles up to 15 minutes.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On
