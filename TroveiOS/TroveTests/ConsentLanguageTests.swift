@@ -9,6 +9,7 @@
 import CryptoKit
 import Foundation
 import GroveConsent
+import GroveFoundation
 import Testing
 @testable import Trove
 import TroveAPIClient
