@@ -132,6 +132,10 @@ extension Controller {
                 guard try await job.archiveDescriptor() == expected else { throw ServerError.forbidden }
             }
             return .noContent(.init())
+        } catch where ServerError.isTemporary(error) {
+            // Nothing was decided. The browser repeats the release, and each repetition is authorized completely.
+            await browserDownloads.awaitNextRelease(id)
+            throw error
         } catch {
             await browserDownloads.fail(id)
             throw error

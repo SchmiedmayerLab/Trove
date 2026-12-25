@@ -18,4 +18,9 @@ extension ServerError {
         }
         return Self(status: .serviceUnavailable, title: "Service Busy", detail: "Retry the unchanged request")
     }
+
+    /// Whether the request is answered with 503, also when the identity provider is unavailable.
+    static func isTemporary(_ error: any Error) -> Bool {
+        busy(for: error) != nil || (error as? Self)?.status == .serviceUnavailable
+    }
 }

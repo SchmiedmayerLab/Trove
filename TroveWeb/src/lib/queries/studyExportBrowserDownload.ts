@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
-import { apiSessionSignal, client } from "@/lib/api/client";
+import { ApiError, apiSessionSignal, client } from "@/lib/api/client";
 import {
   createStudyExportBrowserDownload,
   getStudyExportBrowserDownload,
@@ -47,7 +47,14 @@ const submitAttachment = (url: string, id: string, capability: string) => {
   return frame;
 };
 
-const pollInterval = (signal: AbortSignal) =>
+/**
+ * A release is refused with 503 while the server cannot authorize it, for example because another
+ * export of the study is published. Repeating it for about 15 minutes covers a long publication.
+ */
+const releasePause = 10_000;
+const maximumBusyReleases = 60;
+
+const pollInterval = (signal: AbortSignal, pause = 750) =>
   new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const abort = () => {
@@ -61,7 +68,7 @@ const pollInterval = (signal: AbortSignal) =>
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", abort);
       resolve();
-    }, 750);
+    }, pause);
     signal.addEventListener("abort", abort, { once: true });
   });
 
@@ -88,6 +95,32 @@ const removeCompletedAttachment = async (
     const sent = BigInt(progress.bytesSent);
     if (sent === byteCount) frame.remove();
     if (sent >= byteCount) return;
+  }
+};
+
+/** The server authorizes every attempt completely and keeps the transfer between them. */
+const release = async (
+  path: { studyId: string; exportId: string; downloadId: string },
+  signal: AbortSignal,
+) => {
+  for (let refusals = 0; ;) {
+    try {
+      await releaseStudyExportBrowserDownload({
+        path,
+        signal,
+        cache: "no-store",
+        throwOnError: true,
+      });
+      return;
+    } catch (problem) {
+      refusals += 1;
+      if (
+        !(problem instanceof ApiError && problem.status === 503) ||
+        refusals > maximumBusyReleases
+      )
+        throw problem;
+    }
+    await pollInterval(signal, releasePause);
   }
 };
 
@@ -159,7 +192,7 @@ export const requestBrowserArchive = async (
     finalizing();
     signal.throwIfAborted();
     releaseStarted = true;
-    await releaseStudyExportBrowserDownload({ ...options, path: controlPath });
+    await release(controlPath, signal);
     // Cleanup only uses the initiating API session and never cancels the transfer.
     finished = true;
     void removeCompletedAttachment(
