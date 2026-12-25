@@ -20,8 +20,15 @@ actor AuthoringTransport: ClientTransport {
 
     private let status: Int
     private let response: Data
+    private var responsesByOperation: [String: Data] = [:]
     private let headers: HTTPFields
     private(set) var records: [Record] = []
+
+    init(responseBytes: Data, status: Int = 200, headers: HTTPFields = [.contentType: "application/json"]) {
+        self.status = status
+        self.headers = headers
+        self.response = responseBytes
+    }
 
     init<Value: Encodable>(response: Value, status: Int = 200, headers: HTTPFields = [.contentType: "application/json"]) throws {
         self.status = status
@@ -29,6 +36,10 @@ actor AuthoringTransport: ClientTransport {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         self.response = try encoder.encode(response)
+    }
+
+    func respond<Value: Encodable & Sendable>(to operation: String, with value: Value) throws {
+        responsesByOperation[operation] = try JSONEncoder().encode(value)
     }
 
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
@@ -39,6 +50,6 @@ actor AuthoringTransport: ClientTransport {
             data = Data()
         }
         records.append(.init(request: request, body: data, operation: operationID))
-        return (.init(status: .init(code: status), headerFields: headers), HTTPBody(response))
+        return (.init(status: .init(code: status), headerFields: headers), HTTPBody(responsesByOperation[operationID] ?? response))
     }
 }

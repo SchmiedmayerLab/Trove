@@ -252,5 +252,6 @@ Run `python3 frozen_export.py --port PORT --study STUDY_UUID` with the local
 synthetic study investigator credential on standard input. The command uses
 the `trove` executable on PATH or the executable supplied with `--trove`.
 Each run creates one retained export. It reports record and byte counts and
-elapsed milliseconds for capture, execution, the first index page and a
-checksum-verified download, including CLI startup.
+elapsed milliseconds for capture, execution, index pagination and download,
+including CLI startup. It verifies the archive size and checksum and checks
+every tar member against the embedded manifest.

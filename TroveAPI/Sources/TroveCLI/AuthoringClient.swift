@@ -13,8 +13,36 @@ import TroveAPIClient
 
 
 private struct AuthoringAuthorization: ClientMiddleware {
+    private static let maximumProblemBytes = 1024 * 1024
+    private static let maximumExportMetadataBytes = 8 * 1024 * 1024
+    // Match StudyExportLimits.maximumPageBytes to accommodate pages from any server configuration.
+    private static let maximumExportPageBytes = 96 * 1024 * 1024
+
     let token: String
-    let expectedRevision: UUID?
+    /// The exact strong entity tag the request must carry, or nil when it carries none.
+    let expectedTag: String?
+
+    private static func exportJSONLimit(for operationID: String) -> Int? {
+        switch operationID {
+        case Operations.CreateStudyExport.id, Operations.ExecuteStudyExport.id, Operations.GetStudyExport.id:
+            maximumExportMetadataBytes
+        case Operations.GetStudyExportPage.id:
+            maximumExportPageBytes
+        default:
+            nil
+        }
+    }
+
+    /// Keeps the server's typed findings, which name the elements to correct. Other response text stays unprinted.
+    private static func refusal(_ status: Int, body: HTTPBody?) async -> CLIError {
+        guard (400..<500).contains(status), let body,
+              let data = try? await Data(collecting: body, upTo: maximumProblemBytes),
+              let problem = try? JSONDecoder().decode(Components.Schemas.ProblemDetails.self, from: data),
+              let diagnostics = problem.diagnostics, !diagnostics.isEmpty else {
+            return .httpStatus(status)
+        }
+        return .refused(status, diagnostics)
+    }
 
     func intercept(
         _ request: HTTPRequest,
@@ -24,28 +52,40 @@ private struct AuthoringAuthorization: ClientMiddleware {
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var authenticated = request
-        if let expectedRevision {
+        if let expectedTag {
             guard authenticated.headerFields[.ifMatch] != nil else {
                 throw CLIError.requestFailed
             }
             // The runtime URI-escapes generated header strings. Supply the actual strong
             // entity tag from its typed source rather than decoding arbitrary header text.
-            authenticated.headerFields[.ifMatch] = CLIInput.revisionHeader(expectedRevision)
+            authenticated.headerFields[.ifMatch] = expectedTag
         } else if authenticated.headerFields[.ifMatch] != nil {
             throw CLIError.requestFailed
         }
         authenticated.headerFields[.authorization] = "Bearer \(token)"
-        let recording = operationID == Operations.GetStudyRecording.id
-        if recording {
+        let verifiedDownload = operationID == Operations.GetStudyRecording.id || operationID == Operations.DownloadStudyExport.id
+        if verifiedDownload {
             authenticated.headerFields[.acceptEncoding] = "identity"
         }
         let (response, responseBody) = try await next(authenticated, body, baseURL)
-        guard (200..<300).contains(response.status.code) else {
-            throw CLIError.httpStatus(response.status.code)
+        let limit = Self.exportJSONLimit(for: operationID)
+        let status = response.status.code
+        let requiresOK = operationID == Operations.DownloadStudyExport.id || limit != nil
+        // Reject undocumented export statuses before collecting or decoding the body.
+        guard (200..<300).contains(status), !requiresOK || status == 200 else {
+            throw await Self.refusal(status, body: responseBody)
         }
-        if recording, let encoding = response.headerFields[.contentEncoding],
+        if verifiedDownload, let encoding = response.headerFields[.contentEncoding],
            encoding.trimmingCharacters(in: .whitespaces).lowercased() != "identity" {
             throw CLIError.requestFailed
+        }
+        if let limit, let responseBody {
+            let metadata = try await HTTPBody.ByteChunk(collecting: responseBody, upTo: limit)
+            if operationID != Operations.GetStudyExportPage.id {
+                // The generated decoder can round a raw boundary before the typed scope is compared.
+                try ExportScopeTimestamp.validateReceipt(Data(metadata))
+            }
+            return (response, HTTPBody(metadata))
         }
         return (response, responseBody)
     }
@@ -54,12 +94,16 @@ private struct AuthoringAuthorization: ClientMiddleware {
 
 struct AuthoringClient: Sendable {
     private let serverURL: URL
-    private let token: String
+    private let tokenProvider: @Sendable () async throws -> String
     private let transport: any ClientTransport
 
     init(serverURL: URL, token: String, transport: any ClientTransport) {
+        self.init(serverURL: serverURL, tokenProvider: { token }, transport: transport)
+    }
+
+    init(serverURL: URL, tokenProvider: @escaping @Sendable () async throws -> String, transport: any ClientTransport) {
         self.serverURL = serverURL
-        self.token = token
+        self.tokenProvider = tokenProvider
         self.transport = transport
     }
 
@@ -97,13 +141,28 @@ struct AuthoringClient: Sendable {
         _ study: UUID,
         revision: UUID,
         delegation: UUID?,
-        input: Components.Schemas.QuestionnaireComponentInput
+        input: Components.Schemas.QuestionnaireComponentInput,
+        component: UUID? = nil
     ) async throws -> Components.Schemas.QuestionnaireComponentResponse {
-        try await request(revision: revision) { client in
-            try await client.postStudiesStudyIdComponentsQuestionnaire(.init(
+        let requestInput: Components.Schemas.QuestionnaireComponentInput
+        if let component, input.administrationLanguages == nil {
+            let existing = try await getQuestionnaire(study, component: component, delegation: delegation)
+            requestInput = .init(name: input.name, data: input.data, administrationLanguages: existing.administrationLanguages)
+        } else {
+            requestInput = input
+        }
+        return try await request(revision: revision) { client in
+            if let component {
+                return try await client.putStudiesStudyIdComponentsQuestionnaireComponentId(.init(
+                    path: .init(studyId: study.uuidString, componentId: component.uuidString),
+                    headers: .init(troveDelegationID: delegation?.uuidString, ifMatch: CLIInput.revisionHeader(revision)),
+                    body: .json(requestInput)
+                )).ok.body.json
+            }
+            return try await client.postStudiesStudyIdComponentsQuestionnaire(.init(
                 path: .init(studyId: study.uuidString),
                 headers: .init(troveDelegationID: delegation?.uuidString, ifMatch: CLIInput.revisionHeader(revision)),
-                body: .json(input)
+                body: .json(requestInput)
             )).created.body.json
         }
     }
@@ -182,11 +241,31 @@ struct AuthoringClient: Sendable {
 
     func publishStudy(_ study: UUID, revision: UUID, validation: UUID) async throws -> Components.Schemas.PublishedStudyResponse {
         try await request(revision: revision) { client in
-            try await client.postStudiesStudyIdPublish(.init(
+            let publication = try await client.postStudiesStudyIdPublish(.init(
                 path: .init(studyId: study.uuidString),
                 headers: .init(ifMatch: CLIInput.revisionHeader(revision)),
                 body: .json(.init(validationId: validation.uuidString))
             )).created.body.json
+            guard UUID(uuidString: publication.id) == validation, UUID(uuidString: publication.studyId) == study else {
+                throw CLIError.requestFailed
+            }
+            return publication
+        }
+    }
+
+    func getStudyAudit(_ study: UUID, limit: Int, before: UUID?) async throws -> Components.Schemas.StudyAuditPage {
+        guard (1...100).contains(limit) else {
+            throw CLIError.invalidInput
+        }
+        return try await request(revision: nil) { client in
+            let page = try await client.getStudiesStudyIdAuditEvents(.init(
+                path: .init(studyId: study.uuidString),
+                query: .init(limit: limit, before: before?.uuidString)
+            )).ok.body.json
+            guard UUID(uuidString: page.studyId) == study, page.records.count <= limit else {
+                throw CLIError.requestFailed
+            }
+            return page
         }
     }
 
@@ -225,6 +304,22 @@ struct AuthoringClient: Sendable {
         }
     }
 
+    func getStudyOmissions(_ study: UUID, limit: Int, before: UUID?) async throws -> Components.Schemas.StudyOmissionPage {
+        guard (1...100).contains(limit) else {
+            throw CLIError.invalidInput
+        }
+        return try await request(revision: nil) { client in
+            let page = try await client.getStudyOmissions(.init(
+                path: .init(studyId: study.uuidString),
+                query: .init(limit: limit, before: before?.uuidString)
+            )).ok.body.json
+            guard UUID(uuidString: page.studyId) == study, page.omissions.count <= limit, page.total >= page.omissions.count else {
+                throw CLIError.requestFailed
+            }
+            return page
+        }
+    }
+
     func getStudyRecording(
         _ study: UUID,
         grant: UUID,
@@ -239,17 +334,67 @@ struct AuthoringClient: Sendable {
     }
 
     func request<Value>(revision: UUID?, operation: (Client) async throws -> Value) async throws -> Value {
+        try await request(tag: revision.map(CLIInput.revisionHeader), operation: operation)
+    }
+
+    func request<Value>(tag: String?, operation: (Client) async throws -> Value) async throws -> Value {
         do {
+            let token = try await tokenProvider()
             let client = Client(
                 serverURL: serverURL,
                 configuration: .trove,
                 transport: transport,
-                middlewares: [AuthoringAuthorization(token: token, expectedRevision: revision)]
+                middlewares: [AuthoringAuthorization(token: token, expectedTag: tag)]
             )
             return try await operation(client)
         } catch {
             // Generated ClientError can retain request headers and response bodies; never print it.
-            throw CLIError.sanitized(error)
+            throw CLIError.preservingCancellation(error)
+        }
+    }
+}
+
+
+extension AuthoringClient {
+    func createDelegation(
+        _ study: UUID, input: Components.Schemas.StudyDelegationInput
+    ) async throws -> Components.Schemas.StudyDelegation {
+        try await request(revision: nil) { client in
+            let grant = try await client.createStudyDelegation(.init(
+                path: .init(studyId: study.uuidString), body: .json(input)
+            )).created.body.json
+            guard UUID(uuidString: grant.studyId) == study, grant.clientId == input.clientId, grant.preset == input.preset,
+                  grant.revokedAt == nil else {
+                throw CLIError.requestFailed
+            }
+            return grant
+        }
+    }
+
+    func listDelegations(_ study: UUID, limit: Int, before: UUID?) async throws -> Components.Schemas.StudyDelegationPage {
+        guard (1...100).contains(limit) else {
+            throw CLIError.invalidInput
+        }
+        return try await request(revision: nil) { client in
+            let page = try await client.listStudyDelegations(.init(
+                path: .init(studyId: study.uuidString), query: .init(before: before?.uuidString, limit: limit)
+            )).ok.body.json
+            guard page.items.count <= limit, page.items.allSatisfy({ UUID(uuidString: $0.studyId) == study }) else {
+                throw CLIError.requestFailed
+            }
+            return page
+        }
+    }
+
+    func revokeDelegation(_ study: UUID, delegation: UUID) async throws -> Components.Schemas.StudyDelegation {
+        try await request(revision: nil) { client in
+            let grant = try await client.revokeStudyDelegation(.init(
+                path: .init(studyId: study.uuidString, delegationId: delegation.uuidString)
+            )).ok.body.json
+            guard UUID(uuidString: grant.id) == delegation, UUID(uuidString: grant.studyId) == study, grant.revokedAt != nil else {
+                throw CLIError.requestFailed
+            }
+            return grant
         }
     }
 }

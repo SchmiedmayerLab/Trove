@@ -46,6 +46,14 @@ struct ProviderCoverageStore {
         return try ProviderQueryCoverage(demands: uncovered, window: window)
     }
 
+    /// End of contiguous completed coverage from the window start, or nil when the start itself is uncovered.
+    func coveredThrough(profile: String, window: Range<Date>, purpose: ProviderCheckpoint.Purpose) async throws -> Date? {
+        guard let gap = try await firstGap(profile: profile, window: window, purpose: purpose) else {
+            return window.upperBound
+        }
+        return gap.lowerBound > window.lowerBound ? gap.lowerBound : nil
+    }
+
     private func firstGap(profile: String, window: Range<Date>, purpose: ProviderCheckpoint.Purpose) async throws -> Range<Date>? {
         // Window functions merge overlapping and nested ranges without loading the lifetime ledger into memory.
         let row = try await sql.raw("""

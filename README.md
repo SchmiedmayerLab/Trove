@@ -89,8 +89,8 @@ flowchart TB
 [`TroveAPI/openapi.yaml`](TroveAPI/openapi.yaml) defines the HTTP contract.
 The server conforms to its generated `APIProtocol`; the iOS app and CLI use the
 generated Swift client, and the dashboard uses the generated TypeScript client.
-The [CLI](TroveAPI/CLI.md) uses an already-issued access token and has no login
-flow of its own.
+The [CLI](TroveAPI/CLI.md) signs in with `trove login` on macOS or uses an
+already-issued access token.
 
 See [Data and Platform Architecture](docs/Data-and-Platform-Architecture.md)
 for storage, authorization and synchronization details.

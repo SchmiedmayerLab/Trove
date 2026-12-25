@@ -5798,6 +5798,607 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/StudyParticipantStatusPage`.
+        public struct StudyParticipantStatusPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatusPage/studyId`.
+            public var studyId: Swift.String
+            /// The server time at which every item on this page was calculated.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatusPage/computedAt`.
+            public var computedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatusPage/items`.
+            public var items: [Components.Schemas.StudyParticipantStatus]
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatusPage/nextAfter`.
+            public var nextAfter: Swift.String?
+            /// Creates a new `StudyParticipantStatusPage`.
+            ///
+            /// - Parameters:
+            ///   - studyId:
+            ///   - computedAt: The server time at which every item on this page was calculated.
+            ///   - items:
+            ///   - nextAfter:
+            public init(
+                studyId: Swift.String,
+                computedAt: Foundation.Date,
+                items: [Components.Schemas.StudyParticipantStatus],
+                nextAfter: Swift.String? = nil
+            ) {
+                self.studyId = studyId
+                self.computedAt = computedAt
+                self.items = items
+                self.nextAfter = nextAfter
+            }
+            public enum CodingKeys: String, CodingKey {
+                case studyId
+                case computedAt
+                case items
+                case nextAfter
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.studyId = try container.decode(
+                    Swift.String.self,
+                    forKey: .studyId
+                )
+                self.computedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .computedAt
+                )
+                self.items = try container.decode(
+                    [Components.Schemas.StudyParticipantStatus].self,
+                    forKey: .items
+                )
+                self.nextAfter = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .nextAfter
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "studyId",
+                    "computedAt",
+                    "items",
+                    "nextAfter"
+                ])
+            }
+        }
+        /// Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus`.
+        public struct StudyParticipantStatus: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/enrollmentId`.
+            public var enrollmentId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/currentRevision`.
+            public var currentRevision: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/latestPublishedRevision`.
+            public var latestPublishedRevision: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/state`.
+            @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case awaitingConsent = "awaitingConsent"
+                case active = "active"
+                case ended = "ended"
+                case withdrawn = "withdrawn"
+            }
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/state`.
+            public var state: Components.Schemas.StudyParticipantStatus.StatePayload
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/consent`.
+            public var consent: Components.Schemas.StudyParticipantConsentStatus?
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/tasks`.
+            public var tasks: Components.Schemas.StudyParticipantTaskStatus?
+            /// One expected data window per collection requirement of the adopted consent, in the publication's requirement order. An empty array means the adopted consent has no collection requirement.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantStatus/collection`.
+            public var collection: [Components.Schemas.StudyParticipantCollectionStatus]?
+            /// Creates a new `StudyParticipantStatus`.
+            ///
+            /// - Parameters:
+            ///   - enrollmentId:
+            ///   - currentRevision:
+            ///   - latestPublishedRevision:
+            ///   - state:
+            ///   - consent:
+            ///   - tasks:
+            ///   - collection: One expected data window per collection requirement of the adopted consent, in the publication's requirement order. An empty array means the adopted consent has no collection requirement.
+            public init(
+                enrollmentId: Swift.String,
+                currentRevision: Swift.Int,
+                latestPublishedRevision: Swift.Int,
+                state: Components.Schemas.StudyParticipantStatus.StatePayload,
+                consent: Components.Schemas.StudyParticipantConsentStatus? = nil,
+                tasks: Components.Schemas.StudyParticipantTaskStatus? = nil,
+                collection: [Components.Schemas.StudyParticipantCollectionStatus]? = nil
+            ) {
+                self.enrollmentId = enrollmentId
+                self.currentRevision = currentRevision
+                self.latestPublishedRevision = latestPublishedRevision
+                self.state = state
+                self.consent = consent
+                self.tasks = tasks
+                self.collection = collection
+            }
+            public enum CodingKeys: String, CodingKey {
+                case enrollmentId
+                case currentRevision
+                case latestPublishedRevision
+                case state
+                case consent
+                case tasks
+                case collection
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.enrollmentId = try container.decode(
+                    Swift.String.self,
+                    forKey: .enrollmentId
+                )
+                self.currentRevision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .currentRevision
+                )
+                self.latestPublishedRevision = try container.decode(
+                    Swift.Int.self,
+                    forKey: .latestPublishedRevision
+                )
+                self.state = try container.decode(
+                    Components.Schemas.StudyParticipantStatus.StatePayload.self,
+                    forKey: .state
+                )
+                self.consent = try container.decodeIfPresent(
+                    Components.Schemas.StudyParticipantConsentStatus.self,
+                    forKey: .consent
+                )
+                self.tasks = try container.decodeIfPresent(
+                    Components.Schemas.StudyParticipantTaskStatus.self,
+                    forKey: .tasks
+                )
+                self.collection = try container.decodeIfPresent(
+                    [Components.Schemas.StudyParticipantCollectionStatus].self,
+                    forKey: .collection
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "enrollmentId",
+                    "currentRevision",
+                    "latestPublishedRevision",
+                    "state",
+                    "consent",
+                    "tasks",
+                    "collection"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyParticipantConsentStatus`.
+        public struct StudyParticipantConsentStatus: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantConsentStatus/consentId`.
+            public var consentId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantConsentStatus/publicationId`.
+            public var publicationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantConsentStatus/acceptedAt`.
+            public var acceptedAt: Foundation.Date
+            /// Creates a new `StudyParticipantConsentStatus`.
+            ///
+            /// - Parameters:
+            ///   - consentId:
+            ///   - publicationId:
+            ///   - acceptedAt:
+            public init(
+                consentId: Swift.String,
+                publicationId: Swift.String,
+                acceptedAt: Foundation.Date
+            ) {
+                self.consentId = consentId
+                self.publicationId = publicationId
+                self.acceptedAt = acceptedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case consentId
+                case publicationId
+                case acceptedAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.consentId = try container.decode(
+                    Swift.String.self,
+                    forKey: .consentId
+                )
+                self.publicationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .publicationId
+                )
+                self.acceptedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .acceptedAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "consentId",
+                    "publicationId",
+                    "acceptedAt"
+                ])
+            }
+        }
+        /// Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment is due once its scheduled due time is at or before computedThrough. Assignments scheduled at or after the enrollment end or the close of data collection, assignments still open when either ends, and unstarted assignments that fell due during a study pause count as cancelled. Due excludes excused and cancelled assignments and keeps missed, failed and open ones, so completedDue over due is the adherence ratio. Completed and failed include outcomes recorded before the due time.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus`.
+        public struct StudyParticipantTaskStatus: Codable, Hashable, Sendable {
+            /// The participant task stream version that includes every assignment and outcome counted here.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/watermark`.
+            public var watermark: Swift.Int64
+            /// The time the counts are evaluated at: the enrollment end or the close of data collection once it has passed, otherwise computedAt.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/computedThrough`.
+            public var computedThrough: Foundation.Date
+            /// Latest scheduled due time among the materialized assignments. Assignments are materialized ahead when the participant app synchronizes; work scheduled later is not yet counted.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/assignedThrough`.
+            public var assignedThrough: Foundation.Date?
+            /// Adherence denominator.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/due`.
+            public var due: Swift.Int
+            /// Accepted completions included in due. Adherence numerator.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/completedDue`.
+            public var completedDue: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/completed`.
+            public var completed: Swift.Int
+            /// Completions accepted before the assignment's cutoff, or of an assignment without cutoff.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/completedOnTime`.
+            public var completedOnTime: Swift.Int
+            /// Completions authored within the performance window and accepted at or after its cutoff.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/completedLate`.
+            public var completedLate: Swift.Int
+            /// Due assignments without outcome whose cutoff has passed. They remain in due.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/missed`.
+            public var missed: Swift.Int
+            /// Due assignments without outcome whose performance window is still open.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/open`.
+            public var open: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/failed`.
+            public var failed: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/excused`.
+            public var excused: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/cancelled`.
+            public var cancelled: Swift.Int
+            /// Assignments without outcome that are not yet due while the enrollment is open.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantTaskStatus/upcoming`.
+            public var upcoming: Swift.Int
+            /// Creates a new `StudyParticipantTaskStatus`.
+            ///
+            /// - Parameters:
+            ///   - watermark: The participant task stream version that includes every assignment and outcome counted here.
+            ///   - computedThrough: The time the counts are evaluated at: the enrollment end or the close of data collection once it has passed, otherwise computedAt.
+            ///   - assignedThrough: Latest scheduled due time among the materialized assignments. Assignments are materialized ahead when the participant app synchronizes; work scheduled later is not yet counted.
+            ///   - due: Adherence denominator.
+            ///   - completedDue: Accepted completions included in due. Adherence numerator.
+            ///   - completed:
+            ///   - completedOnTime: Completions accepted before the assignment's cutoff, or of an assignment without cutoff.
+            ///   - completedLate: Completions authored within the performance window and accepted at or after its cutoff.
+            ///   - missed: Due assignments without outcome whose cutoff has passed. They remain in due.
+            ///   - open: Due assignments without outcome whose performance window is still open.
+            ///   - failed:
+            ///   - excused:
+            ///   - cancelled:
+            ///   - upcoming: Assignments without outcome that are not yet due while the enrollment is open.
+            public init(
+                watermark: Swift.Int64,
+                computedThrough: Foundation.Date,
+                assignedThrough: Foundation.Date? = nil,
+                due: Swift.Int,
+                completedDue: Swift.Int,
+                completed: Swift.Int,
+                completedOnTime: Swift.Int,
+                completedLate: Swift.Int,
+                missed: Swift.Int,
+                open: Swift.Int,
+                failed: Swift.Int,
+                excused: Swift.Int,
+                cancelled: Swift.Int,
+                upcoming: Swift.Int
+            ) {
+                self.watermark = watermark
+                self.computedThrough = computedThrough
+                self.assignedThrough = assignedThrough
+                self.due = due
+                self.completedDue = completedDue
+                self.completed = completed
+                self.completedOnTime = completedOnTime
+                self.completedLate = completedLate
+                self.missed = missed
+                self.open = open
+                self.failed = failed
+                self.excused = excused
+                self.cancelled = cancelled
+                self.upcoming = upcoming
+            }
+            public enum CodingKeys: String, CodingKey {
+                case watermark
+                case computedThrough
+                case assignedThrough
+                case due
+                case completedDue
+                case completed
+                case completedOnTime
+                case completedLate
+                case missed
+                case open
+                case failed
+                case excused
+                case cancelled
+                case upcoming
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.watermark = try container.decode(
+                    Swift.Int64.self,
+                    forKey: .watermark
+                )
+                self.computedThrough = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .computedThrough
+                )
+                self.assignedThrough = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .assignedThrough
+                )
+                self.due = try container.decode(
+                    Swift.Int.self,
+                    forKey: .due
+                )
+                self.completedDue = try container.decode(
+                    Swift.Int.self,
+                    forKey: .completedDue
+                )
+                self.completed = try container.decode(
+                    Swift.Int.self,
+                    forKey: .completed
+                )
+                self.completedOnTime = try container.decode(
+                    Swift.Int.self,
+                    forKey: .completedOnTime
+                )
+                self.completedLate = try container.decode(
+                    Swift.Int.self,
+                    forKey: .completedLate
+                )
+                self.missed = try container.decode(
+                    Swift.Int.self,
+                    forKey: .missed
+                )
+                self.open = try container.decode(
+                    Swift.Int.self,
+                    forKey: .open
+                )
+                self.failed = try container.decode(
+                    Swift.Int.self,
+                    forKey: .failed
+                )
+                self.excused = try container.decode(
+                    Swift.Int.self,
+                    forKey: .excused
+                )
+                self.cancelled = try container.decode(
+                    Swift.Int.self,
+                    forKey: .cancelled
+                )
+                self.upcoming = try container.decode(
+                    Swift.Int.self,
+                    forKey: .upcoming
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "watermark",
+                    "computedThrough",
+                    "assignedThrough",
+                    "due",
+                    "completedDue",
+                    "completed",
+                    "completedOnTime",
+                    "completedLate",
+                    "missed",
+                    "open",
+                    "failed",
+                    "excused",
+                    "cancelled",
+                    "upcoming"
+                ])
+            }
+        }
+        /// Delivery status of one expected data window. It describes what reached the study, not whether the participant generated data: missing data and unknown sources never state non-adherence.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus`.
+        public struct StudyParticipantCollectionStatus: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/sourceKind`.
+            @frozen public enum SourceKindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case participantApp = "participant-app"
+                case serverWorker = "server-worker"
+            }
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/sourceKind`.
+            public var sourceKind: Components.Schemas.StudyParticipantCollectionStatus.SourceKindPayload
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/sourceTypeIdentifier`.
+            public var sourceTypeIdentifier: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/profile`.
+            public var profile: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/requirement`.
+            @frozen public enum RequirementPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case required = "required"
+                case optional = "optional"
+            }
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/requirement`.
+            public var requirement: Components.Schemas.StudyParticipantCollectionStatus.RequirementPayload
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/expectedFrom`.
+            public var expectedFrom: Foundation.Date
+            /// End of the window, exclusive. A later adoption, the enrollment end and closed data collection end it. Omitted while the window is open-ended.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/expectedUntil`.
+            public var expectedUntil: Foundation.Date?
+            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/state`.
+            @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case notExpected = "notExpected"
+                case noDataYet = "noDataYet"
+                case delayed = "delayed"
+                case knownFailure = "knownFailure"
+                case delivered = "delivered"
+                case unknown = "unknown"
+            }
+            /// `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/state`.
+            public var state: Components.Schemas.StudyParticipantCollectionStatus.StatePayload
+            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/failure`.
+            @frozen public enum FailurePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case sourceRevoked = "sourceRevoked"
+                case providerDisconnected = "providerDisconnected"
+                case reauthorizationRequired = "reauthorizationRequired"
+                case providerError = "providerError"
+                case recordsRefused = "recordsRefused"
+            }
+            /// Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/failure`.
+            public var failure: Components.Schemas.StudyParticipantCollectionStatus.FailurePayload?
+            /// Most recent time the study was granted a current output of this window that it may read.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/lastDeliveryAt`.
+            public var lastDeliveryAt: Foundation.Date?
+            /// Provider sources only. End of contiguous completed provider scan coverage of the window, measuring scan progress, not proof that every expected sample exists.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/acceptedThrough`.
+            public var acceptedThrough: Foundation.Date?
+            /// Records of the window that collection refused for this study's consent.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyParticipantCollectionStatus/refusedRecords`.
+            public var refusedRecords: Swift.Int
+            /// Creates a new `StudyParticipantCollectionStatus`.
+            ///
+            /// - Parameters:
+            ///   - sourceKind:
+            ///   - sourceTypeIdentifier:
+            ///   - profile:
+            ///   - requirement:
+            ///   - expectedFrom:
+            ///   - expectedUntil: End of the window, exclusive. A later adoption, the enrollment end and closed data collection end it. Omitted while the window is open-ended.
+            ///   - state: `notExpected`: the window has not started or is empty, so no data is expected. `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure. For an ended window, the participant app synchronized after its end or the provider was checked through it. `delayed`: nothing was accepted, and either the window ended before the source synchronized or was checked past its end, or the provider postponed collection of the stream. An open window becomes delayed only through provider postponement. `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence over delivery while the window is not complete. `delivered`: at least one output of the window reached the study. `unknown`: no source for the window is known, or its outputs could also belong to another provider registration's window, so its delivery cannot be assessed.
+            ///   - failure: Present only with knownFailure. `sourceRevoked`: every participant app source of the window's repository was revoked before the window ended, or before the app synchronized past its end. `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`: collection refused records of the window and none was accepted.
+            ///   - lastDeliveryAt: Most recent time the study was granted a current output of this window that it may read.
+            ///   - acceptedThrough: Provider sources only. End of contiguous completed provider scan coverage of the window, measuring scan progress, not proof that every expected sample exists.
+            ///   - refusedRecords: Records of the window that collection refused for this study's consent.
+            public init(
+                sourceKind: Components.Schemas.StudyParticipantCollectionStatus.SourceKindPayload,
+                sourceTypeIdentifier: Swift.String? = nil,
+                profile: Swift.String,
+                requirement: Components.Schemas.StudyParticipantCollectionStatus.RequirementPayload,
+                expectedFrom: Foundation.Date,
+                expectedUntil: Foundation.Date? = nil,
+                state: Components.Schemas.StudyParticipantCollectionStatus.StatePayload,
+                failure: Components.Schemas.StudyParticipantCollectionStatus.FailurePayload? = nil,
+                lastDeliveryAt: Foundation.Date? = nil,
+                acceptedThrough: Foundation.Date? = nil,
+                refusedRecords: Swift.Int
+            ) {
+                self.sourceKind = sourceKind
+                self.sourceTypeIdentifier = sourceTypeIdentifier
+                self.profile = profile
+                self.requirement = requirement
+                self.expectedFrom = expectedFrom
+                self.expectedUntil = expectedUntil
+                self.state = state
+                self.failure = failure
+                self.lastDeliveryAt = lastDeliveryAt
+                self.acceptedThrough = acceptedThrough
+                self.refusedRecords = refusedRecords
+            }
+            public enum CodingKeys: String, CodingKey {
+                case sourceKind
+                case sourceTypeIdentifier
+                case profile
+                case requirement
+                case expectedFrom
+                case expectedUntil
+                case state
+                case failure
+                case lastDeliveryAt
+                case acceptedThrough
+                case refusedRecords
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.sourceKind = try container.decode(
+                    Components.Schemas.StudyParticipantCollectionStatus.SourceKindPayload.self,
+                    forKey: .sourceKind
+                )
+                self.sourceTypeIdentifier = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .sourceTypeIdentifier
+                )
+                self.profile = try container.decode(
+                    Swift.String.self,
+                    forKey: .profile
+                )
+                self.requirement = try container.decode(
+                    Components.Schemas.StudyParticipantCollectionStatus.RequirementPayload.self,
+                    forKey: .requirement
+                )
+                self.expectedFrom = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .expectedFrom
+                )
+                self.expectedUntil = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .expectedUntil
+                )
+                self.state = try container.decode(
+                    Components.Schemas.StudyParticipantCollectionStatus.StatePayload.self,
+                    forKey: .state
+                )
+                self.failure = try container.decodeIfPresent(
+                    Components.Schemas.StudyParticipantCollectionStatus.FailurePayload.self,
+                    forKey: .failure
+                )
+                self.lastDeliveryAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .lastDeliveryAt
+                )
+                self.acceptedThrough = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .acceptedThrough
+                )
+                self.refusedRecords = try container.decode(
+                    Swift.Int.self,
+                    forKey: .refusedRecords
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "sourceKind",
+                    "sourceTypeIdentifier",
+                    "profile",
+                    "requirement",
+                    "expectedFrom",
+                    "expectedUntil",
+                    "state",
+                    "failure",
+                    "lastDeliveryAt",
+                    "acceptedThrough",
+                    "refusedRecords"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/StudyTaskPage`.
         public struct StudyTaskPage: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/StudyTaskPage/studyId`.

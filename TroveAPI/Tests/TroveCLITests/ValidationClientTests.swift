@@ -100,7 +100,7 @@ struct ValidationClientTests {
             language: "en-US",
             translationLanguages: ["de"],
             validatorIdentity: "synthetic-validator",
-            contractVersion: "0.8.2",
+            contractVersion: "0.9.0",
             contractRevision: "synthetic-contract",
             executionCapability: "synthetic-capability",
             diagnostics: [Self.blocker]

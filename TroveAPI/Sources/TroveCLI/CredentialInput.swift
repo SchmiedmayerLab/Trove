@@ -53,8 +53,22 @@ enum CredentialInput {
               metadata.st_size <= 16_384 else {
             throw CLIError.invalidCredential
         }
+        try rejectExtendedACL(descriptor)
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
         return try token(from: CLIInput.read(handle, limit: 16_384))
+    }
+
+    /// An access control list on macOS can grant others access that the file mode does not show.
+    static func rejectExtendedACL(_ descriptor: Int32) throws {
+        #if os(macOS)
+        if let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) {
+            acl_free(UnsafeMutableRawPointer(acl))
+            throw CLIError.invalidCredential
+        }
+        guard errno == ENOENT else {
+            throw CLIError.invalidCredential
+        }
+        #endif
     }
 
     static func token(from data: Data) throws -> String {
