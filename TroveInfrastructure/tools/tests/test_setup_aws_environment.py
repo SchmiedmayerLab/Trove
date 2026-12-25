@@ -311,6 +311,8 @@ class FakeCommands:
                 return SERVING_UID.encode()
             if "certificate" in args:
                 return b""
+            if args[-1].endswith("/namespaces/argocd/applications"):
+                return operator.encode({"items": []})
             if "application" in args:
                 return operator.encode(self.root) if self.root else b""
             return b"ok"
@@ -1593,6 +1595,41 @@ class SetupTests(unittest.TestCase):
             expected.extend((f"--{image}-digest", self.environment.digests[image]))
         expected.extend(("--fhir-validator-identity", VALIDATOR))
         self.assertEqual(calls, [tuple(expected)])
+
+    def test_a_stage_that_did_not_settle_is_completed_by_another_plan(self):
+        self.seed_initialized_credentials()
+        self.c.root = root_document()
+        run, patches = self.c.run, []
+
+        def stage(*args, **kwargs):
+            if str(operator.TOOLS / "set_aws_revision.py") in args:
+                patches.append(args)
+                self.c.root["spec"]["source"].update(targetRevision=REVISION)
+                self.c.root["spec"]["source"]["kustomize"].update(operator.set_aws_revision.patch(
+                    REVISION, self.environment.digests, self.environment.validator)["spec"]["source"]["kustomize"])
+                return b""
+            return run(*args, **kwargs)
+
+        with patch.object(self.c, "run", side_effect=stage):
+            self.setup.plan("candidate-staging", self.record)
+            self.runtime.side_effect = lambda _setup, _stage, _path, *, phase="prepare": {"mocked": "evidence"} if phase == "prepare" else \
+                operator.require(False, "candidate-staging did not settle within 20 minutes.")
+            with self.assertRaisesRegex(operator.Stop, "did not settle"):
+                self.setup.apply("candidate-staging", self.record, self.approval())
+            self.assertTrue((self.record / "apply-started").exists())
+            self.assertFalse((self.record / "apply-completed").exists())
+            # The same approval repeats the check, not the change.
+            with self.assertRaisesRegex(operator.Stop, "did not settle"):
+                self.setup.apply("candidate-staging", self.record, self.approval())
+            self.assertEqual(len(patches), 1)
+            settled = copy.deepcopy(self.c.root)
+            self.runtime.side_effect = None
+            self.record = self.environment.work / "completing"
+            self.record.mkdir(mode=0o700)
+            self.setup.plan("candidate-staging", self.record)
+            self.setup.apply("candidate-staging", self.record, self.approval())
+        self.assertTrue((self.record / "apply-completed").exists())
+        self.assertEqual((len(patches), patches[0], self.c.root), (2, patches[1], settled))
 
     def test_root_uid_bound_to_live_state_not_provider_state(self):
         self.seed_initialized_credentials()

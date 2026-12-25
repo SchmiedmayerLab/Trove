@@ -41,12 +41,17 @@ Without --yes it only lists what it would delete. With --yes, in this order:
 1. Turn off automated sync on root-aws, then on infrastructure and apps, and
    end their running operations, so that no sync recreates the database at
    the old commit. The root goes first because its sync restores the
-   children's sync policy.
+   children's sync policy. Then stop the server and wait until neither it nor
+   the database operator Job runs; both can create platform credentials.
 2. Delete the trove-db Cluster and its volume claims, then for each retained
    volume first its EBS volume and then the PersistentVolume, so that a
    rerun after an interruption still finds what is left.
 3. Delete every object in the live artifact bucket.
-4. Set the new revision, digests and validator identity with
+4. Delete the listed platform inference credentials without a recovery window
+   and wait until they are gone. Their names derive from the route, so the new
+   database creates secrets with the same names, which Secrets Manager refuses
+   while the earlier ones exist or are scheduled for deletion.
+5. Set the new revision, digests and validator identity with
    set_aws_revision.py, turn automated
    sync on for root-aws again, and wait until its sync of the new commit has
    started. That sync restores the children's sync policy, and Argo CD
@@ -56,6 +61,7 @@ The Keycloak database is kept.
 """
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -66,6 +72,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_generation  # noqa: E402
+import remove_aws_platform_credentials  # noqa: E402
 import set_aws_revision  # noqa: E402
 from set_aws_revision import kubectl  # noqa: E402
 import verify_aws_runtime_plan  # noqa: E402
@@ -74,6 +81,11 @@ ENVIRONMENT = "dev"
 NAMESPACE = "trove"
 CLUSTER = "trove-db"
 SERVER_CONFIG = "trove-server-config"
+SERVER_DEPLOYMENT = "trove-server"
+DATABASE_OPERATOR = "trove-database-operator"
+# terraform/aws/secrets.tf: the server and the operator Job create the secrets
+# PLATFORM_CREDENTIALS-UUID outside the OpenTofu state.
+PLATFORM_CREDENTIALS = f"trove-{ENVIRONMENT}-inference-platform"
 APPLICATIONS = ("root-aws", "infrastructure", "apps")
 # infrastructure/aws/backup.yaml and kustomization.yaml: the Cluster archives
 # through this plugin to an ObjectStore, under destinationPath/SERVER_NAME/.
@@ -116,25 +128,25 @@ def bucket(value: str, kind: str, environment: str = ENVIRONMENT) -> str:
     return value
 
 
-def require_development(environment: str) -> tuple[str, str]:
+def require_development(environment: str) -> tuple[str, str, str]:
     """Refuse anything but the dev environment's cluster with the dev provisioning role."""
     if environment != ENVIRONMENT:
         raise RuntimeError(f"the reset deletes data and runs only in the {ENVIRONMENT} environment")
     return require_cluster(environment)
 
 
-def require_cluster(environment: str) -> tuple[str, str]:
-    """The account and endpoint of the environment's cluster, with its provisioning role and kubeconfig."""
+def require_cluster(environment: str) -> tuple[str, str, str]:
+    """The account and endpoint of the environment's cluster and the caller's ARN, with its provisioning role and kubeconfig."""
     name = f"trove-{environment}"
     identity = json.loads(aws("sts", "get-caller-identity"))
-    role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[^/]+", identity.get("Arn", ""))
+    role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[A-Za-z0-9_+=,.@-]{{2,64}}", identity.get("Arn", ""))
     if role is None:
         raise RuntimeError(f"use the provisioning role {name}-deployer")
     endpoint = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]["endpoint"]
     server = kubectl("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}").strip()
     if server != endpoint:
         raise RuntimeError(f"the kubeconfig's cluster is not {name}")
-    return role.group(1), endpoint
+    return role.group(1), endpoint, role.group()
 
 
 def applied_state(account: str, environment: str = ENVIRONMENT) -> tuple[dict, dict]:
@@ -268,6 +280,105 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
     return {"cluster": cluster is not None, "cluster_uid": uid(cluster) if cluster is not None else None,
             "claims": sorted(claim_uids), "claim_uids": claim_uids,
             "volumes": volumes, "backups": backups, "bucket": artifact_bucket, "artifact_copy": copy}
+
+
+def platform_credential(name: str) -> dict | None:
+    """The identity of a platform credential's secret, never its value, or None when it does not exist."""
+    try:
+        secret = json.loads(aws("secretsmanager", "describe-secret", "--secret-id", name))
+    except RuntimeError as error:
+        if "ResourceNotFoundException" in str(error):
+            return None
+        raise
+    arn = secret.get("ARN")
+    if (secret.get("Name") != name or not isinstance(arn, str) or
+            re.fullmatch(rf"arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{{12}}:secret:{name}-[A-Za-z0-9]{{6}}", arn) is None):
+        raise RuntimeError(f"the secret {name} has no valid identity")
+    return {"name": name, "arn": arn, "versions": sorted(secret.get("VersionIdsToStages") or {}),
+            "scheduled": secret.get("DeletedDate") is not None}
+
+
+def platform_credentials() -> list[dict]:
+    """The platform credentials of the environment, also those that are scheduled for deletion."""
+    names = remove_aws_platform_credentials.names(
+        lambda *arguments: json.loads(aws(*arguments) or "null"), PLATFORM_CREDENTIALS, planned_deletion=True)
+    for name in names:
+        if not remove_aws_platform_credentials.is_credential(PLATFORM_CREDENTIALS, name):
+            raise RuntimeError(f"the secret {name} is not a platform credential; review it before the reset")
+    # The listing can lag behind by some minutes and still name a deleted secret.
+    return [credential for credential in map(platform_credential, names) if credential is not None]
+
+
+def valid_credential_record(entries) -> bool:
+    return isinstance(entries, list) and all(
+        isinstance(entry, dict) and all(isinstance(entry.get(key), str) for key in ("name", "arn")) and
+        remove_aws_platform_credentials.is_credential(PLATFORM_CREDENTIALS, entry["name"]) and
+        isinstance(entry.get("versions"), list) and all(isinstance(version, str) for version in entry["versions"])
+        for entry in entries)
+
+
+def require_reviewed_credentials(found: list[dict], reviewed: list[dict], database_exists: bool) -> None:
+    """Refuse a credential that is not the reviewed one. Once the database is gone, an earlier run may have deleted some."""
+    def same(credential: dict, other: dict) -> bool:
+        # A secret that is scheduled for deletion takes no new version.
+        return (credential["arn"] == other["arn"] and
+                (credential["scheduled"] or credential["versions"] == other["versions"]))
+
+    changed = [credential["name"] for credential in found if not any(same(credential, other) for other in reviewed)]
+    if database_exists:
+        changed += sorted({other["name"] for other in reviewed} - {credential["name"] for credential in found})
+    if changed:
+        raise RuntimeError(f"Platform credentials changed after the reviewed inventory: {', '.join(changed)}. " + (
+            "Nothing was deleted. Review a new inventory." if database_exists else
+            "The database is already deleted. Review them, delete them with remove_aws_platform_credentials.py and run the reset again."))
+
+
+def delete_platform_credentials(credentials: list[dict], wait_seconds: float = 300) -> None:
+    """Delete the secrets at once and wait until their names are gone; Secrets Manager deletes asynchronously."""
+    for credential in credentials:
+        aws("secretsmanager", "delete-secret", "--secret-id", credential["arn"], "--force-delete-without-recovery",
+            "--query", "Name")
+    deadline = time.monotonic() + wait_seconds
+    for credential in credentials:
+        while platform_credential(credential["name"]) is not None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"the platform credential {credential['name']} still exists; run the reset again")
+            time.sleep(2)
+        print(f"Deleted the platform credential {credential['name']}.")
+    require_reviewed_credentials(platform_credentials(), [], database_exists=False)
+
+
+@contextlib.contextmanager
+def stopped_site():
+    """Add to every failure while the site is stopped what state it is in and how to continue."""
+    try:
+        yield
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}\nAutomated sync is off and the server is stopped, or the reset was stopping them. Correct the "
+                           "cause and run the reset again, which deletes what is left. While the database exists and is "
+                           "not being deleted, the reset can also be abandoned as AWS.md describes under Abandoning a Reset.") from error
+
+
+def stop_credential_writers(wait_seconds: float = 600) -> None:
+    """Stop the server, which the next sync starts again, and wait until neither it nor the operator Job runs."""
+    if get("deployment", SERVER_DEPLOYMENT, "--namespace", NAMESPACE) is not None:
+        kubectl("scale", "deployment", SERVER_DEPLOYMENT, "--namespace", NAMESPACE, "--replicas=0")
+    deadline = time.monotonic() + wait_seconds
+
+    def running() -> list[str]:
+        # Between two attempts the Job has no pod.
+        job = get("job", DATABASE_OPERATOR, "--namespace", NAMESPACE)
+        finished = job is None or any(condition.get("type") in ("Complete", "Failed") and condition.get("status") == "True"
+                                      for condition in job.get("status", {}).get("conditions", []))
+        pods = get("pods", "--namespace", NAMESPACE, "--selector", f"app in ({SERVER_DEPLOYMENT},{DATABASE_OPERATOR})") or {}
+        names = [f"pod {pod['metadata']['name']}" for pod in pods.get("items", [])
+                 if pod.get("status", {}).get("phase") not in ("Succeeded", "Failed")]
+        return names + ([] if finished else [f"Job {DATABASE_OPERATOR}"])
+
+    while names := running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"These still run: {', '.join(names)}. Nothing was deleted by this run.")
+        time.sleep(5)
 
 
 def database_prefixes(backup_bucket: str) -> list[str]:
@@ -407,6 +518,8 @@ def generation_phase(arguments: argparse.Namespace, found: dict) -> tuple[str, d
         raise RuntimeError("The inventory record belongs to another generation or names no Trove database.")
     if record.get("deleted") is not None:
         return "finish", record
+    if not valid_credential_record(record.get("platform_credentials")):
+        raise RuntimeError("The inventory record holds no valid list of platform credentials. Record and review a new inventory.")
     if found["cluster_uid"] not in (None, record["trove_db_uid"]):
         raise RuntimeError("Another Trove database exists before the reset recorded its deletion, for example because the "
                            "cluster stage was applied early. Start again with another new generation.")
@@ -587,7 +700,7 @@ def main() -> None:
         revision, digests, validator_identity = set_aws_revision.candidate(arguments.candidate)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
-    account, endpoint = require_development(arguments.environment)
+    account, endpoint, operator = require_development(arguments.environment)
     try:
         artifact_bucket = bucket(arguments.artifact_bucket, "artifacts")
         backup_bucket = None if arguments.no_backups else bucket(arguments.backup_bucket, "backups")
@@ -598,6 +711,9 @@ def main() -> None:
         policy_evidence = require_disposable_policy(account, endpoint, artifact_bucket)
     elif arguments.new_generation and not arguments.yes:
         policy_evidence = new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket)
+    phase, record = generation_phase(arguments, found) if arguments.new_generation and arguments.yes else (None, None)
+    # The finish run deletes nothing, and the new database may already have created its own credentials.
+    credentials = [] if phase == "finish" else platform_credentials()
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
     print(f"  Cluster {CLUSTER}: {'present' if found['cluster'] else 'absent'}")
     print(f"  Claims: {', '.join(found['claims']) or 'none'}")
@@ -606,6 +722,10 @@ def main() -> None:
     print(f"  Backups: {', '.join(found['backups'] or []) or 'none'}")
     print(f"  Artifact bucket: s3://{found['bucket']} (every object)")
     print(f"  Artifact copy: {found['artifact_copy'] or 'none'}")
+    if phase != "finish":
+        print(f"  Platform inference credentials, deleted without recovery: {'' if credentials else 'none'}".rstrip())
+        for credential in credentials:
+            print(f"    {credential['arn']} (versions {', '.join(credential['versions']) or 'none'})")
     if backup_bucket is not None and not arguments.new_generation:
         if arguments.yes:
             raise RuntimeError("Reset is blocked with managed backups. Reset into a new generation with --new-generation.")
@@ -614,33 +734,51 @@ def main() -> None:
     if arguments.new_generation:
         print(f"  New archive generation: {arguments.new_generation}")
         print("  Kept: the backup bucket with every earlier archive, the keyrings and the Keycloak database")
+        if certificate_active():
+            print(f"  Certificate: active. {CLOSED_FIRST}")
     if not arguments.yes:
         if arguments.record is not None:
-            write_record(arguments.record, policy_evidence)
+            write_record(arguments.record, policy_evidence | {"platform_credentials": credentials})
             print(f"Wrote the new generation's inventory record to {arguments.record}.")
         print("Nothing was changed. Run again with --yes to delete these and deploy the new commit.")
         return
     if arguments.new_generation:
-        new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found,
-                             (revision, digests, validator_identity))
+        new_generation_reset(arguments, account, endpoint, operator, artifact_bucket, backup_bucket, found,
+                             credentials, phase, record, (revision, digests, validator_identity))
         return
-    policy = stop_automated_sync()
-    # Recheck after ending any Argo operation that could have recreated a
-    # schedule or started a backup since the first inventory.
-    if require_disposable_policy(account, endpoint, artifact_bucket) != policy_evidence:
-        raise RuntimeError("Applied disposable policy or state identity changed during reset preparation.")
-    refreshed = inventory(artifact_bucket, backup_bucket)
-    if refreshed != found:
-        raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
-    delete_data(found)
-    root = set_aws_revision.Kubectl()
-    root.patch(set_aws_revision.patch(revision, digests, validator_identity))
-    root.patch({"spec": {"syncPolicy": {"automated": policy}}})
+    # The first inventory made every check that needs no stopped site.
+    with stopped_site():
+        policy = stop_automated_sync()
+        stop_credential_writers()
+        # Recheck after ending any Argo operation that could have recreated a
+        # schedule or started a backup since the first inventory.
+        if require_disposable_policy(account, endpoint, artifact_bucket) != policy_evidence:
+            raise RuntimeError("Applied disposable policy or state identity changed during reset preparation.")
+        refreshed = inventory(artifact_bucket, backup_bucket)
+        if refreshed != found:
+            raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
+        remaining = platform_credentials()
+        require_reviewed_credentials(remaining, credentials, found["cluster"])
+        delete_data(found)
+        delete_platform_credentials(remaining)
+        root = set_aws_revision.Kubectl()
+        root.patch(set_aws_revision.patch(revision, digests, validator_identity))
+        root.patch({"spec": {"syncPolicy": {"automated": policy}}})
     print(f"Set root-aws to {revision} and turned its automated sync on again.")
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
 
 
-def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found, candidate) -> None:
+CLOSED_FIRST = ("The cluster stage closes the site first, without certificate generation and candidate, because an active certificate "
+                "requires a synchronized candidate. Then run the setup stages from certificate-issuance.")
+
+
+def certificate_active() -> bool:
+    """Whether the cluster stage applied last rendered the platform certificate into the root Application."""
+    return "../components/certificate-issuance" in json.dumps(application("root-aws")["spec"]["source"])
+
+
+def new_generation_reset(arguments, account, endpoint, operator, artifact_bucket, backup_bucket, found, credentials,
+                         phase, record, candidate) -> None:
     """Delete the earlier generation's database with sync paused, then finish after the cluster stage.
 
     The cluster stage turns automated sync on again, and its sync moves both
@@ -652,23 +790,32 @@ def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_b
     """
     revision, digests, validator_identity = candidate
     root = set_aws_revision.Kubectl()
-    phase, record = generation_phase(arguments, found)
     if phase == "delete":
+        require_reviewed_credentials(credentials, record["platform_credentials"], found["cluster"])
         require_no_backup_workloads(schedules=False)
-        stop_automated_sync()
-        # Recheck after ending any Argo operation that could have changed the databases or started a backup.
+        # Refuse everything that needs no stopped site before stopping it.
         new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
-        require_no_backup_workloads(schedules=False)
-        if inventory(artifact_bucket, backup_bucket) != found:
-            raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
-        # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
-        delete_data(found)
-        root.patch(set_aws_revision.patch(revision, digests, validator_identity))
-        record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "recorded_at": time.strftime(
-            "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        replace_record(Path(arguments.inventory), record)
+        with stopped_site():
+            stop_automated_sync()
+            stop_credential_writers()
+            # Recheck after ending any Argo operation that could have changed the databases or started a backup.
+            new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
+            require_no_backup_workloads(schedules=False)
+            if inventory(artifact_bucket, backup_bucket) != found:
+                raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
+            remaining = platform_credentials()
+            require_reviewed_credentials(remaining, record["platform_credentials"], found["cluster"])
+            # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
+            delete_data(found)
+            delete_platform_credentials(remaining)
+            root.patch(set_aws_revision.patch(revision, digests, validator_identity))
+            record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "operator": operator,
+                                 "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            replace_record(Path(arguments.inventory), record)
         print(f"Set root-aws to {revision} with automated sync paused. Apply the cluster stage with the new "
               "archive generation, then run the reset again with --yes to finish.")
+        if certificate_active():
+            print(CLOSED_FIRST)
         return
     deleted = record["deleted"]
     if (found["cluster_uid"] == record["trove_db_uid"] or deleted.get("revision") != revision or
@@ -681,8 +828,8 @@ def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_b
         print("Turned automated sync of root-aws on again.")
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
     start_generation(arguments.new_generation, arguments.generation_wait_seconds)
-    print("Run recover_aws_environment.py reconcile next, then verify with this record as --reset-record; the server "
-          "starts only on a reconciled database.")
+    print("Run recover_aws_environment.py reconcile next, then verify, both with this record as --reset-record; the "
+          "server starts only on a reconciled database.")
 
 
 if __name__ == "__main__":

@@ -519,7 +519,8 @@ source, recovers a clone to the end of the archive and promotes it. The restored
 rows must match the source, and `migrate --yes` must not change them.
 
 `restore reconcile` with a new generation must erase the three jobs that are not applied, settle both open
-reservations as uncertain and record one audit event for each job and one for the run. PostgreSQL's
+reservations as uncertain and record one audit event for each job and one for the run, which names a
+synthetic operator session and record digests. PostgreSQL's
 transaction and command numbers must show that one transaction wrote these changes and that
 the generation came last. The applied job, the measured request, the earlier audit event and every
 other table must stay the same. A second run must change nothing. The fixture does not start a

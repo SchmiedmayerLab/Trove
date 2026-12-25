@@ -151,7 +151,7 @@ public func configure(_ app: Application) async throws {
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
-    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: ReverseRetractionCommand.name)
     app.asyncCommands.use(ProvisionInferenceCommand(auditConfiguration: auditConfiguration), as: ProvisionInferenceCommand.name)
     app.asyncCommands.use(RestoreCommand(auditConfiguration: auditConfiguration), as: RestoreCommand.name)
     if Environment.appEnvironment == .development {

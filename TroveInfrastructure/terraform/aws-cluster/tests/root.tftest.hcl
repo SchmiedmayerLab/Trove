@@ -1710,3 +1710,317 @@ run "stale_publisher_service_account_refuses_activation" {
   }
   expect_failures = [terraform_data.site_values]
 }
+
+run "a_held_restore_accepts_the_candidate_out_of_sync" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+    recovery_bootstrap     = { source_archive_generation = "20000000-0000-4000-8000-000000000001", clusters = ["trove-db"] }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { enabled = false }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  assert {
+    condition     = local.certificate_candidate_matches && strcontains(terraform_data.site_values.input.infrastructure_components, "certificate-issuance")
+    error_message = "A restore applies the cluster stage while it holds sync of the root and the restored databases differ from it."
+  }
+}
+
+run "a_held_restore_at_another_revision_is_refused" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+    recovery_bootstrap     = { source_archive_generation = "20000000-0000-4000-8000-000000000001", clusters = ["trove-db"] }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "2222222222222222222222222222222222222222"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { enabled = false }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "2222222222222222222222222222222222222222" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "2222222222222222222222222222222222222222" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "2222222222222222222222222222222222222222"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "2222222222222222222222222222222222222222" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "2222222222222222222222222222222222222222" }]
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "a_held_restore_whose_last_sync_deployed_another_revision_is_refused" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+    recovery_bootstrap     = { source_archive_generation = "20000000-0000-4000-8000-000000000001", clusters = ["trove-db"] }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { enabled = false }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "2222222222222222222222222222222222222222" }]
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "a_hold_outside_a_restore_is_refused" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { enabled = false }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "an_out_of_sync_root_without_a_hold_is_refused" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+    recovery_bootstrap     = { source_archive_generation = "20000000-0000-4000-8000-000000000001", clusters = ["trove-db"] }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { prune = true, selfHeal = true }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "a_held_root_with_a_synchronizing_child_is_refused" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+    recovery_bootstrap     = { source_archive_generation = "20000000-0000-4000-8000-000000000001", clusters = ["trove-db"] }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+        syncPolicy = { automated = { enabled = false }, syncOptions = ["ServerSideApply=true"] }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/infrastructure/aws-dev"
+          targetRevision = "1111111111111111111111111111111111111111"
+          kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+        }
+        syncPolicy = { automated = { prune = true, selfHeal = true } }
+      }
+      status = {
+        sync    = { status = "OutOfSync", revision = "1111111111111111111111111111111111111111" }
+        history = [{ id = 0, revision = "2222222222222222222222222222222222222222" }, { id = 1, revision = "1111111111111111111111111111111111111111" }]
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}

@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Opt-in PostgreSQL 18.7 execution of the production evidence query on synthetic rows.
+"""Execution of the production evidence query on synthetic rows in PostgreSQL 18.7.
 
-Set TROVE_RECOVERY_POSTGRES_BIN or TROVE_RECOVERY_POSTGRES_DOCKER=1. The test
-starts its own disposable Unix-socket-only cluster and never connects to an
+The server job of Build and Test runs it. Elsewhere set TROVE_RECOVERY_POSTGRES_BIN
+or TROVE_RECOVERY_POSTGRES_DOCKER=1; without either, the PostgreSQL cases are skipped.
+The test starts its own disposable Unix-socket-only cluster and never connects to an
 existing database. Docker mode uses the existing cached pinned image without networking. The schema is the relevant column/type subset of the server
 migrations; malformed ledger states deliberately bypass application constraints.
 """

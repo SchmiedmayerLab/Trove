@@ -294,7 +294,7 @@ class CIResultTests(unittest.TestCase):
 
     def test_linux_workflow_installs_the_execution_verifier_runtime(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())
-        for name in ("test", "postgres"):
+        for name in ("test", "real-store-build", "postgres"):
             with self.subTest(job=name):
                 commands = "\n".join(step.get("run", "") for step in workflow["jobs"][name]["steps"])
                 installs = [line for line in commands.splitlines() if "apt-get install" in line]
@@ -309,11 +309,14 @@ class CIResultTests(unittest.TestCase):
         for required in ("--include-lifecycle-corpus", "--env TROVE_REQUIRE_FULL_VALIDATOR=1",
                          "--env TROVE_TEST_VALIDATOR_ASSETS=", "--env TROVE_TEST_LIFECYCLE_CORPUS=",
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
-                         "--product trove", "export TROVE_TEST_CLI_PATH",
+                         "--env TROVE_TEST_CLI_PATH=", "bash scripts/check server-test-shard",
                          "TROVE_RECOVERY_POSTGRES_DOCKER=1", "-p test_recovery_artifact_sql.py",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
+        build = "\n".join(step.get("run", "") for step in workflow["jobs"]["real-store-build"]["steps"])
+        self.assertIn("--product trove", build)
+        self.assertIn("bash scripts/check server-test-build", build)
         cleanup = steps[-1]
         self.assertEqual(cleanup["if"], "always()")
         self.assertIn('"$VALIDATOR_CONTAINER"', cleanup["run"])

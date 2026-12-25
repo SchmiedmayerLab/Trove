@@ -71,7 +71,10 @@ operator login after `migrate --yes`, while the server and the artifact cleanup 
 `TROVE_DATABASE_GENERATION`. In one transaction it cancels every authoring job that is not applied and
 erases its document, with one audit event per job; settles every open inference reservation as uncertain,
 which charges it like an open one; and stores the configured generation in `database_generation` with one
-`restore.reconciled` audit event that names the generation and both counts. It changes nothing when the
+`restore.reconciled` audit event that names the generation and both counts. With `--operator` and `--records`
+this event also names, as its initiator, the AWS role session that ran the recovery or reset, and the SHA-256
+digests of the operator's records. The [recovery tool](../TroveInfrastructure/AWS.md#archive-generations) passes
+both. Pass both or neither; without them the event names only the command. It changes nothing when the
 database already holds that generation. Otherwise it refuses to run while the serving or the cleanup login
 is connected to the database. Its last line names the generation and both counts.
 
@@ -1274,7 +1277,7 @@ the client journal; the shared entry point checks this before compiling.
 
 ### Required full-validator CI lane
 
-The real-store job in `swift-package.yml` runs the full server suite with the
+The real-store jobs in `swift-package.yml` run the full server suite in shards with the
 checksum-pinned offline validator and the separately pinned receiver lifecycle
 corpus. `TROVE_REQUIRE_FULL_VALIDATOR=1` requires the nine named clinical test groups
 and the three Questionnaire groups to execute; missing or skipped groups fail

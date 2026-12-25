@@ -176,7 +176,6 @@ class Store:
         return arn, None, ()
 
     def initialize(self, kind, desired, expected_arn):
-        name = DESTINATIONS[kind][0]
         arn, current, pending = self.state(kind, desired)
         require(arn == expected_arn, "External credential store changed during setup")
         if current:

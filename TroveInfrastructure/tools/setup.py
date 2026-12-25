@@ -36,6 +36,16 @@ TARGET_REVISION_PLACEHOLDER = '"__TARGET_REVISION__"'
 KIND_API_CIDR_PLACEHOLDER = '"__KIND_API_CIDR__"'
 KIND_API_PORT = "6443/tcp"
 KIND_INGRESS_PORTS = {"30080/tcp": "80", "30443/tcp": "443"}
+# Registries limit anonymous pulls by address, and hosted CI runners share their addresses.
+# containerd tries the mirror first and falls back to Docker Hub when the mirror refuses or lacks an image.
+# Without the "resolve" capability the mirror serves content by digest and never decides what a tag means.
+DOCKER_HUB_HOSTS = "/etc/containerd/certs.d/docker.io"
+DOCKER_HUB_HOSTS_TOML = """\
+server = "https://registry-1.docker.io"
+
+[host."https://mirror.gcr.io"]
+  capabilities = ["pull"]
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +135,8 @@ def selected_kind_api() -> tuple[str, str, str]:
     return name.removeprefix("kind-"), str(address), str(port)
 
 
-def verify_kind_bindings() -> None:
+def verify_kind_bindings() -> list[str]:
+    """Return the nodes of the selected cluster once their port bindings are verified."""
     if os.environ.get("HELM_KUBECONTEXT") or os.environ.get("HELM_KUBEAPISERVER"):
         raise ValueError("Unset HELM_KUBECONTEXT and HELM_KUBEAPISERVER so Helm uses the verified kind kubeconfig")
     if os.environ.get("KIND_EXPERIMENTAL_PROVIDER") not in (None, "", "docker"):
@@ -166,6 +177,15 @@ def verify_kind_bindings() -> None:
         raise ValueError("The current kubeconfig API server does not match a Docker 6443/tcp binding")
     if found_ingress != set(KIND_INGRESS_PORTS):
         raise ValueError("Expected Docker ingress mappings 80 -> 30080/tcp and 443 -> 30443/tcp")
+    return nodes
+
+
+def configure_docker_hub_mirror(nodes: list[str]) -> None:
+    """Give every node a second source for Docker Hub images; containerd reads the file on each pull."""
+    for node in nodes:
+        run(["docker", "exec", "--interactive", node, "sh", "-c",
+             f"mkdir -p {DOCKER_HUB_HOSTS} && cat > {DOCKER_HUB_HOSTS}/hosts.toml"],
+            input=DOCKER_HUB_HOSTS_TOML, text=True)
 
 
 def kind_api_cidr() -> str:
@@ -330,9 +350,10 @@ def main():
 
     if args.env == "dev":
         try:
-            verify_kind_bindings()
+            nodes = verify_kind_bindings()
         except (AttributeError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, OSError) as error:
             sys.exit(f"Refusing dev bootstrap: {error}. Preserve cluster data before recreating it.")
+        configure_docker_hub_mirror(nodes)
 
     step_install_argocd(args.env)
     step_configure_repository()

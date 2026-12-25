@@ -50,6 +50,7 @@ from cryptography.x509.verification import Store
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
 from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
+import runtime_images
 
 
 NAME = "tls-certificate"
@@ -58,10 +59,25 @@ PUBLISHER = "trove-certificate-publisher"
 COMMAND = ["./TroveServer", "publish-certificate"]
 SERVER_REPOSITORY = "ghcr.io/schmiedmayerlab/trove-server"
 SHA = r"sha256:[0-9a-f]{64}"
+# Per namespace, the controllers that must stop and the admission webhook, with its service account, that may keep
+# running. Argo CD compares the Application infrastructure with a server-side dry run, which fails without the webhooks.
+# Their service accounts cannot write to the namespace trove and have no AWS role.
+LEGACY_OPERATORS = {
+    "cert-manager": (("cert-manager", "cert-manager-cainjector"), "cert-manager-webhook", "cert-manager-webhook"),
+    "external-secrets": (("external-secrets-operator", "external-secrets-operator-cert-controller"),
+                         "external-secrets-operator-webhook", "external-secrets-webhook"),
+}
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def owned(item, kind, uids):
+    """Whether the one owner of the object is its controller and has this kind and one of these UIDs."""
+    refs = item["metadata"].get("ownerReferences", [])
+    return (len(refs) == 1 and refs[0].get("controller") is True and refs[0]["apiVersion"] == "apps/v1"
+            and refs[0]["kind"] == kind and refs[0]["uid"] in uids)
 
 
 def run(command, body=None, *, pass_fds=()):
@@ -178,7 +194,7 @@ class Bootstrap:
             require(len(descriptors) == 1 and re.fullmatch(SHA, descriptors[0]["digest"]),
                     "Publication record has no unique Linux/amd64 runtime manifest.")
             manifest_digest = descriptors[0]["digest"]
-            self.runtime_digests = {manifest_digest}
+            config_digest = None
             if a.server_runtime_manifest:
                 raw = a.server_runtime_manifest.read_bytes()
                 require("sha256:" + hashlib.sha256(raw).hexdigest() == manifest_digest,
@@ -186,10 +202,11 @@ class Bootstrap:
                 manifest = json.loads(raw, object_pairs_hook=unique_fields)
                 require(manifest["schemaVersion"] == 2 and re.fullmatch(SHA, manifest["config"]["digest"]),
                         "Runtime manifest has no verified image configuration.")
-                self.runtime_digests.add(manifest["config"]["digest"])
+                config_digest = manifest["config"]["digest"]
+            self.image_identities = runtime_images.image_identities(SERVER_REPOSITORY, server["digest"], manifest_digest, config_digest)
             self.site.update(first_use_job=a.first_use_job, first_use_job_uid=a.first_use_job_uid, server_image=a.server_image)
             self.site.update(candidate_sha256=a.candidate_sha256, server_platform_record_sha256=a.server_platform_record_sha256,
-                             server_platform=a.server_platform, server_runtime_digests=sorted(self.runtime_digests))
+                             server_platform=a.server_platform, server_runtime_digests=sorted(filter(None, (manifest_digest, config_digest))))
         else:
             require(not a.server_runtime_manifest, "Runtime manifest requires first-use publication evidence.")
         if a.first_use:
@@ -470,7 +487,7 @@ class Bootstrap:
     def check_legacy_disarm(self):
         # Removing a Certificate/PushSecret alone does not stop a controller
         # already reconciling it. Pause the dedicated controller applications
-        # and verify the deployments and their pods actually stopped.
+        # and verify that the controllers and their pods actually stopped.
         evidence = {}
         for application in ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator"):
             app = self.kube("get", "application", application, "-n", "argocd", "--ignore-not-found")
@@ -480,13 +497,28 @@ class Bootstrap:
                         and app.get("status", {}).get("operationState", {}).get("phase") not in ("Running", "Terminating"),
                         "Pause legacy controller reconciliation before migration.")
             evidence[application] = app["metadata"]["uid"] if app else None
-        for namespace in ("cert-manager", "external-secrets"):
+        for namespace, (controllers, webhook, account) in LEGACY_OPERATORS.items():
             deployments = self.kube("get", "deployments", "-n", namespace)["items"]
+            jobs = self.kube("get", "jobs", "-n", namespace)["items"]
+            replicasets = self.kube("get", "replicasets", "-n", namespace)["items"]
             pods = self.kube("get", "pods", "-n", namespace)["items"]
-            require(all(deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
-                        for deploy in deployments)
-                    and all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed") for pod in pods),
-                    "Stop legacy controller deployments and pods before migration.")
+            webhooks = [deploy for deploy in deployments if deploy["metadata"]["name"] == webhook]
+            require(all(deploy["metadata"]["name"] in controllers and deploy["spec"].get("replicas", 1) == 0
+                        and not deploy.get("status", {}).get("replicas") for deploy in deployments if deploy not in webhooks)
+                    and all(deploy["spec"]["template"]["spec"].get("serviceAccountName") == account for deploy in webhooks),
+                    "Stop legacy controller deployments before migration. Only the admission webhooks may run.")
+            require(not self.kube("get", "statefulsets,daemonsets,cronjobs", "-n", namespace)["items"]
+                    and all(any(c["type"] in ("Complete", "Failed") and c["status"] == "True"
+                                for c in job.get("status", {}).get("conditions", [])) for job in jobs)
+                    and all(owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in deployments}) for item in replicasets),
+                    "Remove unexpected workloads from the operator namespaces before migration.")
+            # A pod belongs to the webhook through its ReplicaSet. Its name and labels prove nothing.
+            revisions = {item["metadata"]["uid"] for item in replicasets
+                         if owned(item, "Deployment", {deploy["metadata"]["uid"] for deploy in webhooks})}
+            require(all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed")
+                        or owned(pod, "ReplicaSet", revisions) and pod["spec"].get("serviceAccountName") == account
+                        for pod in pods),
+                    "Stop legacy controller pods before migration. Only the pods of the admission webhooks may run.")
         return evidence
 
     @staticmethod
@@ -579,13 +611,11 @@ class Bootstrap:
                     and node["status"]["nodeInfo"]["architecture"] == "amd64", "Publisher ran on an unexpected platform.")
             status = pod["status"]
             containers = status["containerStatuses"]
-            image_id = containers[0]["imageID"] if len(containers) == 1 else ""
-            image_digest = image_id.rsplit("@", 1)[-1].removeprefix("containerd://").removeprefix("docker://")
+            image_digest = self.image_identities.get(containers[0]["imageID"]) if len(containers) == 1 else None
             require(status["phase"] == "Succeeded" and len(containers) == 1
                     and containers[0]["name"] == "publish-certificate"
                     and containers[0].get("restartCount") == 0 and not containers[0].get("lastState")
-                    and image_digest in self.runtime_digests
-                    and ("@" not in image_id or image_id.rsplit("@", 1)[0].removeprefix("docker-pullable://") == SERVER_REPOSITORY)
+                    and image_digest
                     and containers[0]["state"]["terminated"]["exitCode"] == 0
                     and re.fullmatch(UID, pod["metadata"]["uid"])
                     and not pod["metadata"].get("deletionTimestamp")

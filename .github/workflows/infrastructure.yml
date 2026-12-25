@@ -107,7 +107,8 @@ jobs:
               "$manifest"
           done
           "$RUNNER_TEMP/manifest-tools/bin/python" -B -m unittest \
-            tools.tests.test_deployment.DeploymentContractTests.test_aws_project_admits_every_chart_resource
+            tools.tests.test_deployment.DeploymentContractTests.test_aws_project_admits_every_chart_resource \
+            tools.tests.test_deployment.DeploymentContractTests.test_the_controller_pause_stops_no_webhook_that_infrastructure_needs
 
   tofu-validate:
     name: Tofu Validate

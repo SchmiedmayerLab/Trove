@@ -15,12 +15,14 @@ import Vapor
 struct RestoreCommand: AsyncCommand {
     struct Signature: CommandSignature {
         @Argument(name: "step", help: "reconcile") var step: String
+        @Option(name: "operator", help: "ARN of the AWS role session that runs the recovery or reset") var operatorARN: String?
+        @Option(name: "records", help: "Digests of the retained operator records, NAME=SHA256 separated by commas") var records: String?
     }
 
     enum Failure: Error, Equatable, CustomStringConvertible {
         case usage
 
-        var description: String { "Usage: restore reconcile" }
+        var description: String { "Usage: restore reconcile [--operator ARN --records NAME=SHA256,...]" }
     }
 
     static let name = "restore"
@@ -40,9 +42,13 @@ struct RestoreCommand: AsyncCommand {
 
     func run(using context: CommandContext, signature: Signature) async throws {
         guard signature.step == "reconcile" else { throw Failure.usage }
+        let restoreOperator = try RestoreOperator.parse(arn: signature.operatorARN, records: signature.records)
         guard let generation = try DatabaseGeneration.configured() else { throw DatabaseGeneration.Failure.notConfigured }
         let outcome = try await RestoreReconciliation.run(
-            generation, on: context.application.db(.psql), auditContext: .restoreReconciliation(configuration: auditConfiguration)
+            generation,
+            on: context.application.db(.psql),
+            auditContext: .restoreReconciliation(configuration: auditConfiguration),
+            operatedBy: restoreOperator
         )
         context.console.print(Self.summary(outcome, generation: generation))
     }

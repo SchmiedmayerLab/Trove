@@ -23,6 +23,7 @@ value.
 """
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -41,8 +42,13 @@ def aws(region, *arguments):
     return json.loads(result.stdout or "null")
 
 
-def names(region, namespace, planned_deletion):
-    """Names of the secrets whose name starts with NAMESPACE-, by the name filter of list-secrets."""
+def is_credential(namespace, name):
+    """Whether a secret's name is the namespace, a hyphen and a lowercase UUID."""
+    return re.fullmatch(re.escape(namespace) + "-" + UUID, name) is not None
+
+
+def names(call, namespace, planned_deletion):
+    """Names of the secrets whose name starts with NAMESPACE-. CALL runs the AWS CLI and returns its parsed output."""
     found, token = [], None
     while True:
         arguments = ["secretsmanager", "list-secrets", "--filters", f"Key=name,Values={namespace}-",
@@ -51,7 +57,7 @@ def names(region, namespace, planned_deletion):
             arguments.append("--include-planned-deletion")
         if token:
             arguments += ["--next-token", token]
-        page = aws(region, *arguments) or {}
+        page = call(*arguments) or {}
         found += [name for name in page.get("names") or [] if name.startswith(namespace + "-")]
         token = page.get("next")
         if not token:
@@ -71,17 +77,17 @@ def main(arguments=None):
     if window != 0 and not 7 <= window <= 30:
         parser.error("the recovery window is 0 or 7 to 30 days")
 
-    credential = re.compile(re.escape(options.namespace) + "-" + UUID)
+    call = functools.partial(aws, options.region)
     deletion = ["--force-delete-without-recovery"] if window == 0 else ["--recovery-window-in-days", str(window)]
     # At once, a secret that is already scheduled for deletion is deleted as well, so a rerun clears it.
-    for name in names(options.region, options.namespace, planned_deletion=window == 0):
-        if not credential.fullmatch(name):
+    for name in names(call, options.namespace, planned_deletion=window == 0):
+        if not is_credential(options.namespace, name):
             print(f"{name}: kept, not a platform credential")
             continue
-        aws(options.region, "secretsmanager", "delete-secret", "--secret-id", name, *deletion, "--query", "Name")
+        call("secretsmanager", "delete-secret", "--secret-id", name, *deletion, "--query", "Name")
         print(f"{name}: deleted" if window == 0 else f"{name}: scheduled for deletion in {window} days")
 
-    remaining = names(options.region, options.namespace, planned_deletion=window == 0)
+    remaining = names(call, options.namespace, planned_deletion=window == 0)
     for name in remaining:
         print(f"{name}: remains")
     if remaining:

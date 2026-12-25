@@ -289,7 +289,7 @@ resource "terraform_data" "site_values" {
 
     precondition {
       condition     = !local.certificate_active || local.certificate_candidate_matches
-      error_message = "Certificate activation requires the independently selected immutable candidate to match the synchronized root, infrastructure Application, and rendered publisher image. Stage the closed root first."
+      error_message = "Certificate activation requires the independently selected immutable candidate to match the synchronized root, infrastructure Application, and rendered publisher image. During a restore, the held root and infrastructure Application must have completed their last sync with that candidate. Stage the closed root first."
     }
 
     precondition {

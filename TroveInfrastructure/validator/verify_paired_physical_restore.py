@@ -61,6 +61,9 @@ INSERT INTO audit_events (id, occurred_at, actor_issuer, actor_subject, action, 
         :'replaced', 'erased-jobs/0/settled-reservations/0', 'succeeded', gen_random_uuid());
 COMMIT;
 """
+# The operator session and the record digests that the recovery tool passes, with synthetic values.
+OPERATOR = "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/operator"
+RECORDS = f"close={'a' * 64},restore={'b' * 64}"
 # The applied job, its measured request and the audit history of the replaced database.
 KEPT = """
 SELECT to_jsonb(job) FROM authoring_jobs job WHERE applied_revision IS NOT NULL
@@ -80,7 +83,8 @@ written AS (
         AND num_nonnulls(measured_input, measured_output) = 0
     UNION ALL SELECT xmin, cmin FROM audits WHERE action = 'authoring.job.cancelled'
     UNION ALL SELECT xmin, cmin FROM audits WHERE action = 'restore.reconciled' AND target_id = :'generation'
-        AND target_version = 'erased-jobs/3/settled-reservations/2')
+        AND initiator_issuer = 'urn:trove:aws' AND initiator_subject = :'operator'
+        AND target_version = 'erased-jobs/3/settled-reservations/2/records/' || :'records')
 SELECT (SELECT count(*) FROM audits WHERE action = 'authoring.job.cancelled'),
     (SELECT count(*) FROM audits), (SELECT count(*) FROM written),
     (SELECT count(*) = 1 AND bool_and(id = :'generation') FROM database_generation),
@@ -203,7 +207,7 @@ class ReconciledRestore:
         return self.run([str(self.binary), *arguments], env=env)
 
     def reconcile(self, generation, *, jobs, reservations):
-        output = self.server("restore", "reconcile", generation=generation)
+        output = self.server("restore", "reconcile", "--operator", OPERATOR, "--records", RECORDS, generation=generation)
         require(output.splitlines()[-1:] == [f"Restore reconciled: database generation {generation}, {jobs} authoring jobs "
                                              f"erased, {reservations} inference reservations settled."],
                 "Unexpected reconcile result")
@@ -234,7 +238,7 @@ class ReconciledRestore:
         require({table for table in seeded | reconciled if seeded.get(table) != reconciled.get(table)} == RECONCILED_TABLES,
                 "Reconcile changed other tables")
         require(self.sql(KEPT) == kept, "Reconcile changed finished work")
-        require(self.sql(f"\\set generation {generation}\n{RECONCILED}") == "3|4|9|t|t",
+        require(self.sql(f"\\set generation {generation}\n\\set operator {OPERATOR}\n\\set records {RECORDS}\n{RECONCILED}") == "3|4|9|t|t",
                 "Reconcile did not settle the restored work before it recorded the generation")
         self.reconcile(generation, jobs=0, reservations=0)
         require(self.table_digests() == reconciled, "A repeated reconcile changed the database")

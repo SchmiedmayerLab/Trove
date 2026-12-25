@@ -103,8 +103,10 @@ struct RestoreReconciliationTests {
         }
     }
 
-    private static func run(_ generation: DatabaseGeneration, on database: any Database) async throws -> RestoreReconciliation.Outcome {
-        try await RestoreReconciliation.run(generation, on: database, auditContext: .restoreReconciliation())
+    private static func run(
+        _ generation: DatabaseGeneration, on database: any Database, operatedBy restoreOperator: RestoreOperator? = nil
+    ) async throws -> RestoreReconciliation.Outcome {
+        try await RestoreReconciliation.run(generation, on: database, auditContext: .restoreReconciliation(), operatedBy: restoreOperator)
     }
 
     /// Runs `body` with the runtime login in an application of its own, then waits until its sessions have ended.
@@ -287,6 +289,49 @@ struct RestoreReconciliationTests {
 
 
 extension RestoreReconciliationTests {
+    /// Only the event of the reconciliation names the operator, once. The events of the erased jobs belong to a study.
+    @Test
+    func theAuditEventNamesTheOperatorAndTheRecordsOnce() async throws {
+        try await TestApp.withApp(token: .none) { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let jobs = try await AuthoringJobFixtures.create(on: app.db)
+            let generation = DatabaseGeneration(id: UUID())
+            let first = try RestoreOperatorTests.restoreOperator(session: "operator")
+            #expect(try await Self.run(generation, on: app.db, operatedBy: first).erasedJobs == jobs.open.count)
+            let second = try RestoreOperatorTests.restoreOperator(session: "colleague")
+            #expect(try await Self.run(generation, on: app.db, operatedBy: second) == .init())
+            let initiators = try await sql.raw("""
+                SELECT action || ' ' || initiator_issuer || ' ' || initiator_subject AS entry FROM audit_events
+                WHERE actor_subject = 'restore-reconciliation' AND initiator_subject IS NOT NULL
+                """)
+                .all(decodingColumn: "entry", as: String.self)
+            #expect(initiators == ["restore.reconciled urn:trove:aws \(first.arn)"])
+            #expect(try await Self.reconciliationAudits(on: sql) == [
+                "\(generation)/erased-jobs/\(jobs.open.count)/settled-reservations/0/records/\(first.records)"
+            ])
+        }
+    }
+
+    /// Other platform events have no initiator, and an initiator has an issuer and a subject.
+    @Test(arguments: [
+        "'restore.reconciled', 'urn:trove:aws', NULL", "'restore.reconciled', NULL, 'operator'",
+        "'inference.platform.default.changed', 'urn:trove:aws', 'operator'"
+    ])
+    func theSchemaAdmitsAnInitiatorOnlyForTheReconciliation(event: String) async throws {
+        try await TestApp.withApp(token: .none) { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            await #expect {
+                try await sql.raw("""
+                    INSERT INTO audit_events (id, occurred_at, actor_issuer, actor_subject, action, initiator_issuer, initiator_subject,
+                        scope_kind, target_id, outcome, correlation_id)
+                    VALUES (\(bind: UUID()), now(), 'urn:trove:system', 'restore-reconciliation', \(unsafeRaw: event),
+                        'platform', \(bind: UUID()), 'succeeded', \(bind: UUID()))
+                    """)
+                    .run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.constraintName] == "audit_events_scope" }
+        }
+    }
+
     @Test(arguments: FailedWrite.allCases)
     func failureLeavesTheRestoredDatabaseUnchanged(write: FailedWrite) async throws {
         try await TestApp.withApp(token: .none) { app, _ in
