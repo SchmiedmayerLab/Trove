@@ -43,17 +43,33 @@ struct ConsentDocumentLanguageTests {
             german: ConsentContent(title: "Einwilligung", content: "Entfernter Text")
         ])
         let source = study.details.sourceLanguage
+        try study.apply(StudyPatch(locales: [.enUS]))
         let removed = try StudyBundleService().preparePublication(from: study, revision: 1)
         #expect(removed.consent.map(\.key) == [.enUS])
         #expect(ConsentPresentation.locale(for: "de-AT", sourceLanguage: source, in: removed.consent) == .enUS)
         #expect(try Self.consentFiles(removed) == ["Consent+en-US.md"])
         #expect(study.consent[german]?.content == "Entfernter Text")
 
-        study.locales.insert(german)
+        try study.apply(StudyPatch(locales: [.enUS, german]))
         let restored = try StudyBundleService().preparePublication(from: study, revision: 2)
         #expect(restored.consent[german]?.contains("Entfernter Text") == true)
         #expect(ConsentPresentation.locale(for: "de-AT", sourceLanguage: source, in: restored.consent) == german)
         #expect(try Self.consentFiles(restored) == ["Consent+de-DE.md", "Consent+en-US.md"])
+    }
+
+    @Test
+    func aBlankTextIsReportedOnlyInADocumentLanguage() throws {
+        let study = try Self.study()
+        let german = try #require(LocalizationKey("de-DE"))
+        study.consent = .init([
+            .enUS: ConsentContent(title: "Consent", content: "Text"),
+            german: ConsentContent(title: "Einwilligung", content: "")
+        ])
+        #expect(StudyReadinessCheck.consentDiagnostics(details: study.details, consent: study.documentConsent).isEmpty)
+
+        study.locales.insert(german)
+        let restored = StudyReadinessCheck.consentDiagnostics(details: study.details, consent: study.documentConsent)
+        #expect(restored.map(\.rule) == ["readiness-consent-blank"] && restored.map(\.path) == ["consent.de-DE"])
     }
 
     @Test(arguments: [("zh-Hant-TW", "zh-TW"), ("sr-Cyrl-RS", "sr-RS"), ("en_US", "en-US")])

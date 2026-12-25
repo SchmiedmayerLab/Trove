@@ -26,7 +26,7 @@ enum PublishedStudyFixtures {
         }
         let revision = (try await PublishedStudy.query(on: database).filter(\.$study.$id == studyId).max(\.$revision) ?? 0) + 1
         var consent = LocalizationsDictionary<String>()
-        for (locale, content) in study.consent {
+        for (locale, content) in study.documentConsent {
             consent[locale] = ConsentPresentation.markdown(content: content)
         }
         return try await createPublishedStudy(
