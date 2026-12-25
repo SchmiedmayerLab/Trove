@@ -363,12 +363,27 @@ def given_up_sync(app):
         return None
     state = status.get("operationState") or {}
     if state.get("phase") in ("Failed", "Error") and (
-            set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)):
+            set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)) and not ended_repetition(app):
         return state["phase"]
     # The condition belongs to the source that Argo CD compared last.
     compared = status.get("sync", {}).get("comparedTo", {}).get("source")
     current = compared is None or setup.normalize_source(compared) == setup.normalize_source(app["spec"]["source"])
-    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError"), None)
+    # With any other message Argo CD could not start the sync, for example because the API server did not answer. It tries
+    # again, and until then the Application is out of sync.
+    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError" and
+                 (not c.get("message") or c["message"].startswith(("Failed last sync attempt to ", "Skipping sync attempt to ")))), None)
+
+
+def ended_repetition(app):
+    """Someone ended the last sync, for example a reset or a restore, after an earlier one of the same source had completed.
+
+    The history holds only completed syncs. Without one the hooks of the source, such as the realm import, may not have
+    run. Argo CD adds to the message when a sync failed before it was ended, or when its own time limit ended it.
+    """
+    status = app["status"]
+    history = status.get("history") or []
+    return (status["operationState"].get("message") == "Operation terminated" and bool(history) and
+            set_aws_revision.without_empty(history[-1].get("source")) == set_aws_revision.without_empty(app["spec"]["source"]))
 
 
 def require_no_given_up_sync(name, app):

@@ -1664,7 +1664,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_sync_that_argo_cd_gave_up_is_final(self):
         self.ready_runtime()
-        error = [{"type": "SyncError", "message": "Failed sync attempt"}]
+        error = [{"type": "SyncError", "message": f"Failed last sync attempt to [{self.e.revision}]: one or more tasks failed"}]
         for app in self.objects["applications"][:3]:
             name = app["metadata"]["name"]
             with self.subTest(name=name), patch.dict(app, status=deepcopy(app["status"])):
@@ -1707,6 +1707,46 @@ class RuntimeTests(unittest.TestCase):
                 clock, _, refusal = self.wait("cluster", lambda: (app.pop("operation"), app["status"].pop("conditions"),
                                                                   self.operation(app, "Succeeded")))
                 self.assertEqual((refusal, len(clock.waits)), (None, 1))
+
+    def test_an_ended_repetition_of_a_completed_sync_is_no_failure(self):
+        self.ready_runtime()
+        for app in self.objects["applications"][:3]:
+            with self.subTest(name=app["metadata"]["name"]), patch.dict(app, status=deepcopy(app["status"])):
+                self.operation(app, "Failed")
+                state = app["status"]["operationState"]
+                state["message"] = "Operation terminated"
+                completed = {"revision": self.e.revision, "source": deepcopy(app["spec"]["source"])}
+                earlier = deepcopy(completed)
+                earlier["source"]["targetRevision"] = "b" * 40
+                app["status"]["history"] = [earlier, completed]
+                self.assertIsNone(self.wait("cluster")[2])
+                # Nothing shows that the hooks of the current source ran.
+                for history in (None, [], [earlier], [completed, earlier], [{"revision": self.e.revision}]):
+                    with patch.dict(app["status"], history=history):
+                        self.assertIn("gave up the sync", self.wait("cluster")[2])
+                for message in (None, "one or more tasks failed", "Operation terminated (retried 2 times).",
+                                "Operation terminated, triggered by controller sync timeout"):
+                    with patch.dict(state, message=message):
+                        self.assertIn("gave up the sync", self.wait("cluster")[2])
+                # Out of sync, Argo CD does not repeat it, so the stage needs another sync.
+                app["status"]["sync"]["status"] = "OutOfSync"
+                self.assertIn("has not reconciled: OutOfSync", self.wait("cluster")[2])
+                app["status"]["conditions"] = [{"type": "SyncError", "message": "Failed last sync attempt to [x]: Operation terminated"}]
+                self.assertIn("gave up the sync", self.wait("cluster")[2])
+
+    def test_only_a_refused_sync_makes_its_condition_final(self):
+        self.ready_runtime()
+        for app in self.objects["applications"][:3]:
+            with self.subTest(name=app["metadata"]["name"]), patch.dict(app, status=deepcopy(app["status"])):
+                self.operation(app, "Succeeded")
+                app["status"]["conditions"] = [{"type": "SyncError", "message": "etcdserver: request timed out"}]
+                self.assertIsNone(self.wait("cluster")[2])
+                app["status"]["sync"]["status"] = "OutOfSync"
+                clock, _, refusal = self.wait("cluster", lambda: app["status"]["sync"].update(status="Synced"))
+                self.assertEqual((refusal, len(clock.waits)), (None, 1))
+                for message in (None, "Skipping sync attempt to [x]: auto-sync will wipe out all resources"):
+                    app["status"]["conditions"][0]["message"] = message
+                    self.assertIn("SyncError", self.wait("cluster")[2])
 
     def test_a_closed_root_whose_sync_failed_is_refused_after_its_apply(self):
         self.staged(inactive=True)
