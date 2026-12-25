@@ -26,8 +26,8 @@ extension StudyService {
         let content: StudyExportArchiveStorage.Descriptor
     }
 
-    /// Runs first in the render transaction; tests use it to cancel a render in progress.
-    @TaskLocal static var renderTransactionBegan: @Sendable () async throws -> Void = {}
+    /// Runs last in the render transaction; tests use it to act or to cancel while it is open.
+    @TaskLocal static var renderTransactionEnds: @Sendable () async throws -> Void = {}
 
     private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
         guard let group = try await Group.find(study.$group.id, on: database),
@@ -74,6 +74,7 @@ extension StudyService {
     /// Capture may prefetch objects after checking live authority and before taking the capture locks.
     func exportTransaction<Value: Sendable>(
         studyID: UUID,
+        preparing: Bool = false,
         checkLiveBeforeRead: Bool = false,
         readCommitted: Bool = false,
         relaysCancellation: Bool = false,
@@ -83,7 +84,8 @@ extension StudyService {
         let actor = try AuthContext.checkIsResearcher()
         let study = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
         try await Self.exportAuthority(study, actor: actor, on: repository.database)
-        guard !repository.database.inTransaction, !exportDatabase.inTransaction else { throw AuditError.disclosureInsideTransaction }
+        guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
+        let connections = preparing ? exportDatabases.preparation : exportDatabases.disclosure
         let objects: TaskExportObjects
         if let prefetch {
             try Task.checkCancellation()
@@ -106,9 +108,9 @@ extension StudyService {
             return result
         }
         if prefetch != nil || relaysCancellation {
-            return try await Self.exportCaptureTransaction(on: exportDatabase, run)
+            return try await Self.exportCaptureTransaction(on: connections, run)
         }
-        return try await TaskClock.transaction(on: exportDatabase, run)
+        return try await TaskClock.transaction(on: connections, run)
     }
 
     func createStudyExport(studyID: UUID, input: Components.Schemas.FrozenExportRequest) async throws -> Components.Schemas.FrozenExport {
@@ -116,7 +118,9 @@ extension StudyService {
         let scope = try ExportScope(input.scope)
         let versions: StudyDataQuery.Versions = input.versions == .history ? .history : .current
         let prefetch = creationPrefetch(studyID: studyID, request: request, scope: scope)
-        return try await exportTransaction(studyID: studyID, readCommitted: true, prefetch: prefetch) { actor, database, sql, objects in
+        return try await exportTransaction(
+            studyID: studyID, preparing: true, readCommitted: true, prefetch: prefetch
+        ) { actor, database, sql, objects in
             if let id = try await Self.exportID(studyID: studyID, request: request, on: sql) {
                 return try await self.replayCapture(studyID: studyID, id: id, input: input, scope: scope, actor: actor, database: database)
             }
@@ -196,13 +200,11 @@ extension StudyService {
         let studyID = header.studyID
         let query = StudyDataQuery(database: database)
         let store = StudyExportCaptureStore(sql: sql, lease: lease)
-        let study: Study
-        if locksOwners {
-            try await query.checkFrozenOwners(header, scope: scope, locking: true)
-            study = try await repository.lockStudy(id: studyID, on: database)
+        try await query.checkFrozenOwners(header, scope: scope, locking: locksOwners)
+        let study = if locksOwners {
+            try await repository.lockStudy(id: studyID, on: database)
         } else {
-            try await query.checkFrozenOwners(header, scope: scope, locking: false)
-            study = try await exportStudy(studyID, on: database)
+            try await exportStudy(studyID, on: database)
         }
         try await Self.exportAuthority(study, actor: actor, on: database)
         try await store.verifyOmissionEvidence(receipt, scope: scope)
@@ -303,7 +305,7 @@ extension StudyService {
     private func startExportExecution(
         studyID: UUID, id: UUID, dispatch: StudyExportDispatch.Candidate?
     ) async throws -> ExportExecutionStart {
-        try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+        try await exportTransaction(studyID: studyID, preparing: true) { actor, database, sql, _ in
             let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
             let ready = try await sql.raw("SELECT 1 FROM study_export_files WHERE id = \(bind: id)").first()
             if ready != nil {
@@ -369,7 +371,7 @@ extension StudyService {
         _ ready: PreparedExport, studyID: UUID, lease: StudyExportExecution.Lease, discloseManifest: Bool
     ) async throws -> Components.Schemas.FrozenExport {
         try Task.checkCancellation()
-        return try await exportTransaction(studyID: studyID) { actor, database, sql, _ in
+        return try await exportTransaction(studyID: studyID, preparing: true) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: lease.jobID, actor: actor, on: database, sql: sql, lease: lease)
             try Task.checkCancellation()
             try await ready.file.insert(content: ready.content, on: database)
@@ -391,16 +393,16 @@ extension StudyService {
     private func buildFile(_ render: ExportRender) async throws -> FrozenExportFile {
         let studyID = render.snapshot.studyID
         // The transaction body runs in another task and does not see the caller's task-local values.
-        let began = Self.renderTransactionBegan
+        let ends = Self.renderTransactionEnds
         // Fluent runs the transaction body in its own task. A lost lease must still stop rendering.
-        var file = try await exportTransaction(studyID: studyID, relaysCancellation: true) { actor, database, sql, _ in
-            try await began()
+        var file = try await exportTransaction(studyID: studyID, preparing: true, relaysCancellation: true) { actor, database, sql, _ in
             let snapshot = render.snapshot
             let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: snapshot.id)
             var clinical = try FrozenExportFile(snapshot: snapshot, outputCount: render.outputCount)
             let authorized = try await self.renderClinical(receipt, actor: actor, on: database, sql: sql, into: &clinical)
             guard authorized.outputCount == render.outputCount else { throw ServerError.unexpectedError }
             try await clinical.renderOmissions(jobID: snapshot.id, on: sql)
+            try await ends()
             return clinical
         }
         try await renderTaskPages(into: &file, render: render)
@@ -437,7 +439,7 @@ extension StudyService {
     }
 
     nonisolated(nonsending) private func renderTaskPages(into file: inout FrozenExportFile, render: ExportRender) async throws {
-        let database = exportDatabase
+        let database = exportDatabases.preparation
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let artifacts = ArtifactStore(database: database, storage: exportStorage)
         let store = StudyExportCaptureStore(sql: sql)

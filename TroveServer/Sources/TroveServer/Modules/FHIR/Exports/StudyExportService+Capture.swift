@@ -50,7 +50,7 @@ extension StudyService {
     func creationPrefetch(
         studyID: UUID, request: UUID, scope: ExportScope
     ) -> @Sendable (StudyArtifactScope) async throws -> TaskExportObjects {
-        let database = exportDatabase
+        let database = exportDatabases.preparation
         let artifacts = ArtifactStore(database: database, storage: exportStorage)
         return { custody in
             let openedBy = TaskClock.now()

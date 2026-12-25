@@ -129,7 +129,7 @@ extension FrozenArchiveRegenerationTests {
                         versions: .current,
                         scope: .init(tasksAndQuestionnaires: false, allMeasurements: true, clinicalDocuments: false)
                     ))
-                    try await StudyService.$renderTransactionBegan.withValue({
+                    try await StudyService.$renderTransactionEnds.withValue({
                         signal.yield()
                         try await Task.sleep(for: .seconds(60))
                     }) {

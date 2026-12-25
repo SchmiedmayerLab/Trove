@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import AsyncKit
 import Fluent
 import Foundation
 import OpenAPIRuntime
@@ -129,7 +130,16 @@ extension StudyService {
         let checkpoint = ArchiveRetractionCheckpoint(try await Self.tombstoneCount(on: job.sql))
         let authorizeSegment: @Sendable () async throws -> Void = {
             let previous = checkpoint.count.withLock { $0 }
-            let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
+            var checked: Int64?
+            for remaining in (0..<6).reversed() where checked == nil {
+                do {
+                    checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
+                } catch is ConnectionPoolTimeoutError where remaining > 0 {
+                    // The response has started, so the client could not repeat this request. Each wait takes ten seconds.
+                    try Task.checkCancellation()
+                }
+            }
+            guard let checked else { throw ServerError.unexpectedError }
             checkpoint.count.withLock { $0 = checked }
         }
         return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
@@ -138,7 +148,7 @@ extension StudyService {
     @discardableResult
     func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil) async throws -> Int64 {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
-        try await exportDatabase.transaction { database in
+        try await exportDatabases.disclosure.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             if sql.dialect.name == "postgresql" {
                 // The receipt read precedes the owner locks. If a writer wins that race,

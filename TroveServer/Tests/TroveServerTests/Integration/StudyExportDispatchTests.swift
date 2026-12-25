@@ -386,6 +386,24 @@ extension StudyExportDispatchTests {
             : "\(StudyExportExecution.postgresClock) + make_interval(secs => \(literal: seconds))"
     }
 
+    @Test
+    func aFailingExportWaitsLongerAfterEveryAttempt() async throws {
+        try await TestApp.withApp(token: .researcher(groups: Self.groups), grantorAuthority: FrozenStudyExportTests.live) { app, token in
+            let job = try await Self.create(app: app, token: token)
+            _ = try await Self.submit(job.path, app: app, token: token)
+            let dispatch = StudyExportDispatch(sql: try #require(app.db as? any SQLDatabase))
+            var due = Date()
+            for wait in [30.0, 60, 120, 240, 480, 900, 900] {
+                let candidate = try #require(try await dispatch.next(now: due))
+                let failedAt = Date()
+                try await StudyExportDispatch.recordFailure(candidate, denied: false, on: app.db)
+                #expect(try await dispatch.next(now: failedAt.addingTimeInterval(wait - 1)) == nil)
+                due = Date().addingTimeInterval(wait + 1)
+            }
+            #expect(try await dispatch.next(now: due) != nil)
+        }
+    }
+
     /// The heartbeat has stopped when publication authorizes the captured pages again, which can take longer than the lease.
     @Test
     func publicationRenewsTheLeaseWhileItReadsTheCapturedPages() async throws {

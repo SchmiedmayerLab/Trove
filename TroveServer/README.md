@@ -341,10 +341,15 @@ result denies the whole export. Execution writes one NDJSON file once; later
 downloads return the same bytes. The executed file, at most the configured page byte
 limit, stays stored with its export job.
 
-Export transactions use four database connections of their own, for at most 15 minutes
-each. Rendering locks no participant. Creation, publication and every disclosure lock
-the participants of the export while they check its records. A request or upload that
-waits longer than five seconds for such a lock is answered with 503 and can be repeated.
+Export transactions use their own database connections: three for preparation and three
+for disclosures. An export has no time limit, but PostgreSQL ends a transaction that sends
+no statement for five minutes or runs one statement for 15 minutes. Rendering locks no
+participant. Creation, publication, manifests, index pages and the start of a download lock
+the study and the participants of the export while they check its records and ask Keycloak
+for the current access. Uploads of these participants, new enrollments, and the status, data
+and draft requests of the study can wait for these locks. After five seconds they are
+answered with 503 and can be repeated. A failed preparation is repeated after 30 seconds,
+and after each further failure the wait doubles up to 15 minutes.
 
 Creation selects the export's clinical events once, in descending receipt time and
 event ID order, after it has locked every selected participant and enrollment. On

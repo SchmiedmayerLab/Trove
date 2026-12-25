@@ -111,7 +111,9 @@ struct StudyExportDispatch: Sendable {
     }
 
     private func updateFailure(_ candidate: Candidate, denied: Bool) async throws {
-        let next = Date().addingTimeInterval(30)
+        // Every change of the request raises its version. An export that keeps failing locks its participants less and less often.
+        let delay = min(30 * pow(2, Double(min(candidate.version, 10) - 1)), 900)
+        let next = Date().addingTimeInterval(delay)
         try await sql.raw("""
             UPDATE study_export_dispatch SET not_before = \(bind: next), denied = \(bind: denied), dispatch_version = dispatch_version + 1
             WHERE job_id = \(bind: candidate.jobID) AND dispatch_version = \(bind: candidate.version) AND denied = FALSE

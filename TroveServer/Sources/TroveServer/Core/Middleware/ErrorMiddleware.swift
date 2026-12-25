@@ -10,7 +10,6 @@ import Foundation
 import HTTPTypes
 import Logging
 import OpenAPIRuntime
-import PostgresNIO
 import TroveAPIServer
 
 
@@ -63,9 +62,10 @@ struct ErrorMiddleware: ServerMiddleware {
             }
             return serverError.httpResponse
         }
-        if PSQLError.isLockTimeout(underlying) {
-            logger.notice("Server operation deferred", metadata: diagnostics)
-            return ServerError(status: .serviceUnavailable, title: "Service Busy", detail: "Retry the unchanged request").httpResponse
+        if let busy = ServerError.busy(for: underlying) {
+            // An export can hold a lock for long. Used up connections can also mean an outage.
+            logger.log(level: ServerError.isLockTimeout(underlying) ? .notice : .error, "Server operation deferred", metadata: diagnostics)
+            return busy.httpResponse
         }
         if underlying is DecodingError {
             logger.info("Invalid request body", metadata: diagnostics)

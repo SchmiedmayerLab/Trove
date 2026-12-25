@@ -12,23 +12,23 @@ import TroveAPIClient
 import VaporTesting
 
 
-/// Holds one authority check. The next check after `arm` is the one that publication makes while it holds its locks.
+/// Holds the next callers of `pass`. The authority check after `arm` is the one that publication makes while it holds its locks.
 private actor ExportGate {
-    private var armed = false
+    private var expected = 0
+    private var held: [CheckedContinuation<Void, Never>] = []
     private let reached = AsyncStream<Void>.makeStream()
-    private let opened = AsyncStream<Void>.makeStream()
 
-    func arm() {
-        armed = true
+    func arm(_ count: Int = 1) {
+        expected = count
     }
 
     func pass() async {
-        guard armed else {
+        guard expected > 0 else {
             return
         }
-        armed = false
-        reached.continuation.finish()
-        for await _ in opened.stream {}
+        expected -= 1
+        if expected == 0 { reached.continuation.finish() }
+        await withCheckedContinuation { held.append($0) }
     }
 
     func waitUntilReached() async {
@@ -36,7 +36,9 @@ private actor ExportGate {
     }
 
     func open() {
-        opened.continuation.finish()
+        expected = 0
+        held.forEach { $0.resume() }
+        held = []
     }
 
     nonisolated func authority() -> GrantorAuthorityProvider {
@@ -49,25 +51,65 @@ private actor ExportGate {
 
 
 /// An export must not take the connections of other work, and work that has to wait for its locks can be repeated.
-@Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil))
+@Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil), .timeLimit(.minutes(5)))
 struct ExportConnectionTests {
     @Test
-    func requestsShareTheLimitOfTheProcess() async throws {
+    func eachPoolKeepsItsLimitAndTimeouts() async throws {
+        typealias Limit = DatabaseConfiguration.ConnectionLimit
         try await TestApp.withApp { app, _ in
-            let sql = try #require(app.db as? any SQLDatabase)
-            let sessions = try await withThrowingTaskGroup(of: Int.self) { group in
-                for _ in 0..<(2 * DatabaseConfiguration.ConnectionLimit.requests) {
-                    group.addTask {
-                        let row = try await sql.raw("SELECT pg_backend_pid() AS pid, pg_sleep(0.5)::text").first()
-                        return try #require(row).decode(column: "pid", as: Int.self)
-                    }
+            let exports = app.grove[StudyService.self].exportDatabases
+            var sessions: Set<Int> = []
+            for (database, limit, timeouts) in [
+                (app.db, Limit.requests, ["5s", "0", "0"]),
+                (exports.preparation, Limit.exports, ["0", "15min", "5min"]),
+                (exports.disclosure, Limit.exportDisclosures, ["0", "15min", "5min"])
+            ] {
+                let sql = try #require(database as? any SQLDatabase)
+                let used = try await Self.sessions(starting: 2 * limit, on: sql)
+                #expect(used.count == limit)
+                #expect(sessions.isDisjoint(with: used))
+                sessions.formUnion(used)
+                for (setting, value) in zip(["lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout"], timeouts) {
+                    let row = try #require(try await sql.raw("SELECT current_setting(\(bind: setting)) AS value").first())
+                    #expect(try row.decode(column: "value", as: String.self) == value, "\(setting)")
                 }
-                return try await group.reduce(into: Set<Int>()) { $0.insert($1) }
             }
-            #expect(sessions.count == DatabaseConfiguration.ConnectionLimit.requests)
         }
     }
 
+    @Test
+    func exportsStayReadableWhilePreparationUsesAllItsConnections() async throws {
+        try await TestApp.withApp(grantorAuthority: FrozenStudyExportTests.live) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let service = app.grove[StudyService.self]
+            try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
+                let id = try await service.createStudyExport(studyID: study, input: Self.request()).id.requireId()
+                let gate = ExportGate()
+                await gate.arm(DatabaseConfiguration.ConnectionLimit.exports)
+                let holders = Task {
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        for _ in 0..<DatabaseConfiguration.ConnectionLimit.exports {
+                            group.addTask {
+                                try await service.exportDatabases.preparation.transaction { _ in await gate.pass() }
+                            }
+                        }
+                        try await group.waitForAll()
+                    }
+                }
+                await gate.waitUntilReached()
+                #expect(try await service.studyExportManifest(studyID: study, id: id).status == .queued)
+                let refusal = await #expect(throws: (any Error).self) { try await service.executeStudyExport(studyID: study, id: id) }
+                #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
+                await gate.open()
+                try await holders.value
+                #expect(try await service.executeStudyExport(studyID: study, id: id).status == .ready)
+            }
+        }
+    }
+
+    /// The hook runs after rendering checked the records, so a lock on their owners would still be held.
     /// One connection for requests shows that the export does not use it.
     @Test
     func renderingLeavesUploadsAndWithdrawalFreeAndPublicationChecksAgain() async throws {
@@ -81,7 +123,7 @@ struct ExportConnectionTests {
             let export = Task {
                 try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
                     let capture = try await service.createStudyExport(studyID: study, input: Self.request())
-                    try await StudyService.$renderTransactionBegan.withValue({ await gate.pass() }) {
+                    try await StudyService.$renderTransactionEnds.withValue({ await gate.pass() }) {
                         _ = try await service.executeStudyExport(studyID: study, id: capture.id.requireId())
                     }
                 }
@@ -100,6 +142,32 @@ struct ExportConnectionTests {
     }
 
     @Test
+    func startingAnExportOnlyClaimsIt() async throws {
+        try await TestApp.withApp(grantorAuthority: FrozenStudyExportTests.live) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            try await StudyDataFixture.accept(fixture, on: app)
+            let study = fixture.studyIDs[0]
+            let service = app.grove[StudyService.self]
+            let id = try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
+                try await service.createStudyExport(studyID: study, input: Self.request()).id.requireId()
+            }
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
+            }
+            let refusal = await #expect(throws: ServerError.self) {
+                try await AuthContext.$current.withValue(FrozenTaskExportTests.exportActor()) {
+                    try await service.executeStudyExport(studyID: study, id: id)
+                }
+            }
+            #expect(refusal?.status == .forbidden)
+            // The check of the records ended the attempt that the start had claimed.
+            let sql = try #require(app.db as? any SQLDatabase)
+            #expect(try await sql.raw("SELECT attempt_id FROM study_export_attempts").all().count == 1)
+            #expect(try await sql.raw("SELECT id FROM study_export_files").all().isEmpty)
+        }
+    }
+
+    @Test
     func eventsRefusedDuringPublicationAreDeliveredAfterwards() async throws {
         let gate = ExportGate()
         try await TestApp.withApp(
@@ -110,15 +178,7 @@ struct ExportConnectionTests {
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             try await Self.withJournal { journal in
                 try await SourceBindingFixture.registerJournal(journal, source: fixture.source, query: Data([1]), receiver: (app, token))
-                let bytes = try LocalPointEventFixture.bytes(source: fixture.source, sequence: 1, recordID: "during-publication")
-                let projection = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-target-selection-only")
-                let checkpoint = try await journal.checkpoint(for: fixture.source.id)
-                let payload = EventDeliveryJournal.Payload(
-                    bytes: bytes,
-                    targets: fixture.targets(for: projection).map { .init(consentID: $0.consentID, outputFullURLs: $0.outputFullURLs) }
-                )
-                let staged = try await journal.stage(from: checkpoint, nextCursor: Data([2]), payloads: [payload])
-                let id = try #require(staged.first)
+                let (id, bytes) = try await Self.stageEvent(journal, fixture: fixture)
                 let transport = ReceiverClientTransport(application: app, token: token)
 
                 try await Self.duringPublication(gate, fixture: fixture, on: app) {
@@ -129,11 +189,16 @@ struct ExportConnectionTests {
                         return
                     }
                     #expect(try await journal.receipt(for: id) == nil)
-                    // A provider worker meets the same lock and repeats its page.
+                    let withdrawal = "\(apiBasePath)/participant/enrollments/\(fixture.enrollmentIDs[0])/withdraw"
+                    try await app.test(.POST, withdrawal, beforeRequest: { $0.bearerAuth(token) }) {
+                        #expect($0.status == .serviceUnavailable)
+                    }
+                    // A provider worker meets the same lock and repeats its page. Batches report the same status for a member.
                     let refusal = await #expect(throws: PSQLError.self) {
                         try await StudyDataFixture.accept(fixture, on: app, sequence: 2, recordID: "from-provider")
                     }
                     #expect(refusal.map(ProviderAttemptFailure.classify) == .transient(notBefore: nil))
+                    #expect(refusal.flatMap(ServerError.busy)?.status == .serviceUnavailable)
                 }
 
                 #expect(try await journal.pendingOmissionIDs().isEmpty)
@@ -179,6 +244,18 @@ struct ExportConnectionTests {
 
 
 extension ExportConnectionTests {
+    private static func sessions(starting count: Int, on sql: any SQLDatabase) async throws -> Set<Int> {
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<count {
+                group.addTask {
+                    let row = try await sql.raw("SELECT pg_backend_pid() AS pid, pg_sleep(0.5)::text").first()
+                    return try #require(row).decode(column: "pid", as: Int.self)
+                }
+            }
+            return try await group.reduce(into: Set<Int>()) { $0.insert($1) }
+        }
+    }
+
     // swiftlint:disable:next discouraged_optional_collection
     private static func request(subjects: [UUID]? = nil) -> Components.Schemas.FrozenExportRequest {
         .init(
@@ -188,6 +265,20 @@ extension ExportConnectionTests {
                 tasksAndQuestionnaires: false, allMeasurements: true, clinicalDocuments: false, subjectIds: subjects?.map(\.uuidString)
             )
         )
+    }
+
+    private static func stageEvent(
+        _ journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture
+    ) async throws -> (id: UUID, bytes: Data) {
+        let bytes = try LocalPointEventFixture.bytes(source: fixture.source, sequence: 1, recordID: "during-publication")
+        let projection = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-target-selection-only")
+        let payload = EventDeliveryJournal.Payload(
+            bytes: bytes,
+            targets: fixture.targets(for: projection).map { .init(consentID: $0.consentID, outputFullURLs: $0.outputFullURLs) }
+        )
+        let checkpoint = try await journal.checkpoint(for: fixture.source.id)
+        let staged = try await journal.stage(from: checkpoint, nextCursor: Data([2]), payloads: [payload])
+        return (try #require(staged.first), bytes)
     }
 
     /// Runs the body while the publication of an export of the participant holds its locks, and requires that it then completes.

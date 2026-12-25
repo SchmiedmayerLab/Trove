@@ -225,7 +225,8 @@ extension TaskExportMember {
         }
     }
 
-    /// The caller holds the owner locks of the export, which include this member's enrollment.
+    /// A disclosure holds the owner locks of the export, which include this member's enrollment. Rendering holds none and
+    /// only locks response artifacts, which are immutable once they are retained.
     func authorize(group: UUID, cache: inout AuthorizationCache, on database: any Database) async throws {
         guard database.inTransaction else { throw ServerError.forbidden }
         if cache.enrollments[enrollment] == nil { cache.enrollments[enrollment] = try await Enrollment.find(enrollment, on: database) }

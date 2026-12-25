@@ -20,19 +20,25 @@ public enum DatabaseConfiguration: Sendable {
 
     /// The connections that one server process can open.
     ///
-    /// A process uses at most 16 + 4 + 1 = 21. Three processes run while production replaces its two, which makes 63 of the 97
-    /// that PostgreSQL offers with its default of 100 and 3 reserved for superusers. The rest serves the database operator,
-    /// the artifact cleanup and administration. Check this sum before changing a limit, the replicas or `max_connections`.
+    /// A process uses at most 16 + 3 + 3 + 1 = 23. Three processes run while production replaces its two, which makes 69 of the 97
+    /// that PostgreSQL offers with its default of 100 and 3 reserved for superusers. The rest serves commands such as the migration,
+    /// the artifact cleanup and the observation drain, and administration. Check this sum before changing a limit, the replicas
+    /// or `max_connections`.
     enum ConnectionLimit {
         /// Requests, uploads and workers.
         static let requests = 16
-        /// Export transactions, which can take minutes and must not use the connections of requests.
-        static let exports = 4
+        /// Creation, rendering and publication of exports. They can take minutes and must not use the connections of requests.
+        static let exports = 3
+        /// Manifests, index pages and downloads of exports, which continue while exports are prepared.
+        static let exportDisclosures = 3
         /// The heartbeat of running exports.
         static let exportLease = 1
+        /// Everything that a command other than `serve` does, one after another.
+        static let command = 2
     }
 
     private static let exportsID = DatabaseID(string: "exports")
+    private static let exportDisclosuresID = DatabaseID(string: "export-disclosures")
     private static let exportLeaseID = DatabaseID(string: "export-lease")
     private static let taskObservationWriterID = DatabaseID(string: "task-observation-writer")
 
@@ -65,7 +71,7 @@ public enum DatabaseConfiguration: Sendable {
         // Dates bind as UTC instants. A DATE column keeps the UTC calendar day only in a UTC session.
         configuration.coreConfiguration.options.additionalStartupParameters.append(("TimeZone", "UTC"))
         var requests = configuration
-        if !app.environment.isDatabaseMigration, !app.environment.isTaskObservationDrain {
+        if app.environment.isServing {
             // An export can lock its participants for longer. The request then fails with 503 and the client repeats it,
             // instead of holding a connection that other requests need.
             requests.coreConfiguration.options.additionalStartupParameters.append(("lock_timeout", "5s"))
@@ -74,19 +80,25 @@ public enum DatabaseConfiguration: Sendable {
             .postgres(configuration: requests, maxConnectionsPerEventLoop: requestConnections), as: .psql, isDefault: true
         )
         var exports = configuration
-        // The longest transaction of an export, including rendering. PostgreSQL closes the connection of an export that is stuck.
-        exports.coreConfiguration.options.additionalStartupParameters.append(("transaction_timeout", "15min"))
-        app.databases.use(
-            .postgres(configuration: exports, maxConnectionsPerEventLoop: ConnectionLimit.exports), as: exportsID, isDefault: false
-        )
+        // An export has no size limit, so its transaction has no time limit. PostgreSQL ends one that stands still: without
+        // a statement for five minutes, or in a single statement for 15 minutes.
+        exports.coreConfiguration.options.additionalStartupParameters += [
+            ("idle_in_transaction_session_timeout", "5min"), ("statement_timeout", "15min")
+        ]
+        for (id, limit) in [(exportsID, ConnectionLimit.exports), (exportDisclosuresID, ConnectionLimit.exportDisclosures)] {
+            app.databases.use(.postgres(configuration: exports, maxConnectionsPerEventLoop: limit), as: id, isDefault: false)
+        }
         app.databases.use(
             .postgres(configuration: configuration, maxConnectionsPerEventLoop: ConnectionLimit.exportLease), as: exportLeaseID, isDefault: false
         )
     }
 
-    /// The pool for export transactions, on the study database's event loop.
-    static func exports(for app: Application, studyDatabase: any Database) throws -> any Database {
-        try database(exportsID, for: app, studyDatabase: studyDatabase)
+    /// The pools for export transactions, on the study database's event loop.
+    static func exports(for app: Application, studyDatabase: any Database) throws -> StudyExportDatabases {
+        try .init(
+            preparation: database(exportsID, for: app, studyDatabase: studyDatabase),
+            disclosure: database(exportDisclosuresID, for: app, studyDatabase: studyDatabase)
+        )
     }
 
     static func exportLeaseHeartbeat(for app: Application, studyDatabase: any Database) throws -> StudyExportExecution {
@@ -156,7 +168,11 @@ public enum DatabaseConfiguration: Sendable {
                 password: Environment.Database.password,
                 bounded: app.environment.isTaskObservationDrain
             )
-            Self.configurePostgres(for: app, configuration: sqlConfig)
+            Self.configurePostgres(
+                for: app,
+                configuration: sqlConfig,
+                requestConnections: app.environment.isServing ? ConnectionLimit.requests : ConnectionLimit.command
+            )
         }
     }
 
