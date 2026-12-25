@@ -698,6 +698,47 @@ def current_replicaset(deployment, replicasets, pods, selected):
     return rs
 
 
+def database_service(name, service):
+    """A Service of the two databases, which the closed site keeps."""
+    return matches(name, r"(trove|keycloak)-db-(r|ro|rw)") and service["spec"]["type"] == "ClusterIP" and not service["spec"].get("externalIPs")
+
+
+def retained_job(name, job, crons):
+    """Argo CD never prunes a hook, the Jobs of a restore stay for a day, and the suspended publisher keeps its last
+    successful and failed Jobs. Such a Job belongs to no controller, or to exactly the publisher's schedule."""
+    meta = job["metadata"]
+    if name in HOOKS and "argocd.argoproj.io/hook" in meta.get("annotations", {}) or (
+            match := re.fullmatch(RESTORE_JOB, name)) and meta.get("generateName") == match[1]:
+        return not meta.get("ownerReferences")
+    return PUBLISHER in crons and owner(job, "CronJob", PUBLISHER, crons[PUBLISHER]["metadata"]["uid"]) and (
+        job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER)
+
+
+def unexpected_database(name):
+    return f"Unexpected database cluster {name}. Inspect and remove it first." if name not in setup.archive_generation.DATABASES else None
+
+
+# What `require_closable` examines, by its kubectl name.
+CLOSABLE = {"clusters.postgresql.cnpg.io": "Cluster", "services": "Service", "deployments": "Deployment", "statefulsets": "StatefulSet",
+            "daemonsets": "DaemonSet", "cronjobs": "CronJob", "jobs": "Job", "pods": "Pod"}
+
+
+def require_closable(apps, objects):
+    """Refuse what would neither end when the site closes nor be accepted in the closed site by `consumers`.
+
+    `objects` holds the objects of the namespace trove by kind and name. Argo CD prunes what an Application lists as its
+    resource. An object with a controller ends with that controller, which is examined itself.
+    """
+    managed = {(item["kind"], item["name"]) for app in apps for item in app.get("status", {}).get("resources") or []
+               if item.get("namespace") == "trove"}
+    for name in objects["Cluster"]:
+        require(not unexpected_database(name), unexpected_database(name))
+    found = [f"{kind} {name}" for kind, items in objects.items() if kind != "Cluster" for name, item in items.items() if not (
+        (kind, name) in managed or any(ref.get("controller") is True for ref in item["metadata"].get("ownerReferences", []))
+        or kind == "Service" and database_service(name, item) or kind == "Job" and retained_job(name, item, objects["CronJob"]))]
+    require(not found, "The closed site would refuse what no Application manages: " + ", ".join(sorted(found)) + ". Inspect and remove it first.")
+
+
 def consumers(e, get, routes, jobs, pods, crons, gate):
     deployments = get("apps/v1", "Deployment", "deployments")
     services = get("v1", "Service", "services")
@@ -767,8 +808,8 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
     settled(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
             and not get("apps/v1", "DaemonSet", "daemonsets") and not get("apps/v1", "ReplicaSet", "replicasets"),
             "Consumer controller or route remains.")
-    settled(all(matches(name, r"(trove|keycloak)-db-(r|ro|rw)") and svc["spec"]["type"] == "ClusterIP"
-                and not svc["spec"].get("externalIPs") for name, svc in services.items()), "Consumer Service remains.")
+    for name, service in services.items():
+        settled(database_service(name, service), f"Consumer Service remains: {name}.")
     backup = "trove-artifact-backup"
     settled(crons.keys() <= {backup, PUBLISHER}, "Unexpected scheduled consumer.")
 
@@ -784,16 +825,10 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
         backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
         require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
         check_infrastructure(backup_pod)
-    # Argo CD never prunes a hook, the Jobs of a restore stay for a day, and the suspended publisher keeps its last
-    # successful and failed Jobs. Two checks: the Job belongs to no controller, or to exactly the publisher's schedule, and
-    # has a final condition without an active or terminating Pod, and each of its Pods has finished.
+    # A retained Job has a final condition without an active or terminating Pod, and each of its Pods has finished.
     for name, job in list(jobs.items()):
         meta, status = job["metadata"], job.get("status", {})
-        known = (name in HOOKS and "argocd.argoproj.io/hook" in meta.get("annotations", {})
-                 or (match := re.fullmatch(RESTORE_JOB, name)) and meta.get("generateName") == match[1])
-        scheduled = PUBLISHER in crons and owner(job, "CronJob", PUBLISHER, crons[PUBLISHER]["metadata"]["uid"]) and (
-            job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER)
-        if (known and not meta.get("ownerReferences") or scheduled) and not status.get("active") and not status.get("terminating") and any(
+        if retained_job(name, job, crons) and not status.get("active") and not status.get("terminating") and any(
                 c["type"] in ("Complete", "Failed") and c["status"] == "True" for c in status.get("conditions", [])):
             jobs = {key: other for key, other in jobs.items() if key != name}
             pods = {key: pod for key, pod in pods.items() if not (
@@ -802,14 +837,14 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
     # disappear after an apply, such as the last run of the publisher or the Job that initializes a new database.
     for name, job in jobs.items():
         settled(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
-                job["spec"]["template"]["spec"]["serviceAccountName"] == backup, "Unexpected Job remains.")
+                job["spec"]["template"]["spec"]["serviceAccountName"] == backup, f"Unexpected Job remains: {name}.")
         check_infrastructure(job["spec"]["template"]["spec"])
-    for pod in pods.values():
+    for name, pod in pods.items():
         account = pod["spec"].get("serviceAccountName")
-        settled((account == backup and any(owner(pod, "Job", name, job["metadata"]["uid"]) for name, job in jobs.items()))
+        settled((account == backup and any(owner(pod, "Job", key, job["metadata"]["uid"]) for key, job in jobs.items()))
                 or (account in ("trove-db", "keycloak-db") and pod["metadata"]["labels"]["cnpg.io/cluster"] == account
                     and any(ref["kind"] == "Cluster" and ref["name"] == account and ref.get("controller") is True
-                            for ref in pod["metadata"].get("ownerReferences", []))), "Unexpected consumer Pod remains.")
+                            for ref in pod["metadata"].get("ownerReferences", []))), f"Unexpected consumer Pod remains: {name}.")
         check_infrastructure(pod["spec"])
     return {}, {}
 
@@ -1094,9 +1129,9 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
     if operator.e.data["recovery_policy"]["mode"] == "bounded":
         generation = operator.e.data["site"].get("archive_generation")
         for name, cluster in custom("postgresql.cnpg.io/v1", "Cluster", "clusters").items():
-            require(name in setup.archive_generation.DATABASES and
-                    setup.encode(cluster["spec"].get("plugins")) == setup.encode(setup.archive_generation.plugins(generation, name)),
-                    "Existing database archive target differs from the applied generation.")
+            require(not unexpected_database(name), unexpected_database(name))
+            require(setup.encode(cluster["spec"].get("plugins")) == setup.encode(setup.archive_generation.plugins(generation, name)),
+                    f"The archive target of the database {name} differs from the applied generation.")
     if staged:
         settled({"ingressroutes.traefik.io", "certificates.cert-manager.io"} <= crds.keys(),
                 "Candidate ingress or issuance API is missing.")

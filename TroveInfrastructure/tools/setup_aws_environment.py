@@ -520,16 +520,23 @@ class Environment:
     def earlier_site_values(self):
         return self.work / "earlier-site-values.json"
 
-    def remember_site_values(self, plan):
-        """Keep the site values that the root still shows if the apply of this cluster plan ends before it changes the root."""
+    @property
+    def last_cluster_apply(self):
+        return self.ledger() / "last-cluster-apply"
+
+    def begin_cluster_apply(self, plan, record_id=None):
+        """Keep the approval of this apply, and the site values that the root still shows if it ends before it changes the root."""
+        def replace(path, value):
+            temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+            exclusive_file(temporary, encode(value))
+            os.replace(temporary, path)
+
+        replace(self.last_cluster_apply, {"record_id": record_id})
         before, _ = site_values_change(plan)
-        if before is None:
-            return
-        path = self.earlier_site_values
-        known = json.loads(path.read_bytes()) if path.exists() else []
-        temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
-        exclusive_file(temporary, encode(([item for item in known if item != before] + [before])[-8:]))
-        os.replace(temporary, path)
+        if before is not None:
+            path = self.earlier_site_values
+            known = json.loads(path.read_bytes()) if path.exists() else []
+            replace(path, ([item for item in known if item != before] + [before])[-8:])
 
     def oidc_registration(self):
         identity = self.data["site"]["identity_provider"]
@@ -1000,7 +1007,7 @@ def tofu_reasons(diagnostic):
     if lock:
         reasons.append("An interrupted OpenTofu run can leave its lock. When no other operation runs, remove exactly this lock "
                        "with tofu force-unlock. It is never removed automatically.")
-    return reasons[:20]
+    return reasons if len(reasons) <= 20 else reasons[:19] + reasons[-1:]
 
 
 def site_values_change(plan):
@@ -2446,6 +2453,9 @@ class Setup:
         The state can then name site values that the root does not have. A new plan of the stage refuses that, because the
         live root contradicts the state. The approval still covers what is left of its own changes.
         """
+        last = self.e.last_cluster_apply
+        require(last.is_file() and read_object(last.read_bytes())["record_id"] == metadata["record_id"],
+                "Another apply of the cluster followed this approval; plan again.")
         kubeconfig = self.kubeconfig(self.outputs())
         self.stage_requirements(stage, kubeconfig)
         binding, approved = self.stage_binding(stage, kubeconfig), metadata["prerequisites"]
@@ -2472,7 +2482,7 @@ class Setup:
         require(all(change in known for change in changes) and
                 all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()),
                 "What is left differs from the approved changes; plan again.")
-        self.e.remember_site_values(document)
+        self.e.begin_cluster_apply(document, metadata["record_id"])
         self.c.verified_tofu("aws-cluster", "apply", plan, receipt_sha256=sha(plan.with_suffix(".tfplan.trove-receipt").read_bytes()),
                              open_public_access=self.opens(stage))
         self.record_applied(metadata, sha((record / "approval.json").read_bytes()), kubeconfig)
@@ -2547,7 +2557,7 @@ class Setup:
                 require(self.reviewed_archive(document, record, restore=True) == metadata["archive_sha256"],
                         "Reviewed archive changed immediately before apply.")
             if root == "aws-cluster":
-                self.e.remember_site_values(document)
+                self.e.begin_cluster_apply(document, metadata["record_id"])
             self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"], open_public_access=self.opens(stage))
             if stage in ("infrastructure", "refresh"):
                 self.outputs(refreshed=stage == "refresh")

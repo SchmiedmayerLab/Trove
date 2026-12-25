@@ -473,7 +473,9 @@ stages; when a long run outlasts it, end the run and resume with `run --from-sta
 OpenTofu applies the new site values before it changes the root Application. When an apply of `certificate-issuance` or
 `cluster` ends in between, the root still shows the earlier values. The repeated command then plans what is left, applies
 it only if every change belongs to the approved ones, and completes the stage. For this comparison the operator directory
-keeps the site values of the last applies in `earlier-site-values.json`. Without that file such a plan is refused.
+keeps the site values of the last applies in `earlier-site-values.json`. Without that file such a plan is refused. Until the
+interrupted `cluster` stage that opens public access has completed, the opening can only be finished, and closing the site
+comes after it.
 
 A failed OpenTofu run reports its error without source excerpts. An interrupted one can leave its state lock, and the next
 run then names the identifier of the lock. Confirm that no other operation runs, and remove exactly that lock from
@@ -1689,7 +1691,7 @@ python3 tools/run_aws_procedure.py "$SITE" reset
 
 The command derives the generation, the digests, the certificate values and the activation record, and writes the [descriptor](#operator-environment-setup) and the variable files. It asks for three approvals. At a terminal it waits for the hash of each. Without one it prints the review, the hash and the next command, and ends with status 3; continue with `--approve SHA256`.
 
-1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications, the runs of the certificate publisher and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
+1. **Start**, after a preflight that changes nothing. The preflight checks the candidate, the sources, the credentials, the registered certificate, the Applications, the runs of the certificate publisher and the backup schedules, and plans the closed site. It refuses a site that a daily backup, a renewal of the certificate or another configuration change would disturb, and it names every other database cluster, workload or Service in the namespace that would not end with the site. The command then records the new generation in the infrastructure outputs and takes the inventory. The site stays online.
 2. **Deletion** of what the inventory lists: the Trove database, the live artifacts and the platform credentials with their ARNs and version identifiers. The command repeats the checks of the preflight directly before it deletes anything. An inventory that has changed since its approval needs another one. The site goes offline with the deletion. The command then closes the site for the new candidate, issues from the registered certificate, opens the site internally, starts the base backups, runs `reconcile` and `verify`, and confirms a run of the certificate publisher.
 3. **Public access**, the approval of the last `cluster` stage. The command then checks that the site serves the candidate.
 

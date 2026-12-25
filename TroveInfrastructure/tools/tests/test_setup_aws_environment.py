@@ -1624,6 +1624,10 @@ class SetupTests(unittest.TestCase):
             for hidden in ("hunter2", "someone", "line 5"):
                 self.assertNotIn(hidden, shown)
         self.assertEqual(operator.tofu_reasons("Plan: 1 to change.\n"), [])
+        # A long report keeps the hint about the lock.
+        reasons = operator.tofu_reasons(plain + "detail\n" * 40)
+        self.assertEqual(len(reasons), 20)
+        self.assertIn("never removed automatically", reasons[-1])
 
     def test_the_verifier_receives_the_site_values_before_the_last_cluster_applies(self):
         def change(before, after):
@@ -1634,11 +1638,11 @@ class SetupTests(unittest.TestCase):
         commands = operator.Commands.__new__(operator.Commands)
         commands.environment, commands.env = self.environment, {}
         with patch.object(commands, "run") as run:
-            self.environment.remember_site_values(change(None, {"n": 0}))
+            self.environment.begin_cluster_apply(change(None, {"n": 0}))
             commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan")
             self.assertNotIn("--earlier-site-values", run.call_args.args)
             for before, after in ((0, 1), (1, 2), (2, 2), (0, 1), *((index, index) for index in range(3, 9))):
-                self.environment.remember_site_values(change({"n": before}, {"n": after}))
+                self.environment.begin_cluster_apply(change({"n": before}, {"n": after}))
             path = self.environment.earlier_site_values
             self.assertEqual([item["n"] for item in json.loads(path.read_bytes())], [2, 0, 3, 4, 5, 6, 7, 8])
             self.assertEqual(path.stat().st_mode & 0o077, 0)

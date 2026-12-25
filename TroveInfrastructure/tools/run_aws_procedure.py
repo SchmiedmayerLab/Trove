@@ -272,8 +272,7 @@ class Session:
         environment = copy.copy(self.e)
         environment.data = self.e.data | {"site": self.e.data["site"] | {"archive_generation": generation}}
         require_cluster_change(environment, "closed", changes, setup.site_value_changes(document))
-        self.e.remember_site_values(document)
-        return plan, any(item["section"] == "resource_changes" and item["actions"] == ["update"] for item in changes)
+        return plan, document, any(item["section"] == "resource_changes" and item["actions"] == ["update"] for item in changes)
 
     def backups_due(self):
         """The daily backups that start within the expected outage, or None."""
@@ -326,7 +325,7 @@ class Session:
         observer.custody(self.s, "candidate-staging", "prepare")
         self.credentials()
         self.applications()
-        self.publications()
+        self.workloads()
         self.require_no_backup_due()
         infrastructure = self.p.directory / "preflight-aws"
         try:
@@ -376,11 +375,14 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         require(not self.e.configured_external or self.c.external_credentials(apply=False),
                 "Run the external-credentials stage of setup_aws_environment.py first.")
 
-    def publications(self):
-        """The schedule keeps a failed run, and the internal stage would refuse it."""
-        jobs, pods = ({item["metadata"]["name"]: item for item in self.get(kind, "--namespace", "trove")["items"]} for kind in ("jobs", "pods"))
+    def workloads(self):
+        """The closed site and the later stages accept what runs next to the site."""
+        objects = {kind: {item["metadata"]["name"]: item for item in self.get(plural, "--namespace", "trove")["items"]}
+                   for plural, kind in observer.CLOSABLE.items()}
+        observer.require_closable(self.get("applications", "--namespace", "argocd")["items"], objects)
         try:
-            observer.finished_publications(jobs, pods)
+            # The schedule keeps a failed run, and the internal stage would refuse it.
+            observer.finished_publications(objects["Job"], objects["Pod"])
         except setup.Publishing:
             # It ends by itself, long before the site closes.
             pass
@@ -393,7 +395,7 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         self.credentials()
         if not offline:
             self.applications()
-        self.publications()
+        self.workloads()
         self.require_no_backup_due()
         with tempfile.TemporaryDirectory(dir=self.p.directory) as directory:
             # The verifier would refuse this plan, because the infrastructure names the new generation already and the
@@ -463,8 +465,9 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
 
     def closed(self):
         self.s.candidate_matches(self.s.live_root(self.kubeconfig))
-        plan, changed = self.closing_plan(self.record("closed"), self.p.state["archive_generation"])
+        plan, document, changed = self.closing_plan(self.record("closed"), self.p.state["archive_generation"])
         if changed:
+            self.e.begin_cluster_apply(document)
             self.apply("aws-cluster", plan, close_public_access=True)
         else:
             self.s.restart_given_up_syncs(self.kubeconfig)

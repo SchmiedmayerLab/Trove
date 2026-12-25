@@ -784,8 +784,58 @@ class RuntimeTests(unittest.TestCase):
             lambda: self.objects["jobs"].remove(initializing))
         self.assertIsNone(refusal, output)
         self.assertEqual([line.partition(" s: ")[2] for line in output.splitlines()], [
-            "A certificate publication is running.", "Consumer controller or route remains.", "Consumer Service remains.",
-            "Unexpected scheduled consumer.", "Unexpected Job remains.", "Unexpected Job remains."])
+            "A certificate publication is running.", "Consumer controller or route remains.", "Consumer Service remains: traefik.",
+            "Unexpected scheduled consumer.", "Unexpected Job remains: trove-certificate-publisher-1.",
+            "Unexpected Job remains: trove-db-1-initdb."])
+
+    def test_what_blocks_the_closed_site_is_refused_and_named_before_it_closes(self):
+        """`require_closable` and the closed site use the same rules."""
+        self.retained_site(False)
+        self.publisher_job(1)
+        self.publisher_job(2, failed=True)
+        cron, = self.objects["cronjobs"]
+
+        def named(*items):
+            return {value["metadata"]["name"]: value for value in items}
+
+        def owned(name, kind, parent):
+            value = item(name, spec={"template": {"spec": {"containers": []}}})
+            value["metadata"]["ownerReferences"] = [{"controller": True, "kind": kind, "name": parent, "uid": JOB_UID}]
+            return value
+
+        hook = item("keycloak-config-cli", spec={})
+        hook["metadata"]["annotations"] = {"argocd.argoproj.io/hook": "Sync"}
+        restore = item("trove-restore-reconcile-bcdfg", spec={})
+        restore["metadata"]["generateName"] = "trove-restore-reconcile-"
+        healthy = {
+            "Cluster": named(item("trove-db"), item("keycloak-db")),
+            "Service": named(item("trove-db-rw", spec={"type": "ClusterIP"}), item("traefik", spec={"type": "LoadBalancer"}), item("keycloak")),
+            "Deployment": named(item("trove-server"), item("traefik")), "StatefulSet": {}, "DaemonSet": {},
+            "CronJob": named(cron, item("trove-artifact-backup"), item("trove-artifact-cleanup")),
+            "Job": named(*self.objects["jobs"], hook, restore, owned("trove-artifact-backup-1", "CronJob", "trove-artifact-backup"),
+                         owned("trove-artifact-cleanup-1", "CronJob", "trove-artifact-cleanup")),
+            "Pod": named(*self.objects["pods"], owned("trove-server-1", "ReplicaSet", "trove-server"), owned("trove-db-1", "Cluster", "trove-db"))}
+        managed = [("Service", "keycloak"), ("Deployment", "trove-server"), ("CronJob", runtime.PUBLISHER), ("CronJob", "trove-artifact-backup"),
+                   ("CronJob", "trove-artifact-cleanup")]
+        apps = [{"status": {"resources": [{"kind": kind, "name": name, "namespace": "trove"} for kind, name in pairs]}}
+                for pairs in (managed, [("Service", "traefik"), ("Deployment", "traefik")])] + [{}]
+        runtime.require_closable(apps, healthy)
+        self.objects["customresourcedefinitions"].append(item("clusters.postgresql.cnpg.io", None))
+        finished = {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}
+        for kind, plural, extra in (
+                ("Cluster", "clusters", item("trove-db-side", spec={})), ("Service", "services", item("mine", spec={"type": "ClusterIP"})),
+                ("Job", "jobs", item("manual-check", spec={"template": {"spec": {"containers": []}}}, status=finished)),
+                ("Pod", "pods", item("debug", spec={"containers": []}, status={"phase": "Succeeded"}))):
+            name = extra["metadata"]["name"]
+            with self.subTest(kind=kind), patch.dict(self.objects, {plural: [*self.objects.get(plural, []), extra]}):
+                with self.assertRaisesRegex(setup.Stop, name):
+                    self.observe("candidate-staging", "verify")
+                with self.assertRaisesRegex(setup.Stop, name):
+                    runtime.require_closable(apps, healthy | {kind: healthy[kind] | {name: extra}})
+        # The same name in another namespace manages nothing here.
+        other = [{"status": {"resources": [dict(value, namespace="other") for value in apps[0]["status"]["resources"]]}}, apps[1]]
+        with self.assertRaisesRegex(setup.Stop, "CronJob trove-artifact-backup, .*Service keycloak"):
+            runtime.require_closable(other, healthy)
 
     def test_an_internal_site_waits_for_the_first_publication_of_the_candidate(self):
         self.internal_runtime()
@@ -2330,6 +2380,11 @@ class CompletionTests(unittest.TestCase):
             self.assertRegex(self.repeat(record)[1], "differs from the approved changes; plan again")
             self.fake.current_plan["resource_changes"].remove(extra)
         self.assertEqual(len(self.applies), 1)
+        # Another apply of the cluster replaces an unfinished approval.
+        own = self.e.last_cluster_apply.read_bytes()
+        self.e.begin_cluster_apply({}, "d" * 32)
+        self.assertRegex(self.repeat(record)[1], "Another apply of the cluster followed this approval; plan again")
+        self.e.last_cluster_apply.write_bytes(own)
         self.assertIsNone(self.repeat(record)[1])
 
     def test_a_restart_reads_an_application_again_that_changed(self):

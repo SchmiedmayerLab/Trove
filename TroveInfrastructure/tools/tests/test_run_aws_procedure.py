@@ -178,6 +178,8 @@ class World:
             assert root["spec"]["syncPolicy"].get("automated")
             site, source = state["site"], root["spec"]["source"]
             root["status"] = {"operationState": {"phase": "Succeeded", "syncResult": {"source": copy.deepcopy(source)}}}
+            state["apps"]["infrastructure"].setdefault("status", {})["resources"] = [
+                {"kind": "CronJob", "name": name, "namespace": "trove"} for name in (procedure.PUBLISHER, "trove-artifact-backup")]
             for app in state["apps"].values():
                 app.setdefault("status", {}).update(sync={"status": "Synced"}, health={"status": "Healthy"})
             for name in ("infrastructure", "apps"):
@@ -357,6 +359,11 @@ class Commands(setups.FakeCommands):
                 ("get certificaterequests", {"items": state["requests"]}), ("get jobs", {"items": [job for job, _ in state["publications"]]}),
                 ("get pods", {"items": [pod for _, pod in state["publications"]]}),
                 ("get scheduledbackups", state["backup_lists"]["scheduledbackups.postgresql.cnpg.io"]),
+                ("get clusters.postgresql.cnpg.io --namespace", {"items": [
+                    item for item in (state["cluster"], state["keycloak_cluster"], *state.get("side_clusters", [])) if item]}),
+                ("get cronjobs", {"items": [state["cronjob"] | {"metadata": {"name": "trove-artifact-backup"}}, {"metadata": {
+                    "name": procedure.PUBLISHER, "uid": runtimes.POD_UID}}]}),
+                *((f"get {kind} ", {"items": state.get(kind, [])}) for kind in ("services", "deployments", "statefulsets", "daemonsets")),
                 ("get cronjob", state["cronjob"]), ("get clusters.postgresql.cnpg.io/trove-db", state["cluster"] or {}),
                 ("get applications", {"items": list(state["apps"].values())}), ("application root-aws", state["apps"]["root-aws"])):
             if pattern in joined:
@@ -676,7 +683,9 @@ class ProcedureTests(unittest.TestCase):
                 ({"renewal": "2026-01-06T06:00:00Z"}, "renews the certificate"),
                 (app({"health": {"status": "Degraded"}}), "The Application apps is Synced and Degraded"),
                 (app({"sync": {"status": "OutOfSync"}}), "The Application apps is OutOfSync and Healthy"),
-                ({"publications": [publication("publisher-90", PREVIOUS_IMAGE, failed=True)]}, "publisher-90 failed")):
+                ({"publications": [publication("publisher-90", PREVIOUS_IMAGE, failed=True)]}, "publisher-90 failed"),
+                ({"side_clusters": [database("trove-db-side", FIRST, "side")]}, "Unexpected database cluster trove-db-side"),
+                ({"services": [{"metadata": {"name": "mine"}, "spec": {"type": "ClusterIP"}}]}, "Service mine")):
             with self.subTest(message=message):
                 self.world.save(original | change)
                 with self.assertRaisesRegex(operator.Stop, message):
@@ -766,6 +775,9 @@ class ProcedureTests(unittest.TestCase):
                 (changed(apps={**original["apps"], "infrastructure": resets.application("infrastructure", automated=False)}), NOON, "sync of infrastructure is off"),
                 (changed(apps={**original["apps"], "apps": resets.application("apps", running=True)}), NOON, "running sync of apps"),
                 (changed(configmap=None), NOON, "the site is closed"),
+                (changed(side_clusters=[database("trove-db-side", FIRST, "side")]), NOON, "Unexpected database cluster trove-db-side"),
+                (changed(publications=[[{"metadata": {"name": "manual-check"}, "spec": {"template": {"spec": {}}}}, publication(
+                    "publisher-1", PREVIOUS_IMAGE)[1]]]), NOON, "Job manual-check"),
                 (changed(outputs=original["outputs"] | {"archive_generation": "another"}), NOON, "another archive generation")):
             with self.subTest(message=message):
                 self.world.save(state)
