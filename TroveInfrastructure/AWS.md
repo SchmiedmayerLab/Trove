@@ -1653,8 +1653,13 @@ It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`,
 | `staging` | Prereleases and versions below 1.0.0 | `0.*.*`, `1.*.*-*` |
 | `production` | Stable versions from 1.0.0 | `1.*.*` |
 
+The pattern `1.*.*` also admits prerelease tags such as `1.2.0-beta.1`; the Release workflow deploys them only to `staging`.
 A later major version needs its own policies.
-A tag ruleset for `*.*.*` restricts the creation, update and deletion of release tags, so only its bypass actors can create or move one.
+
+Protect release tags with two tag rulesets for `*.*.*`:
+
+- One restricts creation. Its bypass actors are the people who may create a release.
+- One prohibits update and deletion and has no bypass actors, so a release tag never changes.
 
 ### Deployment Function
 
