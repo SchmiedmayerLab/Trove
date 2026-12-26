@@ -519,7 +519,7 @@ Completed keyrings are preserved or verified against retained custody.
 | Stage | Operation |
 | --- | --- |
 | `infrastructure` | Plans the AWS infrastructure, then applies the reviewed plan. |
-| `refresh` | Plans and applies refresh-only to record the EKS API and endpoint addresses. |
+| `refresh` | Plans and applies refresh-only to record the endpoint addresses and what AWS reports for the new resources. |
 | `credentials` | Keeps existing values and initializes only approved empty containers after independent certificate store registration and verified fresh or retained identity custody. |
 | `external-credentials` | The [standalone command](tools/sync_aws_external_credentials.py) only compares values. Use this setup stage to check complete version history and approve initialization of empty or verified staged credentials. Skip this stage if no external providers are configured. |
 | `argocd` | Installs the Argo CD Helm release and establishes the reviewed initial revision in its immutable Terraform data resource. |
@@ -753,6 +753,7 @@ Every other component in the cluster is an Argo CD Application or a resource in 
 - Use Amazon VPC CNI for pod networking and Calico in policy-only mode for Kubernetes NetworkPolicy enforcement.
   The Traefik and dashboard Services translate Service ports to different container ports, outside the native VPC CNI policy engine's supported configuration.
   Follow the Calico installation guidance for pod IP annotation and keep native VPC CNI policy enforcement disabled.
+  EKS can replace the private addresses of its API at any time. The [Calico policy `allow-kubernetes-api-egress`](infrastructure/aws/api-egress.yaml) therefore admits the Service `kubernetes` in `default` instead of addresses, for the database pods, Traefik and the certificate publisher. Calico follows the Service's endpoints, and no other pod in `trove` may connect to them. [Calico service rules](https://docs.tigera.io/calico/latest/network-policy/policy-rules/service-policy) and [EKS network interfaces](https://docs.aws.amazon.com/eks/latest/userguide/network-reqs.html).
   Use node security groups for these workloads. [EKS native policy considerations](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html#cni-network-policy-considerations), [EKS alternate network policy support](https://docs.aws.amazon.com/eks/latest/userguide/alternate-cni-plugins.html), and [Calico policy-only setup for EKS](https://docs.tigera.io/calico/latest/getting-started/kubernetes/managed-public-cloud/eks/).
 - Install the EBS CSI driver and provide a `trove-ebs` StorageClass backed by `ebs.csi.aws.com` with encrypted gp3 volumes, `WaitForFirstConsumer` and reclaim policy `Retain`.
   Both database claims use this class.
@@ -767,7 +768,7 @@ Every other component in the cluster is an Argo CD Application or a resource in 
   For S3, enable private DNS for in-VPC traffic by clearing the inbound-Resolver-only setting.
   Confirm that both the regional S3 service name and the bucket host used by the SDK resolve to the endpoint IPs.
   The External Secrets controller also needs regional STS and Secrets Manager access, which can use their private endpoints.
-  Update the exact IP allowlists if endpoint addresses change. [S3 private DNS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html), [STS VPC endpoints](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sts_vpc_endpoint_create.html), and [Secrets Manager VPC endpoints](https://docs.aws.amazon.com/secretsmanager/latest/userguide/vpc-endpoint-overview.html).
+  An interface endpoint [keeps its addresses](https://docs.aws.amazon.com/vpc/latest/privatelink/create-interface-endpoint.html) for its lifetime. When an endpoint is created again, plan and apply both configurations, which writes the new addresses into the NetworkPolicies. [S3 private DNS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/privatelink-interface-endpoints.html), [STS VPC endpoints](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sts_vpc_endpoint_create.html), and [Secrets Manager VPC endpoints](https://docs.aws.amazon.com/secretsmanager/latest/userguide/vpc-endpoint-overview.html).
 
 ## Identity and Storage
 
@@ -1966,7 +1967,7 @@ validator=$(kubectl get pod -n trove -l app=trove-fhir-validator -o jsonpath='{.
 balancers=($(output -json load_balancer_addresses | jq -r '.[] + ":443"'))
 endpoints=($(output -json storage_endpoint_ips | jq -r '.[] + ":443"'))
 targets=("$validator:8443" trove-fhir-validator.trove.svc:8443 trove-db-rw.trove.svc:5432 keycloak-db-rw.trove.svc:5432
-  keycloak.trove.svc:8443 trove-server-service.trove.svc:8080 "${balancers[@]}" "${endpoints[@]}" example.com:443)
+  keycloak.trove.svc:8443 trove-server-service.trove.svc:8080 kubernetes.default.svc:443 "${balancers[@]}" "${endpoints[@]}" example.com:443)
 for pod in default/trove-network-check-outside trove/trove-network-check-unlisted trove/trove-network-check-server-label; do
   echo "$pod"
   kubectl exec -i -n "${pod%/*}" "${pod#*/}" -- sh -s -- "${targets[@]}" < ../../tools/platform-check/probe.sh
@@ -1981,6 +1982,7 @@ kubectl exec -n trove trove-network-check-unlisted -- nslookup trove-db-rw.trove
 | `keycloak-db-rw`, port 5432 | blocked | blocked | blocked |
 | `keycloak`, port 8443 | blocked | blocked | blocked |
 | `trove-server-service`, port 8080 | blocked | blocked | blocked |
+| `kubernetes` in `default`, port 443 | not restricted | blocked | blocked |
 | Load balancer addresses, port 443 | not restricted | blocked | connected |
 | Storage endpoint addresses, port 443 | not restricted | blocked | connected |
 | `example.com`, port 443 | not restricted | blocked | connected with an [inference provider](#inference-provider) on port 443 without `egress_cidrs`, otherwise blocked |
@@ -2206,7 +2208,7 @@ For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_dat
 
    The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the registration lock and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
 
-5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a value that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The operator refuses the generation that the removed runtime had last applied. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the new private API addresses and the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
+5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a value that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The operator refuses the generation that the removed runtime had last applied. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
 
    ```bash
    infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-on.tfplan"

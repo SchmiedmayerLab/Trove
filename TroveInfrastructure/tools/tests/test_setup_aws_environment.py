@@ -167,7 +167,7 @@ class FakeCommands:
                        "certificate_publisher_role_arn": ROLE_ARN, "certificate_publisher_role_id": ROLE_ID,
                        "runtime_enabled": True, "runtime_access_fenced": False,
                        "cluster_endpoint": "https://api.example.test",
-                       "kubernetes_api_private_ips": ["192.0.2.2"], "storage_endpoint_ips": ["192.0.2.3"],
+                       "storage_endpoint_ips": ["192.0.2.3"],
                        "secrets_manager_endpoint_ips": ["192.0.2.4"],
                        "session_manager_instance_id": "i-test" if environment.private_api else None}
 
@@ -509,7 +509,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--raw=/readyz", next(call for call in self.c.calls[apply_index + 1:] if call[0] == "kubectl"))
 
     def test_requires_refreshed_outputs(self):
-        self.c.values["kubernetes_api_private_ips"] = []
+        self.c.values["storage_endpoint_ips"] = []
         with self.assertRaisesRegex(operator.Stop, "Refresh infrastructure outputs"):
             self.setup.plan("argocd", self.record)
 

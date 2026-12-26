@@ -44,8 +44,6 @@ override_data {
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
       load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
-      kubernetes_service_ip             = "172.20.0.1"
-      kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
       sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
       secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]

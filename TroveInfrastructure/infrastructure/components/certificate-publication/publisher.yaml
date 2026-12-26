@@ -70,9 +70,7 @@ spec:
       app: trove-certificate-publisher
   policyTypes: [Egress]
   egress:
-    # Kubernetes API, regional STS and Secrets Manager private endpoints.
-    - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
-      ports: [{protocol: TCP, port: 443}]
+    # Regional STS and Secrets Manager private endpoints. ../../aws/api-egress.yaml admits the Kubernetes API.
     - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
       ports: [{protocol: TCP, port: 443}]
     - to: [{ipBlock: {cidr: 192.0.2.1/32}}]

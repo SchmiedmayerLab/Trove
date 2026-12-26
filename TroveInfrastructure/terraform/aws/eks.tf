@@ -295,28 +295,3 @@ resource "aws_eks_addon" "after_nodes" {
 
   depends_on = [aws_eks_node_group.this]
 }
-
-# EKS places its private API interfaces in the cluster subnets and may
-# replace them. The lookup uses only known values, so the addresses appear
-# from the first plan after the cluster exists.
-data "aws_network_interfaces" "api" {
-  filter {
-    name   = "description"
-    values = ["Amazon EKS ${local.name}"]
-  }
-
-  filter {
-    name   = "status"
-    values = ["in-use"]
-  }
-
-  lifecycle {
-    enabled = var.runtime_enabled
-  }
-}
-
-data "aws_network_interface" "api" {
-  for_each = var.runtime_enabled ? toset(data.aws_network_interfaces.api.ids) : toset([])
-
-  id = each.key
-}
