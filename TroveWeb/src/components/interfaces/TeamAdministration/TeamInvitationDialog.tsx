@@ -55,7 +55,7 @@ export const TeamInvitationDialog = ({
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="max-w-md"
+        className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto wrap-anywhere"
         onEscapeKeyDown={(event) => {
           // The dialog sees Escape first; with the suggestion list open, Escape closes only the list, which the
           // identity field does, and a second Escape closes the dialog.

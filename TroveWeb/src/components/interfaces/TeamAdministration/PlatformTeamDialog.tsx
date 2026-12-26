@@ -34,7 +34,7 @@ export const PlatformTeamDialog = () => {
           Create team
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto wrap-anywhere">
         {open && <CreateTeamForm />}
       </DialogContent>
     </Dialog>

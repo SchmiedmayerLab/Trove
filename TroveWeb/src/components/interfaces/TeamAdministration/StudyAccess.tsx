@@ -87,7 +87,7 @@ export const StudyAccess = ({ groupId, teamRole }: StudyAccessProps) => {
         <Label htmlFor={`${id}-study`}>Study</Label>
         <select
           id={`${id}-study`}
-          className="border-border bg-bg text-text rounded-md border px-3 py-2 text-sm"
+          className="border-border bg-bg text-text w-full min-w-0 rounded-md border px-3 py-2 text-sm"
           value={study.id}
           onChange={(event) => setSelected(event.target.value)}
         >
