@@ -978,7 +978,7 @@ class ScriptTest(unittest.TestCase):
                 target.write_bytes(path.read_bytes())
                 target.chmod(path.stat().st_mode)
         self.certificate = self.work / "certificate.pem"
-        self.environment = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
+        self.environment = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "TROVE_"))}
         self.environment.update(PATH=f"{self.work}/bin:{os.environ['PATH']}", KEYCHAIN=f"{self.work}/keychain",
                                 RUN=f"{self.work}/run", TMPDIR=f"{self.work}/tmp")
         located = subprocess.run(["bash", "-c", "command -v security aws"], env=self.environment, capture_output=True, text=True)
@@ -1104,7 +1104,8 @@ class ScriptTest(unittest.TestCase):
                     del returned[-1]["ThresholdType"]
                     absolute = dict(selector, ThresholdType="ABSOLUTE_VALUE")
                     respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(absolute)}",
-                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"})
+                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"}
+                            if len(returned) % 2 else {})  # AWS Budgets gives both answers
                 respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(selector)}", {"Subscribers": n["Subscribers"]})
             respond(f"budgets describe-notifications-for-budget {args}", {"Notifications": returned})
         function = f"arn:aws:lambda:{REGIONAL}function:{prefix}-spend-limit"

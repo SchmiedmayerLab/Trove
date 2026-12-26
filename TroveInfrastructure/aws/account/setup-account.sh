@@ -254,8 +254,10 @@ def require(condition, label):
 def read(label, *args, notification_not_found=False):
     # Keep raw responses and CLI errors out of the verification report.
     result = subprocess.run(["aws", *args, "--output", "json"], capture_output=True, text=True)
-    if notification_not_found and result.returncode != 0 and re.search(
-            r"\(NotFoundException\) when calling the DescribeSubscribersForNotification operation:", result.stderr):
+    # AWS Budgets reports a missing notification as an error or as an empty
+    # response, for which the CLI prints nothing.
+    if notification_not_found and (not result.stdout.strip() if result.returncode == 0 else re.search(
+            r"\(NotFoundException\) when calling the DescribeSubscribersForNotification operation:", result.stderr)):
         return {"Subscribers": []}
     require(result.returncode == 0, f"{label} could not be read")
     try:
