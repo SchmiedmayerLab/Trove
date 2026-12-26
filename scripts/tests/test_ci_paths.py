@@ -237,6 +237,11 @@ class CIPathTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected("TroveInfrastructure/tools/" + path), {"server", "infrastructure"})
 
+    def test_database_operator_client_selects_the_postgres_job(self) -> None:
+        for path in ("database-operator/grant-runtime.sh", "tools/tests/test_database_operator_transport.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected("TroveInfrastructure/" + path), {"server", "infrastructure"})
+
     def test_each_reusable_workflow_selects_its_owner(self) -> None:
         cases = {
             "swift-package": {"api", "server"},

@@ -274,6 +274,16 @@ jobs:
             -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v 2>&1 | tee "$RUNNER_TEMP/artifact-query.log"
           # The tests skip without a database; a skip here means they did not run.
           if grep -q 'skipped' "$RUNNER_TEMP/artifact-query.log"; then exit 1; fi
+      - name: Check the TLS policy of the database operator's client
+        if: matrix.shard == 1
+        # The test starts and removes its own container of the same database image.
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          TROVE_OPERATOR_POSTGRES_DOCKER=1 python3 -B -m unittest discover \
+            -s TroveInfrastructure/tools/tests -p test_database_operator_transport.py -v 2>&1 | tee "$RUNNER_TEMP/operator-transport.log"
+          if grep -q 'skipped' "$RUNNER_TEMP/operator-transport.log"; then exit 1; fi
       - name: Start isolated object storage
         shell: bash
         run: |
