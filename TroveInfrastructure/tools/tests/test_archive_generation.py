@@ -546,6 +546,13 @@ class FreshArchiveTests(unittest.TestCase):
         self.assertEqual(self.state_reads, 2)
         self.assertNotIn(BUCKET, str(result))
 
+    def test_an_unanswered_read_keeps_its_reason(self):
+        for error, message in ((inventory.Unanswered("aws eks list-clusters did not answer in 3 attempts."), "^aws eks list-clusters did not answer"),
+                               (inventory.Refusal("AWS list-clusters failed"), "^Could not verify fresh archive targets")):
+            with self.subTest(message=message), patch.object(inventory, "_aws", side_effect=error), \
+                    self.assertRaisesRegex(inventory.Refusal, message):
+                self.observe()
+
     def test_existing_versions_delete_markers_pending_and_truncated_refuse(self):
         prefix = self.prefixes[1]
         for operation, response in (("list-object-versions", {"Versions": [object_entry(prefix, "version")]}),
@@ -605,6 +612,11 @@ class FreshArchiveTests(unittest.TestCase):
             with self.subTest(response=response), patch.object(self, "collisions", {(operation, prefix): response}), \
                     self.assertRaisesRegex(ValueError, "Archive target contains"):
                 reopen()
+        # The verifier shows only the message of a plain ValueError.
+        with patch.object(inventory, "_aws", side_effect=inventory.Unanswered("aws sts get-caller-identity did not answer in 3 attempts.")), \
+                self.assertRaisesRegex(ValueError, "^aws sts get-caller-identity did not answer") as unanswered:
+            reopen()
+        self.assertIs(type(unanswered.exception), ValueError)
         with patch.object(runtime, "cluster_state_evidence", side_effect=ValueError("requires an empty managed cluster state")), \
                 self.assertRaisesRegex(ValueError, "empty managed cluster state"):
             reopen()

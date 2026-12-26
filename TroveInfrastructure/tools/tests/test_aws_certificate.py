@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -147,7 +148,7 @@ class CertificateTests(unittest.TestCase):
             metadata = {"ARN": ARN, "Tags": [OWNER, {"Key": "Environment", "Value": env}, {"Key": "Hostname", "Value": host}]}
             value = Versions(pair).get_secret_value(SecretId=ARN, VersionId=V1, VersionStage="AWSCURRENT")
             with (self.subTest(env=env), patch.dict(check.os.environ, TROVE_ENVIRONMENT=env, AWS_REGION="us-west-2"),
-                  patch.object(check.subprocess, "run") as run):
+                  patch("repeated_reads.limited") as run):
                 run.side_effect = [SimpleNamespace(returncode=0, stdout=json.dumps(reply)) for reply in (identity, metadata, value)]
                 self.assertEqual(check.verify(store, V1, stored_only=True), store.validate(pair).fingerprint)
                 self.assertEqual([call.args[0][5:] for call in run.call_args_list], [
@@ -162,7 +163,7 @@ class CertificateTests(unittest.TestCase):
                 "--trust-roots", "unused.pem"]
         with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"),
               patch.object(sys, "argv", args), patch.object(sys, "stderr", io.StringIO()) as stderr,
-              patch.object(check.subprocess, "run") as run):
+              patch("repeated_reads.limited") as run):
             with self.assertRaises(SystemExit) as stopped:
                 check.main()
             self.assertEqual(stopped.exception.code, 2)
@@ -186,7 +187,7 @@ class CertificateTests(unittest.TestCase):
             for stored_only in (True, False):
                 with (self.subTest(change=change, stored_only=stored_only),
                       patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"),
-                      patch.object(check.subprocess, "run") as run):
+                      patch("repeated_reads.limited") as run):
                     run.side_effect = [SimpleNamespace(returncode=0, stdout=json.dumps(reply))
                                        for reply in (identity, metadata)]
                     with self.assertRaisesRegex(Refused, "certificate store"):
@@ -198,7 +199,7 @@ class CertificateTests(unittest.TestCase):
 
     def test_wrong_environment_or_role_cannot_read_either_pair(self):
         with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="tlsrehearsal", AWS_REGION="us-west-2"),
-              patch.object(check.subprocess, "run") as run):
+              patch("repeated_reads.limited") as run):
             with self.assertRaises(Refused):
                 check.verify(self.store, V1)
             run.assert_not_called()
@@ -210,6 +211,32 @@ class CertificateTests(unittest.TestCase):
                 check.verify(self.store, V1, stored_only=True)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.args[0][-2:], ["sts", "get-caller-identity"])
+
+    def test_a_hanging_read_is_repeated_and_a_refusal_is_not(self):
+        identity = SimpleNamespace(returncode=0, stdout=json.dumps({
+            "Account": "111122223333", "Arn": "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/session"}))
+        metadata = SimpleNamespace(returncode=0, stdout=json.dumps({"ARN": ARN, "Tags": [
+            OWNER, {"Key": "Environment", "Value": "dev"}, {"Key": "Hostname", "Value": HOST}]}))
+        value = SimpleNamespace(returncode=0, stdout=json.dumps(
+            Versions(self.first).get_secret_value(SecretId=ARN, VersionId=V1, VersionStage="AWSCURRENT")))
+        hang = subprocess.TimeoutExpired(["aws"], 30, output=b"secret marker")
+        with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"), patch("repeated_reads.limited") as run):
+            run.side_effect = [hang, identity, metadata, hang, hang, value]
+            self.assertEqual(check.verify(self.store, V1, stored_only=True), self.store.validate(self.first).fingerprint)
+            self.assertEqual({call.kwargs["timeout"] for call in run.call_args_list}, {30})
+            for replies, message in (
+                    ([identity, metadata, hang, hang, hang], "^aws secretsmanager get-secret-value did not answer in 3 attempts.$"),
+                    ([identity, SimpleNamespace(returncode=254, stdout="")], "^Operator read failed.$")):
+                run.reset_mock()
+                run.side_effect = replies
+                with self.subTest(message=message), self.assertRaisesRegex(Refused, message):
+                    check.verify(self.store, V1, stored_only=True)
+                self.assertEqual(run.call_count, len(replies))
+            run.reset_mock()
+            run.side_effect = [hang, SimpleNamespace(returncode=1, stdout="", stderr=b"")]
+            with self.assertRaisesRegex(Refused, "^Cluster read failed.$"):
+                check.cluster_get("secret", "name")
+            self.assertEqual(run.call_count, 2)
 
     def test_verifier_requires_the_cert_manager_issuer_group_before_either_pair(self):
         self.client.registration = {}

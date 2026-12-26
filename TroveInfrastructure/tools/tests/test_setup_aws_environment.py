@@ -2812,18 +2812,22 @@ class RegistrationPauseTests(unittest.TestCase):
         self.assertEqual(process.wait.call_count, 3)
         process.kill.assert_not_called()
 
-    def test_failed_kubectl_command_names_its_sanitized_reason(self):
-        failed = Mock(returncode=1, stdout=b"", stderr=b"Error from server: token=synthetic-value is refused\nother-output\n")
-        with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
-            operator.Commands(self.environment).run("kubectl", "get", "pods")
-        self.assertRegex(str(raised.exception), r"^kubectl .*failed \(exit 1\)\. Error from server: token=\[redacted\]")
-        self.assertNotIn("synthetic-value", str(raised.exception))
-        self.assertNotIn("other-output", str(raised.exception))
-        # A value that began on an earlier line is recognized, because the output is redacted before it is split.
-        failed.stderr = b'password: "first\nError from server: synthetic-value"\n'
-        with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
-            operator.Commands(self.environment).run("kubectl", "get", "pods")
-        self.assertNotIn("synthetic-value", str(raised.exception))
+    def test_a_failed_kubectl_command_is_explained_without_its_text(self):
+        private = "arn:aws:sts::111122223333:assumed-role/hunter2/session https://hunter2.eks.amazonaws.com"
+        for text, reason in (
+                (f'Error from server (Forbidden): pods is forbidden: User "{private}" cannot list', "The API server answered Forbidden."),
+                (f"Error from server (NotFound): {private}", "The API server answered NotFound."),
+                (f"Error from server: {private}", "The API server answered with an error."),
+                (f"error: You must be logged in to the server ({private})", "The API server answered Unauthorized."),
+                (f'Unable to connect to the server: Get "{private}": net/http: TLS handshake timeout', "The API server did not answer in time."),
+                (f"Unable to connect to the server: dial tcp: lookup {private}: no such host", "The API server cannot be reached."),
+                (f"The connection to the server {private} was refused", "The API server cannot be reached."),
+                (f"The Keychain holds no {private}", "The Keychain holds no operator key."), (private, "")):
+            failed = Mock(returncode=1, stdout=b"", stderr=f"{private}\n{text}\n{private}\n".encode())
+            with self.subTest(text=text), patch.object(operator.subprocess, "run", return_value=failed), \
+                    self.assertRaises(operator.Settling) as raised:
+                operator.Commands(self.environment).run("kubectl", "patch", "pods")
+            self.assertEqual(str(raised.exception).partition("(exit 1).")[2].strip(), reason)
 
     def test_repeated_approval_restarts_only_the_applied_spec(self):
         """The complete spec is compared, also when only the destination of an Application differs."""
@@ -2867,6 +2871,74 @@ class RegistrationPauseTests(unittest.TestCase):
             self.setup.prerequisites(self.STAGE)
         self.assertFalse(self.c.changes)
         self.assertTrue(self.pause.exists())
+
+
+class CommandTests(unittest.TestCase):
+    """Real local processes. No test here starts the AWS CLI or kubectl."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ))
+        for key in [key for key in os.environ if key.startswith("AWS_")]:
+            del os.environ[key]
+
+    def test_a_failed_tool_shows_only_its_own_refusal(self):
+        commands = operator.Commands(None)
+        tool = self.root / "tool.py"
+        traceback = "import warnings\nwarnings.warn('hunter2')\nprint('Refused: hunter2', file=sys.stderr)\nraise ValueError('hunter2')"
+        held = (f"sys.path.insert(0, {str(operator.TOOLS)!r})\nimport set_aws_revision as tool\ntry:\n"
+                "    tool.require_not_held({'spec': {'syncPolicy': {'automated': {'enabled': False}}}})\n"
+                "except RuntimeError as error:\n    sys.exit(f'Failed: {error}')")
+        for source, shown in (
+                ("sys.exit('Refused: The certificate differs.')", " The certificate differs."),
+                ("print('hunter2', file=sys.stderr)\nsys.exit('Refused: The certificate differs.')", " The certificate differs."),
+                ("sys.exit('AWS infrastructure plan rejected: Unexpected change.')", " AWS infrastructure plan rejected: Unexpected change."),
+                ("sys.exit('Failed: No sync of a revision started within 300 seconds.')", " Failed: No sync of a revision started within 300 seconds."),
+                ("sys.exit('Failed: kubectl patch failed: hunter2')", " Failed: kubectl patch failed"),
+                (held, " Failed: Automated sync of root-aws is held off by a restore until it opens; no revision is deployed and no sync is started."),
+                ("sys.exit('hunter2')", ""), (traceback, "")):
+            tool.write_text("import sys\n" + source)
+            with self.subTest(source=source), self.assertRaises(operator.CommandFailed) as raised:
+                commands.run(sys.executable, "-B", str(tool), "argument")
+            self.assertEqual(str(raised.exception), f"tool.py failed (exit 1).{shown}")
+        # The marker of another program does not count.
+        with self.assertRaises(operator.CommandFailed) as raised:
+            commands.run("sh", "-c", "echo 'Refused: hunter2' >&2; exit 1")
+        self.assertEqual(str(raised.exception), "sh -c failed (exit 1).")
+
+    def test_the_certificate_verifier_names_its_refusal_to_the_setup(self):
+        commands = operator.Commands(None)
+        with self.assertRaisesRegex(operator.CommandFailed, r"^verify_aws_certificate.py failed \(exit 1\)\. Could not verify the certificate\."):
+            commands.run(sys.executable, "-B", str(operator.TOOLS / "verify_aws_certificate.py"), "--environment", "dev", "--arn", "invalid",
+                         "--version", "invalid", "--hostname", "invalid", "--trust-roots", str(self.root / "missing.pem"))
+
+    def test_a_kubectl_read_without_an_answer_is_repeated(self):
+        commands, answer = operator.Commands(None), Mock(returncode=0, stdout=b"{}", stderr=b"")
+        hang = Mock(returncode=1, stdout=b"", stderr=b"Unable to connect to the server: context deadline exceeded "
+                    b"(Client.Timeout exceeded while awaiting headers)\n")
+        read = ("kubectl", "--kubeconfig", "path", "get", "pods")
+        with patch.object(operator.subprocess, "run", side_effect=[hang, answer]) as run:
+            self.assertEqual(commands.run(*read), b"{}")
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["--request-timeout=30s"] * 2)
+        with patch.object(operator.subprocess, "run", return_value=hang) as run, \
+                self.assertRaisesRegex(operator.Settling, "^kubectl get did not answer in 3 attempts.$"):
+            commands.run(*read)
+        self.assertEqual(run.call_count, 3)
+        refusal, conflict = (Mock(returncode=1, stdout=b"", stderr=f"Error from server ({reason}): no\n".encode()) for reason in ("Forbidden", "Conflict"))
+        patched = ("kubectl", "patch", "application", "name")
+        for command, result, kind in ((patched, hang, operator.Settling), (patched, refusal, operator.Settling),
+                                      (patched, conflict, operator.Conflict), (read, refusal, operator.Settling)):
+            with self.subTest(command=command), patch.object(operator.subprocess, "run", return_value=result) as run, \
+                    self.assertRaises(operator.Settling) as raised:
+                commands.run(*command)
+            self.assertEqual((run.call_count, type(raised.exception)), (1, kind))
+
+    def test_a_traceback_of_a_tool_is_not_reported(self):
+        for text, shown in (("Stopped: Reason.\n", "Stopped: Reason."), ("", ""),
+                            ("Waiting.\nTraceback (most recent call last):\n  File\nValueError: hunter2\nhunter2", "Waiting."),
+                            ("  + Exception Group Traceback (most recent call last):\n  | hunter2", "")):
+            with self.subTest(text=text):
+                self.assertEqual(operator.without_traceback(text), shown)
 
 
 class PlanSafetyTests(unittest.TestCase):

@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import certificate_publisher_identity as publisher
+import repeated_reads
 import set_aws_revision
 import archive_generation
 import write_aws_secrets
@@ -93,10 +94,24 @@ PROVIDERS = {
 }
 
 
-# Marks the reason of the runtime observer among the lines of its standard error.
+# Marks the reason of one of our own tools among the lines of its standard error.
 REFUSED = "Refused: "
 # The same for the plan verifier, verify_aws_runtime_plan.py.
 PLAN_REJECTED = "AWS infrastructure plan rejected: "
+# The fixed texts of set_aws_revision.py, without the output of kubectl that it repeats. That file is also part of the
+# deployment function, so a change for a marker would change the infrastructure.
+REVISION_REFUSED = re.compile(r"Failed: (?:kubectl \w+ failed|could not terminate .*|No sync of .*|Automated sync of root-aws is held off "
+                              r"by a restore until it opens; no revision is deployed and no sync is started\.)|Not every child received .*")
+# How the output of kubectl or the operator wrapper starts, and what is shown for it.
+CLUSTER_FAILURES = (
+    ("error: You must be logged in to the server", "The API server answered Unauthorized."),
+    ("Error from server", "The API server answered with an error."),
+    ("(?:Unable to connect to the server|error): .*(?:[Tt]imeout|deadline exceeded)|kubectl [a-z]+ did not answer", "The API server did not answer in time."),
+    ("Unable to connect to the server|The connection to the server", "The API server cannot be reached."),
+    ("The provisioning role could not be assumed", "The provisioning role could not be assumed."),
+    ("The Keychain holds no ", "The Keychain holds no operator key."),
+)
+TRACEBACK = "Traceback (most recent call last)"
 INVALID = "Invalid configuration, evidence or operator command result."
 
 
@@ -109,13 +124,17 @@ class Settling(Stop):
     code = 75
 
 
+class Conflict(Settling):
+    """The API server refused a change, because the object changed after it was read."""
+
+
 class Publishing(Settling):
     """The scheduled certificate publisher runs. This refusal is also observed again before an apply."""
     code = 76
 
 
 class CommandFailed(Stop):
-    """The diagnostic may include configuration or secret material. Only the observer's own messages may be shown."""
+    """The diagnostic may include configuration or secret material. Only what refusals() returns may be shown."""
 
     def __init__(self, message, returncode, diagnostic):
         super().__init__(message)
@@ -125,6 +144,29 @@ class CommandFailed(Stop):
 def require(condition, message):
     if not condition:
         raise Stop(message)
+
+
+def refusals(diagnostic):
+    """The reasons that one of our own tools marked. Everything else, such as a traceback, can contain values."""
+    lines = (diagnostic or b"").decode(errors="replace").splitlines()
+    if any(TRACEBACK in line for line in lines):
+        return []
+    marked = [line.removeprefix(REFUSED) for line in lines if line.startswith((REFUSED, PLAN_REJECTED))]
+    return marked + [found[0] for line in lines if (found := REVISION_REFUSED.match(line))]
+
+
+def cluster_reason(diagnostic):
+    """Why kubectl or the operator wrapper failed, without their text, which can repeat configuration and what was sent."""
+    text = (diagnostic or b"").decode(errors="replace")
+    if status := re.search(r"^Error from server \(([A-Za-z]+)\)", text, re.MULTILINE):
+        return f"The API server answered {status[1]}."
+    return next((reason for pattern, reason in CLUSTER_FAILURES if re.search(f"^(?:{pattern})", text, re.MULTILINE)), "")
+
+
+def without_traceback(diagnostic):
+    """What a tool reported before an unexpected error. The traceback and everything after it can contain values."""
+    lines = diagnostic.splitlines()
+    return "\n".join(lines[:next((number for number, line in enumerate(lines) if TRACEBACK in line), None)]).strip()
 
 
 def sha(data):
@@ -610,24 +652,28 @@ class Commands:
                         TF_CLI_CONFIG_FILE=os.devnull, AWS_PAGER="")
 
     def run(self, *args, env=None, foreground=False, stdin=None, timeout=None):
-        name = f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
+        # Our own tools are named by their file, everything else by the command and its first argument.
+        script = next((Path(arg).name for arg in args[1:] if args[0] == sys.executable and arg.endswith(".py")), None)
+        name = script or f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
         if args[0] == "kubectl" and not any(arg.startswith("--request-timeout") for arg in args):
             args = (args[0], f"--request-timeout={REQUEST_TIMEOUT}s", *args[1:])
         try:
-            result = subprocess.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
-                                    capture_output=not foreground, check=False, timeout=timeout)
+            result = repeated_reads.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
+                                        capture_output=not foreground, check=False, timeout=timeout)
+        except repeated_reads.Unanswered as error:
+            raise Settling(str(error)) from None
         except subprocess.TimeoutExpired:
             raise Settling(f"{name} did not finish within {timeout} seconds.") from None
         if result.returncode != 0:
             message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
-                # A lost connection. The AWS CLI repeats its requests itself.
-                # Only an answer of the API server or a failed connection is shown. Other output can repeat what was sent.
-                import check_aws_environment_runtime as observer
-                reasons = [line for line in observer.redacted_lines((result.stderr or b"").decode(errors="replace"))
-                           if line.startswith(("Error from server", "Unable to connect to the server", "The connection to the server"))]
-                raise Settling(" ".join([message, *reasons[-1:]]))
-            raise CommandFailed(message, result.returncode, result.stderr)
+                # Also a refusal, because access can settle during a setup. An observation must still pass completely.
+                reason = cluster_reason(result.stderr)
+                kind = Conflict if reason == "The API server answered Conflict." else Settling
+                raise kind(f"{message} {reason}".strip())
+            # Only our own tools mark a reason that is safe to show. The output of any other program stays hidden.
+            reasons = refusals(result.stderr) if args[0] == sys.executable else []
+            raise CommandFailed(" ".join([message, *reasons]), result.returncode, result.stderr)
         return result.stdout
 
     def aws(self, *args, stdin=None):
@@ -1799,11 +1845,8 @@ class Setup:
         try:
             answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
         except CommandFailed as error:
-            # Only the marked lines are the observer's own reason. Python and its libraries can print warnings around it.
-            reasons = [line.removeprefix(REFUSED) for line in error.diagnostic.decode(errors="replace").splitlines()
-                       if line.startswith(REFUSED)]
             kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode, Stop)
-            raise kind("\n".join(reasons) or str(error)) from None
+            raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
         expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
                     "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
                     "candidate_sha256": self.e.data["candidate_sha256"]}
@@ -2746,8 +2789,8 @@ class Setup:
                 try:
                     self.c.run(*kubectl, "patch", "application", name, "--namespace", "argocd", "--type", "merge",
                                f"--field-manager={set_aws_revision.FIELD_MANAGER}", "--patch", json.dumps(body))
-                except Settling:
-                    # The Application changed after it was read. Read it again.
+                except Conflict:
+                    # The Application changed after it was read. Read it again. Any other failure can have taken effect.
                     continue
                 print(f"Started the sync of the Application {name} again.", flush=True)
         raise Stop("A sync that Argo CD gave up could not be started again.")

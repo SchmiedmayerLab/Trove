@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -260,7 +261,7 @@ class Session:
             return self.c.run(sys.executable, "-B", str(setup.TOOLS / name), *map(str, arguments), env=env, foreground=not capture)
         except setup.CommandFailed as error:
             # These tools report their own reason. In the foreground it precedes this line.
-            raise Stop((error.diagnostic or b"").decode(errors="replace").strip() or f"{name} stopped.") from None
+            raise Stop(setup.without_traceback((error.diagnostic or b"").decode(errors="replace")) or f"{name} stopped.") from None
 
     def reset(self, *arguments, capture=False):
         return self.tool("reset_aws_database.py", "--environment", self.e.name, "--candidate", self.e.candidate_path,
@@ -579,6 +580,12 @@ def site_requests(items):
             item["metadata"].get("annotations", {}).get("cert-manager.io/certificate-name") == CERTIFICATE]
 
 
+# How kubectl reports a kubeconfig that is missing or unreadable, or that names an endpoint or CA the cluster no longer has.
+OUTDATED = re.compile(rb"^(?:error: (?:stat |error loading config file |no configuration has been provided)|"
+                      rb"The connection to the server .* was refused|"
+                      rb"Unable to connect to the server: .*(?:no such host|x509: |connection refused))", re.MULTILINE)
+
+
 class Reset:
     """Run the steps in order, each once, with the approvals between them."""
 
@@ -592,7 +599,7 @@ class Reset:
         command = ([str(setup.OPERATOR)] if session else []) + [str(item) for item in command]
         result = subprocess.run(command, stderr=subprocess.PIPE, text=True, env=dict(
             os.environ, TROVE_ENVIRONMENT=self.p.environment, PYTHONUNBUFFERED="1"))
-        require(result.returncode == 0, result.stderr.strip() or f"A command ended with status {result.returncode}.")
+        require(result.returncode == 0, setup.without_traceback(result.stderr) or f"A command ended with status {result.returncode}.")
         print(result.stderr, end="", file=sys.stderr)
 
     def step(self, name):
@@ -614,13 +621,14 @@ class Reset:
             result = self.read("get", f"{kind}.cert-manager.io", "--namespace", "trove", "--output", "json")
             if result.returncode == 0:
                 return read_object(result.stdout)["items"]
-            if not renewed:
-                # The kubeconfig of the last session can be missing or outdated.
-                self.step("connect")
-        raise Stop(f"The {kind} of cert-manager cannot be read.")
+            if renewed or not OUTDATED.search(result.stderr):
+                raise Stop(f"The {kind} of cert-manager cannot be read. {setup.cluster_reason(result.stderr)}".strip())
+            self.step("connect")
 
     def read(self, *arguments):
-        return subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), *arguments],
+        """Read with kubectl in one provisioning session, which also holds the repetitions."""
+        command = ["kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), f"--request-timeout={setup.REQUEST_TIMEOUT}s", *arguments]
+        return subprocess.run([str(setup.OPERATOR), sys.executable, "-B", str(setup.TOOLS / "repeated_reads.py"), *command],
                               capture_output=True, env=dict(os.environ, TROVE_ENVIRONMENT=self.p.environment))
 
     # Approvals

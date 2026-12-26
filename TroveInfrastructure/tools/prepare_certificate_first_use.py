@@ -112,7 +112,7 @@ def main() -> None:
                             jobs=json.loads(args.jobs.read_text()), pods=json.loads(args.pods.read_text()),
                             service_account=json.loads(args.service_account.read_text()), publisher_role_arn=args.publisher_role_arn)
     except (argparse.ArgumentTypeError, IndexError, KeyError, OSError, TypeError, ValueError):
-        sys.exit("Could not prepare first-use Job from the verified suspended publisher and candidate.")
+        sys.exit("Refused: Could not prepare first-use Job from the verified suspended publisher and candidate.")
     print(json.dumps(job, indent=2, sort_keys=True))
 
 

@@ -39,7 +39,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -50,6 +49,7 @@ from cryptography.x509.verification import Store
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
 from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
+import repeated_reads
 import runtime_images
 
 
@@ -82,9 +82,15 @@ def owned(item, kind, uids):
             and refs[0]["kind"] == kind and refs[0]["uid"] in uids)
 
 
-def run(command, body=None, *, pass_fds=()):
-    result = subprocess.run(command, input=json.dumps(body).encode() if body else None, pass_fds=pass_fds,
-                            capture_output=True, timeout=45, check=False)
+def start(command, body=None, *, pass_fds=()):
+    return repeated_reads.limited(command, input=json.dumps(body).encode() if body else None, pass_fds=pass_fds, timeout=45)
+
+
+def run(command, call):
+    try:
+        result = repeated_reads.repeat(command, call)
+    except repeated_reads.Unanswered as error:
+        raise Refused(str(error)) from None
     require(result.returncode == 0, "Operator command failed. Reconcile state before retrying.")
     if result.stdout.strip():
         return json.loads(result.stdout, object_pairs_hook=unique_fields)
@@ -277,7 +283,8 @@ class Bootstrap:
         return CertificateStore(arn, a.hostname, roots, a.environment)
 
     def aws(self, *args):
-        return run(["aws", "--region", self.args.region, "--output", "json", *args])
+        command = ["aws", "--region", self.args.region, "--output", "json", *args]
+        return run(command, lambda: start(command))
 
     def operator(self):
         a, env = self.args, os.environ
@@ -437,16 +444,20 @@ class Bootstrap:
         return digest(config)
 
     def kube(self, *args, body=None):
-        # Pin the validated credential-free config for the child. Only stdin carries the Secret.
-        read, write = os.pipe()
-        try:
-            with os.fdopen(write, "wb") as pipe:
-                require(len(self.config) <= 4096, "Unexpected kubeconfig size.")
-                pipe.write(self.config)
-            return run(["kubectl", "--kubeconfig", f"/dev/fd/{read}", "--request-timeout=20s", *args, "-o", "json"],
-                       body, pass_fds=(read,))
-        finally:
-            os.close(read)
+        def call():
+            # Pin the validated credential-free config for the child. Only stdin carries the Secret.
+            # The child empties the pipe, so each attempt gets its own.
+            read, write = os.pipe()
+            try:
+                with os.fdopen(write, "wb") as pipe:
+                    require(len(self.config) <= 4096, "Unexpected kubeconfig size.")
+                    pipe.write(self.config)
+                return start(["kubectl", "--kubeconfig", f"/dev/fd/{read}", "--request-timeout=20s", *args, "-o", "json"],
+                             body, pass_fds=(read,))
+            finally:
+                os.close(read)
+
+        return run(["kubectl", *args], call)
 
     def check_publisher_identity(self):
         a = self.args
@@ -903,9 +914,9 @@ def main(argv=None):
                 raise Refused("TLS apply was not confirmed. Reconcile the registration lock and state before retrying.") from None
         print(json.dumps(dict(state, actions=changes, plan_sha256=approval), sort_keys=True))
     except Refused as error:
-        sys.exit(str(error))
+        sys.exit(f"Refused: {error}")
     except Exception:
-        sys.exit("TLS bootstrap could not be verified. Reconcile the store and cluster before retrying.")
+        sys.exit("Refused: TLS bootstrap could not be verified. Reconcile the store and cluster before retrying.")
 
 
 if __name__ == "__main__":

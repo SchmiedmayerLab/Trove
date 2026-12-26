@@ -29,6 +29,7 @@ import tempfile
 from urllib.parse import unquote_to_bytes
 
 import archive_generation
+import repeated_reads
 
 
 PAGE_SIZE = 1000
@@ -41,6 +42,10 @@ WRAPPER_VARIABLES = {
 
 class Refusal(ValueError):
     """The target or inventory could not be established safely."""
+
+
+class Unanswered(Refusal):
+    """AWS did not answer a read. The message names only the operation."""
 
 
 @dataclass(frozen=True, order=True)
@@ -167,17 +172,19 @@ def _aws(region: str, service: str, operation: str, request: dict | None = None)
                "--no-cli-auto-prompt", "--no-paginate", service, operation]
     try:
         if request is None:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL,
-                                    capture_output=True, encoding="utf-8", timeout=120, check=False)
+            result = repeated_reads.run(command, stdin=subprocess.DEVNULL,
+                                        capture_output=True, encoding="utf-8", timeout=120, check=False)
         else:
             # The AWS CLI parses this parameter more than once. Nonseekable
             # stdin and inherited descriptor paths do not work on macOS.
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="trove-inventory-") as payload:
                 json.dump(request, payload)
                 payload.flush()
-                result = subprocess.run(command + ["--cli-input-json", "file://" + payload.name],
-                                        stdin=subprocess.DEVNULL, capture_output=True,
-                                        encoding="utf-8", timeout=120, check=False)
+                result = repeated_reads.run(command + ["--cli-input-json", "file://" + payload.name],
+                                            stdin=subprocess.DEVNULL, capture_output=True,
+                                            encoding="utf-8", timeout=120, check=False)
+    except repeated_reads.Unanswered as error:
+        raise Unanswered(str(error)) from None
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise Refusal(f"AWS {operation} could not complete") from None
     _require(result.returncode == 0, f"AWS {operation} failed")
@@ -548,6 +555,8 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
             _require(stopped() == before, "Stopped runtime or provisioning fence changed")
         return {"empty_archive_prefixes": len(names),
                 "observation_digest": "sha256:" + runtime.digest_json({"generation": generation, "archive_names": names, "evidence": before})}
+    except Unanswered:
+        raise
     except Exception:
         raise Refusal("Could not verify fresh archive targets under the stopped provisioning fence") from None
 

@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -990,6 +991,86 @@ class ProcedureTests(unittest.TestCase):
         with patch.object(Run, "read", lambda *_: subprocess.CompletedProcess((), 1, b"", b"")), \
              self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
             self.attempt(deletion)
+
+    def test_the_guard_starts_another_session_only_for_an_outdated_kubeconfig(self):
+        reset = procedure.Reset.__new__(procedure.Reset)
+        answer = subprocess.CompletedProcess((), 0, b'{"items": []}', b"")
+        failed = "Unable to connect to the server: "
+        for text, reason in (
+                ("Error from server (Forbidden): hunter2", "The API server answered Forbidden."),
+                ("Error from server (TooManyRequests): hunter2", "The API server answered TooManyRequests."),
+                ("error: You must be logged in to the server (Unauthorized)", "The API server answered Unauthorized."),
+                ("The provisioning role could not be assumed.", "The provisioning role could not be assumed."),
+                ("kubectl get did not answer in 3 attempts.", "The API server did not answer in time."), ("hunter2", "")):
+            failure = subprocess.CompletedProcess((), 1, b"", text.encode() + b"\n")
+            with self.subTest(text=text), patch.object(reset, "read", side_effect=[failure, answer]) as read, \
+                    patch.object(reset, "step") as step, self.assertRaises(operator.Stop) as stopped:
+                reset.certificates("certificates")
+            self.assertEqual((read.call_count, step.call_count), (1, 0))
+            self.assertEqual(str(stopped.exception), f"The certificates of cert-manager cannot be read. {reason}".strip())
+        for text in ("error: stat kubeconfig.json: no such file or directory", 'error: error loading config file "kubeconfig.json": yaml',
+                     "The connection to the server 127.0.0.1:8443 was refused - did you specify the right host or port?",
+                     failed + "dial tcp: lookup old.eks.amazonaws.com: no such host",
+                     failed + "tls: failed to verify certificate: x509: certificate signed by unknown authority"):
+            failure = subprocess.CompletedProcess((), 1, b"", text.encode() + b"\n")
+            with self.subTest(text=text), patch.object(reset, "step") as step:
+                with patch.object(reset, "read", side_effect=[failure, answer]):
+                    self.assertEqual(reset.certificates("certificates"), [])
+                with patch.object(reset, "read", return_value=failure) as read, self.assertRaisesRegex(operator.Stop, "cannot be read"):
+                    reset.certificates("certificates")
+            self.assertEqual((read.call_count, step.call_args_list), (2, [(("connect",),)] * 2))
+
+    def test_the_guard_repeats_a_timeout_inside_one_session(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sessions, attempts = directory / "sessions", directory / "attempts"
+        for name, body in (("operator", f"echo session >> '{sessions}'\nexec \"$@\""), ("kubectl", (
+                f"echo \"$*\" >> '{attempts}'\n[ $(wc -l < '{attempts}') -gt \"$HANGS\" ] && echo '{{\"items\": []}}' && exit\n"
+                "echo 'Unable to connect to the server: net/http: TLS handshake timeout' >&2\nexit 1"))):
+            (directory / name).write_text(f"#!/bin/sh\n{body}\n")
+            (directory / name).chmod(0o755)
+        reset = procedure.Reset.__new__(procedure.Reset)
+        reset.p = SimpleNamespace(environment="dev", work=directory)
+        for hangs, count in ((1, 2), (9, 3)):
+            sessions.unlink(missing_ok=True)
+            attempts.unlink(missing_ok=True)
+            with self.subTest(hangs=hangs), patch.object(operator, "OPERATOR", directory / "operator"), patch.object(reset, "step") as step, \
+                    patch.dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}", HANGS=str(hangs)):
+                if count == 2:
+                    self.assertEqual(reset.certificates("certificates"), [])
+                else:
+                    with self.assertRaisesRegex(operator.Stop, "The API server did not answer in time"):
+                        reset.certificates("certificates")
+            self.assertEqual((len(sessions.read_text().splitlines()), len(attempts.read_text().splitlines()), step.call_count), (1, count, 0))
+            self.assertIn("--request-timeout=30s get certificates.cert-manager.io", attempts.read_text())
+
+    def test_the_log_of_the_publisher_is_read_again_after_a_timeout(self):
+        session = procedure.Session.__new__(procedure.Session)
+        session.c, session.kubeconfig, session.e = operator.Commands(None), "kubeconfig", None
+        session.p = SimpleNamespace(state={"earlier_publications": []})
+        job = {"metadata": {"name": "job", "uid": "1", "creationTimestamp": "2026-01-01T00:00:00Z"}, "status": {"succeeded": 1},
+               "spec": {"template": {"spec": {"containers": [{"image": "image"}]}}}}
+        cut = subprocess.CompletedProcess((), 1, b"", b"error: context deadline exceeded (Client.Timeout or context cancellation while reading body)\n")
+        log = subprocess.CompletedProcess((), 0, b"Confirmed TLS version 1\n", b"")
+        with patch.object(session, "publications", return_value=[job]), patch.object(procedure.observer, "image", return_value="image"), \
+                patch.object(operator.subprocess, "run", side_effect=[cut, log]) as run, contextlib.redirect_stdout(io.StringIO()):
+            session.confirm_publication("1")
+        self.assertEqual([call.args[0][4:] for call in run.call_args_list], [("logs", "--namespace", "trove", "job/job")] * 2)
+
+    def test_no_parent_reports_the_traceback_of_a_child(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tool = directory / "tool.py"
+        reset, session = procedure.Reset.__new__(procedure.Reset), procedure.Session.__new__(procedure.Session)
+        reset.p = SimpleNamespace(environment="dev")
+        session.c, session.kubeconfig, session.e = operator.Commands(None), directory / "kubeconfig", SimpleNamespace(work=directory)
+        for source, message in (("raise ValueError('hunter2')", None), ("import sys; sys.exit('Stopped: Reason.')", "Stopped: Reason.")):
+            tool.write_text(source)
+            with self.subTest(source=source), patch.object(operator, "TOOLS", directory):
+                with self.assertRaises(operator.Stop) as stopped:
+                    session.tool("tool.py", capture=True)
+                self.assertEqual(str(stopped.exception), message or "tool.py stopped.")
+                with self.assertRaises(operator.Stop) as stopped:
+                    reset.call(sys.executable, "-B", tool, session=False)
+                self.assertEqual(str(stopped.exception), message or "A command ended with status 1.")
 
     def test_a_changed_live_root_stops_every_automatic_step(self):
         def force(change=("Force=true",)):

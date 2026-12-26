@@ -19,6 +19,8 @@ import re
 import subprocess
 import sys
 
+import repeated_reads
+
 
 # The environment secret that holds the deployment role ARN. Only its name is ever printed.
 ROLE_SETTING = "AWS_DEPLOY_ROLE_ARN"
@@ -35,8 +37,10 @@ def require(condition, message):
 
 def command(arguments, *, stdin=None, read=True):
     try:
-        result = subprocess.run(arguments, input=stdin, capture_output=True,
-                                text=True, timeout=60, check=False)
+        result = repeated_reads.run(arguments, input=stdin, capture_output=True,
+                                    text=True, timeout=60, check=False)
+    except repeated_reads.Unanswered as error:
+        raise Refused(str(error)) from None
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(f"{arguments[0]} command unavailable") from None
     require(result.returncode == 0, f"{arguments[0]} command failed")
