@@ -125,28 +125,20 @@ def approval_boundary(path: Path, policies: Path | None, environment: str, versi
 
 
 def checks(jobs: object, revision: str) -> dict[str, list[dict[str, str]]]:
-    """The candidate's completed checks per architecture; every component of Build and Test must have run and passed."""
+    """The candidate's checks per architecture. Required Verification decides which components a commit may skip."""
     require(isinstance(jobs, list) and jobs, "The candidate's run lists no jobs.")
-    components: dict[str, set[str]] = {}
     result: dict[str, list[dict[str, str]]] = {architecture: [] for architecture in (*ARTIFACT.ARCHITECTURES, "shared")}
     for job in sorted(jobs, key=lambda item: item["name"]):
         name, conclusion = job["name"], job["conclusion"]
         require(job["head_sha"] == revision, "The candidate's run is for another commit.")
-        component = name.split(" / ")[0]
-        if component == NOT_A_CHECK:
+        if name.split(" / ")[0] == NOT_A_CHECK:
             continue
         require(conclusion in ("success", "skipped"), f"The candidate's check {name} is {conclusion or 'not complete'}.")
-        components.setdefault(component, set()).add(conclusion)
-        if conclusion == "success":
-            architecture = next((item for item in ARTIFACT.ARCHITECTURES if name.endswith(f"({item})")), "shared")
-            result[architecture].append({"name": name, "conclusion": conclusion})
-    # A called workflow can leave out a job for one of its callers; a component without any completed job did not run.
-    missing = sorted(component for component, results in components.items() if results == {"skipped"})
-    require(not missing, f"The candidate's run skipped {', '.join(missing)}. A release needs a run of every component: "
-                         "run Build and Test on main with publish set.")
-    names = {check["name"] for group in result.values() for check in group}
+        architecture = next((item for item in ARTIFACT.ARCHITECTURES if name.endswith(f"({item})")), "shared")
+        result[architecture].append({"name": name, "conclusion": conclusion})
+    passed = {check["name"] for group in result.values() for check in group if check["conclusion"] == "success"}
     for name in REQUIRED_CHECKS:
-        require(name in names, f"The candidate's run has no successful check {name}.")
+        require(name in passed, f"The candidate's run has no successful check {name}.")
     return result
 
 
@@ -250,9 +242,10 @@ def contracts(root: Path, revision: str, validator_identity: str) -> dict[str, o
     }
 
 
-def read_back(registry: deploy_function.Registry, repository: str, digest: str, revision: str) -> dict[str, dict[str, object]]:
-    """The attestations of each platform image, read from the registry by digest."""
-    registry.verify(repository, digest, revision)
+def read_back(registry: deploy_function.Registry, image: dict, revision: str) -> dict[str, dict[str, object]]:
+    """The attestations of each scanned platform image, read by digest. The combined index must hold exactly these images."""
+    repository = image["repository"]
+    registry.verify(repository, image["digest"], revision)
     path = repository.removeprefix(f"{deploy_function.REGISTRY}/")
     query = urllib.parse.urlencode({"scope": f"repository:{path}:pull", "service": deploy_function.REGISTRY})
     token = json.loads(registry.read(f"https://{deploy_function.REGISTRY}/token?{query}"))["token"]
@@ -261,26 +254,41 @@ def read_back(registry: deploy_function.Registry, repository: str, digest: str, 
     def manifest(value: str) -> dict:
         return registry.document(f"{base}/manifests/{value}", value, token, deploy_function.MANIFEST_TYPES)
 
-    entries = manifest(digest)["manifests"]
-    result = {}
-    for architecture in ARTIFACT.ARCHITECTURES:
-        images = [entry["digest"] for entry in entries 
-                  if (entry["platform"].get("os"), entry["platform"].get("architecture")) == ("linux", architecture)]
-        require(len(images) == 1, f"{repository} has no single {architecture} image.")
+    def blob(value: str) -> dict:
+        return registry.document(f"{base}/blobs/{value}", value, token)
+
+    def described(entries: list[dict]) -> list[str]:
+        return sorted(json.dumps(entry, sort_keys=True) for entry in entries)
+
+    result: dict[str, dict[str, object]] = {}
+    scanned: list[dict] = []
+    for architecture, identity in image["platforms"].items():
+        name, platform = f"The {architecture} image of {repository}", ("linux", architecture)
+        entries = manifest(identity)["manifests"]
+        scanned += entries
+        runtimes = [entry["digest"] for entry in entries if (entry["platform"].get("os"), entry["platform"].get("architecture")) == platform]
+        require(len(runtimes) == 1, f"{name} is not in its index.")
+        runtime = runtimes[0]
+        config = blob(manifest(runtime)["config"]["digest"])
+        require((config.get("os"), config.get("architecture")) == platform, f"{name} was built for another platform.")
         attestations = [entry["digest"] for entry in entries
-                        if (entry.get("annotations") or {}).get("vnd.docker.reference.digest") == images[0]]
-        require(len(attestations) == 1, f"The {architecture} image of {repository} has no build attestation.")
+                        if (entry.get("annotations") or {}).get("vnd.docker.reference.digest") == runtime]
+        require(len(attestations) == 1 and len(entries) == 2, f"{name} has no single build attestation.")
         layers = {(layer.get("annotations") or {}).get("in-toto.io/predicate-type"): layer["digest"]
                   for layer in manifest(attestations[0])["layers"]}
-        require(SBOM in layers, f"The {architecture} image of {repository} has no SBOM.")
-        require(PROVENANCE in layers, f"The {architecture} image of {repository} has no provenance.")
-        provenance = registry.document(f"{base}/blobs/{layers[PROVENANCE]}", layers[PROVENANCE], token)
-        require([subject["digest"] for subject in provenance["subject"]] == [{"sha256": images[0].removeprefix("sha256:")}],
-                f"The {architecture} provenance of {repository} describes another image.")
+        statements = {}
+        for label, kind in (("SBOM", SBOM), ("provenance", PROVENANCE)):
+            require(kind in layers, f"{name} has no {label}.")
+            statement = statements[kind] = blob(layers[kind])
+            require(statement.get("predicateType") == kind, f"{name} has a {label} of another type.")
+            require({subject["digest"]["sha256"] for subject in statement["subject"]} == {runtime.removeprefix("sha256:")},
+                    f"{name} has the {label} of another image.")
         result[architecture] = {
-            "image": images[0], "sbom": layers[SBOM], "provenance": layers[PROVENANCE],
+            "image": runtime, "sbom": layers[SBOM], "provenance": layers[PROVENANCE],
             "buildInputs": sorted(f"{item['uri'].split('?')[0]}@sha256:{item['digest']['sha256']}"
-                                  for item in provenance["predicate"]["buildDefinition"]["resolvedDependencies"])}
+                                  for item in statements[PROVENANCE]["predicate"]["buildDefinition"]["resolvedDependencies"])}
+    require(described(manifest(image["digest"])["manifests"]) == described(scanned),
+            f"{repository}@{image['digest']} does not hold exactly the scanned images.")
     return result
 
 
@@ -307,7 +315,7 @@ def evidence(root: Path, inputs: Path, version: str, environment: str, revision:
 
     images = {}
     for component, image in candidate["images"].items():
-        attestations = read_back(registry, image["repository"], image["digest"], revision)
+        attestations = read_back(registry, image, revision)
         platforms = {architecture: {
             "index": identity, **attestations[architecture],
             "vulnerabilities": image_inventory(inputs / INPUTS[IMAGE_SCANS] / f"{component}-{architecture}",
@@ -350,12 +358,13 @@ def collect(revision: str, output: Path) -> None:
     runs = json.loads(api(f"actions/workflows/{WORKFLOW}/runs?branch=main&head_sha={revision}&per_page=100"))["workflow_runs"]
     failures = []
     for run in sorted(runs, key=lambda item: item["id"], reverse=True):
-        # Newest first: a run that was repeated can hold an artifact name more than once.
-        listed = json.loads(api(f"actions/runs/{run['id']}/artifacts?per_page=100", "--paginate", "--slurp"))
-        artifacts: dict[str, dict] = {}
-        for artifact in sorted((item for page in listed for item in page["artifacts"]), key=lambda item: item["id"]):
-            artifacts[artifact["name"]] = artifact
+        pages = json.loads(api(f"actions/runs/{run['id']}/artifacts?per_page=100", "--paginate", "--slurp"))
+        artifacts = {artifact["name"]: artifact for page in pages for artifact in page["artifacts"]}
         if CANDIDATE not in artifacts:
+            continue
+        if run["run_attempt"] != 1:
+            failures.append(f"run {run['id']} was re-run, and GitHub does not record which attempt was approved; "
+                            "start a new run on main with publish set")
             continue
         unavailable = [name for name in INPUTS if name not in artifacts or artifacts[name]["expired"]]
         if unavailable:
@@ -369,9 +378,7 @@ def collect(revision: str, output: Path) -> None:
             with zipfile.ZipFile(archive) as content:
                 content.extractall(directory / target_directory)
             archive.unlink()
-        attempt = ARTIFACT.object_file(directory / INPUTS[CANDIDATE] / "candidate.json").get("attempt")
-        require(isinstance(attempt, str) and attempt.isdecimal(), "The candidate names no run attempt.")
-        pages = json.loads(api(f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", "--paginate", "--slurp"))
+        pages = json.loads(api(f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100", "--paginate", "--slurp"))
         jobs = [job for page in pages for job in page["jobs"]]
         try:
             checks(jobs, revision)
@@ -382,7 +389,7 @@ def collect(revision: str, output: Path) -> None:
         (directory / "jobs.json").write_text(json.dumps(jobs))
         (directory / "approvals.json").write_bytes(api(f"actions/runs/{run['id']}/approvals"))
         directory.rename(output / "inputs")
-        print(f"The candidate of {revision} is from run {run['id']}, attempt {attempt}.")
+        print(f"The candidate of {revision} is from run {run['id']}.")
         return
     raise Refused(f"No Build and Test run on main published a complete candidate of {revision}." + "".join(f" {item}." for item in failures))
 

@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 import zipfile
 
@@ -62,7 +63,33 @@ class Registry:
         if url.path == "/token":
             return contextlib.closing(io.BytesIO(b'{"token": "anonymous"}'))
         path, _, reference = url.path.removeprefix("/v2/").rsplit("/", 2)
+        if (path, reference) not in self.documents:
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, io.BytesIO())
         return contextlib.closing(io.BytesIO(self.documents[path, reference]))
+
+    def image(self, repository: str, architecture: str, revision: str, *, built: str = "", build: str = "", attests: str = "",
+              without: str = "", types: dict[str, str] | None = None) -> tuple[str, list[dict]]:
+        """Add the index of one platform image with its SBOM and provenance, and return its digest and entries.
+
+        The other arguments describe a wrong image: built for another architecture, from another build, with
+        statements that name another image, without one statement, or with a statement of another type.
+        """
+        config = self.add(repository, {"config": {"Labels": {DEPLOY.REVISION_LABEL: revision}}, "os": "linux",
+                                       "architecture": built or architecture, "build": build})
+        image = self.add(repository, {"config": {"digest": config}, "layers": []})
+        base = {"uri": f"{BASE_IMAGE}?platform=linux%2F{architecture}", "digest": {"sha256": "5" * 64}}
+        layers = []
+        for kind, predicate in ((RELEASE.SBOM, {"packages": [{"name": "package"}]}),
+                                (RELEASE.PROVENANCE, {"buildDefinition": {"resolvedDependencies": [base]}})):
+            if kind != without:
+                statement = self.add(repository, {"predicateType": (types or {}).get(kind, kind), "predicate": predicate,
+                                                  "subject": [{"digest": {"sha256": (attests or image).removeprefix("sha256:")}}]})
+                layers.append({"digest": statement, "annotations": {"in-toto.io/predicate-type": kind}})
+        attestation = self.add(repository, {"layers": layers})
+        entries = [{"digest": image, "size": 1, "platform": {"os": "linux", "architecture": architecture}},
+                   {"digest": attestation, "size": 1, "platform": {"os": "unknown", "architecture": "unknown"},
+                    "annotations": {"vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": image}}]
+        return self.add(repository, {"manifests": entries}), entries
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
@@ -110,18 +137,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
             combined = []
             plan["images"][component] = {}
             for architecture in ARTIFACT.ARCHITECTURES:
-                config = cls.registry.add(repository, {"config": {"Labels": {DEPLOY.REVISION_LABEL: cls.revision}}, "architecture": architecture})
-                image = cls.registry.add(repository, {"config": {"digest": config}, "layers": []})
-                layers = [{"digest": cls.registry.add(repository, document), "annotations": {"in-toto.io/predicate-type": kind}}
-                          for kind, document in ((RELEASE.SBOM, {"of": image}), (RELEASE.PROVENANCE, {
-                              "subject": [{"digest": {"sha256": image.removeprefix("sha256:")}}],
-                              "predicate": {"buildDefinition": {"resolvedDependencies": [
-                                  {"uri": f"{BASE_IMAGE}?platform=linux%2F{architecture}", "digest": {"sha256": "5" * 64}}]}}}))]
-                attestation = cls.registry.add(repository, {"layers": layers})
-                descriptors = [{"digest": image, "size": 1, "platform": {"os": "linux", "architecture": architecture}},
-                               {"digest": attestation, "size": 1, "platform": {"os": "unknown", "architecture": "unknown"},
-                                "annotations": {"vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": image}}]
-                index = cls.registry.add(repository, {"manifests": descriptors})
+                index, descriptors = cls.registry.image(repository, architecture, cls.revision)
                 plan["images"][component][architecture] = index
                 cls.write(candidate / f"{component}-{architecture}.json", {"digest": index, "manifests": descriptors})
                 cls.scan(inputs / f"image-scans/{component}-{architecture}", image=index)
@@ -131,7 +147,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         cls.write(candidate / "candidate.json", ARTIFACT.registry_result(root / "plan.json", candidate))
         cls.scan(inputs / "dependency-scan", inputs={path: ARTIFACT.digest(root / "source" / path) for path in RELEASE.SCANS.INPUTS})
         cls.write(inputs / "run.json", {"id": 123, "path": ".github/workflows/build-and-test.yml", "head_sha": cls.revision,
-                                        "head_branch": "main", "event": "push"})
+                                        "head_branch": "main", "event": "push", "run_attempt": 1})
         names = [*RELEASE.REQUIRED_CHECKS, "API / Swift Test", "iOS Real Stack UI", "Upload Coverage Report"]
         cls.write(inputs / "jobs.json", [{"name": name, "conclusion": "success", "head_sha": cls.revision} for name in names]
                   + [{"name": name, "conclusion": "skipped", "head_sha": cls.revision}
@@ -327,23 +343,47 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.change(path, images=images)
         self.refuses("published candidate is incomplete")
 
-    def test_missing_sbom_or_provenance_in_the_registry_is_refused(self) -> None:
-        repository = ARTIFACT.REPOSITORIES["authoring"]
+    def read_back(self, combined: list[dict] | None = None, **arm64: object) -> dict:
+        """Read back one image whose ARM64 build is described by the arguments, with its own or another combined index."""
+        repository, registry = ARTIFACT.REPOSITORIES["authoring"], Registry()
+        amd64, entries = registry.image(repository, "amd64", self.revision)
+        other, more = registry.image(repository, "arm64", self.revision, **arm64)
+        # Another build of the same commit, which the registry also holds.
+        registry.documents.update(self.another_build.documents)
+        digest = registry.add(repository, {"manifests": combined or [*entries, *more]})
+        image = {"repository": repository, "digest": digest, "platforms": {"amd64": amd64, "arm64": other}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return RELEASE.read_back(DEPLOY.Registry(registry), image, self.revision)
+
+    def test_the_combined_index_holds_exactly_the_scanned_images(self) -> None:
+        repository, self.another_build = ARTIFACT.REPOSITORIES["authoring"], Registry()
+        self.assertEqual(set(self.read_back()), set(ARTIFACT.ARCHITECTURES))
+        amd64 = self.another_build.image(repository, "amd64", self.revision)[1]
+        arm64 = self.another_build.image(repository, "arm64", self.revision)[1]
+        rebuilt = self.another_build.image(repository, "arm64", self.revision, build="another")[1]
+        mislabeled = [{**arm64[0], "platform": {"os": "linux", "architecture": "arm64", "variant": "v9"}}, arm64[1]]
+        for name, entries in {"rebuilt": [*amd64, *rebuilt], "additional": [*amd64, *arm64, *rebuilt], "missing": amd64,
+                              "without attestation": [*amd64, arm64[0]], "mislabeled": [*amd64, *mislabeled]}.items():
+            with self.subTest(name), self.assertRaisesRegex(RELEASE.Refused, "does not hold exactly the scanned images"):
+                self.read_back(entries)
+        with self.assertRaisesRegex(RELEASE.Refused, "arm64 image of .* was built for another platform"):
+            self.read_back(built="amd64")
+
+    def test_sbom_and_provenance_must_describe_the_image(self) -> None:
+        repository, self.another_build = ARTIFACT.REPOSITORIES["authoring"], Registry()
+        for kind, label in ((RELEASE.SBOM, "SBOM"), (RELEASE.PROVENANCE, "provenance")):
+            with self.subTest(missing=label), self.assertRaisesRegex(RELEASE.Refused, f"arm64 image of .* has no {label}"):
+                self.read_back(without=kind)
+            with self.subTest(type=label), self.assertRaisesRegex(RELEASE.Refused, f"has a {label} of another type"):
+                self.read_back(types={kind: "https://example.org/other"})
+        with self.assertRaisesRegex(RELEASE.Refused, "has the SBOM of another image"):
+            self.read_back(attests="sha256:" + "0" * 64)
+        # An advertised SBOM that the registry does not hold.
         path = repository.removeprefix("ghcr.io/")
-        candidate = json.loads((self.inputs / "candidate/authoring.json").read_text())
-        attestation = candidate["manifests"][3]["digest"]
-        for removed, message in ((RELEASE.SBOM, "has no SBOM"), (RELEASE.PROVENANCE, "has no provenance")):
-            registry = Registry()
-            registry.documents = dict(self.registry.documents)
-            document = json.loads(registry.documents[path, attestation])
-            document["layers"] = [layer for layer in document["layers"] if layer["annotations"]["in-toto.io/predicate-type"] != removed]
-            registry.documents[path, attestation] = json.dumps(document).encode()
-            with self.subTest(removed=removed):
-                self.refuses("content with another digest", registry=registry)
-                # The same document when its digest matches.
-                with mock.patch.object(DEPLOY, "sha256", side_effect=lambda content: next(
-                        key[1] for key, value in registry.documents.items() if value == content)):
-                    self.refuses("arm64 image of .*" + message, registry=registry)
+        registry = Registry()
+        registry.documents = {(owner, digest): content for (owner, digest), content in self.registry.documents.items()
+                              if owner != path or json.loads(content).get("predicateType") != RELEASE.SBOM}
+        self.refuses("not published", registry=registry)
 
     def test_dependencies_must_match_the_commit_without_findings(self) -> None:
         directory = self.inputs / "dependency-scan"
@@ -357,7 +397,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         shutil.rmtree(directory)
         self.refuses("dependency scan is not complete evidence")
 
-    def test_failed_skipped_and_missing_checks_are_refused(self) -> None:
+    def test_failed_and_missing_checks_are_refused(self) -> None:
         jobs = json.loads((self.inputs / "jobs.json").read_text())
         for conclusion in ("failure", "cancelled", None):
             changed = copy.deepcopy(jobs)
@@ -367,9 +407,13 @@ class ReleaseEvidenceTests(unittest.TestCase):
         for name in RELEASE.REQUIRED_CHECKS:
             with self.subTest(missing=name), self.assertRaisesRegex(RELEASE.Refused, "no successful check"):
                 RELEASE.checks([job for job in jobs if job["name"] != name], self.revision)
+        for name in RELEASE.REQUIRED_CHECKS:
+            skipped = [{**job, "conclusion": "skipped"} if job["name"] == name else job for job in jobs]
+            with self.subTest(skipped=name), self.assertRaisesRegex(RELEASE.Refused, "no successful check"):
+                RELEASE.checks(skipped, self.revision)
+        # Required Verification passed without a component that the commit does not affect.
         partial = [{**job, "conclusion": "skipped"} if job["name"] == "iOS Real Stack UI" else job for job in jobs]
-        with self.assertRaisesRegex(RELEASE.Refused, "skipped iOS Real Stack UI"):
-            RELEASE.checks(partial, self.revision)
+        self.assertIn({"name": "iOS Real Stack UI", "conclusion": "skipped"}, RELEASE.checks(partial, self.revision)["shared"])
         with self.assertRaisesRegex(RELEASE.Refused, "another commit"):
             RELEASE.checks(jobs, self.later)
 
@@ -404,7 +448,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         def answer(path: str, *_: str) -> bytes:
             if path.startswith("actions/workflows/"):
                 self.assertIn(f"branch=main&head_sha={self.revision}", path)
-                return json.dumps({"workflow_runs": [run, {**run, "id": 124}]}).encode()
+                return json.dumps({"workflow_runs": [run, {**run, "id": 124, "run_attempt": 1}]}).encode()
             if match := re.fullmatch(r"actions/artifacts/(\d+)/zip", path):
                 return archives[int(match[1])][1]
             if path.startswith("actions/runs/123/artifacts"):
@@ -425,6 +469,10 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
         self.inputs = collect("complete")
         self.verify()
+        run["run_attempt"] = 2
+        with self.assertRaisesRegex(RELEASE.Refused, "run 123 was re-run, .* start a new run on main"):
+            collect("repeated")
+        run["run_attempt"] = 1
         jobs[0]["conclusion"] = "failure"
         with self.assertRaisesRegex(RELEASE.Refused, "No Build and Test run .* run 124 no longer has .* run 123: The candidate's check"):
             collect("failed")
