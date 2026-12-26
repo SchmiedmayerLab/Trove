@@ -68,19 +68,21 @@ class Registry:
         return contextlib.closing(io.BytesIO(self.documents[path, reference]))
 
     def image(self, repository: str, architecture: str, revision: str, *, built: str = "", build: str = "", attests: str = "",
-              without: str = "", types: dict[str, str] | None = None, sbom: object = None) -> tuple[str, list[dict]]:
+              without: str = "", types: dict[str, str] | None = None, predicates: dict[str, object] | None = None) -> tuple[str, list[dict]]:
         """Add the index of one platform image with its SBOM and provenance, and return its digest and entries.
 
         The other arguments describe a wrong image: built for another architecture, from another build, with
-        statements that name another image, without one statement, with a statement of another type, or with another SBOM.
+        statements that name another image, without one statement, with a statement of another type, or with other statement contents.
         """
         config = self.add(repository, {"config": {"Labels": {DEPLOY.REVISION_LABEL: revision}}, "os": "linux",
                                        "architecture": built or architecture, "build": build})
         image = self.add(repository, {"config": {"digest": config}, "layers": []})
         base = {"uri": f"{BASE_IMAGE}?platform=linux%2F{architecture}", "digest": {"sha256": "5" * 64}}
         layers = []
-        for kind, predicate in ((RELEASE.SBOM, {"packages": [{"name": "package"}]} if sbom is None else sbom),
-                                (RELEASE.PROVENANCE, {"buildDefinition": {"resolvedDependencies": [base]}})):
+        package = {"name": "zlib", "SPDXID": "SPDXRef-Package-apk-zlib-0123456789abcdef", "versionInfo": "1.3.1-r51"}
+        contents = {RELEASE.SBOM: {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "packages": [package]},
+                    RELEASE.PROVENANCE: {"buildDefinition": {"resolvedDependencies": [base]}}, **(predicates or {})}
+        for kind, predicate in contents.items():
             if kind != without:
                 statement = self.add(repository, {"predicateType": (types or {}).get(kind, kind), "predicate": predicate,
                                                   "subject": [{"digest": {"sha256": (attests or image).removeprefix("sha256:")}}]})
@@ -320,6 +322,15 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.write(directory / "result.json", {**result, **change})
             with self.subTest(change=change):
                 self.refuses("arm64 image scan of web is not complete evidence")
+        for name, value, message in (("sbom.cdx.json", {"bomFormat": "CycloneDX", "components": [None]}, "no component inventory"),
+                                     ("sbom.cdx.json", {"bomFormat": "CycloneDX", "components": [{}]}, "no component inventory"),
+                                     ("database.json", {"UpdatedAt": None}, "names no scanner or advisory database")):
+            original = (directory / name).read_text()
+            self.write(directory / name, value)
+            self.seal(directory, result)
+            with self.subTest(name=name, value=value):
+                self.refuses(message)
+            (directory / name).write_text(original)
         report = json.loads((directory / "vulnerabilities.json").read_text())
         report["Results"][0]["Vulnerabilities"] = [{"VulnerabilityID": "CVE-2026-0001", "PkgName": "package", "Severity": "LOW"}]
         self.write(directory / "vulnerabilities.json", report)
@@ -380,9 +391,14 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 self.read_back(without=kind)
             with self.subTest(type=label), self.assertRaisesRegex(RELEASE.Refused, f"has a {label} of another type"):
                 self.read_back(types={kind: "https://example.org/other"})
-        for sbom in ({}, {"packages": []}, {"packages": "package"}):
+        package = {"name": "zlib", "SPDXID": "SPDXRef-Package-zlib"}
+        for sbom in (None, [], {}, {"packages": [package]}, *({"spdxVersion": "SPDX-2.3", "packages": packages} for packages in (
+                None, [], "package", [None], [{}], [package, None], [{**package, "name": ""}], [{"name": "zlib"}]))):
             with self.subTest(sbom=sbom), self.assertRaisesRegex(RELEASE.Refused, "arm64 image of .* has an SBOM without packages"):
-                self.read_back(sbom=sbom)
+                self.read_back(predicates={RELEASE.SBOM: sbom})
+        for inputs in ([], None, [None], [{}], [{"uri": "", "digest": {"sha256": "5" * 64}}], [{"uri": BASE_IMAGE, "digest": {"sha256": ""}}]):
+            with self.subTest(inputs=inputs), self.assertRaisesRegex(RELEASE.Refused, "arm64 image of .* has a provenance without build inputs"):
+                self.read_back(predicates={RELEASE.PROVENANCE: {"buildDefinition": {"resolvedDependencies": inputs}}})
         with self.assertRaisesRegex(RELEASE.Refused, "has the SBOM of another image"):
             self.read_back(attests="sha256:" + "0" * 64)
         # An advertised SBOM that the registry does not hold.
@@ -455,8 +471,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
         with zipfile.ZipFile(content, "w") as archive:
             archive.writestr("candidate.json", json.dumps({"sourceRevision": self.later, "attempt": "1"}))
         archives[9] = (RELEASE.CANDIDATE, content.getvalue())
-        # The newest run: started manually on the same commit of main, it published another commit.
-        other = [{**item, "id": 9, "digest": sha256(archives[9][1])} if item["name"] == RELEASE.CANDIDATE else item for item in listed]
+        # The newest run: started manually on the same commit of main, it published another commit. Its scans are damaged.
+        other = [{**item, "id": 9, "digest": sha256(archives[9][1])} if item["name"] == RELEASE.CANDIDATE
+                 else {**item, "digest": "sha256:" + "0" * 64} for item in listed]
         attempts = [1]
 
         def answer(path: str, *_: str) -> bytes:

@@ -18,6 +18,7 @@ import argparse
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -74,6 +75,12 @@ class Refused(Exception):
 def require(condition: object, message: str) -> None:
     if not condition:
         raise Refused(message)
+
+
+def named(entries: object, *fields: str) -> bool:
+    """Whether this is a list with entries, and each is an object with text in these fields."""
+    return isinstance(entries, list) and len(entries) > 0 and all(
+        isinstance(entry, dict) and all(isinstance(entry.get(field), str) and entry[field].strip() for field in fields) for entry in entries)
 
 
 def git(root: Path, *arguments: str) -> bytes:
@@ -184,9 +191,11 @@ def tree_digest(root: Path, revision: str) -> str:
 def inventory(directory: Path) -> dict[str, object]:
     result = ARTIFACT.object_file(directory / "result.json")
     sbom = ARTIFACT.object_file(directory / "sbom.cdx.json")
-    require(sbom.get("bomFormat") == "CycloneDX" and sbom.get("components"), "An SBOM has no component inventory.")
+    database = ARTIFACT.object_file(directory / "database.json")
+    require(sbom.get("bomFormat") == "CycloneDX" and named(sbom.get("components"), "name"), "its SBOM has no component inventory")
+    require(named([result], "scanner", "version") and named([database], "UpdatedAt"), "it names no scanner or advisory database")
     return {"scanner": f"{result['scanner']} {result['version']}", "findings": 0,
-            "databaseUpdatedAt": ARTIFACT.object_file(directory / "database.json").get("UpdatedAt"),
+            "databaseUpdatedAt": database["UpdatedAt"],
             "reportSHA256": result["reportSHA256"], "sbomSHA256": result["sbomSHA256"]}
 
 
@@ -283,12 +292,15 @@ def read_back(registry: deploy_function.Registry, image: dict, revision: str) ->
             require(statement.get("predicateType") == kind, f"{name} has a {label} of another type.")
             require({subject["digest"]["sha256"] for subject in statement["subject"]} == {runtime.removeprefix("sha256:")},
                     f"{name} has the {label} of another image.")
-        packages = (statements[SBOM].get("predicate") or {}).get("packages")
-        require(isinstance(packages, list) and packages, f"{name} has an SBOM without packages.")
+        sbom = statements[SBOM].get("predicate")
+        require(named([sbom], "spdxVersion") and named(sbom.get("packages"), "name", "SPDXID"), f"{name} has an SBOM without packages.")
+        dependencies = statements[PROVENANCE]["predicate"]["buildDefinition"]["resolvedDependencies"]
+        require(named(dependencies, "uri") and all(re.fullmatch(r"[0-9a-f]{64}", item["digest"]["sha256"]) for item in dependencies),
+                f"{name} has a provenance without build inputs.")
         result[architecture] = {
             "image": runtime, "sbom": layers[SBOM], "provenance": layers[PROVENANCE],
             "buildInputs": sorted(f"{item['uri'].split('?')[0]}@sha256:{item['digest']['sha256']}"
-                                  for item in statements[PROVENANCE]["predicate"]["buildDefinition"]["resolvedDependencies"])}
+                                  for item in dependencies)}
     require(described(manifest(image["digest"])["manifests"]) == described(scanned),
             f"{repository}@{image['digest']} does not hold exactly the scanned images.")
     return result
@@ -355,6 +367,13 @@ def api(path: str, *arguments: str) -> bytes:
                           stdout=subprocess.PIPE, check=True, timeout=300).stdout
 
 
+def download(artifact: dict, directory: Path) -> None:
+    content = api(f"actions/artifacts/{artifact['id']}/zip")
+    require("sha256:" + hashlib.sha256(content).hexdigest() == artifact["digest"], f"The download of {artifact['name']} is damaged.")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        archive.extractall(directory)
+
+
 def collect(revision: str, output: Path) -> None:
     """Download the evidence of the newest Build and Test run of the commit on main that published a candidate."""
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "The revision must be a full lowercase commit SHA.")
@@ -376,17 +395,13 @@ def collect(revision: str, output: Path) -> None:
             failures.append(f"run {run['id']} no longer has {', '.join(unavailable)}")
             continue
         directory = output / str(run["id"])
-        for name, target_directory in INPUTS.items():
-            archive = output / f"{artifacts[name]['id']}.zip"
-            archive.write_bytes(api(f"actions/artifacts/{artifacts[name]['id']}/zip"))
-            require("sha256:" + ARTIFACT.digest(archive) == artifacts[name]["digest"], f"The download of {name} is damaged.")
-            with zipfile.ZipFile(archive) as content:
-                content.extractall(directory / target_directory)
-            archive.unlink()
+        download(artifacts[CANDIDATE], directory / INPUTS[CANDIDATE])
         # A manual run on main can publish the candidate of another commit.
         if ARTIFACT.object_file(directory / INPUTS[CANDIDATE] / "candidate.json").get("sourceRevision") != revision:
             failures.append(f"run {run['id']} published another commit")
             continue
+        for name in (IMAGE_SCANS, DEPENDENCY_SCAN):
+            download(artifacts[name], directory / INPUTS[name])
         pages = json.loads(api(f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100", "--paginate", "--slurp"))
         jobs = [job for page in pages for job in page["jobs"]]
         try:
@@ -442,7 +457,7 @@ def main() -> int:
         return 0
     except (Refused, deploy_function.Refused) as error:
         print(f"Release refused: {error}", file=sys.stderr)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, urllib.error.URLError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, urllib.error.URLError, zipfile.BadZipFile) as error:
         print(f"Release refused: the evidence could not be read ({type(error).__name__}: {error}).", file=sys.stderr)
     return 1
 
