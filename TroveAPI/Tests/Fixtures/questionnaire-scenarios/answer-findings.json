@@ -81,9 +81,9 @@
           { "severity": "error", "source": "trove", "rule": "answer-item", "path": "QuestionnaireResponse.item[1].answer[0].item[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-value", "path": "QuestionnaireResponse.item[2].answer[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-duplicate", "path": "QuestionnaireResponse.item[3]" },
-          { "severity": "error", "source": "trove", "rule": "answer-repeats", "path": "QuestionnaireResponse.item[5]" },
           { "severity": "error", "source": "trove", "rule": "answer-on-group", "path": "QuestionnaireResponse.item[4].answer[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-value", "path": "QuestionnaireResponse.item[4].item[0].answer[0].valueDate" },
+          { "severity": "error", "source": "trove", "rule": "answer-repeats", "path": "QuestionnaireResponse.item[5]" },
           { "severity": "error", "source": "trove", "rule": "answer-repeats", "path": "QuestionnaireResponse.item[6].answer[1]" },
           { "severity": "error", "source": "trove", "rule": "answer-not-answerable", "path": "QuestionnaireResponse.item[7].answer[0]" },
           { "severity": "error", "source": "trove", "rule": "answer-nesting", "path": "QuestionnaireResponse.item[8].item[0]" }
