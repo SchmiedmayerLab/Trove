@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -76,12 +77,15 @@ class RepeatedReadTests(unittest.TestCase):
 
     def test_an_answer_before_the_limit_of_the_caller_is_not_repeated(self):
         for error, attempts in ((b"Error from server (Forbidden): no\n", 1), ("error: You must be logged in to the server (Unauthorized)", 1),
+                                (b"An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: no\n", 1),
+                                ("\naws: [ERROR]: An error occurred (AccessDenied) when calling the GetCallerIdentity operation: no", 1),
                                 (b"warning\n", 3), (None, 3)):
-            expired = subprocess.TimeoutExpired(("kubectl",), 1, stderr=error)
-            with self.subTest(error=error), patch("subprocess.run", side_effect=expired) as run, \
-                    self.assertRaises(subprocess.TimeoutExpired if attempts == 1 else repeated_reads.Unanswered):
-                repeated_reads.run(("kubectl", "get", "pods"), timeout=1)
-            self.assertEqual(run.call_count, attempts)
+            expired = subprocess.TimeoutExpired((), 1, stderr=error)
+            for command in (("kubectl", "get", "pods"), (*AWS, "sts", "get-caller-identity")):
+                with self.subTest(error=error, command=command), patch("subprocess.run", side_effect=expired) as run, \
+                        self.assertRaises(subprocess.TimeoutExpired if attempts == 1 else repeated_reads.Unanswered):
+                    repeated_reads.run(command, timeout=1)
+                self.assertEqual(run.call_count, attempts)
 
     def test_a_change_and_a_refusal_are_not_repeated(self):
         for command in ((*AWS, "secretsmanager", "put-secret-value"), ("kubectl", "patch", "secret", "name")):
@@ -101,6 +105,26 @@ class RepeatedReadTests(unittest.TestCase):
             with patch.dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"):
                 result = repeated_reads.run(("aws", "sts", "get-caller-identity"), timeout=2, capture_output=True, text=True)
         self.assertEqual(result.stdout, "answer\n")
+
+    def test_the_children_of_a_hanging_read_are_ended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pids = Path(directory) / "pids"
+            (Path(directory) / "kubectl").write_text(
+                f"#!/bin/sh\n[ -e '{pids}' ] && echo answer && exit\nsleep 60 &\necho \"$$ $!\" > '{pids}'\nwait\n")
+            (Path(directory) / "kubectl").chmod(0o755)
+            command = ("kubectl", "get", "pods")
+            with patch.dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"), patch.object(repeated_reads, "LIMIT", 2):
+                result = repeated_reads.repeat(command, lambda: repeated_reads.limited(command))
+            started = [int(pid) for pid in pids.read_text().split()]
+        self.assertEqual((result.returncode, result.stdout), (0, b"answer\n"))
+        self.assertEqual(len(started), 2)
+        for pid in started:
+            # The system collects an ended child of an ended process a moment later.
+            deadline = time.monotonic() + 5
+            with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
+                while time.monotonic() < deadline:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
 
     def test_the_tools_with_a_limit_repeat_their_reads_and_not_their_changes(self):
         store = sync_aws_external_credentials.Store.__new__(sync_aws_external_credentials.Store)

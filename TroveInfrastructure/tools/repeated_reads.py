@@ -12,11 +12,17 @@ Only a missing answer is repeated. An answer, also a refusal, is returned as it 
 once, because it can have taken effect before it was ended.
 """
 
+import contextlib
+import os
 import re
+import signal
 import subprocess
 import sys
 
 ATTEMPTS = 3
+# Seconds for one attempt of the reads that this file runs as a command. A healthy kubectl first looks up the kind, each
+# request within its --request-timeout of 30 seconds.
+LIMIT = 120
 # The operations that the callers read with. None of them changes anything or writes a file.
 AWS_READS = {
     "eks": {"describe-cluster", "list-clusters"},
@@ -29,8 +35,8 @@ AWS_READS = {
 # The global options that the callers pass before the command, with whether a value follows.
 OPTIONS = {"aws": {"--region": True, "--output": True, "--no-cli-pager": False, "--no-cli-auto-prompt": False, "--no-paginate": False},
            "kubectl": {"--kubeconfig": True}}
-# An answer of the API server, also in a command that reads several objects. It is never repeated.
-SERVER_ANSWER = re.compile(rb"^(?:Error from server|error: You must be logged in to the server)", re.MULTILINE)
+# An answer of the API server or of AWS, also in a command that reads several objects. It is never repeated.
+ANSWER = re.compile(rb"^(?:Error from server|error: You must be logged in to the server|(?:aws: \[ERROR\]: )?An error occurred \()", re.MULTILINE)
 # How kubectl reports that its request timed out.
 KUBECTL_TIMEOUT = re.compile(rb"^(?:Unable to connect to the server: .*(?:Client\.Timeout |i/o timeout|TLS handshake timeout)|"
                              rb"error: .*\(Client\.Timeout or context cancellation while reading body\))", re.MULTILINE)
@@ -55,9 +61,9 @@ def read_name(command):
 
 
 def unanswered(error, *, ended=False):
-    """Whether this standard error holds no answer of the API server. Unless the caller ended it, kubectl names its time limit."""
+    """Whether this standard error holds no answer of the service. Unless the caller ended it, kubectl names its time limit."""
     error = error.encode() if isinstance(error, str) else error or b""
-    return SERVER_ANSWER.search(error) is None and (ended or KUBECTL_TIMEOUT.search(error) is not None)
+    return ANSWER.search(error) is None and (ended or KUBECTL_TIMEOUT.search(error) is not None)
 
 
 def repeat(command, call):
@@ -82,10 +88,24 @@ def run(command, **options):
     return repeat(command, lambda: subprocess.run(command, **options))
 
 
+def limited(command):
+    """Run the command within the limit and end it together with its children, such as the `aws eks get-token` of kubectl."""
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, process_group=0) as process:
+        try:
+            output, error = process.communicate(timeout=LIMIT)
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, output, error)
+
+
 if __name__ == "__main__":
-    # Repeats the read of its arguments inside one session of the operator wrapper.
+    # Repeats the read of its arguments inside one session of the operator wrapper. The terminal does not interrupt the
+    # group of the read, and a KeyboardInterrupt would first wait for it.
+    signal.signal(signal.SIGINT, lambda *_: sys.exit("Interrupted."))
     try:
-        ended = run(sys.argv[1:], capture_output=True)
+        ended = repeat(sys.argv[1:], lambda: limited(sys.argv[1:]))
     except Unanswered as error:
         sys.exit(str(error))
     sys.stdout.buffer.write(ended.stdout)
