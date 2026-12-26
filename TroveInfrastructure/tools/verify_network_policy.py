@@ -26,8 +26,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_IMAGE = "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
-# The disposable cluster has no Calico, so it cannot exercise this one policy.
-CALICO_POLICY = ("crd.projectcalico.org/v1", "trove", "allow-kubernetes-api-egress")
+# The disposable cluster has no Calico, so it cannot exercise these two policies.
+CALICO_POLICIES = {("crd.projectcalico.org/v1", "trove", name)
+                   for name in ("allow-kubernetes-api-egress", "allow-certificate-publisher-api-egress")}
 LISTENER = """
 import selectors, socket
 selector = selectors.DefaultSelector()
@@ -131,7 +132,7 @@ def rendered_policies() -> list[dict]:
     if any(policy["metadata"].get("namespace") != "trove" for policy in policies):
         raise ValueError("Unexpected policy namespace")
     policies = [policy for policy in policies
-                if (policy["apiVersion"], policy["metadata"]["namespace"], policy["metadata"]["name"]) != CALICO_POLICY]
+                if (policy["apiVersion"], policy["metadata"]["namespace"], policy["metadata"]["name"]) not in CALICO_POLICIES]
     if any(policy["apiVersion"] != "networking.k8s.io/v1" for policy in policies):
         raise ValueError("Unexpected policy API group or version")
     return policies

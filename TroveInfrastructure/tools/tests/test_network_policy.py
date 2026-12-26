@@ -37,16 +37,20 @@ class NetworkPolicyVerificationTests(unittest.TestCase):
             self.assertEqual(network_policy.rendered_policies(), policies)
         calico = {"apiVersion": "crd.projectcalico.org/v1", "kind": "NetworkPolicy",
                   "metadata": {"name": "allow-kubernetes-api-egress", "namespace": "trove"}}
-        with patch.object(network_policy, "run", return_value="\n---\n".join(json.dumps(item) for item in [*policies, calico])):
+        publisher = calico | {"metadata": {"name": "allow-certificate-publisher-api-egress", "namespace": "trove"}}
+        self.assertEqual(network_policy.CALICO_POLICIES, {
+            (item["apiVersion"], item["metadata"]["namespace"], item["metadata"]["name"]) for item in (calico, publisher)})
+        with patch.object(network_policy, "run", return_value="\n---\n".join(
+                json.dumps(item) for item in [*policies, calico, publisher])):
             self.assertEqual(network_policy.rendered_policies(), policies)
         invalid_sets = [policies[:1], policies + policies[:1],
                         [policies[0], api | {"metadata": {
                             "name": "default-deny-egress", "namespace": "other"}}],
-                        # Only the expected Calico policy, in its group, namespace and name, stays out of the check.
+                        # Only the two expected Calico policies, in their group, namespace and names, stay out of the check.
                         [*policies, calico | {"metadata": {"name": "allow-all-egress", "namespace": "trove"}}],
-                        [*policies, calico | {"metadata": calico["metadata"] | {"namespace": "other"}}],
-                        [*policies, calico | {"apiVersion": "projectcalico.org/v3"}],
-                        [*policies, calico, calico]]
+                        *([*policies, item | {"metadata": item["metadata"] | {"namespace": "other"}}] for item in (calico, publisher)),
+                        *([*policies, item | {"apiVersion": "projectcalico.org/v3"}] for item in (calico, publisher)),
+                        *([*policies, item, item] for item in (calico, publisher))]
         for documents in invalid_sets:
             with self.subTest(documents=documents), \
                     patch.object(network_policy, "run", return_value="\n---\n".join(json.dumps(item) for item in documents)), \

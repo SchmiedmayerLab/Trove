@@ -539,14 +539,14 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(api_rules, [{"to": [{"ipBlock": {"cidr": "192.0.2.1/32"}}],
                                              "ports": [{"protocol": "TCP", "port": 6443}]}])
 
-    def test_aws_admits_the_kubernetes_api_by_its_service_for_three_workloads(self):
+    def test_aws_admits_the_kubernetes_api_by_its_service(self):
         documents = self.rendered["infrastructure", "aws"]
         policy = named(documents, "NetworkPolicy", "allow-kubernetes-api-egress")
         self.assertEqual(policy["metadata"]["namespace"], "trove")
         # One egress rule for one Service, without an address, a port or a second destination.
         self.assertEqual(policy["spec"], {
             "tier": "default",
-            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-certificate-publisher'",
+            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik'",
             "types": ["Egress"],
             "egress": [{"action": "Allow", "destination": {"services": {"name": "kubernetes", "namespace": "default"}}}],
         })
@@ -1207,6 +1207,13 @@ class DeploymentContractTests(unittest.TestCase):
                 peers = named(infra, "NetworkPolicy", "allow-certificate-publisher-egress")["spec"]["egress"]
                 self.assertEqual([rule["to"] for rule in peers], [json.loads(values[key]) for key in
                                  ("sts_peers", "secrets_manager_peers")])
+                # The publisher brings its own access to the Kubernetes API, equal to that of the other workloads except for the pods.
+                shared, own = (named(infra, "NetworkPolicy", name) for name in
+                               ("allow-kubernetes-api-egress", "allow-certificate-publisher-api-egress"))
+                self.assertEqual({key: own[key] for key in ("apiVersion", "spec")}, {
+                    "apiVersion": shared["apiVersion"], "spec": shared["spec"] | {"selector": "app == 'trove-certificate-publisher'"}})
+                self.assertEqual(own["metadata"]["namespace"], "trove")
+                self.assertNotIn("trove-certificate-publisher", shared["spec"]["selector"])
                 for route in ("trove-ingress", "auth-ingress"):
                     self.assertEqual(named(infra, "IngressRoute", route)["spec"]["tls"]["secretName"], "trove-main-tls-secret")
                 for workload in ("trove-server", "trove-web", "keycloak"):

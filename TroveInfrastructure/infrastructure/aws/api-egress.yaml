@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# The database pods, Traefik and the certificate publisher reach the Kubernetes
-# API. EKS replaces the private addresses of its API at any time. A Calico rule
-# with a Service follows the addresses and the port of its EndpointSlice, which
-# a Kubernetes NetworkPolicy cannot express. The rule sees a connection after
+# The database pods and Traefik reach the Kubernetes API. The component
+# ../components/certificate-publication admits its publisher the same way.
+# EKS replaces the private addresses of its API at any time. A Calico rule with
+# a Service follows the addresses and the port of its EndpointSlice, which a
+# Kubernetes NetworkPolicy cannot express. The rule sees a connection after
 # kube-proxy has translated the Service address, so it admits only the endpoints.
 #
 # Calico evaluates this policy together with the Kubernetes NetworkPolicies of
@@ -23,7 +24,7 @@ metadata:
 spec:
   tier: default
   selector: >-
-    has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-certificate-publisher'
+    has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik'
   types: [Egress]
   egress:
     - action: Allow
