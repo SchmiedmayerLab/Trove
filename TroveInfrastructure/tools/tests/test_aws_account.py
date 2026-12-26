@@ -978,7 +978,7 @@ class ScriptTest(unittest.TestCase):
                 target.write_bytes(path.read_bytes())
                 target.chmod(path.stat().st_mode)
         self.certificate = self.work / "certificate.pem"
-        self.environment = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
+        self.environment = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "TROVE_"))}
         self.environment.update(PATH=f"{self.work}/bin:{os.environ['PATH']}", KEYCHAIN=f"{self.work}/keychain",
                                 RUN=f"{self.work}/run", TMPDIR=f"{self.work}/tmp")
         located = subprocess.run(["bash", "-c", "command -v security aws"], env=self.environment, capture_output=True, text=True)
