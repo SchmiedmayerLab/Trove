@@ -32,7 +32,6 @@ func configurePostgresMigrations(for app: Application, taskObservationFinalizati
     app.migrations.add(CreateEnrollments())
     app.migrations.add(CreateEnrollmentConsents())
     app.migrations.add(CreateAccountAttributeObservations())
-    app.migrations.add(CreateNativeReconciliations())
     app.migrations.add(CreateAuditEvents(taskObservationFinalization: taskObservationFinalization))
     app.migrations.add(CreateIntegrationCredentials())
     app.migrations.add(CreateInferenceConnections())

@@ -7,8 +7,10 @@
 //
 
 import Foundation
+import GroveLocalization
 import Testing
 @testable import Trove
+import TroveAPIClient
 
 
 @MainActor
@@ -184,6 +186,7 @@ struct EnrollmentModelTests {
         #expect(model.state.value?.first?.withdrawnAt == nil)
         #expect(fixture.locallyStopped == ["enrollment"])
         #expect(model.isWithdrawalPending(for: Self.enrollment()))
+        fixture.isWithdrawalOffline = true
         let reopened = fixture.model()
         await fixture.load(reopened, with: [Self.enrollment()])
         #expect(reopened.isWithdrawalPending(for: Self.enrollment()))
@@ -289,11 +292,27 @@ extension EnrollmentModelTests {
 
 
 extension EnrollmentModelTests {
-    private static func session(subject: String = "participant") -> KeycloakSessionSnapshot {
+    static func session(subject: String = "participant") -> KeycloakSessionSnapshot {
         KeycloakSessionSnapshot(generation: UUID(), issuer: URL(string: "https://identity.example/realm")!, subject: subject)
     }
 
-    private static func enrollment(
+    static func collection(for enrollment: Trove.Enrollment, stopped: Bool) -> ParticipantCollectionState.Collection {
+        .init(
+            plan: .init(
+                enrollmentId: enrollment.id,
+                studyId: enrollment.studyId,
+                title: .init([.enUS: "Saved Study"]),
+                endsAt: enrollment.endsAt,
+                stateVersion: enrollment.stateVersion,
+                asOf: Date(timeIntervalSince1970: 1),
+                windows: [],
+                studyExecution: .active
+            ),
+            isStopped: stopped
+        )
+    }
+
+    static func enrollment(
         version: Int64 = 1, participant: String = "participant", study: String = "study", withdrawn: Bool = false
     ) -> Trove.Enrollment {
         .init(
@@ -312,14 +331,17 @@ extension EnrollmentModelTests {
 
 extension EnrollmentModelTests {
     @MainActor
-    private final class Fixture {
+    final class Fixture {
         var session: KeycloakSessionSnapshot? = EnrollmentModelTests.session()
         let lists = Replies<[Trove.Enrollment]>()
         let enrollments = Replies<Trove.Enrollment>()
         let withdrawals = Replies<Trove.Enrollment>()
         var requestedSessions: [KeycloakSessionSnapshot] = []
         var locallyStopped: [String] = []
+        var stopRequests: [String] = []
         var stopFailure = false
+        var isWithdrawalOffline = false
+        var stopReplies: Replies<Void>?
         var onStop: (() -> Void)?
 
         func model() -> EnrollmentModel {
@@ -334,14 +356,17 @@ extension EnrollmentModelTests {
                     return try await self.enrollments.request()
                 },
                 stopCollection: { _, enrollmentID in
+                    self.stopRequests.append(enrollmentID)
+                    if let replies = self.stopReplies { try await replies.request() }
                     if self.stopFailure { throw EnrollmentModelError.enrollmentStateUnavailable }
-                    self.locallyStopped.append(enrollmentID)
+                    if !self.locallyStopped.contains(enrollmentID) { self.locallyStopped.append(enrollmentID) }
                     self.onStop?()
                 },
                 stoppedEnrollments: { _ in Set(self.locallyStopped) },
                 withdraw: { session, enrollmentID in
                     #expect(self.locallyStopped.contains(enrollmentID))
                     self.requestedSessions.append(session)
+                    if self.isWithdrawalOffline { throw URLError(.notConnectedToInternet) }
                     return try await self.withdrawals.request()
                 }
             ))
@@ -364,12 +389,13 @@ extension EnrollmentModelTests {
             lists.cancelAll()
             enrollments.cancelAll()
             withdrawals.cancelAll()
+            stopReplies?.cancelAll()
         }
     }
 
     /// One response per explicitly observed request, without network, sleep or global fixtures.
     @MainActor
-    private final class Replies<Value: Sendable> {
+    final class Replies<Value: Sendable> {
         private var pending: [CheckedContinuation<Value, any Error>] = []
         private let events = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(16))
         private(set) var started = 0
@@ -396,8 +422,8 @@ extension EnrollmentModelTests {
             pending.remove(at: index).resume(returning: value)
         }
 
-        func fail() {
-            pending.removeFirst().resume(throwing: URLError(.networkConnectionLost))
+        func fail(at index: Int = 0) {
+            pending.remove(at: index).resume(throwing: URLError(.networkConnectionLost))
         }
 
         func cancelAll() {

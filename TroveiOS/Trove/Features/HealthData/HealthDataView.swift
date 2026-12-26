@@ -11,6 +11,7 @@ import SwiftUI
 
 struct HealthDataView: View {
     @Environment(HealthDataModel.self) private var model
+    @Environment(EnrollmentModel.self) private var enrollments
     @Environment(ProviderConnectionsModel.self) private var providers
     @Environment(\.scenePhase) private var scenePhase
     @State private var action: HealthDataModel.Action?
@@ -30,6 +31,7 @@ struct HealthDataView: View {
             .refreshable {
                 await model.run(.refresh)
                 await model.refreshCollectionSettings()
+                await enrollments.refresh()
                 await providers.refresh()
             }
             .task(id: providers.sessionSnapshot) {
@@ -38,6 +40,7 @@ struct HealthDataView: View {
             .task(id: model.sessionSnapshot) {
                 await model.run(.refresh)
                 await model.refreshCollectionSettings()
+                await enrollments.refresh()
             }
             .task(id: scenePhase == .active ? action : nil) {
                 guard scenePhase == .active, let action else {
@@ -45,6 +48,7 @@ struct HealthDataView: View {
                 }
                 await model.run(action)
                 await model.refreshCollectionSettings()
+                await enrollments.refresh()
                 self.action = nil
             }
         }
@@ -107,7 +111,7 @@ struct HealthDataView: View {
             Text("Health may ask you to approve individual documents requested by your studies.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Button("Sync Available Data") { action = .sync }
+            Button("Sync Available Data") { action = .manualSync }
                 .disabled(model.isBusy || model.status == .notSetUp)
         }
     }

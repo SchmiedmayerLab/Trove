@@ -5,6 +5,7 @@
 //
 
 import Foundation
+import GroveFoundation
 import TroveAPIClient
 
 
@@ -43,7 +44,10 @@ extension TroveAPIModule {
     // Seed foreground recovery before clearing the command. A crash at either write leaves the
     // exact command or a saved task study that can fetch and reconcile its reminders.
     func resolveConsent(
-        _ command: PendingConsentCommand, receipt: Components.Schemas.ConsentRecordResponse?, for session: KeycloakSessionSnapshot
+        _ command: PendingConsentCommand,
+        receipt: Components.Schemas.ConsentRecordResponse?,
+        for session: KeycloakSessionSnapshot,
+        planLimit: Duration = .seconds(15)
     ) async throws {
         let study = SavedTaskStudy(study: command.evidence.studyID, enrollment: command.evidence.enrollmentID, title: command.evidence.studyTitle)
         let needsRefresh = try await withParticipantJournal(for: session) { journal, scope, root in
@@ -62,8 +66,13 @@ extension TroveAPIModule {
             }
             try validateSession(session)
             try await journal.clearPendingConsent(
-                enrollment: study.enrollment, commandID: commandID, expectedScope: scope
+                enrollment: study.enrollment, commandID: commandID, expectedScope: scope, accepted: receipt
             )
+            if receipt != nil, try await journal.collectionState().collections.contains(where: { UUID(uuidString: $0.id) == study.enrollment }) {
+                // The device knows only that the earlier consent ended. Reading the new plan before another pass opens the
+                // journal keeps the sensors recording that the study still requests. Without a connection, they stop.
+                await refreshCollectionPlans(journal: journal, for: session, within: planLimit)
+            }
             return needsRefresh
         }
         NotificationCenter.default.post(name: .participantTasksDidChange, object: nil)
@@ -71,5 +80,13 @@ extension TroveAPIModule {
             try? await reconcileParticipantTaskReminders(for: session)
             try? await refreshParticipantTasks(study: study, for: session)
         }
+    }
+
+    /// The caller holds the journal gate, so a stalled connection must not keep other work waiting. The consent is already
+    /// recorded, and a later refresh reads a plan that is missing here.
+    private func refreshCollectionPlans(journal: EventDeliveryJournal, for session: KeycloakSessionSnapshot, within limit: Duration) async {
+        let refresh = Task { try await refreshCollectionPlans(journal: journal, for: session) }
+        async let _ = withTimeout(of: limit) { refresh.cancel() }
+        _ = await withTaskCancellationHandler { await refresh.result } onCancel: { refresh.cancel() }
     }
 }

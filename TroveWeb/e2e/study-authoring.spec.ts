@@ -106,6 +106,27 @@ const completeReadiness = async (page: Page) => {
   expect((await saved).status()).toBe(200);
 };
 
+const consent =
+  '<toggle id="agree" expected-value="true">I agree to take part.</toggle>';
+
+const writeConsent = async (page: Page) => {
+  await page.getByRole("link", { name: "Consent", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: /^Consent title/ })
+    .fill("Synthetic consent");
+  await page.getByRole("button", { name: "Markdown", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Consent Markdown", exact: true })
+    .fill(consent);
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      /\/studies\/[^/]+$/.test(response.url()),
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await saved).status()).toBe(200);
+};
+
 const reviewPublicationCandidate = async (page: Page) => {
   await page.getByRole("button", { name: "Publish", exact: true }).click();
   await expect(page.getByRole("button", { name: "Publish v1" })).toHaveCount(0);
@@ -352,6 +373,7 @@ test.describe("study authoring", () => {
     await expect(
       page.getByRole("button", { name: original, exact: true }),
     ).toBeVisible();
+    await writeConsent(page);
     await page
       .getByRole("link", { name: "Configuration", exact: true })
       .click();
@@ -884,6 +906,7 @@ test.describe("study authoring", () => {
 
     await page.getByTestId("edit-general").click();
     await completeReadiness(page);
+    await writeConsent(page);
     await page.getByRole("link", { name: "Components", exact: true }).click();
 
     await chooseComponentType(page, "Information");
@@ -902,8 +925,9 @@ test.describe("study authoring", () => {
       .getByRole("link", { name: informationName, exact: true })
       .click();
 
-    // Typing during a save changes nothing, so no text can look saved without being sent.
+    // The form is disabled during a save, so no text can look saved without being sent.
     const lede = page.getByLabel(/Lede/);
+    const content = page.locator(".ProseMirror");
     let releaseSave!: () => void;
     const saveHold = new Promise<void>((resolve) => {
       releaseSave = resolve;
@@ -920,12 +944,15 @@ test.describe("study authoring", () => {
       (response) => response.request().method() === "PUT",
     );
     await lede.fill("What happens next");
-    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await lede.press("Meta+Enter");
     await saveStarted;
-    await expect(page.locator("[inert]").filter({ has: lede })).toHaveCount(1);
+    await expect(lede).toBeDisabled();
+    await expect(content).toHaveAttribute("contenteditable", "false");
     releaseSave();
     expect((await componentSaved).status()).toBe(200);
-    await expect(page.locator("[inert]").filter({ has: lede })).toHaveCount(0);
+    await expect(lede).toBeEnabled();
+    await expect(lede).toBeFocused();
+    await expect(content).toHaveAttribute("contenteditable", "true");
     await expect(lede).toHaveValue("What happens next");
     await page.unroute(component);
     await page.getByRole("button", { name: "Add schedule" }).click();
@@ -1095,15 +1122,14 @@ test.describe("study authoring", () => {
   }, testInfo) => {
     test.slow();
     const name = `Bilingual ${Date.now()}-${testInfo.project.name}`;
-    const consent =
-      '<toggle id="agree" expected-value="true">I agree to take part.</toggle>';
     const imported = readFileSync(
       resolve(
         import.meta.dirname,
         "../../TroveAPI/Tests/Fixtures/MultilingualQuestionnaires/bilingual-de.json",
       ),
       "utf8",
-    );
+      // The FHIR Validator refuses a response that answers an example.org canonical.
+    ).replace("https://example.org/", "https://questionnaires.trove.test/");
     const save = async (method: string) => {
       const response = page.waitForResponse(
         (candidate) =>
@@ -1120,15 +1146,7 @@ test.describe("study authoring", () => {
     await page.getByRole("button", { name: "Create study" }).click();
     await page.getByTestId("edit-general").click();
     await completeReadiness(page);
-    await page.getByRole("link", { name: "Consent", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: /^Consent title/ })
-      .fill("Synthetic consent");
-    await page.getByRole("button", { name: "Markdown", exact: true }).click();
-    await page
-      .getByRole("textbox", { name: "Consent Markdown", exact: true })
-      .fill(consent);
-    await save("PATCH");
+    await writeConsent(page);
 
     await page.getByRole("link", { name: "Components", exact: true }).click();
     await chooseComponentType(page, "Questionnaire");
@@ -1153,6 +1171,12 @@ test.describe("study authoring", () => {
     await page
       .getByRole("textbox", { name: "drink Text in de" })
       .fill("Was haben Sie heute getrunken?");
+    // The schedule form sends the revision that it read last.
+    const schedules = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "GET" &&
+        /\/components\/[^/]+\/schedules$/.test(candidate.url()),
+    );
     const edited = zQuestionnaireComponentResponse.parse(
       await (await save("PUT")).json(),
     );
@@ -1168,6 +1192,17 @@ test.describe("study authoring", () => {
       ),
     );
     expect(edited.administrationLanguages).toEqual(["en-US", "de"]);
+
+    // The default schedule assigns the questionnaire once at enrollment.
+    expect((await schedules).ok()).toBe(true);
+    await page.getByRole("button", { name: "Add schedule" }).click();
+    await page
+      .getByRole("dialog", { name: "Schedule" })
+      .getByRole("button", { name: "Add schedule" })
+      .click();
+    await expect(
+      page.getByText("Schedule created", { exact: true }),
+    ).toBeVisible();
 
     for (const language of ["American English (en-US)", "German (de)"]) {
       await page
@@ -1193,7 +1228,8 @@ test.describe("study authoring", () => {
       { componentId: edited.id, sha256: edited.sha256 },
     ]);
 
-    // scripts/check-cli.py compares these values after the server has restarted.
+    // After the server restart, scripts/check-cli.py compares these values
+    // and answers the questionnaire.
     const directory = process.env.TROVE_E2E_PUBLICATIONS;
     if (!directory) return;
     await mkdir(directory, { recursive: true });
@@ -1212,6 +1248,7 @@ test.describe("study authoring", () => {
   test("lists the blockers of a draft that cannot be published and focuses them", async ({
     researcherPage: page,
   }, testInfo) => {
+    test.slow();
     const suffix = `${Date.now()}-${testInfo.project.name}`;
     const studyTitle = `Blocked E2E ${suffix}`;
     const questionnaireName = `Draft questionnaire ${suffix}`;
@@ -1255,6 +1292,9 @@ test.describe("study authoring", () => {
     expect(report.blockers.map((blocker) => blocker.rule)).toContain(
       "status-active",
     );
+    expect(report.blockers.map((blocker) => blocker.rule)).toContain(
+      "readiness-consent-missing",
+    );
 
     const blockers = page.getByRole("heading", { name: "Blockers" });
     await expect(blockers).toHaveCount(1);
@@ -1269,5 +1309,53 @@ test.describe("study authoring", () => {
     await expect(
       page.getByRole("textbox", { name: "Aims", exact: true }),
     ).toBeFocused();
+
+    // The link also selects the document locale the finding names.
+    await page
+      .getByRole("button", { name: "Documents en-US", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: "Add locale" }).click();
+    const addLocale = page.getByRole("dialog", { name: "Add a locale" });
+    await addLocale
+      .getByRole("textbox", { name: /^Locale code/ })
+      .fill("de-DE");
+    await addLocale.getByRole("button", { name: "Add locale" }).click();
+    await expect(
+      page.getByRole("button", { name: "Documents de-DE", exact: true }),
+    ).toBeVisible();
+    const openConsent = async () => {
+      await page.getByRole("button", { name: "Publish", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Validate draft", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Open consent" }).press("Enter");
+    };
+    const englishConsent = page.getByRole("form", { name: "Consent (en-US)" });
+    await openConsent();
+    await expect(englishConsent).toBeFocused();
+
+    // Unsaved text in another locale stays unless the researcher leaves it.
+    await page
+      .getByRole("button", { name: "Documents en-US", exact: true })
+      .click();
+    await page
+      .getByRole("menuitemradio", { name: "de-DE", exact: true })
+      .click();
+    const title = page.getByRole("textbox", { name: /^Consent title/ });
+    await title.fill("Einwilligung");
+    const leave = page.getByRole("dialog", { name: "Leave this page?" });
+    await openConsent();
+    await leave.getByRole("button", { name: "Stay" }).click();
+    await expect(
+      page.getByRole("form", { name: "Consent (de-DE)" }),
+    ).toBeVisible();
+    await expect(title).toHaveValue("Einwilligung");
+    await openConsent();
+    await leave.getByRole("button", { name: "Leave anyway" }).click();
+    await expect(englishConsent).toBeFocused();
+    await expect(title).toHaveValue("");
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/configuration\/general/);
   });
 });

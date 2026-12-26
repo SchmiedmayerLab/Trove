@@ -28,6 +28,7 @@
 		DFBAF4952FA5300000CCAEAA /* HTTPTypes in Frameworks */ = {isa = PBXBuildFile; productRef = DFBAF4852FA5300000CCAEAA /* HTTPTypes */; };
 		DFBAF4962FA5300000CCAEAA /* GroveStudyDefinition in Frameworks */ = {isa = PBXBuildFile; productRef = DFBAF4862FA5300000CCAEAA /* GroveStudyDefinition */; };
 		DFBAF4972FA5300000CCAEAA /* GroveConsent in Frameworks */ = {isa = PBXBuildFile; productRef = DFBAF4872FA5300000CCAEAA /* GroveConsent */; };
+		DFBAF4982FA5300000CCAEAB /* GroveValidation in Frameworks */ = {isa = PBXBuildFile; productRef = DFBAF4882FA5300000CCAEAB /* GroveValidation */; };
 		19F180BDAA194435BBE171C8 /* GroveQuestionnaireFHIR in Frameworks */ = {isa = PBXBuildFile; productRef = 8A338AC45BB0435FA83A2321 /* GroveQuestionnaireFHIR */; };
 		5C1A7E3B9D2F4A6080B1C2D3 /* ModelsR4 in Frameworks */ = {isa = PBXBuildFile; productRef = 5C1A7E3B9D2F4A6080B1C2D4 /* ModelsR4 */; };
 		B27402EA30C7AA9100AE9D16 /* GroveNotifications in Frameworks */ = {isa = PBXBuildFile; productRef = B27402EA30C7AA9100AE9D15 /* GroveNotifications */; };
@@ -101,6 +102,7 @@
 				DFBAF4952FA5300000CCAEAA /* HTTPTypes in Frameworks */,
 				DFBAF4962FA5300000CCAEAA /* GroveStudyDefinition in Frameworks */,
 				DFBAF4972FA5300000CCAEAA /* GroveConsent in Frameworks */,
+				DFBAF4982FA5300000CCAEAB /* GroveValidation in Frameworks */,
 				DFAA0001000000000000A003 /* AppAuth in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -185,6 +187,7 @@
 				DFBAF4852FA5300000CCAEAA /* HTTPTypes */,
 				DFBAF4862FA5300000CCAEAA /* GroveStudyDefinition */,
 				DFBAF4872FA5300000CCAEAA /* GroveConsent */,
+				DFBAF4882FA5300000CCAEAB /* GroveValidation */,
 				DFAA0001000000000000A002 /* AppAuth */,
 			);
 			productName = Trove;
@@ -690,8 +693,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/SchmiedmayerLab/Grove.git";
 			requirement = {
-				kind = exactVersion;
-				version = 0.3.0-beta.21;
+				kind = revision;
+				revision = 1bc7729567dba80a581f3d27721091a0f1249bed;
 			};
 		};
 		DFBAF4732FA5300000CCAEAA /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */ = {
@@ -815,6 +818,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = DFBAF4702FA5300000CCAEAA /* XCRemoteSwiftPackageReference "Grove" */;
 			productName = GroveConsent;
+		};
+		DFBAF4882FA5300000CCAEAB /* GroveValidation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DFBAF4702FA5300000CCAEAA /* XCRemoteSwiftPackageReference "Grove" */;
+			productName = GroveValidation;
 		};
 		B27402EA30C7AA9100AE9D12 /* TroveParticipant */ = {
 			isa = XCSwiftPackageProductDependency;

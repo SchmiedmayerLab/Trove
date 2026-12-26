@@ -37,6 +37,8 @@ public actor SensorKitAcquisition {
     }
 
     struct PreparedPage: Sendable {
+        /// The SensorKit record of each payload.
+        let sourceRecordIDs: [UUID]
         let payloads: [EventDeliveryJournal.Payload]
         let declarations: [[Components.Schemas.RecordingTransferDeclaration]]
     }
@@ -90,7 +92,7 @@ public actor SensorKitAcquisition {
         try await checkSession()
         let (registration, sourceID) = try await registration(for: localID)
         let state = try await preparationState(batch)
-        guard let snapshot = try state.snapshot?.active(), snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: batch.sourceToken) else {
+        guard let snapshot = state.snapshot, snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: batch.sourceToken) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
         var checkpoint = try await journal.collectionCheckpoint(for: sourceID, state: state, queryID: queryID)
@@ -184,8 +186,9 @@ public actor SensorKitAcquisition {
             nextCursor: receipt.encoded(),
             payloads: prepared.payloads,
             evidence: evidence,
-            authority: snapshot.authorityFingerprint(),
+            consents: snapshot.acceptedConsents,
             recordingDeclarations: prepared.declarations,
+            sourceRecordIDs: prepared.sourceRecordIDs,
             recordingSlices: batch.slicePreparation?.slices ?? []
         )
     }

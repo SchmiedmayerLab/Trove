@@ -13,6 +13,9 @@ import TroveAPITypes
 /// Retained transfer identity and exact evidence. Neither a registration nor an upload receipt establishes clinical custody.
 public struct DeliveryRecordingTransfer: Sendable {
     public let sourceID: UUID
+    /// The retained file in the journal.
+    public let recordingID: UUID
+    /// The identity the server binds to the exact declaration. A changed declaration needs a new one.
     public let transferID: UUID
     public let commitment: RecordingTransferCommitment
     public let registration: Components.Schemas.RecordingTransferRegistration?

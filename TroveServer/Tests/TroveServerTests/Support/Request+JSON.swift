@@ -83,13 +83,14 @@ enum ConsentRequestFixtures {
         on app: Application,
         enrollmentID: String,
         token: String?,
-        revision: Int? = nil
+        revision: Int? = nil,
+        locale: String = "en-US"
     ) async throws -> Components.Schemas.ConsentPresentationResponse {
         var result: Components.Schemas.ConsentPresentationResponse?
         let revisionQuery = revision.map { "&revision=\($0)" } ?? ""
         try await app.test(
             .GET,
-            "\(apiBasePath)/participant/enrollments/\(enrollmentID)/consent-presentation?locale=en-US\(revisionQuery)",
+            "\(apiBasePath)/participant/enrollments/\(enrollmentID)/consent-presentation?locale=\(locale)\(revisionQuery)",
             beforeRequest: { $0.bearerAuth(token) }
         ) { response in
             try #require(response.status == .ok)

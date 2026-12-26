@@ -365,3 +365,20 @@ extension StudyBundleSnapshotTests {
         }
     }
 }
+
+
+extension StudyBundleSnapshotTests {
+    @Test
+    func aBlankConsentTextIsNotPublished() throws {
+        let study = try Self.study()
+        let german = try #require(LocalizationKey("de-DE"))
+        study.locales = [.enUS, german]
+        study.consent = .init([
+            .enUS: ConsentContent(title: "Consent", content: "Text"),
+            german: ConsentContent(title: "Einwilligung", content: " \n ")
+        ])
+        study.$components.value = []
+        let publication = try StudyBundleService().preparePublication(from: study, revision: 1)
+        #expect(publication.consent.map(\.key.description) == ["en-US"])
+    }
+}

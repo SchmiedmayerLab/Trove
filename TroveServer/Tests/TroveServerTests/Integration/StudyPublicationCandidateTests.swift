@@ -77,7 +77,7 @@ struct StudyPublicationCandidateTests {
             let accepted = try first.content.decode(Components.Schemas.PublishedStudyResponse.self)
             #expect(accepted.id == candidate.id)
 
-            try await Self.editQuestionnaireToUnsupportedChoice(study, app: app, token: token)
+            try await Self.editQuestionnaireToUnsupportedItem(study, app: app, token: token)
             let retried = try await Self.publish(study, validationID: candidate.id, app: app, token: token)
             #expect(retried.status == .created)
             let repeated = try retried.content.decode(Components.Schemas.PublishedStudyResponse.self)
@@ -95,19 +95,19 @@ struct StudyPublicationCandidateTests {
     }
 
     @Test(arguments: [true, false])
-    func firstPublicationRefusesStagedUnsupportedOptionsOrChangedBytes(unsupportedPreset: Bool) async throws {
+    func firstPublicationRefusesStagedUnsupportedItemsOrChangedBytes(unsupportedItem: Bool) async throws {
         let calls = ValidationCalls()
         try await TestApp.withApp(validator: calls.validator, grantorAuthority: Self.authority) { app, token in
             let study = try await Self.study(on: app)
             let component = try await Self.questionnaireComponent(study.requireId(), on: app.db)
-            if unsupportedPreset {
+            if unsupportedItem {
                 component.data = .questionnaire(.init(questionnaire: try Self.unsupportedQuestionnaire(component)))
                 try await component.update(on: app.db)
                 try await StudyFixtures.approveAdministrationLanguages(studyID: study.requireId(), on: app.db)
             }
             let candidate = try await Self.stageCandidate(study, on: app)
             try candidate.requireCurrentEvidence(validatorIdentity: Self.identity, now: Date())
-            if !unsupportedPreset {
+            if !unsupportedItem {
                 // Keep the fixture revision fixed to exercise the digest fence independently of the revision gate.
                 component.data = .questionnaire(.init(questionnaire: try Self.questionnaireText(component) + "\n"))
                 try await component.update(on: app.db)
@@ -246,16 +246,16 @@ extension StudyPublicationCandidateTests {
 
     private static func unsupportedQuestionnaire(_ component: Component) throws -> String {
         let original = try questionnaireText(component)
-        // The pinned archive builder admits open-choice items with inline integer presets.
+        // The archive builder accepts an item definition, which publication does not support.
         let edited = original.replacingOccurrences(
             of: #""type":"integer","required":true"#,
-            with: #""type":"open-choice","required":true,"answerOption":[{"valueInteger":1}]"#
+            with: #""type":"integer","required":true,"definition":"https://example.org/StructureDefinition/synthetic#duration""#
         )
         try #require(original != edited)
         return edited
     }
 
-    private static func editQuestionnaireToUnsupportedChoice(_ study: Study, app: Application, token: String?) async throws {
+    private static func editQuestionnaireToUnsupportedItem(_ study: Study, app: Application, token: String?) async throws {
         let studyID = try study.requireId()
         let component = try await questionnaireComponent(studyID, on: app.db)
         let edited = try unsupportedQuestionnaire(component)
@@ -340,6 +340,7 @@ extension StudyPublicationCandidateTests {
             questionnaires: [.init(componentID: instrument.componentID, validation: evidence)],
             instruments: [publishedInstrument],
             readinessFacts: draft.readinessFacts,
+            sourceLanguage: draft.details.sourceLanguage,
             definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion,
             contractVersion: FHIRValidationClient.contractVersion
         )

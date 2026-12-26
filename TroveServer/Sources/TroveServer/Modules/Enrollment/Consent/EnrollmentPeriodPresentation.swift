@@ -18,9 +18,9 @@ enum EnrollmentPeriodPresentation {
             return ""
         }
         let german: Bool
-        switch locale {
-        case "en", "en-US", "en-GB": german = false
-        case "de", "de-DE": german = true
+        switch Locale.Language(identifier: locale).languageCode?.identifier {
+        case "en": german = false
+        case "de": german = true
         default: throw ServerError.badRequest("Enrollment period translation is unavailable for this consent locale")
         }
         var lines = ["", "", german ? "## Teilnahmedauer" : "## Enrollment period"]

@@ -24,8 +24,9 @@ enum SensorDataConfiguration {
 
         @MainActor
         func unpermitted(retaining snapshot: ParticipantCollectionSnapshot?) throws -> [SensorKitCollectionSource] {
-            let active = try snapshot?.active()
-            return configured().filter { source in active.map { source.isPermitted(by: $0) } != true }
+            // Recording follows ongoing enrollments. An ended one only keeps what was recorded before its end.
+            let ongoing = try snapshot?.ongoing()
+            return configured().filter { source in ongoing.map { source.isPermitted(by: $0) } != true }
         }
 
         @MainActor

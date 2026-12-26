@@ -32,7 +32,12 @@ enum CollectionRefreshDeadline {
 @Observable
 final class HealthDataModel: Module, EnvironmentAccessible {
     /// `refreshPlans` refreshes collection authority without acquiring or uploading records.
-    enum Action: Equatable { case saveAccountAttributes, refresh, setUp, requestAccess, reviewDocuments, sync, capture, refreshPlans }
+    enum Action: Equatable {
+        case saveAccountAttributes, refresh, setUp, requestAccess, reviewDocuments, sync, capture, refreshPlans
+        /// A sync the participant started. It also reads ended streams that were read within the last day.
+        case manualSync
+    }
+
     enum WakeContext { case foreground, background }
 
     struct Transport {
@@ -165,7 +170,7 @@ final class HealthDataModel: Module, EnvironmentAccessible {
             return
         }
         if session != captured { invalidateSession(); session = captured }
-        if context == .background, operationAction == .sync {
+        if context == .background, operationAction == .sync || operationAction == .manualSync {
             // Preserve uncertain delivery in the journal; capture must not sit behind an upload backlog.
             operationTask?.cancel()
         }

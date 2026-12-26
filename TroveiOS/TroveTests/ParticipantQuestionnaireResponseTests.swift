@@ -12,8 +12,10 @@ import GroveQuestionnaireFHIR
 import ModelsR4
 import Testing
 @testable import Trove
+import UIKit
 
 
+@MainActor
 struct ParticipantQuestionnaireResponseTests {
     private final class ResourceAnchor {}
 
@@ -55,6 +57,34 @@ struct ParticipantQuestionnaireResponseTests {
         expected.author = subject
         expected.apply(writerContext: context)
         #expect(try encoded(response) == encoded(expected))
+    }
+
+    @Test
+    func writerContextDescribesTheAppAndItsHost() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).bundle", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let info = [
+            "CFBundleIdentifier": "org.example.home-vitals",
+            "CFBundleName": "Home Vitals Fixture",
+            "CFBundleShortVersionString": "1.2.3",
+            "CFBundleVersion": "45",
+            "TroveQuestionnaireWriterIdentifierSystem": "https://example.org/fhir/NamingSystem/application"
+        ]
+        try PropertyListEncoder().encode(info).write(to: directory.appending(path: "Info.plist"))
+        let fixtureBundle = Foundation.Bundle(url: directory)
+        let bundle = try #require(fixtureBundle)
+        let context = try ParticipantQuestionnaireResponse.currentWriterContext(bundle: bundle)
+        #expect(context.applicationIdentifier == (try writerContext()).applicationIdentifier)
+        #expect(context.applicationName == "Home Vitals Fixture")
+        #expect(context.applicationVersion == "1.2.3")
+        #expect(context.applicationBuild == "45")
+        #expect(context.hostOperatingSystemName == UIDevice.current.systemName)
+        #expect(context.hostModel?.isEmpty == false)
+        #expect(context.hostOperatingSystemVersion?.isEmpty == false)
+        #expect(throws: ExchangeIdentityError.missingIdentifierSystem) {
+            try ParticipantQuestionnaireResponse.currentWriterContext(bundle: Foundation.Bundle(for: ResourceAnchor.self))
+        }
     }
 
     @Test

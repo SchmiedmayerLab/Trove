@@ -9,6 +9,7 @@
 import {
   ConfirmDeleteDialog,
   useOpenState,
+  SaveButton,
 } from "@schmiedmayerlab/grove-design-system";
 import { createFileRoute, useLocation } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -16,7 +17,7 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { PhonePreview } from "@/components/interfaces/PhonePreview";
 import { Card } from "@/components/ui/Card";
-import { SaveButton } from "@/components/ui/SaveButton";
+import { SavingFieldset } from "@/components/ui/SavingFieldset";
 import type {
   StudyDetailContent,
   StudyPatchInput,
@@ -165,7 +166,7 @@ const GeneralRouteComponent = () => {
               />
             </div>
           )}
-          <fieldset className="min-w-0" disabled={updateStudy.isPending}>
+          <SavingFieldset isSaving={updateStudy.isPending}>
             <GeneralForm
               form={form}
               language={language}
@@ -174,7 +175,7 @@ const GeneralRouteComponent = () => {
               onFieldFocus={setHighlightedField}
               onFieldBlur={() => setHighlightedField(undefined)}
             />
-          </fieldset>
+          </SavingFieldset>
         </Card>
         <PhonePreview>
           <GeneralPreview

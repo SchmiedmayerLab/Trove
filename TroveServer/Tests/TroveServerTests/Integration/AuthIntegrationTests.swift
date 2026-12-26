@@ -263,7 +263,7 @@ struct AuthIntegrationTests {
                 && (endpoint.path.contains("/events") || endpoint.path.hasSuffix("/record-bundles")
                     || endpoint.path.hasSuffix("/omissions") || endpoint.path.contains("/recording-transfers/")
                     || endpoint.path.hasSuffix("/account-attributes"))
-            if sourceWrite || endpoint.path.contains("/collection-reconciliations") {
+            if sourceWrite {
                 req.sourceInstallation(dummyUUID)
             }
             req.bearerAuth(token)

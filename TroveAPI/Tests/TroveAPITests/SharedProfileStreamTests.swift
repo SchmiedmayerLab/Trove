@@ -68,21 +68,45 @@ struct SharedProfileStreamTests {
 
     @Test(arguments: [(-10.0, 0.0, true), (0.0, 0.0, true), (49.0, 50.0, true), (50.0, 60.0, false), (-10.0, -1.0, false)])
     func batchPreflightIncludesBoundaryPointsWithoutGrantingUnselectedOutputs(start: Double, end: Double, selected: Bool) throws {
-        let plan = Fixture.plan(start: 100, end: 150)
-        let enrollmentID = try #require(UUID(uuidString: plan.enrollmentId))
-        let snapshot = try ParticipantCollectionSnapshot(plans: [plan], enrollmentIDs: [enrollmentID])
-        let source = try #require(CollectionObservationProfile.heartRate.nativeSourceTypeIdentifier)
-        #expect(try snapshot.maySelect(
-            profile: .heartRate,
-            sourceTypeIdentifier: source,
-            effectiveStart: Fixture.date(100 + start),
-            effectiveEnd: Fixture.date(100 + end)
-        ) == selected)
-        #expect(try !snapshot.maySelect(
-            profile: .bodyWeight,
-            sourceTypeIdentifier: source,
-            effectiveStart: Fixture.date(100 + start),
-            effectiveEnd: Fixture.date(100 + end)
-        ))
+        let snapshot = try Self.snapshot([Fixture.plan(start: 100, end: 150)])
+        #expect(try Self.hasUnstagedStudy(snapshot, start: 100 + start, end: 100 + end) == selected)
+        #expect(try !Self.hasUnstagedStudy(snapshot, start: 100 + start, end: 100 + end, profile: .bodyWeight))
+    }
+
+    /// A retained batch is staged again for a study that joined later, and not again for a revision of the same study.
+    @Test
+    func onlyAStudyWithoutTheBatchNeedsItAgain() throws {
+        let study = Fixture.plan(start: 0), later = Fixture.plan(start: 0)
+        let staged = try Self.snapshot([study]).acceptedConsents
+        #expect(try !Self.hasUnstagedStudy(Self.snapshot([study]), start: 10, end: 20, staged: staged))
+        #expect(try Self.hasUnstagedStudy(Self.snapshot([study, later]), start: 10, end: 20, staged: staged))
+        let revised = try Self.snapshot([Fixture.adopt(study, at: 200, start: -600)])
+        #expect(try !Self.hasUnstagedStudy(revised, start: 10, end: 20, staged: staged))
+        #expect(try Self.hasUnstagedStudy(revised, start: -20, end: -10, staged: staged))
+        let withLater = try Self.snapshot([study, later])
+        #expect(try !Self.hasUnstagedStudy(withLater, start: 10, end: 20, staged: withLater.acceptedConsents))
+    }
+}
+
+
+extension SharedProfileStreamTests {
+    private static func snapshot(_ plans: [Components.Schemas.ParticipantCollectionPlan]) throws -> ParticipantCollectionSnapshot {
+        try .init(plans: plans, enrollmentIDs: plans.compactMap { UUID(uuidString: $0.enrollmentId) })
+    }
+
+    private static func hasUnstagedStudy(
+        _ snapshot: ParticipantCollectionSnapshot,
+        start: Double,
+        end: Double,
+        profile: CollectionObservationProfile = .heartRate,
+        staged: Set<UUID> = []
+    ) throws -> Bool {
+        try snapshot.hasUnstagedStudy(
+            for: profile,
+            sourceTypeIdentifier: #require(CollectionObservationProfile.heartRate.nativeSourceTypeIdentifier),
+            effectiveStart: Fixture.date(start),
+            effectiveEnd: Fixture.date(end),
+            staged: staged
+        )
     }
 }

@@ -6,18 +6,19 @@
 // SPDX-License-Identifier: MIT
 //
 
-import { Field, Input } from "@schmiedmayerlab/grove-design-system";
-import type { BaseSyntheticEvent } from "react";
-import { CardHeader } from "@/components/ui/Card";
-import { FieldLabel } from "@/components/ui/FieldLabel";
 import {
+  Field,
+  Input,
   MultiSelect,
   MultiSelectContent,
   MultiSelectGroup,
   MultiSelectItem,
   MultiSelectTrigger,
   MultiSelectValue,
-} from "@/components/ui/MultiSelect";
+} from "@schmiedmayerlab/grove-design-system";
+import type { BaseSyntheticEvent } from "react";
+import { CardHeader } from "@/components/ui/Card";
+import { FieldLabel } from "@/components/ui/FieldLabel";
 import { enhanceField } from "@/utils/enhanceField";
 import { healthDataTypes } from "../../lib/healthDataTypes";
 import type { HealthDataForm } from "../../lib/useHealthDataForm";

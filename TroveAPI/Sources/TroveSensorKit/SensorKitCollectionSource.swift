@@ -66,11 +66,9 @@ public enum SensorKitCollectionSource: String, CaseIterable, Hashable, Sendable 
         return candidates.count == 1 ? candidates.first : nil
     }
 
+    /// Whether one study requests every output of this source.
     public func isPermitted(by snapshot: ParticipantCollectionSnapshot) -> Bool {
-        guard let entry = catalogEntry, let profiles = try? SensorKitAcquisition.requiredProfiles(for: entry) else {
-            return false
-        }
-        return profiles.allSatisfy { snapshot.permitsAcquisition(of: $0, sourceTypeIdentifier: entry.sourceToken) }
+        catalogEntry.map { snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: $0.sourceToken) } == true
     }
 
     /// Performs one bounded capture pass with the shared journal coordinator.

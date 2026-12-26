@@ -18,7 +18,13 @@ export const ConsentForm = ({
   locale: string;
   onSubmit: () => void;
 }) => (
-  <form onSubmit={onSubmit} className="py-6">
+  <form
+    id="consent-document"
+    tabIndex={-1}
+    aria-label={`Consent (${locale})`}
+    onSubmit={onSubmit}
+    className="py-6 outline-hidden"
+  >
     <Field
       control={form.control}
       name="title"

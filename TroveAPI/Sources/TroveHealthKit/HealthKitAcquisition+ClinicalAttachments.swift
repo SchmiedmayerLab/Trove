@@ -212,7 +212,8 @@ extension HealthKitAcquisition {
         let payload = EventDeliveryJournal.Payload(
             bytes: record.json,
             targets: consents.map { .init(consentID: $0, outputFullURLs: record.outputFullURLs) },
-            recordings: transfers.map(\.recording)
+            recordings: transfers.map(\.recording),
+            selectedAt: start
         )
         return (payload, transfers.map(\.declaration))
     }

@@ -28,8 +28,8 @@ Health collection lists every measurement the deployment can collect, from
 HealthKit, SensorKit and approved provider registrations. For each selected
 measurement, researchers set when measurements start: from participant acceptance,
 a calendar lookback in a declared time zone, a specific date or all available
-history. Workouts can include location routes, and some outputs require explicitly
-selected companion outputs. Participants accept this scope with the published
+history. Workouts can include location routes. Some sensor outputs are collected only
+together, and a study must select each of them with the same window to be published. Participants accept this scope with the published
 revision; each window is resolved once at acceptance.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="images/web/collection~dark.png"><img src="images/web/collection.png" alt="Health collection with workouts, location routes and a six-month calendar lookback"></picture>

@@ -11,7 +11,7 @@ import XCTest
 
 
 final class TroveUITests: XCTestCase {
-    private static let studyTitle = "Trove UI Test Study"
+    static let studyTitle = "Trove UI Test Study"
     private static let authenticationTimeout: TimeInterval = 60
 
     override func setUp() async throws {
@@ -99,83 +99,44 @@ final class TroveUITests: XCTestCase {
         study.tap()
 
         let enroll = app.buttons["Enroll"]
-        XCTAssertTrue(enroll.waitForExistence(timeout: 10), "The published study did not offer enrollment.")
+        revealStudyElement(enroll, in: app)
+        XCTAssertTrue(
+            enroll.wait(for: \.isHittable, toEqual: true, timeout: 10),
+            "The enrollment action was not reachable in the study details."
+        )
         enroll.tap()
         let activeStatus = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "Status, Active")
         ).firstMatch
         XCTAssertTrue(activeStatus.waitForExistence(timeout: 20), "Enrollment did not become active.")
 
-        reviewAndSubmitConsent(app)
+        try reviewAndSubmitConsent(app)
         verifyHealthDataSetup(app, create: true)
-        if ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1" {
-            try completeGermanTask(app)
+        let bilingual = ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1"
+        if bilingual {
+            try completeBilingualTasks(app)
         }
         try await reviewAndAdoptRevision(app)
         verifyHealthDataSetup(app, create: false)
+        let closesCollection = ProcessInfo.processInfo.environment["TROVE_UI_TEST_COLLECTION_CLOSURE"] == "1"
+        if closesCollection {
+            try await verifyConfirmedCollectionClosure(app, includesSavedTasks: bilingual)
+        }
 
-        if !app.buttons["Withdraw from Study"].isHittable { app.swipeUp() }
-        app.buttons["Withdraw from Study"].tap()
-        let confirmWithdrawal = app.buttons["Withdraw"]
+        let withdraw = app.buttons["Withdraw from Study"]
+        revealStudyElement(withdraw, in: app)
+        XCTAssertTrue(withdraw.isHittable, "The withdrawal action was not reachable in the study details.")
+        withdraw.tap()
+        let confirmWithdrawal = withdrawalConfirmation(in: app)
         XCTAssertTrue(confirmWithdrawal.waitForExistence(timeout: 5), "The withdrawal confirmation was not shown.")
         confirmWithdrawal.tap()
         let withdrawnStatus = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
+            NSPredicate(format: "label CONTAINS %@", withdrawalStatus(closed: closesCollection))
         ).firstMatch
+        revealStudyElement(withdrawnStatus, in: app, towardTop: true)
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Withdrawal was not reflected by the server.")
 
-        verifyRestoredWithdrawal(app)
-    }
-
-    @MainActor
-    private func completeGermanTask(_ app: XCUIApplication) throws {
-        let studyTasks = app.buttons["EnrollmentStudyTasks"]
-        if !studyTasks.isHittable { app.swipeUp() }
-        XCTAssertTrue(studyTasks.waitForExistence(timeout: 15), "The active enrollment did not offer study tasks.")
-        studyTasks.tap()
-
-        let task = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Questionnaire")).firstMatch
-        XCTAssertTrue(task.waitForExistence(timeout: 20), "The published questionnaire task did not materialize.")
-        task.tap()
-
-        let start = app.buttons["Start Questionnaire"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15))
-        let language = app.buttons["ParticipantQuestionnaireLanguage"]
-        XCTAssertTrue(language.waitForExistence(timeout: 5))
-        language.tap()
-        let german = app.buttons["German"]
-        XCTAssertTrue(german.waitForExistence(timeout: 5))
-        german.tap()
-        XCTAssertTrue(start.isEnabled)
-        start.tap()
-
-        let question = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Waren Sie diese Woche in einem Café?")
-        ).firstMatch
-        XCTAssertTrue(question.waitForExistence(timeout: 15), "The Grove questionnaire did not render the chosen German task.")
-        let negativeAnswer = app.buttons["Choice:false"]
-        XCTAssertTrue(negativeAnswer.waitForExistence(timeout: 5))
-        XCTAssertTrue(negativeAnswer.label.contains("Nein"))
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "German Questionnaire"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        // The audit reports the label of Grove's glass primary button as failing contrast in light mode for every tint.
-        try app.performAccessibilityAudit(for: XCUIAccessibilityAuditType.all.subtracting(.contrast))
-        negativeAnswer.tap()
-
-        let submit = app.buttons["PrimaryAction"]
-        if !submit.isHittable { app.swipeUp() }
-        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
-        XCTAssertEqual(submit.label, "Absenden")
-        submit.tap()
-
-        XCTAssertTrue(
-            app.staticTexts["Accepted by the study"].waitForExistence(timeout: 30),
-            "The participant did not receive the acceptance receipt for the German response."
-        )
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        verifyRestoredWithdrawal(app, closed: closesCollection)
     }
 
     @MainActor
@@ -200,96 +161,5 @@ final class TroveUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         app.tabBars.buttons["Studies"].tap()
-    }
-
-    @MainActor
-    private func reviewAndSubmitConsent(_ app: XCUIApplication, revision: Int = 1) {
-        let review = app.buttons[revision == 1 ? "Review Consent" : "Review Revision \(revision)"]
-        if !review.isHittable { app.swipeUp() }
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        let agree = app.switches["ConsentForm:agree"]
-        XCTAssertTrue(agree.waitForExistence(timeout: 20), "The exact consent presentation did not load.")
-        XCTAssertTrue(app.staticTexts["Revision \(revision)"].exists)
-        agree.tap()
-        let firstName = app.textFields["Enter your first name…"]
-        XCTAssertTrue(firstName.waitForExistence(timeout: 5))
-        firstName.tap()
-        firstName.typeText("Alice")
-        let lastName = app.textFields["Enter your last name…"]
-        lastName.tap()
-        lastName.typeText("Participant\n")
-        let signature = app.scrollViews["Signature Field"]
-        XCTAssertTrue(signature.waitForExistence(timeout: 5))
-        signature.swipeRight()
-        let submit = app.buttons["Submit Consent"]
-        if !submit.isHittable { app.swipeUp() }
-        XCTAssertTrue(submit.isEnabled, "Real consent controls did not become complete.")
-        submit.tap()
-        XCTAssertTrue(app.staticTexts["Consent Recorded"].waitForExistence(timeout: 30), "Consent acceptance was not confirmed.")
-        app.buttons["Done"].tap()
-    }
-
-    @MainActor
-    private func reviewAndAdoptRevision(_ app: XCUIApplication) async throws {
-        try await StudyRevisionFixture.publishSecondRevision(studyTitle: Self.studyTitle)
-        reopenStudy(app)
-        let currentRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 1")).firstMatch
-        XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Publication must not automatically advance enrollment.")
-        let review = app.buttons["Review Revision 2"]
-        if !review.isHittable { app.swipeUp() }
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        XCTAssertTrue(app.staticTexts["Study Consent — Revision 2"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Submitting this consent will update your enrollment to revision 2."].exists)
-        app.buttons["Done"].tap()
-        if !currentRevision.exists { app.swipeDown() }
-        XCTAssertTrue(currentRevision.exists, "Dismissing a review must not adopt its revision.")
-        // A restart before submission keeps the acknowledged revision and offers the newer one again.
-        reopenStudy(app)
-        XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Restart must restore the acknowledged revision.")
-        if !review.isHittable { app.swipeUp() }
-        XCTAssertTrue(review.waitForExistence(timeout: 10), "Restart must restore the server's revision offer.")
-        reviewAndSubmitConsent(app, revision: 2)
-        let adoptedRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch
-        if !adoptedRevision.exists { app.swipeDown() }
-        XCTAssertTrue(adoptedRevision.waitForExistence(timeout: 20), "Accepted consent did not advance the displayed enrollment revision.")
-        XCTAssertFalse(app.buttons["Review Revision 2"].exists, "An adopted revision must no longer be offered as an update.")
-    }
-
-    @MainActor
-    private func reopenStudy(_ app: XCUIApplication) {
-        app.terminate()
-        app.launchArguments.removeAll { $0 == "--reset-authentication-state" }
-        app.launch()
-        let studies = app.navigationBars["Studies"]
-        XCTAssertTrue(studies.waitForExistence(timeout: 30), "The app did not restore its authenticated session after restart.")
-        let study = app.buttons.matching(identifier: Self.studyTitle).firstMatch
-        XCTAssertTrue(study.waitForExistence(timeout: 20), "The study list did not reload for the restored session.")
-        study.tap()
-    }
-
-    @MainActor
-    private func verifyRestoredWithdrawal(_ app: XCUIApplication) {
-        reopenStudy(app)
-        let withdrawnStatus = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
-        ).firstMatch
-        XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Restart did not restore the server's withdrawn enrollment state.")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch.exists)
-        let review = app.buttons["Review Consent"]
-        // Form rows below the viewport are materialized when scrolled into view.
-        if !review.isHittable { app.swipeUp() }
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
-        review.tap()
-        XCTAssertTrue(
-            app.staticTexts["Consent Recorded"].waitForExistence(timeout: 20),
-            "Restart did not restore the existing consent receipt after withdrawal."
-        )
-        XCTAssertFalse(app.buttons["Submit Consent"].exists, "A historical receipt must not create a new consent submission.")
-        XCTAssertTrue(app.staticTexts["Revision 2"].exists, "Restoration must identify the adopted revision's receipt.")
-        app.buttons["Done"].tap()
-        if !withdrawnStatus.exists { app.swipeDown() }
-        XCTAssertTrue(withdrawnStatus.exists, "Restoring a receipt must not reactivate enrollment.")
     }
 }

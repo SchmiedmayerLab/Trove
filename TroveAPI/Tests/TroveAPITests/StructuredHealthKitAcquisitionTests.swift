@@ -100,6 +100,7 @@ struct StructuredHealthKitAcquisitionTests {
             #expect(prepared.payloads.count == 1)
             let payload = try #require(prepared.payloads.first)
             #expect(payload.targets.map(\.consentID) == [try #require(UUID(uuidString: plan.windows[0].consentId))])
+            #expect(payload.selectedAt == sample.startDate)
             try verify(payload.bytes, sample: sample, profile: profile)
             if profile == .audiogram, let directory = ProcessInfo.processInfo.environment["TROVE_NATIVE_HEALTHKIT_FIXTURE_DIRECTORY"] {
                 let destination = URL(filePath: directory, directoryHint: .isDirectory).appending(path: "audiogram.json")

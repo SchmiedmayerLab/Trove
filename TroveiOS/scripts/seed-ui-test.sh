@@ -112,7 +112,7 @@ study_id="$(jq --exit-status --raw-output '.id' <<< "$created_study")"
 created_revision="$(jq --exit-status --raw-output '.draftRevision' <<< "$created_study")"
 
 updated_study="$(
-jq --null-input '{collectionRequirements: [{
+jq --null-input --arg closeCollection "${TROVE_UI_TEST_COLLECTION_CLOSURE:-0}" '{collectionRequirements: [{
     profile: "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate",
     sourceKind: "participant-app",
     sourceTypeIdentifier: "HKQuantityTypeIdentifierHeartRate"
@@ -129,7 +129,10 @@ jq --null-input '{collectionRequirements: [{
     concernRoute: "Participants contact the synthetic coordinator.",
     coverage: "The synthetic coordinator answers on working days.",
     coEnrollment: "Synthetic participants may enroll in other studies."
-}}, contacts: [{name: "Synthetic Coordinator", role: "Coordinator", email: "coordinator@example.org"}]}}' \
+}}, contacts: [{name: "Synthetic Coordinator", role: "Coordinator", email: "coordinator@example.org"}]}}
+    | if $closeCollection == "1" then
+        .enrollmentPeriod = {calendar: "gregorian", timeZone: "UTC", duration: {day: 30}}
+      else . end' \
     | curl --fail-with-body --silent --show-error \
         --request PATCH "$SERVER_URL/studies/$study_id" \
         --header "Authorization: Bearer $researcher_token" \

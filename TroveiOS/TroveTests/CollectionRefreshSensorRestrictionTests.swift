@@ -165,8 +165,19 @@ extension CollectionRefreshRuntimeTests {
             let state = try await journal.collectionState()
             await journal.close()
             #expect(state.stoppedEnrollmentIDs == [firstID, laterID])
-            #expect(try state.snapshot?.active().permitsSensorKitAcquisition == false)
+            #expect(try state.snapshot?.ongoing().permitsSensorKitAcquisition == false)
         }
+    }
+
+    @Test
+    func endedEnrollmentStopsRecordingWhileItsSensorStaysReadable() throws {
+        let ended = try sensorPlan(for: ["SRSensor.onWristState"], ended: true)
+        let ongoing = try sensorPlan(for: ["SRSensor.pedometerData"])
+        let plans = [ended, ongoing]
+        let snapshot = try ParticipantCollectionSnapshot(plans: plans, enrollmentIDs: plans.compactMap { UUID(uuidString: $0.enrollmentId) })
+        let recording = SensorDataConfiguration.Recording(configured: { [.onWrist, .pedometer] }, stop: { _, _ in })
+        #expect(SensorKitCollectionSource.onWrist.isPermitted(by: snapshot))
+        #expect(try recording.unpermitted(retaining: snapshot) == [.onWrist])
     }
 
     func retain(_ plans: [Components.Schemas.ParticipantCollectionPlan], in journal: EventDeliveryJournal) async throws {

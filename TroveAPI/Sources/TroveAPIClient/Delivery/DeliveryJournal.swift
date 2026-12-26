@@ -57,11 +57,11 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
         public let bytes: Data
         public let targets: [Contract.Target]
         public let recordings: [DeliveryRecording]
+        /// The latest instant that each target's consent window has to include. Nil for a record without a measurement.
+        public let selectedAt: Date?
 
-        public init(bytes: Data, targets: [Contract.Target], recordings: [DeliveryRecording] = []) {
-            self.bytes = bytes
-            self.targets = targets
-            self.recordings = recordings
+        public init(bytes: Data, targets: [Contract.Target], recordings: [DeliveryRecording] = [], selectedAt: Date? = nil) {
+            (self.bytes, self.targets, self.recordings, self.selectedAt) = (bytes, targets, recordings, selectedAt)
         }
     }
 
@@ -391,13 +391,15 @@ extension DeliveryJournal {
         guard let count = count.first, count < limits.maximumEvents else { throw JournalError.capacityExceeded }
         try database.execute(
             """
-            INSERT INTO delivery(id, source_id, sequence, event_system, event_value, payload, targets, payload_digest, target_digest, node_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO delivery(id, source_id, sequence, event_system, event_value,
+                payload, targets, payload_digest, target_digest, node_count, selected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 .text(id.lowercase), .text(sourceID.lowercase), .integer(sequence), .text(metadata.eventSystem), .text(metadata.eventValue),
                 .blob(payload.bytes), .blob(intent),
-                .text(metadata.payloadSHA256), .text(metadata.targetSHA256), .integer(Int64(metadata.nodeCount))
+                .text(metadata.payloadSHA256), .text(metadata.targetSHA256), .integer(Int64(metadata.nodeCount)),
+                payload.selectedAt.map { .real($0.timeIntervalSince1970) } ?? .null
             ]
         )
         try database.execute("UPDATE source_state SET next_sequence = ? WHERE source_id = ?", [.integer(sequence + 1), .text(sourceID.lowercase)])

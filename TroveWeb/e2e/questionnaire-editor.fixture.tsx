@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
+  Link,
   RouterProvider,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { SaveButton } from "@/components/ui/SaveButton";
 import { useQuestionnaireForm } from "@/routes/~(dashboard)/~$group/~$study/~configuration/lib/useQuestionnaireForm";
 import { ComponentPageShell } from "@/routes/~(dashboard)/~$group/~$study/~configuration/~components/components/ComponentPageShell";
 import { QuestionnaireComponentForm } from "@/routes/~(dashboard)/~$group/~$study/~configuration/~components/components/QuestionnaireComponentForm";
@@ -27,6 +29,7 @@ const Layout = ({
   children: ReactNode;
 }) => (
   <main>
+    <Link to="/sign-in">Other page</Link>
     {saveButton}
     {children}
   </main>
@@ -52,6 +55,7 @@ const QuestionnairePage = () => {
       mutation={mutation}
       onSubmit={onSubmit}
       layout={Layout}
+      editableWhileSaving
       saveButton={
         <SaveButton
           key={`${isDirty}:${mutation.status}`}
@@ -80,8 +84,20 @@ const QuestionnairePage = () => {
   );
 };
 
+const rootRoute = createRootRoute();
 const router = createRouter({
-  routeTree: createRootRoute({ component: QuestionnairePage }),
+  routeTree: rootRoute.addChildren([
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      component: QuestionnairePage,
+    }),
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/sign-in",
+      component: () => <h1>Other page</h1>,
+    }),
+  ]),
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
 const queryClient = new QueryClient({

@@ -23,7 +23,6 @@ extension DeliveryJournal {
         let scope: Scope
         let revision: UUID
         let collectionRevision: UUID?
-        var acquisitionDeadline: Date?
     }
 
     private static var querySelection: String { """
@@ -125,11 +124,8 @@ extension DeliveryJournal {
 
 
 extension DeliveryJournal {
-    /// Enrollment expiry does not mutate accepted evidence; it invalidates an in-flight acquisition.
-    func validateCheckpoint(_ expected: Checkpoint, at now: Date = .now) throws {
-        var current = try checkpoint(for: expected.sourceID, queryID: expected.queryID)
-        current.acquisitionDeadline = expected.acquisitionDeadline
-        guard current == expected, now.timeIntervalSince1970.isFinite,
-              expected.acquisitionDeadline.map({ now < $0 }) ?? true else { throw JournalError.staleCheckpoint }
+    /// A newer page, collection plan or stop invalidates an acquisition in flight.
+    func validateCheckpoint(_ expected: Checkpoint) throws {
+        guard try checkpoint(for: expected.sourceID, queryID: expected.queryID) == expected else { throw JournalError.staleCheckpoint }
     }
 }

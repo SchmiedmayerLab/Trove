@@ -206,7 +206,7 @@ extension FHIRPointSupportBoundary {
         guard let extensions = value as? [[String: Any]], extensions.count <= 1 else { throw FHIRValidationClient.invalid }
         for item in extensions {
             guard Set(item.keys) == ["url", "valueCode"],
-                  item["url"] as? String == "http://hl7.org/fhir/StructureDefinition/timezone",
+                  item["url"] as? String == Canonicals.timezone.address,
                   let code = item["valueCode"] as? String, !code.isEmpty else { throw FHIRValidationClient.invalid }
         }
     }
@@ -222,7 +222,7 @@ extension FHIRPointSupportBoundary {
         guard let extensions = value as? [[String: Any]], extensions.count <= 1 else { throw FHIRValidationClient.invalid }
         for item in extensions {
             guard Set(item.keys) == ["url", "valueString"],
-                  item["url"] as? String == "https://grovealliance.org/fhir/healthkit/StructureDefinition/healthkit-unmapped-source-value",
+                  item["url"] as? String == Canonicals.healthKitUnmappedSourceValue.address,
                   let raw = item["valueString"] as? String, !raw.isEmpty else { throw FHIRValidationClient.invalid }
         }
     }

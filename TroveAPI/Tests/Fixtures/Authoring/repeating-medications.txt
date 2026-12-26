@@ -1,0 +1,12 @@
+Medication check-in
+Medication 1
+Medication details (repeat for each medication)
+What is the name of the medication?
+Are you currently taking this medication?
+If yes, how many doses do you take each day?
+
+Medication 2
+Medication details (repeat for each medication)
+What is the name of the medication?
+Are you currently taking this medication?
+If yes, how many doses do you take each day?

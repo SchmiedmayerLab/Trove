@@ -1,5 +1,5 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-2",
+  "evaluator": "trove-questionnaire-scenarios-3",
   "description": "Typed comparisons for integer, decimal, date, dateTime, time, string, coding, quantity and open-choice answers, including values whose precision or unit leaves the comparison not evaluated.",
   "questionnaire": {
     "resourceType": "Questionnaire",
@@ -130,7 +130,7 @@
             "conditions": [{ "outcome": "notEvaluated", "answers": [{ "valueDate": "2020-01" }] }]
           },
           { "path": "Questionnaire.item[7]", "state": "enabled" },
-          { "path": "Questionnaire.item[8]", "state": "notEvaluated", "reason": "conditionNotEvaluated" },
+          { "path": "Questionnaire.item[8]", "state": "disabled", "reason": "conditionsNotMet" },
           { "path": "Questionnaire.item[9]", "state": "enabled" },
           { "path": "Questionnaire.item[10]", "state": "disabled", "reason": "conditionsNotMet" },
           { "path": "Questionnaire.item[11]", "state": "enabled" },

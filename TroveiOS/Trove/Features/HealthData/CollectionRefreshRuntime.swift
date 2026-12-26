@@ -80,7 +80,9 @@ final class CollectionRefreshRuntime: Module, EnvironmentAccessible, Notificatio
     /// The earliest next background opportunity after each run; iOS may start it later.
     static let backgroundInterval: TimeInterval = 15 * 60
 
-    private static let failed: [HealthDataStatus] = [.blocked, .unavailable, .storageFull, .refreshNeeded, .signedOut]
+    private static let failed: [HealthDataStatus] = [
+        .blocked, .sensorRecordTooLarge, .unavailable, .storageFull, .refreshNeeded, .signedOut
+    ]
 
     private let model: HealthDataModel
     private let scheduler: Scheduler

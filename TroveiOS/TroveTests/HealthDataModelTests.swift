@@ -133,20 +133,20 @@ struct HealthDataModelTests {
         #expect(fixture.cancellations == [false])
     }
 
-    @Test
-    func backgroundWakeCancelsUploadThenWaitsForCleanupBeforeCapturing() async throws {
+    @Test(arguments: [HealthDataModel.Action.sync, .manualSync])
+    func backgroundWakeCancelsUploadThenWaitsForCleanupBeforeCapturing(sync: HealthDataModel.Action) async throws {
         let fixture = try Fixture()
         let captured = try #require(fixture.session)
         let model = fixture.model()
-        let first = Task { await model.run(.sync) }
+        let first = Task { await model.run(sync) }
         await fixture.waitForStart()
         let update = await fixture.start { await model.receiveHealthUpdate(for: captured, context: .background) }
-        #expect(fixture.actions == [.sync])
+        #expect(fixture.actions == [sync])
         fixture.finish(.syncFinished, at: 0)
         await first.value
         await fixture.waitForStart()
         #expect(fixture.cancellations == [true])
-        #expect(fixture.actions == [.sync, .capture])
+        #expect(fixture.actions == [sync, .capture])
         #expect(model.status != .syncFinished)
         fixture.finish(.waiting, at: 1)
         await update.value
@@ -266,6 +266,59 @@ struct HealthDataModelTests {
         #expect(HealthDataStatus(error: EventDeliveryJournal.JournalError.sourceRevoked) == .revoked)
         #expect(HealthDataStatus(error: ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized) == .notAuthorized)
         #expect(HealthDataStatus(error: URLError(.notConnectedToInternet)) == .unavailable)
+    }
+}
+
+
+extension HealthDataModelTests {
+    @Test
+    func confirmedClosureFromEnrollmentRefreshStopsRunningAcquisition() async throws {
+        let fixture = try Fixture()
+        let captured = try #require(fixture.session)
+        let health = fixture.model()
+        let active = Trove.Enrollment(
+            id: "enrollment",
+            studyId: "study",
+            participantId: "participant",
+            currentRevision: 1,
+            stateVersion: 1,
+            enrolledAt: Date(timeIntervalSince1970: 1),
+            studyExecution: .active
+        )
+        var enrollment = active
+        let model = EnrollmentModel(transport: .init(
+            session: { fixture.session },
+            list: { _ in [enrollment] },
+            enroll: { _, _, _ in throw EnrollmentModelError.enrollmentStateUnavailable },
+            stopCollection: { session, id in try await health.stopCollection(enrollmentId: id, for: session) },
+            stoppedEnrollments: { _ in Set(fixture.stops) },
+            withdraw: { _, _ in throw EnrollmentModelError.enrollmentStateUnavailable }
+        ))
+        await model.refresh()
+        #expect(model.collectionStatus(for: active) == .active)
+        let capture = Task { await health.run(.capture) }
+        await fixture.waitForStart()
+        let observer = await fixture.start { await health.receiveHealthUpdate(for: captured, context: .foreground) }
+
+        enrollment.studyExecution = .closed
+        enrollment.stateVersion = 2
+        let refresh = Task { await model.refresh() }
+        await fixture.waitForCancellation()
+        #expect(health.isBusy && fixture.stops.isEmpty)
+        await health.run(.capture)
+        #expect(fixture.actions == [.capture])
+        fixture.finish(.syncFinished, at: 0)
+        await capture.value
+        await refresh.value
+        await observer.value
+
+        #expect(fixture.cancellations == [true])
+        #expect(fixture.stops == [enrollment.id])
+        #expect(fixture.actions == [.capture])
+        #expect(health.status == .refreshNeeded)
+        #expect(model.isCollectionStopped(enrollmentId: enrollment.id))
+        #expect(model.collectionStatus(for: enrollment) == .closed)
+        #expect(model.state.value == [enrollment])
     }
 }
 

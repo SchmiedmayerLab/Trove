@@ -93,7 +93,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             guard existing.commitment.serialized == commitment.serialized else { throw JournalError.eventIdentityMismatch }
             return existing
         }
-        try database.execute("INSERT INTO recording_transfer(recording_id, declaration, declaration_sha256) VALUES (?, ?, ?)", [
+        try database.execute("INSERT INTO recording_transfer(recording_id, transfer_id, declaration, declaration_sha256) VALUES (?1, ?1, ?2, ?3)", [
             .text(recordingID.uuidString.lowercased()), .blob(commitment.serialized), .text(commitment.sha256)
         ])
         try checkByteLimit()
@@ -106,11 +106,12 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     public func recordingTransfer(for recordingID: UUID) throws -> DeliveryRecordingTransfer? {
         let rows = try database.query("""
             SELECT files.source_id, transfer.declaration, transfer.declaration_sha256, transfer.registration, transfer.receipt,
-                files.relative_path, files.byte_count, files.sha256, delivery.source_id, delivery.id, delivery.payload IS NOT NULL
+                files.relative_path, files.byte_count, files.sha256, delivery.source_id, delivery.id, delivery.payload IS NOT NULL,
+                transfer.transfer_id
             FROM recording_transfer transfer JOIN recording_file files ON files.id = transfer.recording_id
             JOIN delivery ON delivery.id = files.delivery_id WHERE recording_id = ?
             """, [.text(recordingID.uuidString.lowercased())]) { statement in
-                let sourceID = try Self.identifier(statement, 0)
+                let sourceID = try Self.identifier(statement, 0), transferID = try Self.identifier(statement, 11)
                 let commitment = try RecordingTransferCommitment(
                     restoring: DeliverySQLite.blob(statement, 1), sha256: DeliverySQLite.text(statement, 2)
                 )
@@ -124,10 +125,15 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                       try commitment.declaration.attachmentPath == DeliverySQLite.text(statement, 5),
                       commitment.declaration.content.storedByteCount == sqlite3_column_int64(statement, 6),
                       try commitment.declaration.content.storedSHA256 == DeliverySQLite.text(statement, 7) else { throw JournalError.corruptJournal }
-                if let registration { try commitment.verify(registration, sourceID: sourceID, transferID: recordingID) }
-                if let receipt { try commitment.verify(receipt, sourceID: sourceID, transferID: recordingID) }
+                if let registration { try commitment.verify(registration, sourceID: sourceID, transferID: transferID) }
+                if let receipt { try commitment.verify(receipt, sourceID: sourceID, transferID: transferID) }
                 let transfer = DeliveryRecordingTransfer(
-                    sourceID: sourceID, transferID: recordingID, commitment: commitment, registration: registration, receipt: receipt
+                    sourceID: sourceID,
+                    recordingID: recordingID,
+                    transferID: transferID,
+                    commitment: commitment,
+                    registration: registration,
+                    receipt: receipt
                 )
                 return (transfer, try Self.identifier(statement, 9), sqlite3_column_int64(statement, 10) == 1)
         }
@@ -149,7 +155,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         try Task.checkCancellation()
         try database.transaction {
             guard let transfer = try recordingTransfer(for: recordingID) else { throw JournalError.unknownDelivery }
-            try transfer.commitment.verify(registration, sourceID: transfer.sourceID, transferID: recordingID)
+            try transfer.commitment.verify(registration, sourceID: transfer.sourceID, transferID: transfer.transferID)
             if let existing = transfer.registration {
                 guard existing == registration else { throw JournalError.receiptConflict }
                 return
@@ -170,7 +176,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         try Task.checkCancellation()
         try database.transaction {
             guard let transfer = try recordingTransfer(for: recordingID) else { throw JournalError.unknownDelivery }
-            try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: recordingID)
+            try transfer.commitment.verify(receipt, sourceID: transfer.sourceID, transferID: transfer.transferID)
             if let existing = transfer.receipt {
                 if existing == receipt {
                     return

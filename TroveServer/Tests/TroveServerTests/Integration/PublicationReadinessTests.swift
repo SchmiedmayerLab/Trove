@@ -8,6 +8,7 @@
 
 import Fluent
 import Foundation
+import GroveLocalization
 import NIOCore
 import Testing
 import TroveAPIServer
@@ -58,19 +59,30 @@ struct PublicationReadinessTests {
     }
 
     @Test
-    func readinessFactsInOtherDetailsLanguagesAreAdvisories() async throws {
+    func aStudyWithoutConsentCannotBePublished() async throws {
+        try await Self.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId(), consent: .init())
+            let report = try await Self.validate(study.requireId(), app: app, token: token)
+            #expect(report.status == .invalid && report.candidate == nil)
+            #expect(report.blockers.map(\.rule) == ["readiness-consent-missing"] && report.blockers.map(\.path) == ["consent.en-US"])
+            #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
+        }
+    }
+
+    @Test
+    func aDetailsLanguageTheBundleCannotKeyHasOneBlocker() async throws {
         try await Self.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
-            let german = try #require(LanguageTag(rawValue: "de"))
+            let serbian = try #require(LanguageTag(rawValue: "sr-Latn"))
             let english = try #require(LanguageTag(rawValue: "en"))
             study.details = try #require(StudyDetailData(
-                sourceLanguage: english, content: [english: .init(title: "Study"), german: .init(title: "Studie")]
+                sourceLanguage: english, content: [english: .init(title: "Study"), serbian: .init(title: "Studija")]
             ))
             try await study.save(on: app.db)
             let report = try await Self.validate(study.requireId(), app: app, token: token)
-            #expect(report.status == .valid)
-            #expect(report.advisories.contains { $0.rule == "readiness-translation-missing" && $0.path == "readinessFacts.content.de" })
+            #expect(report.status == .invalid && report.blockers.map(\.rule) == ["details-language-region"])
         }
     }
 
@@ -339,6 +351,33 @@ extension PublicationReadinessTests {
             #expect(stored.collectionPolicy.schemaVersion == PublishedCollectionPolicy.currentSchemaVersion)
             #expect(try stored.collectionPolicy.validatedRequirements(studyID: studyID, revision: 1).map(\.profile) == [heartRate])
             #expect(stored.collectionPolicy.unavailableRequirements.map(\.requirement) == [.optional, .optional])
+        }
+    }
+}
+
+
+extension PublicationReadinessTests {
+    @Test
+    func readinessFactsInOtherDetailsLanguagesAreAdvisories() async throws {
+        try await Self.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let german = try #require(LanguageTag(rawValue: "de"))
+            let english = try #require(LanguageTag(rawValue: "en"))
+            study.details = try #require(StudyDetailData(
+                sourceLanguage: english, content: [english: .init(title: "Study"), german: .init(title: "Studie")]
+            ))
+            // The text of a removed document language does not count until the language is back.
+            let documentGerman = try #require(LocalizationKey("de-DE"))
+            study.consent[documentGerman] = ConsentContent(title: "Einwilligung", content: "Synthetischer Text.")
+            try await study.save(on: app.db)
+            let removed = try await Self.validate(study.requireId(), app: app, token: token)
+            #expect(removed.status == .invalid && removed.blockers.map(\.path) == ["consent.de-DE"])
+            study.locales.insert(documentGerman)
+            try await study.save(on: app.db)
+            let report = try await Self.validate(study.requireId(), app: app, token: token)
+            #expect(report.status == .valid)
+            #expect(report.advisories.contains { $0.rule == "readiness-translation-missing" && $0.path == "readinessFacts.content.de" })
         }
     }
 }

@@ -63,8 +63,13 @@ struct WorkoutRouteQueryTests {
             let stopped = try await Fixture.retain([disabled], in: journal)
             let withoutRoutes = try await journal.healthKitQueryPlan(for: Self.sourceID, state: stopped, at: Fixture.date(200))
             #expect(withoutRoutes.queries.count == 4)
-            #expect(withoutRoutes.queries.filter { $0.definition.stream == .workoutRoute }.allSatisfy { $0.mode == .retractionsOnly })
-            #expect(withoutRoutes.liveQueries.allSatisfy { $0.definition.stream == .workout })
+            // Routes measured before the change can still arrive. Reading them ends at the last window that requests them.
+            #expect(Set(withoutRoutes.liveQueries.map(\.definition.stream)) == [.workout, .workoutRoute])
+            let snapshot = try #require(stopped.snapshot)
+            for query in withoutRoutes.liveQueries {
+                let end = try snapshot.readDefinition(for: query.checkpoint).end
+                #expect(end == (query.definition.stream == .workoutRoute ? Fixture.date(200) : nil))
+            }
             #expect(try await journal.checkpoints(for: Self.sourceID).map(\.cursor) == saved.map(\.cursor))
             let resumed = try await Fixture.retain([Self.adopt(disabled, at: 300, routes: true)], in: journal)
             let plan = try await journal.healthKitQueryPlan(for: Self.sourceID, state: resumed, at: Fixture.date(300))
@@ -90,7 +95,7 @@ struct WorkoutRouteQueryTests {
     }
 
     @Test
-    func neverStartedRoutesAreNotQueriedAfterDisablingAndEnrollmentEndStopsMaintenance() async throws {
+    func acceptedWindowsStayPlannedAfterDisablingAndTheEnrollmentEndUntilCollectionStops() async throws {
         let definition = try HealthKitQueryDefinition(profile: .workout, kind: .live, start: Fixture.liveStart).encoded()
         try await DeliveryFixture.withJournal(query: definition) { journal, _ in
             var enabled = Self.plan(routes: true)
@@ -105,12 +110,15 @@ struct WorkoutRouteQueryTests {
             var disabled = Fixture.adopt(enabled, at: 200, start: nil)
             disabled.windows[1].end = disabled.endsAt
             let stopped = try await Fixture.retain([disabled], in: journal)
-            let maintenance = try await journal.healthKitQueryPlan(for: Self.sourceID, state: stopped, at: Fixture.date(299))
-            #expect(maintenance.queries.count == 2 && maintenance.queries.allSatisfy { $0.mode == .retractionsOnly })
-            #expect(maintenance.queries.allSatisfy { $0.definition.stream == .workout })
-            #expect(maintenance.liveQueries.isEmpty)
+            let planned = Set(initial.queries.map(\.checkpoint.queryID))
+            #expect(planned.count == 4)
+            for instant in [299.0, 300, 10_000] {
+                let plan = try await journal.healthKitQueryPlan(for: Self.sourceID, state: stopped, at: Fixture.date(instant))
+                #expect(Set(plan.queries.map(\.checkpoint.queryID)) == planned)
+            }
+            let closed = try await journal.stopCollection(for: #require(UUID(uuidString: enabled.enrollmentId)))
             await #expect(throws: ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized) {
-                try await journal.healthKitQueryPlan(for: Self.sourceID, state: stopped, at: Fixture.date(300))
+                try await journal.healthKitQueryPlan(for: Self.sourceID, state: closed, at: Fixture.date(10_000))
             }
         }
     }

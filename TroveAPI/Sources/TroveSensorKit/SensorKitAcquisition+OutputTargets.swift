@@ -49,7 +49,9 @@ extension SensorKitAcquisition {
             targets: targets.keys.sorted { $0.uuidString < $1.uuidString }.map {
                 .init(consentID: $0, outputFullURLs: targets[$0, default: []])
             },
-            recordings: recordings.map(\.recording)
+            recordings: recordings.map(\.recording),
+            // A slice carries only rows that its consents select, so its last row decides.
+            selectedAt: outputs.map { native.rowScoped ? $0.end ?? $0.start : $0.start }.max()
         )
         return (payload, recordings.map(\.declaration))
     }

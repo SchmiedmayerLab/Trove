@@ -40,7 +40,7 @@ enum DeliveryJournalSchema {
     static let collectionRevisionSQL = """
         coalesce(CAST(nullif(substr(collection_stop.content, 1, 36), zeroblob(36)) AS TEXT), collection_state.revision)
         """
-    static let version: Int64 = 30
+    static let version: Int64 = 35
     /// Encoding may escape every slash of the Base64 signatures, which doubles their size.
     static let maximumConsentMetadataBytes = 1_048_576
         + 2 * PendingConsentCommand.maximumSignatures * PendingConsentCommand.maximumSignatureLength
@@ -61,9 +61,8 @@ enum DeliveryJournalSchema {
                 + (SELECT coalesce(sum(length(declaration) + 64 + coalesce(length(registration), 0) + coalesce(length(receipt), 0)), 0)
                     FROM recording_transfer)
                 + (SELECT coalesce(sum(length(content) + length(source_type_identifier) + length(device_product_type)
-                    + length(coordinate) + 192), 0) FROM sensorkit_batch_evidence)
-                + (SELECT count(*) * 96 FROM sensorkit_recording_slice)
-                + (SELECT coalesce(sum(length(instruction) + 80), 0) FROM native_collection_reconciliation)
+                    + length(coordinate) + length(staged_consents) + 192), 0) FROM sensorkit_batch_evidence)
+                + (SELECT count(*) * 132 FROM sensorkit_recording_slice)
                 + (SELECT coalesce(sum(length(content) + 160), 0) FROM task_session)
                 + (SELECT coalesce(sum(length(command) + length(confirmation) + 208), 0) FROM task_outcome_outbox)
                 + (SELECT coalesce(sum(length(content) + 80), 0) FROM task_outcome_response)
@@ -220,6 +219,7 @@ extension DeliveryJournalSchema {
             payload_digest TEXT NOT NULL CHECK (length(payload_digest) = 64),
             target_digest TEXT NOT NULL CHECK (length(target_digest) = 64),
             node_count INTEGER NOT NULL CHECK (node_count BETWEEN 1 AND 512),
+            selected_at REAL,
             attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 1000000),
             retry_after REAL NOT NULL DEFAULT 0 CHECK (retry_after BETWEEN 0 AND 253402300799),
             blocked BLOB CHECK (blocked IS NULL OR length(blocked) BETWEEN 1 AND 128),
@@ -250,6 +250,7 @@ extension DeliveryJournalSchema {
         """
         CREATE TABLE recording_transfer (
             recording_id TEXT PRIMARY KEY NOT NULL REFERENCES recording_file(id) ON DELETE CASCADE,
+            transfer_id TEXT UNIQUE NOT NULL CHECK (length(transfer_id) = 36),
             declaration BLOB NOT NULL CHECK (length(declaration) BETWEEN 1 AND 65536),
             declaration_sha256 TEXT NOT NULL CHECK (length(declaration_sha256) = 64),
             registration BLOB CHECK (registration IS NULL OR length(registration) BETWEEN 1 AND 4096),
@@ -296,7 +297,7 @@ extension DeliveryJournalSchema {
             effective_end REAL NOT NULL CHECK (effective_end >= effective_start),
             content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 131072),
             sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-            staged_authority TEXT CHECK (staged_authority IS NULL OR length(staged_authority) = 64),
+            staged_consents BLOB NOT NULL DEFAULT (CAST('[]' AS BLOB)) CHECK (length(staged_consents) BETWEEN 2 AND 1048576),
             UNIQUE (source_id, source_type_identifier, device_product_type, coordinate)
         ) STRICT
         """,
@@ -308,15 +309,9 @@ extension DeliveryJournalSchema {
             row_end INTEGER NOT NULL CHECK (row_end > row_start AND row_end <= 2147483647),
             source_record_id TEXT NOT NULL CHECK (length(source_record_id) = 36),
             sha256 BLOB NOT NULL CHECK (length(sha256) = 32),
+            delivery_id TEXT CHECK (length(delivery_id) = 36),
             PRIMARY KEY(batch_id, row_start),
             UNIQUE(source_record_id)
-        ) STRICT
-        """,
-        """
-        CREATE TABLE native_collection_reconciliation (
-            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36) REFERENCES acquisition_query(id) ON DELETE RESTRICT,
-            instruction BLOB NOT NULL CHECK (length(instruction) BETWEEN 1 AND 16384),
-            server_acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (server_acknowledged IN (0, 1))
         ) STRICT
         """,
         """
@@ -353,6 +348,18 @@ extension DeliveryJournalSchema {
         ) STRICT, WITHOUT ROWID
         """,
         // Omission entries: source records collection refused or kept with omitted fields, awaiting upload.
+        // When a stream without an open window was last read to its end, and the app build that read it.
+        """
+        CREATE TABLE ended_stream_read (
+            source_id TEXT NOT NULL REFERENCES source_state(source_id),
+            stream TEXT NOT NULL CHECK (length(stream) BETWEEN 1 AND 512),
+            application TEXT NOT NULL CHECK (length(application) BETWEEN 1 AND 512),
+            read_at REAL NOT NULL,
+            PRIMARY KEY(source_id, stream)
+        ) STRICT, WITHOUT ROWID
+        """,
+        // The consents of enrollments whose withdrawal the server confirmed. No study receives data under them again.
+        "CREATE TABLE withdrawn_consent (consent_id TEXT PRIMARY KEY NOT NULL CHECK (length(consent_id) = 36)) STRICT, WITHOUT ROWID",
         """
         CREATE TABLE collection_omission (
             id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),

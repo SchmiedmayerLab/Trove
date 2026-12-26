@@ -72,18 +72,21 @@ struct HealthKitQueryPlanTests {
     }
 
     @Test
-    func secondStudyReusesCoveredHistoryAndItsConsentIsRememberedWithoutAnotherQuery() async throws {
+    func laterStudyReadsHistoryAgainAndItsConsentIsRemembered() async throws {
         try await DeliveryFixture.withJournal(query: Fixture.definition()) { journal, _ in
             let first = Fixture.plan(), second = Fixture.plan()
             let state = try await Fixture.retain([first], in: journal)
             let original = try await journal.healthKitQueryPlan(for: Self.sourceID, state: state, at: Fixture.liveStart)
             let both = try await Fixture.retain([first, second], in: journal)
             let shared = try await journal.healthKitQueryPlan(for: Self.sourceID, state: both, at: Fixture.date(200))
-            #expect(shared.queries.map { $0.checkpoint.queryID } == original.queries.map { $0.checkpoint.queryID })
+            // What was read for the first study is not known to the second one.
+            #expect(Fixture.ranges(shared) == [Fixture.date(-600)..<Fixture.liveStart, Fixture.date(-600)..<Fixture.date(200)])
+            let added = Set(shared.queries.map { $0.checkpoint.queryID }).subtracting(original.queries.map { $0.checkpoint.queryID })
+            #expect(added.count == 1)
             let stopped = try await journal.stopCollection(for: #require(UUID(uuidString: first.enrollmentId)))
             let remaining = try await journal.healthKitQueryPlan(for: Self.sourceID, state: stopped, at: Fixture.date(300))
-            #expect(remaining.queries.count == 2)
-            #expect(Fixture.ranges(remaining) == Fixture.ranges(original))
+            #expect(remaining.queries.count == 3)
+            #expect(Fixture.ranges(remaining) == Fixture.ranges(shared))
         }
     }
 

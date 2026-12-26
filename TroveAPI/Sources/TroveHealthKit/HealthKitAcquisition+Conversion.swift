@@ -320,26 +320,24 @@ extension HealthKitAcquisition {
         let fullURLs = observations.compactMap { $0.0.fullUrl?.value?.url.absoluteString }
         // Native and canonical wire timestamps must both be covered. Rounding must
         // never move a sample across an accepted measurement boundary.
-        let wireConsents: [UUID]
+        let start: Date, end: Date?
         switch observation.effective {
         case .dateTime(let effective):
             guard let date = effective.value else { throw AcquisitionError.unsupportedDelta }
-            wireConsents = try snapshot.consentIDs(
-                profile: profile, start: date.asNSDate(), end: nil, sourceTypeIdentifier: stream.sourceTypeIdentifier
-            )
+            (start, end) = try (date.asNSDate(), nil)
         case .period(let period):
-            guard let start = period.start?.value, let end = period.end?.value else { throw AcquisitionError.unsupportedDelta }
-            wireConsents = try snapshot.consentIDs(
-                profile: profile, start: start.asNSDate(), end: end.asNSDate(), sourceTypeIdentifier: stream.sourceTypeIdentifier
-            )
+            guard let first = period.start?.value, let last = period.end?.value else { throw AcquisitionError.unsupportedDelta }
+            (start, end) = try (first.asNSDate(), last.asNSDate())
         default:
             throw AcquisitionError.unsupportedDelta
         }
-        let consents = wireConsents.filter { nativeConsents.contains($0) }
+        let consents = try snapshot.consentIDs(profile: profile, start: start, end: end, sourceTypeIdentifier: stream.sourceTypeIdentifier)
+            .filter { nativeConsents.contains($0) }
         guard !consents.isEmpty else {
             return nil
         }
-        return (.init(bytes: record.json, targets: consents.map { .init(consentID: $0, outputFullURLs: fullURLs) }), [])
+        let targets = consents.map { EventTargetIntent.Target(consentID: $0, outputFullURLs: fullURLs) }
+        return (.init(bytes: record.json, targets: targets, selectedAt: start), [])
     }
 }
 

@@ -7,6 +7,8 @@
 //
 
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
 import Testing
 @testable import Trove
 import TroveAPIClient
@@ -16,15 +18,16 @@ import UserNotifications
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ParticipantTaskReminderTests {
-    private typealias Occurrence = Components.Schemas.ParticipantTaskOccurrence
-    private typealias Reminders = ParticipantTaskReminders
+    typealias Occurrence = Components.Schemas.ParticipantTaskOccurrence
+    typealias Reminders = ParticipantTaskReminders
 
-    private final class Center: Reminders.NotificationCenter {
+    final class Center: Reminders.NotificationCenter {
         var status: UNAuthorizationStatus = .authorized
         var pending = [Reminders.PendingRequest]()
         var delivered = [String]()
         var added = [Reminders.Reminder]()
         var afterAdd: () -> Void = {}
+        var afterRemovePending: ([String]) -> Void = { _ in }
 
         func authorizationStatus() async -> UNAuthorizationStatus { status }
         func requestAuthorization() async throws -> Bool { true }
@@ -33,6 +36,7 @@ struct ParticipantTaskReminderTests {
 
         func removePending(_ identifiers: [String]) {
             pending.removeAll { identifiers.contains($0.identifier) }
+            afterRemovePending(identifiers)
         }
 
         func removeDelivered(_ identifiers: [String]) {
@@ -224,15 +228,15 @@ struct ParticipantTaskReminderTests {
         #expect(center.delivered == ["other"])
     }
 
-    private func instant(_ value: String) throws -> Date {
+    func instant(_ value: String) throws -> Date {
         try #require(ISO8601DateFormatter().date(from: value))
     }
 
-    private func identifier(_ id: String) -> String {
+    func identifier(_ id: String) -> String {
         Reminders.identifierPrefix + id
     }
 
-    private func occurrence(_ id: String, opens: Date, due: Date) -> Occurrence {
+    func occurrence(_ id: String, opens: Date, due: Date) -> Occurrence {
         .init(
             id: id,
             enrollmentId: "enrollment",
@@ -254,6 +258,108 @@ struct ParticipantTaskReminderTests {
             version: 1,
             assignedAt: opens,
             resultReferences: []
+        )
+    }
+}
+
+
+extension ParticipantTaskReminderTests {
+    private struct WithdrawalHTTP: ClientTransport {
+        let enrollment: Trove.Enrollment
+
+        func send(
+            _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+        ) async throws -> (HTTPResponse, HTTPBody?) {
+            try #require(operationID == Operations.PostParticipantEnrollmentsEnrollmentIdWithdraw.id)
+            try #require(request.method == .post)
+            try #require(request.path?.hasSuffix("/participant/enrollments/\(enrollment.id)/withdraw") == true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(try encoder.encode(enrollment)))
+        }
+    }
+
+    @Test
+    func confirmedWithdrawalCancelsOnlyThatEnrollmentsReminder() async throws {
+        let root = URL.temporaryDirectory.appending(path: "trove-reminder-withdrawal-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lifecycle = KeycloakSessionLifecycle()
+        let issuer = try #require(URL(string: "https://identity.example.test/realm"))
+        try lifecycle.install(subject: "participant", issuer: issuer, for: lifecycle.generation)
+        let session = try #require(lifecycle.snapshot)
+        let now = try instant("2026-03-10T00:00:00Z")
+        let center = Center()
+        let api = TroveAPIModule(sessionLifecycle: lifecycle, applicationSupport: root, reminders: Reminders(center: center, now: { now }))
+        let target = try await cacheReminder("withdrawn", in: api, session: session, now: now)
+        let retained = try await cacheReminder("retained", in: api, session: session, now: now)
+        try await api.reconcileParticipantTaskReminders(for: session)
+        let withdrawnRequest = identifier("withdrawn")
+        let retainedRequest = identifier("retained")
+        try #require(Set(center.pending.map(\.identifier)) == [withdrawnRequest, retainedRequest])
+        center.added.removeAll()
+
+        let removals = AsyncStream<[String]>.makeStream()
+        defer { removals.continuation.finish() }
+        center.afterRemovePending = { identifiers in
+            if !identifiers.isEmpty {
+                removals.continuation.yield(identifiers)
+            }
+        }
+        var confirmed = target
+        confirmed.withdrawnAt = now
+        confirmed.stateVersion += 1
+        let client = Client(serverURL: Config.apiBaseURL, configuration: .trove, transport: WithdrawalHTTP(enrollment: confirmed))
+        let model = EnrollmentModel(transport: .init(
+            session: { api.sessionSnapshot },
+            list: { _ in [target, retained] },
+            enroll: { _, _, _ in throw EnrollmentModelError.enrollmentStateUnavailable },
+            // Substitute HTTP while keeping the module's durable stop and reminder refresh.
+            stopCollection: { owner, id in
+                try await api.stopCollection(enrollmentId: id, for: owner)
+            },
+            stoppedEnrollments: { try await api.stoppedEnrollments(for: $0) },
+            withdraw: { _, id in
+                try await client.postParticipantEnrollmentsEnrollmentIdWithdraw(.init(path: .init(enrollmentId: id))).ok.body.json
+            }
+        ))
+        await model.refresh()
+        try await model.withdraw(enrollmentId: target.id)
+        #expect(model.latestEnrollment(forStudy: target.studyId) == confirmed)
+        var observed = removals.stream.makeAsyncIterator()
+        let removed = try #require(await observed.next())
+        #expect(removed == [withdrawnRequest])
+        #expect(try await api.stoppedEnrollments(for: session) == [target.id])
+        #expect(center.pending.map(\.identifier) == [retainedRequest])
+        #expect(center.added.isEmpty)
+    }
+
+    func cacheReminder(
+        _ name: String, in api: TroveAPIModule, session: KeycloakSessionSnapshot, now: Date
+    ) async throws -> Trove.Enrollment {
+        let study = TroveAPIModule.SavedTaskStudy(study: UUID(), enrollment: UUID(), title: name)
+        let enrollmentID = study.enrollment.uuidString.lowercased()
+        var task = occurrence(name, opens: now, due: now.addingTimeInterval(3_600))
+        task.enrollmentId = enrollmentID
+        task.publicationId = UUID().uuidString.lowercased()
+        task.artifactId = UUID().uuidString.lowercased()
+        task.bundleSha256 = String(repeating: "c", count: 64)
+        task.componentId = UUID().uuidString.lowercased()
+        task.scheduleId = UUID().uuidString.lowercased()
+        task.sha256 = String(repeating: "d", count: 64)
+        try await api.withParticipantJournal(for: session) { _, scope, root in
+            let directory = try HealthDataStorage.directory(for: scope, root: root)
+            let file = directory.appending(path: "tasks-\(enrollmentID).json")
+            let snapshot = TroveAPIModule.ParticipantTaskSnapshot(version: 1, items: [task], study: study)
+            try JSONEncoder().encode(snapshot).write(to: file)
+        }
+        return .init(
+            id: enrollmentID,
+            studyId: study.study.uuidString.lowercased(),
+            participantId: session.subject,
+            currentRevision: 1,
+            stateVersion: 1,
+            enrolledAt: now,
+            studyExecution: .active
         )
     }
 }

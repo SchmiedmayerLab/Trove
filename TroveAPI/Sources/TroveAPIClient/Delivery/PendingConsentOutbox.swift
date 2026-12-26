@@ -126,12 +126,19 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
     }
 
     /// Call after validating the response to this exact POST. A late completion cannot remove its successor.
-    public func clearPendingConsent(enrollment: UUID, commandID: UUID, expectedScope: DeliveryScope) throws {
+    /// An accepted consent ends the collection under the earlier ones in the same step.
+    public func clearPendingConsent(
+        enrollment: UUID, commandID: UUID, expectedScope: DeliveryScope, accepted receipt: Components.Schemas.ConsentRecordResponse? = nil
+    ) throws {
         try Task.checkCancellation()
         guard scope == expectedScope else { throw JournalError.wrongScope }
-        try database.execute(
-            "DELETE FROM pending_consent WHERE enrollment_id = ? AND command_id = ?",
-            [.text(enrollment.uuidString.lowercased()), .text(commandID.uuidString.lowercased())]
-        )
+        try database.transaction {
+            guard try pendingConsentIdentity(for: enrollment, expectedScope: expectedScope) == commandID else {
+                return
+            }
+            try database.execute("DELETE FROM pending_consent WHERE enrollment_id = ?", [.text(enrollment.uuidString.lowercased())])
+            if let receipt { try adoptConsent(receipt) }
+        }
+        try reclaimRetiredFiles()
     }
 }

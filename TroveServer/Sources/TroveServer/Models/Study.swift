@@ -94,6 +94,13 @@ final class Study: Model, @unchecked Sendable {
         set { collectionConfiguration.receivesDeviceUnitIdentifiers = newValue }
     }
 
+    /// The consent texts in the document languages of the study, which publication and its checks use.
+    ///
+    /// Removing a document language keeps its text in the draft, and adding the language again restores it.
+    var documentConsent: LocalizationsDictionary<ConsentContent> {
+        .init(consent.filter { locales.contains($0.key) }.map { ($0.key, $0.value) })
+    }
+
     init() {}
 
     init(

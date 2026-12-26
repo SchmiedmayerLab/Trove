@@ -1,0 +1,46 @@
+[
+  {
+    "location": "line:1",
+    "text": "Medication check-in"
+  },
+  {
+    "location": "line:2",
+    "text": "Medication 1"
+  },
+  {
+    "location": "line:3",
+    "text": "Medication details (repeat for each medication)"
+  },
+  {
+    "location": "line:4",
+    "text": "What is the name of the medication?"
+  },
+  {
+    "location": "line:5",
+    "text": "Are you currently taking this medication?"
+  },
+  {
+    "location": "line:6",
+    "text": "If yes, how many doses do you take each day?"
+  },
+  {
+    "location": "line:8",
+    "text": "Medication 2"
+  },
+  {
+    "location": "line:9",
+    "text": "Medication details (repeat for each medication)"
+  },
+  {
+    "location": "line:10",
+    "text": "What is the name of the medication?"
+  },
+  {
+    "location": "line:11",
+    "text": "Are you currently taking this medication?"
+  },
+  {
+    "location": "line:12",
+    "text": "If yes, how many doses do you take each day?"
+  }
+]

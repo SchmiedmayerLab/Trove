@@ -114,8 +114,9 @@ struct ParticipantCollectionSnapshotTests {
         #expect(try after.consentIDs(forHeartRateAt: Self.start) == [try #require(UUID(uuidString: active.windows[0].consentId))])
     }
 
+    /// The accepted window is still read for samples that arrive late. Nothing after it is read, asked for or recorded.
     @Test
-    func historicalPermissionDoesNotEnableAnotherQuery() throws {
+    func aTypeThatALaterRevisionDropsIsReadOnlyUpToItsAcceptedWindow() throws {
         var plan = Self.plan()
         let boundary = Self.start.addingTimeInterval(1)
         plan.windows[0].end = boundary
@@ -127,7 +128,9 @@ struct ParticipantCollectionSnapshotTests {
         next.requirements = []
         plan.windows.append(next)
         let snapshot = try Self.snapshot([plan])
-        #expect(!snapshot.permitsHeartRateAcquisition)
+        #expect(snapshot.permitsHeartRateAcquisition)
+        #expect(snapshot.measurementEnd(of: .heartRate) == boundary)
+        #expect(try !snapshot.ongoing(at: Self.start).permitsHeartRateAcquisition)
         #expect(try snapshot.consentIDs(forHeartRateAt: Self.start).count == 1)
         #expect(try snapshot.consentIDs(forHeartRateAt: boundary).isEmpty)
     }

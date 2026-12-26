@@ -24,7 +24,7 @@ CANDIDATE = "33333333-3333-4333-8333-333333333333"
 
 
 class IOSSeedTests(unittest.TestCase):
-    def run_seed(self, patch_status=200, receipt_revision=UPDATED, bilingual=False):
+    def run_seed(self, patch_status=200, receipt_revision=UPDATED, close_collection=False, bilingual=False):
         calls = []
         routes = [
             ("POST", "/realms/trove/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
@@ -83,6 +83,7 @@ class IOSSeedTests(unittest.TestCase):
                 ["bash", str(ROOT / "TroveiOS/scripts/seed-ui-test.sh")],
                 env={**os.environ, "KEYCLOAK_URL": endpoint, "SERVER_URL": endpoint,
                      "KEYCLOAK_DEV_PASSWORD": "synthetic", "GITHUB_OUTPUT": "",
+                     "TROVE_UI_TEST_COLLECTION_CLOSURE": "1" if close_collection else "0",
                      "TROVE_UI_TEST_BILINGUAL": "1" if bilingual else "0"},
                 capture_output=True, timeout=15, check=False,
             )
@@ -102,6 +103,17 @@ class IOSSeedTests(unittest.TestCase):
         patch = json.loads(calls[10][3])
         self.assertEqual(set(patch), {"consent", "collectionRequirements", "readinessFacts"})
         self.assertFalse(any("questionnaire" in call[1] for call in calls))
+
+    def test_closure_seed_retains_a_finite_enrollment(self):
+        result, calls = self.run_seed(close_collection=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 14)
+        patch = json.loads(calls[10][3])
+        self.assertEqual(set(patch), {"consent", "collectionRequirements", "readinessFacts", "enrollmentPeriod"})
+        self.assertEqual(patch["enrollmentPeriod"], {"calendar": "gregorian", "timeZone": "UTC", "duration": {"day": 30}})
+        self.assertEqual(calls[10][2]["If-Match"], f'"{CREATED}"')
+        self.assertEqual(calls[12][2]["If-Match"], f'"{UPDATED}"')
+        self.assertEqual(json.loads(calls[12][3]), {"validationId": CANDIDATE})
 
     def test_bilingual_seed_schedules_the_questionnaire_daily(self):
         result, calls = self.run_seed(bilingual=True)

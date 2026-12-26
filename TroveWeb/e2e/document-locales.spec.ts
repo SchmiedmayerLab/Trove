@@ -37,7 +37,15 @@ test("marks the active document locale and returns focus after the locale dialog
   // Adding a locale selects it and returns focus to the trigger.
   await page.keyboard.press("Enter");
   await menu.getByRole("menuitem", { name: "Add locale", exact: true }).click();
-  await addDialog.getByRole("textbox", { name: /^Locale code/ }).fill("de-DE");
+  const code = addDialog.getByRole("textbox", { name: /^Locale code/ });
+  await code.fill("de");
+  await addDialog
+    .getByRole("button", { name: "Add locale", exact: true })
+    .click();
+  await expect(
+    addDialog.getByText("Use a language and region such as en-US or es-419"),
+  ).toBeVisible();
+  await code.fill("de-DE");
   await addDialog
     .getByRole("button", { name: "Add locale", exact: true })
     .click();
@@ -81,4 +89,13 @@ test("marks the active document locale and returns focus after the locale dialog
   await page.keyboard.press("Enter");
   await expect(locale("de-DE")).toHaveCount(0);
   await expect(locale("en-US")).toHaveAttribute("aria-checked", "true");
+
+  // A locale can name a region of several countries.
+  await menu.getByRole("menuitem", { name: "Add locale", exact: true }).click();
+  await code.fill("es-419");
+  await addDialog
+    .getByRole("button", { name: "Add locale", exact: true })
+    .click();
+  await expect(addDialog).toBeHidden();
+  await expect(trigger("es-419")).toBeFocused();
 });

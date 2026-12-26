@@ -46,7 +46,7 @@ struct SensorKitCollectionPolicyTests {
             }
             let state = try await Fixture.retain([plan], in: journal)
             let snapshot = try #require(state.snapshot)
-            #expect(snapshot.acquisitionStreams.isEmpty && snapshot.retainedStreams.isEmpty)
+            #expect(snapshot.acquisitionStreams.isEmpty)
             #expect(snapshot.permitsSensorKitAcquisition)
             #expect(snapshot.queryStart(for: profile, sourceTypeIdentifier: source) == Fixture.date(100))
             #expect(snapshot.queryStart(for: profile, sourceTypeIdentifier: "unknown-sensor") == nil)
@@ -55,18 +55,18 @@ struct SensorKitCollectionPolicyTests {
             #expect(try snapshot.consentIDs(
                 profile: profile, start: Fixture.date(90), end: Fixture.date(160), sourceTypeIdentifier: "unknown-sensor"
             ).isEmpty)
-            let checkpoint = try await journal.collectionCheckpoint(for: DeliveryFixture.sourceID, state: state, at: Fixture.liveStart)
+            let checkpoint = try await journal.collectionCheckpoint(for: DeliveryFixture.sourceID, state: state)
             #expect(checkpoint.collectionRevision == state.revision)
             let withdrawn = try await journal.stopCollection(for: try #require(UUID(uuidString: plan.enrollmentId)))
-            #expect(try withdrawn.snapshot?.active(at: Fixture.liveStart).permitsSensorKitAcquisition == false)
+            #expect(withdrawn.snapshot?.permitsSensorKitAcquisition == false)
             await #expect(throws: ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized) {
-                try await journal.collectionCheckpoint(for: DeliveryFixture.sourceID, state: withdrawn, at: Fixture.liveStart)
+                try await journal.collectionCheckpoint(for: DeliveryFixture.sourceID, state: withdrawn)
             }
         }
     }
 
     @Test(arguments: SensorKitCollectionCapabilities.sources.filter { !$0.requiredCompanionProfiles.isEmpty }.map(\.sourceToken))
-    func hybridAuthorityMaySpanConsentsButDoesNotGrantTheCompanionToAnotherStudy(sourceToken: String) async throws {
+    func hybridAuthorityNeedsOneStudyThatRequestsEveryOutput(sourceToken: String) async throws {
         let source = try #require(SensorKitCollectionCapabilities.sources.first { $0.sourceToken == sourceToken })
         let outputs = SensorKitCollectionCapabilities.outputs(for: source.sourceToken)
         let primary = try #require(outputs.first { !$0.isRecording })
@@ -84,16 +84,16 @@ struct SensorKitCollectionPolicyTests {
             second.enrollmentId = UUID().uuidString
             second.windows[0].consentId = UUID().uuidString
             second.windows[0].requirements[0].profile = recording.profile
-            let complete = try await Fixture.retain([first, second], in: journal)
-            let snapshot = try #require(complete.snapshot)
+            let split = try await Fixture.retain([first, second], in: journal)
+            // Publication refuses both studies, and a participant in both does not get the sensor read.
+            #expect(split.snapshot?.permitsSensorKitAcquisition(sourceTypeIdentifier: source.sourceToken) == false)
+            var complete = second
+            complete.studyId = UUID().uuidString
+            complete.enrollmentId = UUID().uuidString
+            complete.windows[0].consentId = UUID().uuidString
+            complete.windows[0].requirements = [first.windows[0].requirements[0], second.windows[0].requirements[0]]
+            let snapshot = try #require(try await Fixture.retain([first, second, complete], in: journal).snapshot)
             #expect(snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: source.sourceToken))
-            for (output, plan) in [(primary, first), (recording, second)] {
-                let profile = try #require(CollectionObservationProfile(rawValue: output.profile))
-                let ids = try snapshot.consentIDs(
-                    profile: profile, start: Fixture.date(90), end: Fixture.date(160), sourceTypeIdentifier: source.sourceToken
-                )
-                #expect(ids == [try #require(UUID(uuidString: plan.windows[0].consentId))])
-            }
             let wrongSource = try #require(SensorKitCollectionCapabilities.sources.first { $0.observation == nil })
             #expect(!snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: wrongSource.sourceToken))
         }

@@ -40,7 +40,7 @@ struct EnrollmentConsentSection: View {
     }
 
     private var canAcceptConsent: Bool {
-        enrollment.withdrawnAt == nil && (enrollment.endsAt.map { Date() < $0 } ?? true)
+        enrollment.withdrawnAt == nil && enrollment.studyExecution != .closed && (enrollment.endsAt.map { Date() < $0 } ?? true)
     }
 
     var body: some View {
@@ -53,7 +53,7 @@ struct EnrollmentConsentSection: View {
                 }
             }
             if let locale, !locale.isEmpty {
-                // A withdrawn or ended enrollment still restores its recorded receipt; only new submissions stop.
+                // Terminal collection or enrollment still permits review of its recorded receipt.
                 Button("Review Consent") {
                     review = .init(study: study, selection: .init(revision: enrollment.currentRevision, locale: locale))
                 }

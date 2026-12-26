@@ -53,7 +53,6 @@ enum TestDatabase {
             CreateStudyExportBrowserDownloads().name,
             CreateEnrollmentConsents().name,
             CreateAccountAttributeObservations().name,
-            CreateNativeReconciliations().name,
             CreateTaskCompletions().name,
             CreateTaskObservationDerivations().name,
             CreateStudyLifecycles().name,

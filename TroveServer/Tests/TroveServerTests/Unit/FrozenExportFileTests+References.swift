@@ -104,7 +104,7 @@ extension FrozenExportFileTests {
         let within = Self.expandingEntries(observations: 2, references: 1)
         var file = try Self.taskFile(within)
         let entries = try TarArchiveFixture.extract(try await Self.render(&file)).entries
-        let target = #"{"reference":"Device\/\#(String(repeating: "a", count: 64))"}"#
+        let target = #"{"reference":"Device/\#(String(repeating: "a", count: 64))"}"#
         let observations = (1...2).map { #"{"derivedFrom":[\#(target)],"id":"o\#($0)","resourceType":"Observation"}"# + "\n" }
         let device = #"{"id":"\#(String(repeating: "a", count: 64))","resourceType":"Device"}"# + "\n"
         let lines = try #require(entries.first { $0.path.hasPrefix("data/Observation/") })

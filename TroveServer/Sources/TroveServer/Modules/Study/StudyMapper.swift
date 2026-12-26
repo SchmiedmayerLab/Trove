@@ -32,7 +32,7 @@ extension StudyPatch {
             locales: schema.locales.map(Set.init),
             icon: schema.icon,
             details: schema.details,
-            participationCriterion: schema.participationCriterion.map { .init($0) },
+            participationCriterion: try schema.participationCriterion.map { try .init($0) },
             consent: schema.consent,
             visibility: schema.visibility,
             enrollmentCondition: schema.enrollmentConditions,
@@ -117,7 +117,7 @@ extension Components.Schemas.ParticipationCriterion {
         case .isFromRegion(let region):
             self = .isFromRegion(.init(_type: .isFromRegion, region: region.identifier))
         case .speaksLanguage(let language):
-            self = .speaksLanguage(.init(_type: .speaksLanguage, language: language.minimalIdentifier))
+            self = .speaksLanguage(.init(_type: .speaksLanguage, language: language.languageCode?.identifier ?? language.minimalIdentifier))
         case .custom:
             throw ServerError.internalServerError("Custom participation criteria are not supported by the API")
         case .not(let criterion):
@@ -131,20 +131,27 @@ extension Components.Schemas.ParticipationCriterion {
 }
 
 extension StudyDefinition.ParticipationCriterion {
-    init(_ schema: Components.Schemas.ParticipationCriterion) {
+    /// Refuses region and language codes that no participant profile can satisfy.
+    init(_ schema: Components.Schemas.ParticipationCriterion) throws {
         switch schema {
         case .ageAtLeast(let value):
             self = .ageAtLeast(value.age)
         case .isFromRegion(let value):
+            guard LocaleCodes.regions.contains(value.region) else {
+                throw ServerError.badRequest("Invalid region criterion, expected an ISO 3166-1 alpha-2 code such as US")
+            }
             self = .isFromRegion(Locale.Region(value.region))
         case .speaksLanguage(let value):
+            guard LocaleCodes.languages.contains(value.language) else {
+                throw ServerError.badRequest("Invalid language criterion, expected an ISO 639 code such as en")
+            }
             self = .speaksLanguage(Locale.Language(identifier: value.language))
         case .not(let value):
-            self = .not(.init(value.criterion))
+            self = .not(try .init(value.criterion))
         case .all(let value):
-            self = .all(value.criteria.map { .init($0) })
+            self = .all(try value.criteria.map { try .init($0) })
         case .any(let value):
-            self = .any(value.criteria.map { .init($0) })
+            self = .any(try value.criteria.map { try .init($0) })
         }
     }
 }

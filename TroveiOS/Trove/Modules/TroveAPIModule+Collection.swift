@@ -32,37 +32,13 @@ extension TroveAPIModule {
         guard case .noContent = response else { throw TroveAccountError.clientUnavailable }
     }
 
-    /// Foreground synchronization only. Requests or renews the finite sweeps of ended sleep and workout windows;
-    /// the ended plan itself never authorizes a query.
-    func requestEndedWindowSweeps(
-        journal: EventDeliveryJournal, sourceID: UUID, for session: KeycloakSessionSnapshot
-    ) async throws -> [UUID] {
-        try await ParticipantNativeReconciliation.request(
-            journal: journal,
-            sourceID: sourceID,
-            state: journal.collectionState(),
-            client: try requireClient(for: session),
-            validateSession: { try await self.validateSession(session) }
-        )
-    }
-
-    /// Reports locally completed sweeps, including ones whose earlier acknowledgement was lost.
-    func acknowledgeEndedWindowSweeps(journal: EventDeliveryJournal, sourceID: UUID, for session: KeycloakSessionSnapshot) async throws {
-        try await ParticipantNativeReconciliation.acknowledgeCompleted(
-            journal: journal,
-            sourceID: sourceID,
-            client: try requireClient(for: session),
-            validateSession: { try await self.validateSession(session) }
-        )
-    }
-
     func stoppedEnrollments(for session: KeycloakSessionSnapshot) async throws -> Set<String> {
         try await deliveryJournalGate.withAccess {
             try validateSession(session)
             let scope = EventDeliveryJournal.Scope(
                 backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject
             )
-            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let root = try participantApplicationSupport()
             let stopped = try await HealthDataStorage.stoppedEnrollments(scope: scope, root: root)
             try validateSession(session)
             return Set(stopped.map { $0.uuidString.lowercased() })
@@ -80,7 +56,7 @@ extension TroveAPIModule {
             let scope = EventDeliveryJournal.Scope(
                 backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject
             )
-            let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let root = try participantApplicationSupport()
             let snapshot = try await HealthDataStorage.stopCollection(for: id, scope: scope, root: root, fence: fence)
             try validateSession(session)
             return snapshot

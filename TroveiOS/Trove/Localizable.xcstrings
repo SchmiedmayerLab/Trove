@@ -1,6 +1,108 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App-Version unterstützt Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "You do not meet the requirements of revision %lld. Your enrollment stays at revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie erfüllen die Voraussetzungen von Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
+          }
+        }
+      }
+    },
+    "Submitting this consent will update your enrollment to revision %lld." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit dem Absenden dieser Einwilligung wird Ihre Teilnahme auf Revision %lld aktualisiert."
+          }
+        }
+      }
+    },
+    "Region" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Region"
+          }
+        }
+      }
+    },
+    "Language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache"
+          }
+        }
+      }
+    },
+    "Study" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Studie"
+          }
+        }
+      }
+    },
+    "Due %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fällig am %@"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abbrechen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel"
+          }
+        }
+      }
+    },
+    "Select" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auswählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select"
+          }
+        }
+      }
+    },
     "Sign-out could not be saved. Your previous session may return if you reopen the app.": {
       "extractionState": "manual",
       "localizations": {
@@ -786,8 +888,116 @@
           }
         }
       },
-    "Your enrollment has ended." : {},
-    "Enrollment ends" : {},
+    "Active" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiv"
+          }
+        }
+      }
+    },
+    "Withdrawn" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zurückgezogen"
+          }
+        }
+      }
+    },
+    "Collection stopped" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenerfassung gestoppt"
+          }
+        }
+      }
+    },
+    "Study collection closed" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Datenerfassung der Studie abgeschlossen"
+          }
+        }
+      }
+    },
+    "Collection has stopped on this device. If you requested withdrawal, reconnect to confirm it with the study." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datenerfassung auf diesem Gerät wurde gestoppt. Wenn Sie Ihre Teilnahme zurückziehen wollten, stellen Sie eine Verbindung her, um den Rückzug bei der Studie zu bestätigen."
+          }
+        }
+      }
+    },
+    "You have withdrawn from this study." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie haben Ihre Teilnahme an dieser Studie zurückgezogen."
+          }
+        }
+      }
+    },
+    "The study has closed data collection. Submissions it had not received are no longer accepted. Records still needed by other studies can still be sent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Studie hat die Datenerfassung abgeschlossen. Einsendungen, die sie bis dahin nicht erhalten hat, werden nicht mehr angenommen. Daten, die andere Studien weiterhin benötigen, können noch übermittelt werden."
+          }
+        }
+      }
+    },
+    "Withdrawn and study collection closed" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilnahme zurückgezogen und Datenerfassung der Studie abgeschlossen"
+          }
+        }
+      }
+    },
+    "You have withdrawn from this study and the study has closed data collection. Records still needed by other studies can still be sent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sie haben Ihre Teilnahme an dieser Studie zurückgezogen und die Studie hat die Datenerfassung abgeschlossen. Daten, die andere Studien weiterhin benötigen, können noch übermittelt werden."
+          }
+        }
+      }
+    },
+    "Enrollment ends" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilnahme endet"
+          }
+        }
+      }
+    },
+    "From then on, you get no new tasks, and the study receives no new measurements. Until the study closes data collection, the app still sends data from before that time. This includes a measurement that started before it and ended later, such as a workout." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ab dann erhalten Sie keine neuen Aufgaben, und die Studie erhält keine neuen Messungen. Bis die Studie die Datenerfassung abgeschlossen hat, sendet die App weiterhin Daten aus der Zeit davor. Dazu gehört auch eine Messung, die davor begonnen und danach geendet hat, zum Beispiel ein Training."
+          }
+        }
+      }
+    },
     "The study did not accept your consent. Review it and submit it again." : {
       "localizations": {
         "de": {
@@ -808,7 +1018,26 @@
         }
       }
     },
-    "Ended" : {},
+    "Ended" : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beendet"
+          }
+        }
+      }
+    },
+    "Your enrollment has ended. You get no new tasks, and the study receives no new measurements. Until the study closes data collection, the app still sends data from before the end that your consent covers. This includes a measurement that started before the end and ended later, such as a workout. Withdrawing stops this at once and is permanent." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihre Studienteilnahme ist beendet. Sie erhalten keine neuen Aufgaben, und die Studie erhält keine neuen Messungen. Bis die Studie die Datenerfassung abgeschlossen hat, sendet die App weiterhin Daten aus der Zeit vor dem Ende, die Ihre Einwilligung umfasst. Dazu gehört auch eine Messung, die vor dem Ende begonnen und danach geendet hat, zum Beispiel ein Training. Wenn Sie Ihre Teilnahme zurückziehen, endet dies sofort und endgültig."
+          }
+        }
+      }
+    },
     "The consent document is larger than 10 MB and cannot be submitted. Please contact the study team." : {
       "localizations": {
         "de": {
@@ -829,10 +1058,18 @@
         }
       }
     },
-    "Enrollment has ended. Previously collected data can still be sent." : {},
     "No saved collection settings on this device." : {},
     "Collection has stopped on this device." : {},
-    "Using your saved study settings." : {},
+    "Using your saved study settings." : {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ihre gespeicherten Studieneinstellungen werden verwendet."
+          }
+        }
+      }
+    },
     "Loading saved settings…" : {},
     "Saved collection settings could not be loaded." : {},
     "Saved Collection Settings" : {},
@@ -866,6 +1103,16 @@
     "Some data is waiting to be sent. Try syncing again later." : {},
     "This collection pass reached its limit. Keep the app open to continue." : {},
     "Some data could not be processed safely. Your saved data has been preserved. Contact your study team." : {},
+    "Data from one of your sensors is currently not being sent because a recording is too large. Your other data is still being collected. Contact your study team." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Daten eines Ihrer Sensoren werden derzeit nicht gesendet, weil eine Aufzeichnung zu groß ist. Ihre anderen Daten werden weiterhin erfasst. Bitte wenden Sie sich an das Studienteam."
+          }
+        }
+      }
+    },
     "Collection from this device has been revoked. Contact your study team." : {},
     "An active study consent for heart rate collection is required. Review your studies before continuing." : {},
     "Health data sync is unavailable. Check your connection and try again." : {},
@@ -880,76 +1127,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ihre Einwilligung ist gespeichert und wird noch gesendet. Das kann einige Minuten dauern. Die App sendet sie für Sie, und Sie können diese Ansicht schließen."
-          }
-        }
-      }
-    },
-    "This version of the app cannot run revision %lld. Your enrollment stays at revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diese App-Version unterstützt Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
-          }
-        }
-      }
-    },
-    "You do not meet the requirements of revision %lld. Your enrollment stays at revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sie erfüllen die Voraussetzungen von Revision %1$lld nicht. Ihre Teilnahme bleibt bei Revision %2$lld."
-          }
-        }
-      }
-    },
-    "Submitting this consent will update your enrollment to revision %lld." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit dem Absenden dieser Einwilligung wird Ihre Teilnahme auf Revision %lld aktualisiert."
-          }
-        }
-      }
-    },
-    "Region" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Region"
-          }
-        }
-      }
-    },
-    "Language" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sprache"
-          }
-        }
-      }
-    },
-    "Study" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Studie"
-          }
-        }
-      }
-    },
-    "Due %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fällig am %@"
           }
         }
       }

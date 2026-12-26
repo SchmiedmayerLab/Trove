@@ -47,4 +47,20 @@ struct CollectionCoverageTests {
         #expect(rows.contains { $0.coverage == .full && $0.family == .sensorKit })
         #expect(rows.contains { $0.coverage == .full && $0.family == .provider })
     }
+
+    @Test
+    func acquisitionFollowUpOwnsExactGoogleHealthAndOuraRows() throws {
+        let googleHealth = [
+            "steps", "distance", "active-energy-burned", "weight", "body-fat", "height", "vo2-max",
+            "daily-oxygen-saturation", "heart-rate-variability", "daily-resting-heart-rate", "daily-respiratory-rate",
+            "blood-glucose", "core-body-temperature", "floors", "basal-energy-burned", "sleep", "exercise", "heart-rate"
+        ]
+        let oura = [
+            "daily_activity", "sleep", "daily_spo2", "workout", "vO2_max", "daily_cardiovascular_age", "daily_readiness", "heartrate"
+        ]
+        let expected = Set(googleHealth.map { "google-health-api `\($0)`" } + oura.map { "oura `\($0)`" })
+        let owned = try Matrix.rows().filter { $0.owner == .trove(357) }
+
+        #expect(Set(owned.map(\.source)) == expected)
+    }
 }

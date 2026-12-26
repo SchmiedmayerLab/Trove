@@ -6,9 +6,13 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Foundation
+
+
 /// One immutable replay receipt and its durable journal progress metadata.
 public struct SensorKitRetainedBatch: Sendable {
     public let rowID: Int64
     public let evidence: SensorKitBatchEvidence
-    public let stagedAuthority: String?
+    /// The consents in effect whenever the batch was staged. Empty for a batch that was never completely staged.
+    public let stagedConsents: Set<UUID>
 }

@@ -33,9 +33,12 @@ does not establish FHIR validation; the separate validator and receiver checks c
 
 With `TROVE_UI_TEST_BILINGUAL=1`, the launcher passes the pinned validator to the
 server and the seed adds the bilingual Questionnaire with a daily schedule and with
-English and German approved. The journey then completes the first task in German,
-attaches a screenshot of the German question and runs the XCTest accessibility audit
-on that screen.
+English and German approved. The journey then completes one task in German and one
+in English with the follow-up question enabled, and compares the linkIds and answer
+codes that both languages offer. It attaches a screenshot of the first question and
+runs the XCTest accessibility audit on that screen in each language. It also checks
+the order of the elements in the accessibility tree of the consent, task and
+questionnaire screens.
 The simulator audit excludes the contrast check. CI runs the scenario in this mode with
 the validator that [`scripts/start-ui-test-validator.sh`](scripts/start-ui-test-validator.sh)
 serves from its prepared assets.
@@ -71,8 +74,8 @@ opportunities with network connectivity and the server's content-free refresh
 notifications; a refresh that fails keeps the saved settings. The saved settings
 remain visible offline, and withdrawal stops collection on this device before
 contacting the study. The status reports pending data, changed settings, revoked
-sources, full local storage and data that could not be processed safely; the last
-two preserve the saved data.
+sources, a sensor that stopped at an oversized recording, full local storage and data
+that could not be processed safely; the last two preserve the saved data.
 
 ## Wearable service authorization
 
@@ -147,14 +150,12 @@ Apple documents the managed entitlement and usage descriptions in
 Simulator tests do not establish managed signing, physical-device authorization,
 background scheduling, retention availability or successful research deployment.
 
-## HealthKit collection after an enrollment ends
+## Collection after an enrollment ends
 
-Collection under a retained plan stops at the enrollment's end, also offline. A
-sleep or workout session that overlaps the last accepted window can still be
-finalized in HealthKit afterwards. When the participant synchronizes in the
-foreground with a reachable server, the app requests a short-lived instruction
-for each such closed window, runs its bounded query, and reports completion. It
-never does so in the background or from the ended plan alone. If the lease expires,
-the server is unreachable or local storage is full, the sweep keeps its position
-and continues at the next synchronization. A HealthKit type whose read access was
-never requested is not swept, because HealthKit would answer with no samples.
+A sample, workout or sleep stage can reach HealthKit after its enrollment ended, and
+SensorKit releases a recording only after a holding period. The app therefore keeps
+reading the accepted windows of an ended enrollment until it learns that the study
+closed data collection or that the participant withdrew. It records no sensor and
+asks for no access for an ended enrollment, and it sets up no source on a device that
+only has ended enrollments. A HealthKit type whose access was never requested is
+skipped and stays pending, because HealthKit would answer with no samples.

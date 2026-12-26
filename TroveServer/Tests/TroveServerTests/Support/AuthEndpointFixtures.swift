@@ -405,18 +405,6 @@ extension AuthIntegrationTests {
                 body: jsonData(["failedAt": "2026-01-01T00:00:00Z"])
             )
                 .with(ifMatch: "\"\(dummyId.uuidString.lowercased())\""),
-            participant(
-                .POST,
-                "\(base)/participant/enrollments/\(dummyId)/collection-reconciliations",
-                successStatus: .notFound,
-                body: jsonData(Components.Schemas.NativeCollectionReconciliationRequest(sourceId: dummyId.uuidString))
-            ),
-            participant(
-                .POST,
-                "\(base)/participant/enrollments/\(dummyId)/collection-reconciliations/\(dummyId)/complete",
-                successStatus: .notFound,
-                body: jsonData(Components.Schemas.NativeCollectionReconciliationRequest(sourceId: dummyId.uuidString))
-            ),
             participant(.POST, "\(base)/participant/enrollments/\(dummyId)/withdraw", successStatus: .notFound),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/revision-offers", successStatus: .notFound),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/consent-presentation?locale=en-US", successStatus: .notFound),

@@ -1,0 +1,151 @@
+{
+  "componentId": "00000000-0000-4000-8000-000000000004",
+  "instrument": {
+    "administrationLanguages": [
+      "en-US"
+    ],
+    "name": "Medication check-in",
+    "data": {
+      "questionnaire": "{\n  \"resourceType\": \"Questionnaire\",\n  \"id\": \"repeating-medications\",\n  \"meta\": {\n    \"profile\": [\n      \"https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire\"\n    ]\n  },\n  \"language\": \"en-US\",\n  \"extension\": [\n    {\n      \"url\": \"http://hl7.org/fhir/StructureDefinition/artifact-versionAlgorithm\",\n      \"valueCoding\": {\n        \"system\": \"http://hl7.org/fhir/version-algorithm\",\n        \"code\": \"semver\"\n      }\n    }\n  ],\n  \"url\": \"https://questionnaires.trove.test/fhir/Questionnaire/repeating-medications\",\n  \"version\": \"1.0.0\",\n  \"name\": \"RepeatingMedications\",\n  \"title\": \"Medication check-in\",\n  \"status\": \"active\",\n  \"subjectType\": [\n    \"Patient\"\n  ],\n  \"item\": [\n    {\n      \"linkId\": \"medication\",\n      \"text\": \"Medication details (repeat for each medication)\",\n      \"type\": \"group\",\n      \"repeats\": true,\n      \"item\": [\n        {\n          \"linkId\": \"name\",\n          \"text\": \"What is the name of the medication?\",\n          \"type\": \"string\",\n          \"required\": true\n        },\n        {\n          \"linkId\": \"taking\",\n          \"text\": \"Are you currently taking this medication?\",\n          \"type\": \"boolean\",\n          \"required\": true\n        },\n        {\n          \"linkId\": \"doses\",\n          \"text\": \"If yes, how many doses do you take each day?\",\n          \"type\": \"integer\",\n          \"enableWhen\": [\n            {\n              \"question\": \"taking\",\n              \"operator\": \"=\",\n              \"answerBoolean\": true\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n"
+    }
+  },
+  "citations": [
+    {
+      "linkId": "medication",
+      "location": "line:3",
+      "language": "en-US",
+      "quote": "Medication details (repeat for each medication)"
+    },
+    {
+      "linkId": "name",
+      "location": "line:4",
+      "language": "en-US",
+      "quote": "What is the name of the medication?"
+    },
+    {
+      "linkId": "taking",
+      "location": "line:5",
+      "language": "en-US",
+      "quote": "Are you currently taking this medication?"
+    },
+    {
+      "linkId": "doses",
+      "location": "line:6",
+      "language": "en-US",
+      "quote": "If yes, how many doses do you take each day?"
+    },
+    {
+      "linkId": "medication",
+      "location": "line:9",
+      "language": "en-US",
+      "quote": "Medication details (repeat for each medication)"
+    },
+    {
+      "linkId": "name",
+      "location": "line:10",
+      "language": "en-US",
+      "quote": "What is the name of the medication?"
+    },
+    {
+      "linkId": "taking",
+      "location": "line:11",
+      "language": "en-US",
+      "quote": "Are you currently taking this medication?"
+    },
+    {
+      "linkId": "doses",
+      "location": "line:12",
+      "language": "en-US",
+      "quote": "If yes, how many doses do you take each day?"
+    }
+  ],
+  "unresolved": [],
+  "scenarios": [
+    {
+      "name": "Two distinct medication entries",
+      "response": "{\"resourceType\":\"QuestionnaireResponse\",\"meta\":{\"profile\":[\"https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response\"]},\"language\":\"en-US\",\"questionnaire\":\"https://questionnaires.trove.test/fhir/Questionnaire/repeating-medications|1.0.0\",\"status\":\"completed\",\"authored\":\"2026-08-19T12:00:00-07:00\",\"subject\":{\"reference\":\"Patient/synthetic\"},\"identifier\":{\"system\":\"https://responses.trove.test/id\",\"value\":\"synthetic-repeating-medications\"},\"extension\":[{\"url\":\"http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode\",\"valueCodeableConcept\":{\"coding\":[{\"system\":\"http://terminology.hl7.org/CodeSystem/v3-ParticipationMode\",\"code\":\"ELECTRONIC\"}]}}],\"item\":[{\"linkId\":\"medication\",\"item\":[{\"linkId\":\"name\",\"answer\":[{\"valueString\":\"Vitamin D\"}]},{\"linkId\":\"taking\",\"answer\":[{\"valueBoolean\":true}]},{\"linkId\":\"doses\",\"answer\":[{\"valueInteger\":2}]}]},{\"linkId\":\"medication\",\"item\":[{\"linkId\":\"name\",\"answer\":[{\"valueString\":\"Iron\"}]},{\"linkId\":\"taking\",\"answer\":[{\"valueBoolean\":false}]}]}]}",
+      "expected": [
+        {
+          "path": "Questionnaire.item[0]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 0
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[0]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 0
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[1]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 0
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[2]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 0
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 1
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[0]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 1
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[1]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 1
+            }
+          ],
+          "state": "enabled"
+        },
+        {
+          "path": "Questionnaire.item[0].item[2]",
+          "instance": [
+            {
+              "path": "Questionnaire.item[0]",
+              "index": 1
+            }
+          ],
+          "state": "disabled"
+        }
+      ]
+    }
+  ]
+}

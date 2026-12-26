@@ -1,5 +1,5 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-2",
+  "evaluator": "trove-questionnaire-scenarios-3",
   "description": "Mutual, self and ancestor dependency cycles are reported and not evaluated; a condition on a cyclic question is still decided when its outcome does not depend on the question's state.",
   "questionnaire": {
     "resourceType": "Questionnaire",

@@ -6,11 +6,12 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import type { ReactNode } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { Card } from "@/components/ui/Card";
-import { SaveButton } from "@/components/ui/SaveButton";
+import { SavingFieldset } from "@/components/ui/SavingFieldset";
 
 interface ComponentPageShellProps {
   form: { formState: { isDirty: boolean } };
@@ -18,16 +19,10 @@ interface ComponentPageShellProps {
     isPending: boolean;
     isSuccess: boolean;
     isError: boolean;
-    isIdle?: boolean;
   };
   onSubmit: () => void;
   layout: (props: { saveButton: ReactNode; children: ReactNode }) => ReactNode;
   saveButton?: ReactNode;
-  /**
-   * When true, blocks navigation only if the mutation hasn't started yet.
-   * Useful for create pages where success navigates away.
-   */
-  blockOnlyWhileIdle?: boolean;
   /** Set by a form that carries edits made during a save over to the saved draft. */
   editableWhileSaving?: boolean;
   children: ReactNode;
@@ -39,7 +34,6 @@ export const ComponentPageShell = ({
   onSubmit,
   layout: Layout,
   saveButton,
-  blockOnlyWhileIdle = false,
   editableWhileSaving = false,
   children,
 }: ComponentPageShellProps) => {
@@ -54,10 +48,6 @@ export const ComponentPageShell = ({
     { enableOnFormTags: ["input", "textarea"] },
     [isLocked, onSubmit],
   );
-
-  const shouldBlock =
-    form.formState.isDirty &&
-    (!blockOnlyWhileIdle || (mutation.isIdle ?? true));
 
   return (
     <Layout
@@ -74,10 +64,10 @@ export const ComponentPageShell = ({
         )
       }
     >
-      <div className="flex max-w-4xl p-6" inert={isLocked}>
+      <SavingFieldset className="flex max-w-4xl p-6" isSaving={isLocked}>
         <Card>{children}</Card>
-      </div>
-      <NavigationBlocker shouldBlock={shouldBlock} />
+      </SavingFieldset>
+      <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </Layout>
   );
 };

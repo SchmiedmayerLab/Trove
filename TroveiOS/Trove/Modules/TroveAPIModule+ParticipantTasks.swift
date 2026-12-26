@@ -25,7 +25,7 @@ extension TroveAPIModule {
 
     func savedTaskStudies(for session: KeycloakSessionSnapshot) async throws -> [SavedTaskStudy] {
         try validateSession(session)
-        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let root = try participantApplicationSupport(create: false)
         let directory = try HealthDataStorage.directory(for: participantDeliveryScope(for: session), root: root)
         guard FileManager.default.fileExists(atPath: directory.path) else {
             return []
@@ -56,7 +56,7 @@ extension TroveAPIModule {
         NotificationCenter.default.post(name: .participantTasksDidChange, object: nil)
         await synchronizeParticipantTaskReminderSession(for: session)
         try validateSession(session)
-        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        let root = try participantApplicationSupport(create: false)
         let directory = try HealthDataStorage.directory(for: participantDeliveryScope(for: session), root: root)
         guard FileManager.default.fileExists(atPath: directory.path) else {
             return
@@ -371,10 +371,6 @@ extension TroveAPIModule {
 
     private func participantDeliveryScope(for session: KeycloakSessionSnapshot) -> DeliveryScope {
         .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject)
-    }
-
-    private func participantApplicationSupport() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
     }
 
     private func visibleTaskSnapshot(

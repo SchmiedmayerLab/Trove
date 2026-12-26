@@ -319,7 +319,7 @@ extension CollectionRefreshRuntimeTests {
         }) { journal in
             let state = try await journal.collectionState()
             #expect(state.stoppedEnrollmentIDs == [withdrawnID])
-            let active = try #require(try state.snapshot?.active())
+            let active = try #require(try state.snapshot?.ongoing())
             #expect(active.permitsSensorKitAcquisition(sourceTypeIdentifier: sharedSensor))
             #expect(!active.permitsSensorKitAcquisition(sourceTypeIdentifier: withdrawnSensor))
             #expect(!active.permitsSensorKitAcquisition(sourceTypeIdentifier: "SRSensor.visits"))

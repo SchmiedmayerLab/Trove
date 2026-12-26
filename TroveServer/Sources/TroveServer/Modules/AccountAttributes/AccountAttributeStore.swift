@@ -83,6 +83,22 @@ enum AccountAttributeStore {
         }
     }
 
+    private static func healthKitSource(
+        id: UUID, participantID: UUID, proof: SourceInstallationProof, on database: any Database
+    ) async throws -> SourceBinding {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        guard let row = try await sql.raw("""
+            SELECT * FROM source_bindings WHERE id = \(bind: id) AND participant_id = \(bind: participantID)
+            """)
+            .first() else { throw ServerError.notFound("Source binding not found") }
+        let source = try SourceBinding(row: row)
+        guard source.kind == .participantApp, source.repositoryKind == .healthKit else {
+            throw ServerError.notFound("HealthKit source binding not found")
+        }
+        _ = try await proof.validate(source: source, on: database)
+        return source
+    }
+
     static func observe(
         _ observation: Components.Schemas.AccountAttributeObservation,
         sourceID: UUID,
@@ -94,7 +110,7 @@ enum AccountAttributeStore {
         let id = try observation.observationId.requireId()
         try await database.transaction { transaction in
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
-            _ = try await ConsentService.reconciliationSource(id: sourceID, participantID: participantID, proof: proof, on: transaction)
+            _ = try await healthKitSource(id: sourceID, participantID: participantID, proof: proof, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let now = Date()
             let instant = try microseconds(observation.observedAt)

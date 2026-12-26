@@ -8,10 +8,12 @@
 
 import Crypto
 import Foundation
+import GroveFHIRContract
 import GroveLocalization
 import GroveQuestionnaire
 import GroveQuestionnaireFHIR
 import ModelsR4
+import TroveAPITypes
 
 
 /// IG conformance and supported execution are separate, mandatory publication gates.
@@ -94,7 +96,8 @@ extension QuestionnaireValidationService {
         let validUntil: Date?
     }
 
-    private static let resourceExtensions: Set<String> = ["http://hl7.org/fhir/StructureDefinition/artifact-versionAlgorithm"]
+    private static let nestingRule = "item-nesting"
+    private static let resourceExtensions: Set<String> = [Canonicals.versionAlgorithm.address]
 
     /// Trove's extension boundary and execution subset, and the Grove model that execution reads.
     private static func checkLocally(_ bytes: Data, at instant: Date) -> (diagnostics: [ValidationDiagnostic], model: Model?) {
@@ -104,29 +107,22 @@ extension QuestionnaireValidationService {
         }
         var diagnostics = QuestionnaireExtensionBoundary.violations(in: bytes)
         guard let resource = try? JSONDecoder().decode(ModelsR4.Questionnaire.self, from: bytes) else {
-            diagnostics.append(.trove(
-                "fhir-structure", path: "Questionnaire", message: "The resource cannot be read as an R4 Questionnaire."
-            ))
-            return (diagnostics, nil)
+            // The conditions are read from the JSON, so an impossible date in one is still named by its item.
+            let findings = checkEnablement(bytes)
+            if !findings.contains(where: { $0.rule == "fhir-structure" }) {
+                diagnostics.append(.trove(
+                    "fhir-structure", path: "Questionnaire", message: "The resource cannot be read as an R4 Questionnaire."
+                ))
+            }
+            return (diagnostics + findings, nil)
         }
-        diagnostics += checkExecution(resource, at: instant)
-        let base = resource.language?.value?.string
-        if base == nil {
-            diagnostics.append(.trove(
-                "base-language-required",
-                path: "Questionnaire.language",
-                message: "Questionnaire.language must name the language of the base text.",
-                nextAction: "Set Questionnaire.language, for example to en-US."
-            ))
-        } else if let base, LocalizationKey(base) == nil {
-            // The pinned Grove bundle names the archived file by the base language, which needs a region.
-            diagnostics.append(.trove(
-                "base-language-region",
-                path: "Questionnaire.language",
-                message: "The participant bundle requires a base language with a region.",
-                nextAction: "Set Questionnaire.language to a language with a region, for example en-US."
-            ))
+        // The other checks and the Grove model call themselves for each level of items.
+        let enablement = checkEnablement(bytes)
+        guard !enablement.contains(where: { $0.rule == nestingRule }) else {
+            return (diagnostics + enablement, nil)
         }
+        diagnostics += checkResource(resource, at: instant) + checkItems(resource.item ?? []) + enablement + checkLanguage(resource)
+        diagnostics += checkExtraction(resource)
         guard diagnostics.allSatisfy({ $0.severity != .error }) else {
             return (diagnostics, nil)
         }
@@ -148,8 +144,17 @@ extension QuestionnaireValidationService {
         }
     }
 
-    private static func checkExecution(_ resource: ModelsR4.Questionnaire, at instant: Date) -> [ValidationDiagnostic] {
-        checkResource(resource, at: instant) + checkItems(resource.item ?? [])
+    /// An unsupported extraction declaration does not block publication, but it stops all derived Observations.
+    private static func checkExtraction(_ resource: ModelsR4.Questionnaire) -> [ValidationDiagnostic] {
+        TaskQuestionnaireExtraction.unsupportedDeclarations(in: resource).map { path in
+            .trove(
+                "observation-extract-unsupported",
+                path: path,
+                message: "This Observation extraction is not supported. No Observation is derived from any answer to this Questionnaire.",
+                severity: .warning,
+                nextAction: "Correct the extraction declaration or remove it from this item."
+            )
+        }
     }
 
     /// Rechecks local item rules before accepting a digest-bound candidate from the same validator contract.
@@ -157,7 +162,34 @@ extension QuestionnaireValidationService {
         guard let resource = try? JSONDecoder().decode(ModelsR4.Questionnaire.self, from: bytes) else {
             return false
         }
+        let enablement = checkEnablement(bytes)
+        guard !enablement.contains(where: { $0.severity == .error }) else {
+            return false
+        }
         return !checkItems(resource.item ?? []).contains { $0.severity == .error }
+    }
+
+    private static func checkLanguage(_ resource: ModelsR4.Questionnaire) -> [ValidationDiagnostic] {
+        guard let base = resource.language?.value?.string else {
+            let finding = ValidationDiagnostic.trove(
+                "base-language-required",
+                path: "Questionnaire.language",
+                message: "Questionnaire.language must name the language of the base text.",
+                nextAction: "Set Questionnaire.language, for example to en-US."
+            )
+            return [finding]
+        }
+        guard LocalizationKey(base) == nil else {
+            return []
+        }
+        // The pinned Grove bundle names the archived file by the base language, which needs a region.
+        let finding = ValidationDiagnostic.trove(
+            "base-language-region",
+            path: "Questionnaire.language",
+            message: "The participant bundle requires a base language with a region.",
+            nextAction: "Set Questionnaire.language to a language with a region, for example en-US."
+        )
+        return [finding]
     }
 
     private static func checkResource(_ resource: ModelsR4.Questionnaire, at instant: Date) -> [ValidationDiagnostic] {
@@ -203,60 +235,41 @@ extension QuestionnaireValidationService {
 
     private static func checkItems(_ children: [QuestionnaireItem]) -> [ValidationDiagnostic] {
         var diagnostics: [ValidationDiagnostic] = []
-        var items: [String: (item: QuestionnaireItem, path: String)] = [:]
-        var dependencies: [String: [String]] = [:]
-        inspect(children, path: "Questionnaire", parent: nil, items: &items, dependencies: &dependencies, diagnostics: &diagnostics)
-        var complete: Set<String> = []
-        for identifier in items.keys.sorted() {
-            var visiting: [String] = []
-            if let cycle = cycle(from: identifier, dependencies: dependencies, complete: &complete, visiting: &visiting) {
-                diagnostics.append(.trove(
-                    "dependency-cycle",
-                    path: items[cycle]?.path ?? "Questionnaire",
-                    message: "Item '\(cycle)' depends on itself through its conditions or groups."
-                ))
-            }
-        }
-        for (identifier, entry) in items.sorted(by: { $0.key < $1.key }) {
-            for (index, condition) in (entry.item.enableWhen ?? []).enumerated() {
-                let reference: String? = condition.question.value?.string
-                let target: QuestionnaireItem? = reference.flatMap { items[$0]?.item }
-                let type: QuestionnaireItemType? = target?.type.value
-                if target == nil || type == .group || type == .display {
-                    diagnostics.append(.trove(
-                        "enable-when-target",
-                        path: "\(entry.path).enableWhen[\(index)].question",
-                        message: "A condition of '\(identifier)' must refer to an answerable item in this Questionnaire."
-                    ))
-                }
-            }
-        }
-        return diagnostics
+        var linkIds: Set<String> = []
+        inspect(children, path: "Questionnaire", linkIds: &linkIds, diagnostics: &diagnostics)
+        return diagnostics + checkUndecidedConditions(children) + checkFollowUps(children, path: "Questionnaire")
     }
 
-    // swiftlint:disable:next function_parameter_count
     private static func inspect(
-        _ children: [QuestionnaireItem],
-        path parentPath: String,
-        parent: String?,
-        items: inout [String: (item: QuestionnaireItem, path: String)],
-        dependencies: inout [String: [String]],
-        diagnostics: inout [ValidationDiagnostic]
+        _ children: [QuestionnaireItem], path parentPath: String, linkIds: inout Set<String>, diagnostics: inout [ValidationDiagnostic]
     ) {
         for (index, item) in children.enumerated() {
             let path = "\(parentPath).item[\(index)]"
-            guard items.count < 512 else {
+            guard linkIds.count < QuestionnaireStructure.maximumItems else {
                 diagnostics.append(.trove("item-limit", path: path, message: "The supported study client reads at most 512 items."))
                 return
             }
-            guard let identifier = item.linkId.value?.string, items[identifier] == nil else {
+            guard let identifier = item.linkId.value?.string, linkIds.insert(identifier).inserted else {
                 diagnostics.append(.trove("link-id-unique", path: "\(path).linkId", message: "Each item needs a linkId that no other item uses."))
                 continue
             }
-            items[identifier] = (item, path)
-            diagnostics += checkItem(item, path: path)
-            dependencies[identifier] = (item.enableWhen ?? []).compactMap { $0.question.value?.string } + (parent.map { [$0] } ?? [])
-            inspect(item.item ?? [], path: path, parent: identifier, items: &items, dependencies: &dependencies, diagnostics: &diagnostics)
+            diagnostics += checkItem(item, path: path) + checkRecordedAnswers(item, path: path)
+            inspect(item.item ?? [], path: path, linkIds: &linkIds, diagnostics: &diagnostics)
+        }
+    }
+
+    /// Every condition must be one that Grove can evaluate, so that no published item stays hidden or shown by mistake.
+    private static func checkEnablement(_ bytes: Data) -> [ValidationDiagnostic] {
+        do {
+            let structure = try QuestionnaireStructure(bytes: bytes)
+            return structure.enablementFindings + structure.codingFindings
+        } catch .depth {
+            let message = "Items can nest at most \(QuestionnaireStructure.maximumDepth) levels."
+            return [.trove(nestingRule, path: "Questionnaire", message: message, nextAction: "Move the deepest items to a higher level.")]
+        } catch {
+            let message = "The conditions are checked for at most \(QuestionnaireStructure.maximumItems) items "
+                + "and \(ScenarioReportBudget.maximumConditions) conditions."
+            return [.trove("enablement-limit", path: "Questionnaire", message: message)]
         }
     }
 
@@ -286,58 +299,37 @@ extension QuestionnaireValidationService {
         if type == nil || [.attachment, .reference, .question].contains(type) {
             add("item-type", "type", "The supported study client does not present this item type.")
         }
-        return diagnostics + checkAnswerValues(item, path: path)
+        return choice ? diagnostics + checkOptions(item, path: path) : diagnostics
     }
 
-    private static func checkAnswerValues(_ item: QuestionnaireItem, path: String) -> [ValidationDiagnostic] {
-        var diagnostics: [ValidationDiagnostic] = []
-        let type = item.type.value
-        for (index, option) in (item.answerOption ?? []).enumerated() {
-            let optionPath = "\(path).answerOption[\(index)]"
-            switch option.value {
-            case .coding(let coding):
-                if coding.system == nil {
-                    diagnostics.append(QuestionnaireStructure.missingSystem(at: "\(optionPath).valueCoding"))
-                }
-            case .string where type == .openChoice:
-                break
+    /// The options that a participant could not select, or whose answer the server could not process.
+    private static func checkOptions(_ item: QuestionnaireItem, path: String) -> [ValidationDiagnostic] {
+        let extracted = isExtracted(item)
+        return (item.answerOption ?? []).enumerated().compactMap { index, option in
+            let path = "\(path).answerOption[\(index)]"
+            return switch option.value {
+            case .coding:
+                nil
+            case .reference:
+                .trove("choice-option-type", path: path, message: "An option must be a coding, a string, an integer, a date or a time.")
             default:
-                if type == .choice || type == .openChoice {
-                    diagnostics.append(.trove(
-                        "choice-option-type",
-                        path: optionPath,
-                        message: type == .choice ? "Closed choices require coded options." : "Open choices require coded or text options.",
-                        nextAction: type == .choice ? "Use valueCoding for this option." : "Use valueCoding or valueString for this option."
-                    ))
-                }
+                // Grove derives an observation from a coded answer only, so the accepted response could not be processed.
+                extracted
+                    ? .trove("choice-option-extraction", path: path, message: "A question extracted as an observation needs coded options.")
+                    : nil
             }
         }
-        for (index, condition) in (item.enableWhen ?? []).enumerated() {
-            if case .coding(let coding) = condition.answer, coding.system == nil {
-                diagnostics.append(QuestionnaireStructure.missingSystem(at: "\(path).enableWhen[\(index)].answerCoding"))
-            }
-        }
-        return diagnostics
     }
 
-    /// The first item found on a dependency cycle reachable from `identifier`, if any.
-    private static func cycle(
-        from identifier: String, dependencies: [String: [String]], complete: inout Set<String>, visiting: inout [String]
-    ) -> String? {
-        guard !complete.contains(identifier) else {
-            return nil
-        }
-        if visiting.contains(identifier) {
-            return identifier
-        }
-        visiting.append(identifier)
-        for reference in dependencies[identifier] ?? [] where dependencies[reference] != nil {
-            if let found = cycle(from: reference, dependencies: dependencies, complete: &complete, visiting: &visiting) {
-                return found
+    private static func isExtracted(_ item: QuestionnaireItem) -> Bool {
+        (item.extension ?? []).contains { element in
+            guard element.url.value?.url.absoluteString == QuestionnaireExtensionBoundary.observationExtract else {
+                return false
             }
+            if case .boolean(let flag) = element.value, flag.value?.bool == false {
+                return false
+            }
+            return true
         }
-        visiting.removeLast()
-        complete.insert(identifier)
-        return nil
     }
 }

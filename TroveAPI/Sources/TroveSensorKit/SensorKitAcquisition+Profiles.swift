@@ -11,7 +11,7 @@ import TroveAPIClient
 
 
 extension SensorKitAcquisition {
-    /// Complete producer custody is authorized across the union of exact-source output scopes.
+    /// The outputs one study must request together before this source is read.
     /// These profiles do not give a study access to any output it did not select itself.
     static func requiredProfiles(for entry: SensorKitCatalogEntry) throws -> [CollectionObservationProfile] {
         guard let output = entry.implementedOutput else { throw AcquisitionError.invalidBatch }

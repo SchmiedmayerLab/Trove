@@ -43,7 +43,7 @@ extension SensorKitAcquisition {
         let token = batch.info.replayToken
         let (_, sourceID) = try await registration(for: localID)
         let state = try await journal.collectionState()
-        guard let snapshot = try state.snapshot?.active(), snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: entry.sourceToken) else {
+        guard let snapshot = state.snapshot, snapshot.permitsSensorKitAcquisition(sourceTypeIdentifier: entry.sourceToken) else {
             throw ParticipantCollectionSnapshot.CollectionError.collectionNotAuthorized
         }
         let context = await TabularSliceContext(

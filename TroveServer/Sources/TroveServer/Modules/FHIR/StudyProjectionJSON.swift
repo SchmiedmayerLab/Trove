@@ -121,8 +121,15 @@ indirect enum StudyProjectionJSON: Sendable {
         return try? JSONDecoder().decode(String.self, from: bytes)
     }
 
+    /// Escapes only what `grove-canonical-json-v0` escapes, so a solidus stays as it is.
+    private static func quoted(_ value: String) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return try encoder.encode(value)
+    }
+
     static func string(_ value: String) throws -> Self {
-        .scalar(try JSONEncoder().encode(value))
+        .scalar(try quoted(value))
     }
 
     static func read(_ record: ExchangeRecord) throws -> Self {
@@ -181,7 +188,7 @@ indirect enum StudyProjectionJSON: Sendable {
             for (index, key) in members.keys.sorted().enumerated() {
                 guard let value = members[key] else { throw FHIRValidationClient.invalid }
                 if index > 0 { try append(UInt8(ascii: ","), to: &result, maximumBytes: maximumBytes) }
-                try append(JSONEncoder().encode(key), to: &result, maximumBytes: maximumBytes)
+                try append(Self.quoted(key), to: &result, maximumBytes: maximumBytes)
                 try append(UInt8(ascii: ":"), to: &result, maximumBytes: maximumBytes)
                 try value.append(to: &result, maximumBytes: maximumBytes)
             }

@@ -91,7 +91,7 @@ retained slice fails.
 
 A study is a target of a slice only when its accepted window selects every row.
 When accepted scopes expand, the retained batch is replayed: existing slices keep
-their identifier and bytes and are attributed to the new study only if it covers
+their identifier and bytes and are submitted for the new study only if it covers
 them completely, and rows not uploaded before become additional slices. Rows of a
 retained slice that only partly lies inside a later study's window are not delivered
 to that study. The receiver enforces the same rule independently.
@@ -132,7 +132,8 @@ Zstandard compression is declared in the content descriptor, not HTTP
 
 After a lost upload response, look up the receipt before retransmitting. A receipt
 confirms the stored transport bytes, not decoded-source validity or clinical
-custody. It has an explicit expiry and does not create study grants. See
+custody. It has an explicit expiry and does not create study grants. The server returns it only
+while the recording can be used, so a client does not compare the expiry with its own clock. See
 [recording transfer limits and authority](../TroveServer/README.md#artifact-storage).
 
 `RecordingTransferDrainer` uploads a declaration prepared in the delivery journal.
@@ -203,8 +204,7 @@ path, document profile/format, available measurement period, and exact consent
 selection. `RecordingTransferCommitment` canonicalizes declarations at the API's
 microsecond date precision and verifies the entire server acknowledgement.
 Registration and artifact receipts survive reopening through
-`recordingTransfer(for:)`. Expired artifact evidence remains readable, but
-`usableReceipt(at:)` excludes it from new clinical admissions. A newer upload may
+`recordingTransfer(for:)`. A newer upload may
 replace expired artifact evidence while the clinical delivery is pending; it does
 not replace the declaration or release the file.
 
@@ -378,8 +378,8 @@ that HealthKit read permission was granted.
 
 Submit a Grove Mobile Retraction Bundle through the same event endpoint with
 `targets: []`. The owner must authenticate to an active registered source; study
-withdrawal does not prevent a restrictive source assertion. Active events and
-attribution commands still require explicit consent targets. Receipt lookup uses
+withdrawal does not prevent a restrictive source assertion. Active events
+still require explicit consent targets. Receipt lookup uses
 the event's original intent, including an empty array for a retraction.
 
 The receiver resolves the complete source-record Identifier within the registered
@@ -437,51 +437,36 @@ A queued record leaves the journal when its submission proves that every targete
 The proof binds the original bytes and exact consent and output targets to the submitting source and installation.
 A 410 without matching proof leaves the record and any attachments queued for retry.
 A record targeting an open study is admitted for that study when its open targets cover the submitted outputs.
-Incomplete coverage leaves the record queued.
+Otherwise no study can receive the record, and the proof for its exact targets removes it.
+A recording transfer for closed studies ends its record the same way.
 Enrollment versions and observation times cannot move backward, and a delayed response cannot overwrite an intervening adoption or local stop.
 
 `collectionState()` restores these plans without a network request or elapsed-time
-lease. `snapshot.active(at:)` excludes enrollments at their retained exclusive end. Observation time is not a lease, and resolved historical bounds never
+lease. The snapshot keeps the accepted windows of an ended enrollment, so its data is read until a refresh confirms that the study closed data collection or the
+participant withdrew. Once every window of a stream has ended, the app reads it at most once a day, and again right after an app update, once access is requested, or when the participant starts a sync. `snapshot.ongoing(at:)` keeps the current revision of every enrollment whose exclusive end lies ahead. It decides which access the app requests, which
+sensors it records and whether it sets up a source. Observation time is not a lease, and resolved historical bounds never
 move on restart. Call `stopCollection(for:)` before attempting local withdrawal
 online; that stop survives restart and cannot be undone by a server refresh.
-The stop preserves queued bytes and their original consent IDs. Use
+The stop preserves queued bytes and their original consent IDs, because the server has not confirmed the withdrawal.
+Once a refresh shows the withdrawn enrollment, `removeWithdrawnRecords()` removes the unsent records, files and omissions that only this enrollment could receive.
+A record another enrollment can receive completely stays and is sent for that enrollment alone; its recordings get a new transfer identity and upload again unless the server already accepted the record. The registration of an earlier upload stays on the server until it expires.
+A record that was sent without an answer first looks up its original receipt. The server discloses a receipt also after the withdrawal.
+A study that joins later is read separately. The app queries the time its consent covers again and submits the records for it, also when another study already received them. A new revision of the same study reads only measurement types and times that the study does not have yet.
+Every target of a HealthKit record covers the whole record, and a workout route is a record of its own. A study requests a SensorKit summary and its recording together, but their windows can end at different times.
+Neither is valid alone, so a record whose remaining targets cover only one of them is removed with its file.
+A 403 or 409 alone removes nothing. A blocked record loses the withdrawn target and stays blocked; only one refused with 403 is sent again. Source revocation and disconnecting an installation keep their own rules. Use
 `collectionCheckpoint(for:state:)` to bind acquisition to its retained snapshot;
 `stage` rejects it atomically if authority changed while the page was in flight,
-including changes written through another journal connection and expiry of an
-enrollment while querying, converting or staging. Other studies can continue on
-the next pass; expiry does not erase queued data or become a withdrawal.
+including changes written through another journal connection. Other studies can
+continue on the next pass.
 
-A sleep or workout session that overlaps an accepted window can be finalized in
-HealthKit after its enrollment ended, when the retained plan no longer permits a
-query. `POST /participant/enrollments/{enrollmentId}/collection-reconciliations`
-(participant and installation authenticated) returns one instruction per closed,
-originally accepted sleep, workout or opted-in workout-route window of an ended,
-not withdrawn enrollment. An instruction fixes source, enrollment state version,
-consent, publication, revision, source token and the original window, and carries a
-short lease (`issuedAt`, `expiresAt`). It opens no new measurement window and never
-changes the plan's `endsAt`. Repeating the request renews unfinished sweeps under
-the same `id`; a completed sweep is not issued again.
-`ParticipantNativeReconciliation.request` asks only for ended enrollments after a
-complete plan refresh and retains each instruction with a compare-and-swap on the
-collection revision, so a response that crosses a local withdrawal is discarded.
-`NativeCollectionReconciliation` validates an instruction against the retained plan;
-a changed state version, consent, publication, revision, window or source refuses it.
-
-Each instruction owns a separate historical query, keyed by its `id`. Ordinary
-query planning ignores it, and `nativeReconciliationSelection` is the only path that
-supplies an ended enrollment to acquisition: as a temporary snapshot restricted to
-that one requirement, with the lease as its acquisition deadline.
-`retainCollectionSnapshot` rejects that temporary snapshot. Whole-overlap selection,
-conversion identity, staging and delivery are the ordinary ones, so a session that
-was already uploaded keeps its identity. `stage` rechecks lease, collection revision
-and query in its transaction; expiry, withdrawal, cancellation and a full queue keep
-the previous cursor. The sweep ends when an empty page is staged. Its completion is
-then reported through `.../collection-reconciliations/{reconciliationId}/complete`
-until the server acknowledges it; a lost acknowledgement is retried without another
-HealthKit query. Completion states that the bounded query was exhausted once, not
-that every later source publication was captured or that uploads finished. HealthKit
-has no insertion-time filter, so `issuedAt` is never used as a measurement bound.
-The lease is evaluated on the device clock, like the enrollment end.
+A live query keeps its stored, unbounded definition and its anchor. While every
+window of its stream has an end, `snapshot.readDefinition(for:)` bounds the read at the
+last one, so samples measured later are not loaded. HealthKit can add a sample from
+before the end at any later time; the anchored query returns it. The time after the
+bound counts as unread: a later enrollment reads it through a historical query.
+`finishHealthKitQuerySweep` takes the streams whose access was requested. The others
+stay pending and do not hold the sweep open.
 
 The native HealthKit adapter has no network client. It uses the retained plan,
 source binding and local session checks on each page. Foreground sync refreshes
@@ -489,7 +474,7 @@ source and collection authority once; an unavailable network preserves previousl
 accepted collection. Background observer capture makes no HTTP requests. Initial
 setup still requires successful server discovery and source registration. Uploads
 remain separate: a full queue preserves the uncommitted page while foreground
-delivery can free space, and ending collection does not discard pending custody.
+delivery can free space.
 
 Native account restoration uses the retained, configuration-bound identity without
 first requiring a token refresh. Expired access tokens alone do not end local
@@ -503,9 +488,9 @@ server profile was loaded successfully.
 
 The enrollment UI persists a local stop before its withdrawal request, including
 before device setup. A failed network request leaves collection stopped and shows
-withdrawal as pending until the server confirms it; a retry reconciles an already
-completed server withdrawal. Reopening restores that state
-from the same account-bound journal. New settings and remote withdrawals become
+withdrawal as pending until the server confirms it. Each enrollment refresh sends a pending
+withdrawal again, and a retry reconciles an already completed server withdrawal.
+Reopening restores that state from the same account-bound journal. New settings and remote withdrawals become
 known through foreground refresh; the receiver checks current authority
 independently at upload.
 
@@ -518,14 +503,14 @@ query's date range if its cursor previously skipped unauthorized measurements.
 Overlapping study requirements share queries. Existing anchors and source identity
 are preserved; capacity failures roll back both new queries and reconciliation.
 
-When an accepted configuration disables a measurement or routes, existing cursors
-continue in `retractionsOnly` mode while the enrollment remains active. New samples
-are ignored without loading route locations. Only deleted UUIDs in the durable
-conversion index produce retractions, including records whose earlier delivery may
-have uncertain custody. This index survives receipt-based payload pruning and restart;
-no new history query is created for a disabled stream. Local withdrawal and enrollment
-end stop this maintenance as well. Re-enabling a stream creates independent backfill
-queries for newly authorized gaps, even if deletion processing advanced an old cursor.
+When an accepted configuration disables a measurement or routes, the earlier windows
+that requested it are still read, up to the change. Re-enabling a stream creates
+independent backfill queries for newly authorized gaps, even if an old cursor already
+passed them. Deleted UUIDs produce retractions. Once the last window of a stream has
+passed, only UUIDs in the stored conversion index do, because a deletion can then
+concern a sample no study received. The index covers records whose earlier delivery may
+have uncertain custody, and it survives receipt-based payload pruning and restart.
+Local withdrawal and a confirmed closure stop reading and retractions.
 
 Each native catch-up pass services each live measurement query first, then the least
 recently served pending query, with at most eight pages total. Page ordering and sweep
@@ -604,7 +589,8 @@ rejection results are not persistent receipts and can change with retained state
 
 After a lost response, recover each member's original receipt before resubmitting
 unchanged bytes and targets. Apply bounded backoff to transient problems and
-retain permanent rejections for inspection. Processing is sequential, not a
+retain permanent rejections for inspection. A refusal of the whole envelope does not
+tell which event caused it, so submit each event alone before treating one as refused. Processing is sequential, not a
 background job.
 
 ## Record Bundle Delivery
@@ -639,6 +625,8 @@ the same configuration for both. `COLLECTION_MAX_RECORD_BYTES`,
 `COLLECTION_MAX_BATCH_RECORDS` control admission and transport. A Bundle must leave
 at least 1 KiB above the configured record budget; its envelope must accommodate
 base64 expansion and framing. Exact encoded envelopes are checked when packing.
+The largest accepted values are 16 MiB for a record, 16 MiB and 1 KiB for a Bundle,
+24 MiB for an envelope and 16 records for a batch.
 Only whole records move between Bundles. A record that cannot fit the local
 operating budget stays pending and reports capacity backpressure; raising the
 budget permits retry without changing its bytes or identity.
@@ -679,6 +667,16 @@ Peak resident memory was 259,932,160 bytes. Filling took 68 s, recovery 6 s
 and draining 230 s. The workload uses a synthetic peer and measures the
 client journal, transport packing and retry behavior. Physical acquisition
 and full implementation-guide validation require separate measurements.
+
+The `record-maximum` and `batch-maximum` workloads of the same harness send one request at
+the largest values. They were run three times on the same host and toolchain with a debug build:
+
+| Request | Envelope | Staging | Submission | Recovery | Peak resident memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One record of 16 MiB | 22,370,372 bytes | 13.5 to 13.7 s | 40.3 to 41.5 s | 13.3 to 13.9 s | up to 521,650,176 bytes |
+| Sixteen records of 1 MiB | 22,315,167 bytes | 13.7 to 14.3 s | 41.0 to 41.9 s | 13.6 to 13.9 s | up to 460,963,840 bytes |
+
+The memory includes the synthetic peer and the construction of the records, so it is an upper bound for the client.
 
 ## Delivery Journal
 
@@ -772,7 +770,7 @@ factory supplies its existing session-bound transport; it does not enable collec
 An uncertain attempt looks up its original receipt before resubmitting unchanged
 bytes and consent targets. Retry deadlines and permanent rejection states survive
 reopening. Transient failures use bounded exponential backoff with jitter and
-honor `Retry-After`; unauthorized or stale sessions stop the drainer instance.
+honor `Retry-After` up to one day; unauthorized or stale sessions stop the drainer instance.
 Only a verified custody receipt permits payload retirement. Permanent rejection
 retains the payload and requires explicit intervention; it never loops or silently
 discards work.
@@ -792,21 +790,17 @@ later using a newly authenticated, correctly scoped drainer.
 The caller schedules passes. There is no internal timer, independent token manager
 or separate collector checkpoint authority.
 
-## Grove Development Dependency
+## Grove Dependency
 
-API, server and iOS pin Grove commit
-`833850907283712ea4dcf987fb8edf6d721fc4fc` on the
-[`provider-converters`](https://github.com/SchmiedmayerLab/Grove/tree/provider-converters)
-branch of Grove. It
+The API, server and participant packages and the iOS project pin the same version of
+[Grove](https://github.com/SchmiedmayerLab/Grove) in their manifests. It
 provides typed source metadata, recording-device mappings, complete recording periods,
 file-backed recordings, the collection catalog and the provider and SensorKit converters
 for the stateless Bundle exchange. Trove sets the HealthKit exporter's metadata policy
 to `.all`: every supported source metadata key, identifying and custom keys included, is
 preserved, and no study narrows it. `GroveConsent` supplies the shared consent
-document format. Stable Xcode 27.2 (27B52) generated the iOS lockfile; Apple compilation
-and simulator tests are verified separately.
-Resolve each package and the Xcode project with their checked-in lockfiles;
-local editable overrides are not adoption evidence.
+document format.
+Resolve each package and the Xcode project with their checked-in lockfiles.
 
 Grove's producer conformance source and Trove's validator source/package closure
 have separate identities; the validator manifest pins its own inputs independently

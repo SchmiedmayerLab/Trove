@@ -6,10 +6,11 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
-import { SaveButton } from "@/components/ui/SaveButton";
+import { SavingFieldset } from "@/components/ui/SavingFieldset";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
 import { EnrollmentForm } from "./components/EnrollmentForm";
 import { EnrollmentLayout } from "./components/EnrollmentLayout";
@@ -73,13 +74,13 @@ const EnrollmentRouteComponent = () => {
         />
       }
     >
-      <div
+      <SavingFieldset
         className="flex max-w-7xl flex-col gap-8 p-6"
-        inert={updateStudy.isPending}
+        isSaving={updateStudy.isPending}
       >
         <EnrollmentForm form={form} onSubmit={handleSubmit} />
         {requiresCodes && <InvitationCodesCard studyId={params.study} />}
-      </div>
+      </SavingFieldset>
       <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </EnrollmentLayout>
   );

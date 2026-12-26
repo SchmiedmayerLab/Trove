@@ -68,7 +68,7 @@ extension StudyPointExport {
             var extensions = resource["extension"]?.array ?? []
             for study in Set(granted(source).compactMap { studies[$0] }).sorted() {
                 extensions.append(try .object([
-                    "url": .string("http://hl7.org/fhir/StructureDefinition/workflow-researchStudy"),
+                    "url": .string(Canonicals.researchStudy.address),
                     "valueReference": reference(study)
                 ]))
             }

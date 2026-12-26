@@ -39,6 +39,15 @@ struct HeartRateQuerySchedulingTests {
         }
     }
 
+    private actor Served {
+        private(set) var streams: [HealthKitQueryDefinition.Kind: Set<HealthKitQueryDefinition.Stream>] = [:]
+
+        func record(_ definition: HealthKitQueryDefinition) -> HealthKitAcquisition.Delta {
+            streams[definition.kind, default: []].insert(definition.stream)
+            return .init(added: [], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)))
+        }
+    }
+
     @Test
     func eachBoundedPassServicesLiveDataAndResumesHistoryAfterRestart() async throws {
         try await DeliveryFixture.withJournal(query: HeartRatePlannerFixture.definition()) { journal, url in
@@ -69,6 +78,41 @@ struct HeartRateQuerySchedulingTests {
             #expect(await queries.kinds == Array(repeating: [.live] + Array(repeating: .historical, count: 7), count: 2).flatMap { $0 })
             #expect(try await reopened.pendingDeliveryIDs().isEmpty)
             await reopened.close()
+        }
+    }
+
+    /// More live streams than one pass has pages still leave room for each other and for history.
+    @Test
+    func manyLiveStreamsStarveNeitherEachOtherNorHistory() async throws {
+        // A route has no requirement of its own; it is requested with its workout.
+        let others = HealthKitQueryDefinition.Stream.allCases.filter {
+            $0.timeBasis == .measurementTime && $0 != .heartRate && $0 != .workoutRoute
+        }
+        let streams = [HealthKitQueryDefinition.Stream.heartRate] + others.prefix(9)
+        try await DeliveryFixture.withJournal(query: HeartRatePlannerFixture.definition()) { journal, _ in
+            var plan = HeartRatePlannerFixture.plan()
+            plan.windows[0].requirements = streams.map {
+                .init(
+                    profile: $0.profile.rawValue,
+                    sourceTypeIdentifier: $0.sourceTypeIdentifier,
+                    sourceKind: .participantApp,
+                    start: HeartRatePlannerFixture.date(-600)
+                )
+            }
+            _ = try await HeartRatePlannerFixture.retain([plan], in: journal)
+            let served = Served()
+            let acquisition = try HealthKitAcquisition(journal: journal, scope: DeliveryFixture.scope, validateSession: {})
+            // Ten live and ten historical queries, at eight pages a pass. A pass can serve up to four live queries again.
+            for _ in 0..<4 {
+                _ = try await acquisition.catchUp(
+                    localID: DeliveryFixture.epoch,
+                    application: .init(name: "Trove Test", bundleIdentifier: "org.trove.test", version: "1"),
+                    host: .init(operatingSystemVersion: "27.2"),
+                    at: HeartRatePlannerFixture.liveStart
+                ) { definition, _ in await served.record(definition) }
+            }
+            #expect(await served.streams[.live] == Set(streams))
+            #expect(await served.streams[.historical] == Set(streams))
         }
     }
 

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import GroveFHIRContract
 import GroveQuestionnaireFHIR
+import ModelsR4
 import Testing
 import TroveAPITypes
 @testable import TroveServer
@@ -24,7 +26,7 @@ struct TaskResponseAttributionTests {
     }
 
     private static func fixture(_ name: String) throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "HomeVitals"))
+        let url = try #require(Foundation.Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "HomeVitals"))
         return try Data(contentsOf: url)
     }
 
@@ -140,6 +142,29 @@ struct TaskResponseAttributionTests {
             let response = try Self.response { $0["extension"] = [invalidWriter] }
             #expect(throws: ServerError.self) { try Self.check(response) }
         }
+    }
+
+    @Test
+    func acceptsEveryFactGroveWritesAboutTheAppAndItsHost() throws {
+        let context = try QuestionnaireWriterContext(
+            applicationIdentifier: BusinessIdentifier(system: "https://example.org/fhir/NamingSystem/application", value: "org.example.app"),
+            applicationName: "Synthetic App",
+            applicationVersion: "1.2.3",
+            applicationBuild: "45",
+            hostModel: "iPhone18,1",
+            hostOperatingSystemName: "iOS",
+            hostOperatingSystemVersion: "27.2.0",
+            hostOperatingSystemBuild: "24C100"
+        )
+        var written = try JSONDecoder().decode(ModelsR4.QuestionnaireResponse.self, from: Self.fixture("questionnaire-response"))
+        written.extension = nil
+        written.apply(writerContext: context)
+        let facts = try #require((Self.object(JSONEncoder().encode(written))["extension"] as? [[String: Any]])?.first)
+        #expect((facts["extension"] as? [Any])?.count == 8)
+        try Self.check(Self.response { response in
+            let others = (response["extension"] as? [[String: Any]] ?? []).filter { $0["url"] as? String != Self.writerURL }
+            response["extension"] = others + [facts]
+        })
     }
 
     @Test

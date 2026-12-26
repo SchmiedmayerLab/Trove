@@ -12,23 +12,23 @@ import TroveAPITypes
 
 
 extension DeliveryJournal where Contract == TroveDeliveryContract {
-    /// Commits SensorKit payloads and first successfully staged authority before native acknowledgement.
-    /// The immutable replay facts are unchanged. Repeated authority may skip only a durably completed conversion.
+    /// Commits SensorKit payloads and the consents they were staged for before native acknowledgement.
+    /// The immutable replay facts are unchanged. A replay may skip only a durably completed conversion.
+    /// `sourceRecordIDs` names the SensorKit record of each payload, which links a slice to its delivery.
     public func stageSensorKitBatch(
         from expected: Checkpoint,
         nextCursor: Data,
         payloads: [Payload],
         evidence: SensorKitBatchEvidence,
-        authority: String,
+        consents: Set<UUID>,
         recordingDeclarations: [[Components.Schemas.RecordingTransferDeclaration]] = [],
+        sourceRecordIDs: [UUID] = [],
         recordingSlices: [SensorKitRecordingSlice] = []
     ) throws -> [UUID] {
-        guard authority.utf8.count == 64,
-              authority.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw JournalError.invalidConfiguration }
         let declarations = recordingDeclarations.isEmpty ? payloads.map { _ in [] } : recordingDeclarations
         return try stageRecordingPayloads(
             from: expected, nextCursor: nextCursor, payloads: payloads, recordingDeclarations: declarations
-        ) { _ in
+        ) { deliveries in
             let retained = try sensorKitBatchEvidence(
                 sourceID: expected.sourceID,
                 sourceTypeIdentifier: evidence.sourceTypeIdentifier,
@@ -36,12 +36,20 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 coordinate: evidence.coordinate
             )
             guard retained == evidence else { throw JournalError.eventIdentityMismatch }
-            try retainSensorKitRecordingSlices(recordingSlices, sourceID: expected.sourceID, evidence: evidence)
+            guard sourceRecordIDs.isEmpty || sourceRecordIDs.count == deliveries.count,
+                  Set(sourceRecordIDs).count == sourceRecordIDs.count else { throw JournalError.eventIdentityMismatch }
+            let recordDeliveries = Dictionary(uniqueKeysWithValues: zip(sourceRecordIDs, deliveries))
+            try retainSensorKitRecordingSlices(recordingSlices, deliveries: recordDeliveries, sourceID: expected.sourceID, evidence: evidence)
+            let staged = try JSONEncoder().encode(consents.map(\.uuidString).sorted())
             try database.execute("""
-                UPDATE sensorkit_batch_evidence SET staged_authority = coalesce(staged_authority, ?)
+                UPDATE sensorkit_batch_evidence SET staged_consents = CAST((
+                    SELECT json_group_array(value) FROM (
+                        SELECT value FROM json_each(CAST(staged_consents AS TEXT)) UNION SELECT value FROM json_each(CAST(? AS TEXT))
+                    )
+                ) AS BLOB)
                 WHERE source_id = ? AND source_type_identifier = ? AND device_product_type = ? AND coordinate = ?
                 """, [
-                    .text(authority), .text(expected.sourceID.uuidString.lowercased()), .text(evidence.sourceTypeIdentifier),
+                    .blob(staged), .text(expected.sourceID.uuidString.lowercased()), .text(evidence.sourceTypeIdentifier),
                     .text(evidence.deviceProductType), .text(evidence.coordinate)
                 ])
         }

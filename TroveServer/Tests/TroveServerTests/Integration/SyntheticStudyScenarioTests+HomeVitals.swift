@@ -197,7 +197,7 @@ extension SyntheticStudyScenarioTests {
             }
         }
 
-        func checkMeasurementOnlyCapture(study: UUID, bearer: String, on app: Application) async throws {
+        func checkMeasurementOnlyCapture(study: UUID, bearer: String, on app: Application) async throws -> FrozenTaskExportTests.Export {
             let scope = Components.Schemas.FrozenExportScope(
                 tasksAndQuestionnaires: false, allMeasurements: true, clinicalDocuments: false
             )
@@ -208,6 +208,7 @@ extension SyntheticStudyScenarioTests {
             try FrozenStudyExportTests.checkArchive(result.data, manifest: result.manifest)
             #expect(result.members.count == 4 && result.members.allSatisfy { $0.kind == .record })
             try checkClinicalObservations(result.data, responseReference: nil, includesWeight: true)
+            return result
         }
 
         private func checkClinicalObservations(_ archive: Data, responseReference: String?, includesWeight: Bool) throws {

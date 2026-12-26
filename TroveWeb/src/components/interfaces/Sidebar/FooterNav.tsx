@@ -6,13 +6,13 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { notImplementedToast } from "@schmiedmayerlab/grove-design-system";
 import {
   HelpCircle,
   MessageCircle,
   PanelLeft,
   type LucideIcon,
 } from "lucide-react";
-import { notImplementedToast } from "@/utils/notImplementedToast";
 import {
   SidebarGroup,
   SidebarMenu,

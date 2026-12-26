@@ -101,6 +101,22 @@ extension SyntheticStudyScenarioTests {
             try await reopened.shutdown()
         }
     }
+
+    static func checkRestartedExport(_ export: FrozenTaskExportTests.Export, bearer: String, on restarted: Application) async throws {
+        let manifest = try await restarted.sendRequest(.GET, export.path) { $0.bearerAuth(bearer) }
+        try #require(manifest.status == .ok)
+        #expect(try FrozenStudyExportTests.manifest(manifest) == export.manifest)
+        #expect(try await FrozenTaskExportTests.index(export.path, app: restarted, bearer: bearer) == export.members)
+        let download = try await restarted.sendRequest(.GET, export.path + "/download") { $0.bearerAuth(bearer) }
+        try #require(download.status == .ok)
+        #expect(Data(download.body.readableBytesView) == export.data)
+        try await SyntheticStudyExportCLI.withConfigured(on: restarted) { cli in
+            if let cli {
+                let downloaded = try await cli.download(export.manifest, bearer: bearer)
+                #expect(downloaded == export.data)
+            }
+        }
+    }
 }
 
 

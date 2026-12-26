@@ -11,8 +11,10 @@ import GroveQuestionnaire
 import GroveQuestionnaireFHIR
 import ModelsR4
 import TroveAPITypes
+import UIKit
 
 
+@MainActor
 enum ParticipantQuestionnaireResponse {
     static func build(
         from answers: QuestionnaireResponses,
@@ -20,7 +22,7 @@ enum ParticipantQuestionnaireResponse {
         subject: Reference,
         renderedIn locale: Locale,
         authored: (date: Date, timeZone: TimeZone),
-        writerContext: () throws -> QuestionnaireWriterContext = { try currentWriterContext() }
+        writerContext: @MainActor () throws -> QuestionnaireWriterContext = { try currentWriterContext() }
     ) throws -> ModelsR4.QuestionnaireResponse {
         let instrument = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: publishedQuestionnaire)
         let extracts = TaskQuestionnaireExtraction.isSupported(instrument)
@@ -36,23 +38,13 @@ enum ParticipantQuestionnaireResponse {
     }
 
     static func currentWriterContext(bundle: Foundation.Bundle = .main) throws -> QuestionnaireWriterContext {
-        let info = bundle.infoDictionary ?? [:]
-        guard let system = info["TroveQuestionnaireWriterIdentifierSystem"] as? String, !system.isEmpty else {
+        guard let system = bundle.infoDictionary?["TroveQuestionnaireWriterIdentifierSystem"] as? String, !system.isEmpty else {
             throw ExchangeIdentityError.missingIdentifierSystem
         }
-        guard let identifier = bundle.bundleIdentifier, !identifier.isEmpty else {
-            throw QuestionnaireWriterContextError.missingApplicationIdentifier
-        }
-        guard let name = (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String, !name.isEmpty else {
-            throw QuestionnaireWriterContextError.missingApplicationName
-        }
-        guard let version = info["CFBundleShortVersionString"] as? String, !version.isEmpty else {
-            throw QuestionnaireWriterContextError.missingApplicationVersion
-        }
-        return try QuestionnaireWriterContext(
-            applicationIdentifier: BusinessIdentifier(system: IdentifierSystem(system), value: identifier),
-            applicationName: name,
-            applicationVersion: version
+        return try .current(
+            applicationIdentifierSystem: IdentifierSystem(system),
+            hostOperatingSystemName: UIDevice.current.systemName,
+            bundle: bundle
         )
     }
 }

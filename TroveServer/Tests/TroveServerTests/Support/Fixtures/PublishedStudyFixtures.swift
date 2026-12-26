@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import GroveLocalization
 import GroveStudyDefinition
+import Testing
 import TroveAPIServer
 @testable import TroveServer
 
@@ -25,7 +26,7 @@ enum PublishedStudyFixtures {
         }
         let revision = (try await PublishedStudy.query(on: database).filter(\.$study.$id == studyId).max(\.$revision) ?? 0) + 1
         var consent = LocalizationsDictionary<String>()
-        for (locale, content) in study.consent {
+        for (locale, content) in study.documentConsent {
             consent[locale] = ConsentPresentation.markdown(content: content)
         }
         return try await createPublishedStudy(
@@ -39,7 +40,8 @@ enum PublishedStudyFixtures {
             participationCriterion: study.participationCriterion,
             collectionRequirements: study.collectionRequirements,
             enrollmentPeriod: study.enrollmentPeriod,
-            receivesDeviceUnitIdentifiers: study.receivesDeviceUnitIdentifiers
+            receivesDeviceUnitIdentifiers: study.receivesDeviceUnitIdentifiers,
+            sourceLanguage: study.details.sourceLanguage.rawValue
         )
     }
 
@@ -60,6 +62,7 @@ enum PublishedStudyFixtures {
         receivesDeviceUnitIdentifiers: Bool = false,
         instruments: [PublishedInstrument] = [],
         taskSchedules: [PublishedTaskSchedule] = [],
+        sourceLanguage: String = "en",
         save: Bool = true
     ) async throws -> PublishedStudy {
         let metadata = StudyDefinition.Metadata(
@@ -94,7 +97,7 @@ enum PublishedStudyFixtures {
                 enrollmentPeriod: enrollmentPeriod
             ),
             taskPlan: .init(schedules: taskSchedules),
-            evidence: evidence(instruments: instruments)
+            evidence: try evidence(instruments: instruments, sourceLanguage: sourceLanguage)
         )
         if save {
             try await database.transaction { transaction in
@@ -106,7 +109,7 @@ enum PublishedStudyFixtures {
     }
 
     /// Evidence of the current schema and contract, as a publication accepted by this release records it.
-    static func evidence(instruments: [PublishedInstrument] = []) -> PublicationEvidence {
+    static func evidence(instruments: [PublishedInstrument] = [], sourceLanguage: String = "en") throws -> PublicationEvidence {
         .init(
             definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion,
             contractVersion: FHIRValidationClient.contractVersion,
@@ -114,7 +117,8 @@ enum PublishedStudyFixtures {
             validatorIdentity: QuestionnaireWorkerReply.identity,
             executionCapability: QuestionnaireValidationService.executionCapability,
             instruments: instruments,
-            readinessFacts: StudyFixtures.completeReadinessFacts()
+            readinessFacts: StudyFixtures.completeReadinessFacts(),
+            sourceLanguage: try #require(LanguageTag(rawValue: sourceLanguage))
         )
     }
 }

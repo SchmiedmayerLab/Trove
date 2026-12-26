@@ -15,9 +15,9 @@ import TroveAPITypes
 /// A workout is one source record: its session and every segment are selected together.
 /// Complete FHIR validation precedes this receiver capability check.
 enum FHIRWorkoutProjection {
-    static let segmentProfile = Canonicals.root + "/mobile/StructureDefinition/grove-mobile-workout-segment"
+    static let segmentProfile = Profile.groveMobileWorkoutSegment.address
     static let activitySystem = Canonicals.root + "/mobile/CodeSystem/grove-workout-activity"
-    static let segmentSystem = Canonicals.root + "/mobile/CodeSystem/grove-workout-segment-type"
+    static let segmentSystem = Canonicals.workoutSegmentTypeCodeSystem.address
 
     static func validate(resources: [String: ResourceProxy]) throws {
         let observations = resources.compactMap { address, resource -> (String, Observation)? in

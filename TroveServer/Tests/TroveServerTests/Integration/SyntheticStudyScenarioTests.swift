@@ -15,6 +15,7 @@ import VaporTesting
 struct SyntheticStudyScenarioTests {
     private typealias Fixture = TaskCompletionFixture
     private typealias Export = FrozenTaskExportTests
+    private typealias StudyExports = (combined: Export.Export, measurementOnly: Export.Export?)
     private typealias StudyReceipts = (bilingual: [Components.Schemas.TaskCompletionReceipt], homeVitals: HomeVitals?)
 
     private static let authority = GrantorAuthorityProvider { actor in
@@ -51,7 +52,7 @@ struct SyntheticStudyScenarioTests {
         let export = try await Self.withApplication(
             storage: configuration, authority: Self.authority, registration: registration
         ) { app, researcher in
-            var frozen: Export.Export?
+            var frozen: StudyExports?
             try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
                 let executable = try #require(cli)
                 frozen = try await Self.exercise(
@@ -60,7 +61,8 @@ struct SyntheticStudyScenarioTests {
             }
             return try #require(frozen)
         }
-        try await Self.replayAfterRestart(export, storage: configuration, authority: Self.authority)
+        let measurementOnly = try #require(export.measurementOnly)
+        try await Self.replayAfterRestart([export.combined, measurementOnly], storage: configuration, authority: Self.authority)
     }
 
     private func replayWithStandardFixture() async throws {
@@ -85,13 +87,14 @@ struct SyntheticStudyScenarioTests {
                     Self.providerRuntime(registration: registration, authorization: authorization, studies: studies, on: app)
                 }
             ) { app, researcher in
-                var frozen: Export.Export?
+                var frozen: StudyExports?
                 try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
                     frozen = try await Self.exercise(
                         registration: registration, app: app, researcher: researcher, cli: cli
                     )
                 }
-                try await Self.replayStandardFixtureAfterRestart(#require(frozen), storage: configuration, authority: Self.authority, app: app)
+                let combined = try #require(frozen).combined
+                try await Self.replayStandardFixtureAfterRestart(combined, storage: configuration, authority: Self.authority, app: app)
             }
         }
     }
@@ -101,7 +104,7 @@ struct SyntheticStudyScenarioTests {
 extension SyntheticStudyScenarioTests {
     private static func exercise(
         registration: ProviderRegistration, app: Application, researcher: String?, cli: SyntheticStudyExportCLI?
-    ) async throws -> Export.Export {
+    ) async throws -> StudyExports {
         try await ProviderRegistrationStore(database: app.db).configure(
             registration, approved: true, audit: ClinicalEventStoreTests.researcher.auditContext
         )
@@ -251,7 +254,7 @@ extension SyntheticStudyScenarioTests {
         bearer: String,
         cli: SyntheticStudyExportCLI?,
         on app: Application
-    ) async throws -> Export.Export {
+    ) async throws -> StudyExports {
         var completions: [SyntheticStudyExportCLI.AcceptedCompletion] = []
         for receipt in receipts.bilingual {
             let version = try await Export.completionVersion(receipt, on: app)
@@ -289,16 +292,19 @@ extension SyntheticStudyScenarioTests {
         #expect(profiles.contains(CollectionObservationProfile.heartRate.rawValue))
         #expect(profiles.contains(CollectionObservationProfile.bodyWeight.rawValue))
         try Self.checkArchiveContent(export, task: assignment.task, receipts: receipts.bilingual, completions: completions)
+        let measurementOnly: Export.Export?
         if let homeVitals = receipts.homeVitals {
             try homeVitals.checkArchive(export, clinicalScope: .weightAndPressure)
-            try await homeVitals.checkMeasurementOnlyCapture(study: assignment.study, bearer: bearer, on: app)
+            measurementOnly = try await homeVitals.checkMeasurementOnlyCapture(study: assignment.study, bearer: bearer, on: app)
+        } else {
+            measurementOnly = nil
         }
 
         let replayPath = try await Export.create(assignment.study, app: app, bearer: bearer, request: request)
         #expect(replayPath == path)
         let replay = try await Export.execute(replayPath, app: app, bearer: bearer)
         #expect(replay.manifest == export.manifest && replay.members == export.members && replay.data == export.data)
-        return export
+        return (export, measurementOnly)
     }
 
     private static func sourceVersions(_ study: UUID, history: Bool, on app: Application) async throws
@@ -471,26 +477,12 @@ extension SyntheticStudyScenarioTests {
 
     /// A new restricted serving application opens the same database and object storage.
     private static func replayAfterRestart(
-        _ export: Export.Export, storage: S3ObjectStorageConfiguration, authority: GrantorAuthorityProvider
+        _ exports: [Export.Export], storage: S3ObjectStorageConfiguration, authority: GrantorAuthorityProvider
     ) async throws {
         let bearer = try await Export.exporter()
         try await Self.withApplication(storage: storage, authority: authority) { restarted, _ in
-            try await Self.checkRestartedExport(export, bearer: bearer, on: restarted)
-        }
-    }
-
-    static func checkRestartedExport(_ export: FrozenTaskExportTests.Export, bearer: String, on restarted: Application) async throws {
-        let manifest = try await restarted.sendRequest(.GET, export.path) { $0.bearerAuth(bearer) }
-        try #require(manifest.status == .ok)
-        #expect(try FrozenStudyExportTests.manifest(manifest) == export.manifest)
-        #expect(try await Export.index(export.path, app: restarted, bearer: bearer) == export.members)
-        let download = try await restarted.sendRequest(.GET, export.path + "/download") { $0.bearerAuth(bearer) }
-        try #require(download.status == .ok)
-        #expect(Data(download.body.readableBytesView) == export.data)
-        try await SyntheticStudyExportCLI.withConfigured(on: restarted) { cli in
-            if let cli {
-                let downloaded = try await cli.download(export.manifest, bearer: bearer)
-                #expect(downloaded == export.data)
+            for export in exports {
+                try await Self.checkRestartedExport(export, bearer: bearer, on: restarted)
             }
         }
     }

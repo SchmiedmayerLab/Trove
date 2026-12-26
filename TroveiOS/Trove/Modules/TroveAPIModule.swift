@@ -9,7 +9,6 @@
 import Foundation
 import Grove
 import GroveNotifications
-import HTTPTypes
 import OpenAPIRuntime
 import OpenAPIURLSession
 import TroveAPIClient
@@ -22,29 +21,57 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     @Dependency(Notifications.self) private var notifications
 
     let deliveryJournalGate = JournalGate()
-    private(set) lazy var participantTaskReminders = ParticipantTaskReminders(notifications: notifications)
+    private(set) lazy var participantTaskReminders = reminderOverride ?? ParticipantTaskReminders(notifications: notifications)
     var taskRecoverySession: KeycloakSessionSnapshot?
     var taskRecoveryAttempts: [UUID: Set<String>] = [:]
 
+    private let sessionLifecycle: KeycloakSessionLifecycle?
+    private let applicationSupportOverride: URL?
+    private let reminderOverride: ParticipantTaskReminders?
+    private let transportOverride: (any ClientTransport)?
     private var isConfigured = false
 
     var sessionSnapshot: KeycloakSessionSnapshot? {
-        keycloak.sessionSnapshot
+        if let sessionLifecycle {
+            return sessionLifecycle.snapshot
+        }
+        return keycloak.sessionSnapshot
     }
 
-    init() {}
+    init(
+        sessionLifecycle: KeycloakSessionLifecycle? = nil,
+        applicationSupport: URL? = nil,
+        reminders: ParticipantTaskReminders? = nil,
+        transport: (any ClientTransport)? = nil
+    ) {
+        self.sessionLifecycle = sessionLifecycle
+        self.applicationSupportOverride = applicationSupport
+        self.reminderOverride = reminders
+        self.transportOverride = transport
+    }
+
+    func participantApplicationSupport(create: Bool = true) throws -> URL {
+        if let applicationSupportOverride {
+            return applicationSupportOverride
+        }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: create)
+    }
 
     func configure() {
         isConfigured = true
     }
 
     func validateSession(_ snapshot: KeycloakSessionSnapshot) throws {
-        try keycloak.validateSession(snapshot)
+        if let sessionLifecycle {
+            try sessionLifecycle.validate(snapshot)
+        } else {
+            try keycloak.validateSession(snapshot)
+        }
     }
 
     func requireCollectionFence(for snapshot: KeycloakSessionSnapshot) throws -> ParticipantCollectionRefresh.SessionFence {
         try validateSession(snapshot)
-        return keycloak.collectionFence
+        return sessionLifecycle?.collectionFence ?? keycloak.collectionFence
     }
 
     func requireConsentReauthentication(for session: KeycloakSessionSnapshot) throws {
@@ -53,14 +80,17 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
 
     /// Every client is bound to the session that initiated its work, including delayed requests.
     func requireClient(
-        for snapshot: KeycloakSessionSnapshot, before end: Date? = nil, reauthenticateOnUnauthorized: Bool = false
+        for snapshot: KeycloakSessionSnapshot, reauthenticateOnUnauthorized: Bool = false
     ) throws -> Client {
         guard isConfigured else {
             throw TroveAccountError.clientUnavailable
         }
         try validateSession(snapshot)
+        if let transportOverride {
+            return Client(serverURL: Config.apiBaseURL, configuration: .trove, transport: transportOverride)
+        }
         let service = keycloak
-        var middlewares: [any ClientMiddleware] = [
+        let middlewares: [any ClientMiddleware] = [
             EventBatchResponseLimit(),
             BearerAuthMiddleware(
                 tokenProvider: { try await service.token(for: snapshot) },
@@ -72,7 +102,6 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
                 }
             )
         ]
-        if let end { middlewares.append(EnrollmentDeadline(end: end)) }
         return Client(
             serverURL: Config.apiBaseURL,
             configuration: .trove,
@@ -99,7 +128,7 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject),
             client: client,
-            fence: keycloak.collectionFence,
+            fence: requireCollectionFence(for: session),
             validateSession: { try await self.validateSession(session) }
         )
     }
@@ -107,14 +136,13 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
     /// Reuses the existing session-bound transport; constructing a drainer does not enable collection.
     func makeDeliveryDrainer(journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot) throws -> EventDeliveryDrainer {
         let client = try requireClient(for: snapshot)
-        let service = keycloak
         return try EventDeliveryDrainer(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
             client: client,
-            fence: service.collectionFence,
+            fence: requireCollectionFence(for: snapshot),
             limits: Config.collectionCapacity().admission,
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 
@@ -123,24 +151,22 @@ final class TroveAPIModule: Module, EnvironmentAccessible {
         localID: UUID, journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot
     ) async throws -> EventDeliveryJournal.SourceSetup {
         let client = try requireClient(for: snapshot)
-        let service = keycloak
         return try await SourceRegistration.synchronize(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
             localID: localID,
             client: client,
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 
     /// Supplies local session validation; acquisition does not need an access token or network client.
     func makeHealthKitAcquisition(journal: EventDeliveryJournal, for snapshot: KeycloakSessionSnapshot) throws -> HealthKitAcquisition {
         try validateSession(snapshot)
-        let service = keycloak
         return try HealthKitAcquisition(
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: snapshot.issuer.absoluteString, subject: snapshot.subject),
-            validateSession: { try await service.validateSession(snapshot) }
+            validateSession: { try await self.validateSession(snapshot) }
         )
     }
 }
@@ -197,25 +223,6 @@ extension TroveAPIModule {
                 return snapshot
             }
             return (try? decoder.decode(Identity.self, from: bytes)).map { Self(version: 0, items: [], study: $0.study) }
-        }
-    }
-
-    /// Checks the exclusive deadline after token retrieval, just before an automatic request goes on the wire.
-    private struct EnrollmentDeadline: ClientMiddleware {
-        let end: Date
-
-        func intercept(
-            _ request: HTTPRequest,
-            body: HTTPBody?,
-            baseURL: URL,
-            operationID: String,
-            next: @Sendable @concurrent (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
-        ) async throws -> (HTTPResponse, HTTPBody?) {
-            try Task.checkCancellation()
-            guard Date() < end else {
-                throw TroveAPIModule.ParticipantTasksError.assignmentClosed
-            }
-            return try await next(request, body, baseURL)
         }
     }
 }

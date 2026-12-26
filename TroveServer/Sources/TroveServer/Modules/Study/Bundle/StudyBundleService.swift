@@ -155,13 +155,14 @@ extension StudyBundleService {
         }
     }
 
-    /// The consent of each locale with the collection scope and enrollment period the policy grants.
+    /// The consent of each document locale with the collection scope and enrollment period the policy grants. A locale with a blank
+    /// text is left out, so that no participant is shown an empty consent.
     private static func consentMarkdown(
         for study: Study,
         collectionPolicy: PublishedCollectionPolicy
     ) throws -> LocalizationsDictionary<String> {
         var consentMarkdown = LocalizationsDictionary<String>()
-        for (locale, content) in study.consent {
+        for (locale, content) in study.documentConsent where StudyReadinessCheck.present(content.content) {
             let markdown = ConsentPresentation.markdown(content: content)
                 + (try CollectionScopePresentation.markdown(requirements: collectionPolicy.requirements, locale: locale.description))
                 + (try EnrollmentPeriodPresentation.markdown(collectionPolicy.enrollmentPeriod, locale: locale.description))

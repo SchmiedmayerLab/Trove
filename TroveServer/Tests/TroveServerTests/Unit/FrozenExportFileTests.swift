@@ -119,8 +119,8 @@ struct FrozenExportFileTests {
         let plan = #"{"fullUrl":"urn:uuid:plan","resource":{"id":"plan","resourceType":"PlanDefinition"}}"#
         #expect(files["definitions/1/publication-1.json"] == #"{"entry":["# + plan + #"],"resourceType":"Bundle","type":"collection"}"#)
         #expect(files["definitions/2/questionnaire-1-\(component).json"] == String(decoding: Self.questionnaire, as: UTF8.self))
-        // Rewritten references use the default JSON string encoding, which escapes the slash.
-        let observation = #"{"id":"o1","resourceType":"Observation","subject":{"reference":"Patient\/p1"}}"#
+        // Rewritten references are written in Grove's canonical form, which does not escape the slash.
+        let observation = #"{"id":"o1","resourceType":"Observation","subject":{"reference":"Patient/p1"}}"#
         #expect(files["data/Observation/part-1-3.ndjson"] == observation + "\n")
         #expect(files["data/Patient/part-1-4.ndjson"] == #"{"id":"p1","resourceType":"Patient"}"# + "\n")
         #expect(files["data/Task/part-1-5.ndjson"] == #"{"for":{"reference":"urn:uuid:patient"},"id":"t1","resourceType":"Task"}"# + "\n")

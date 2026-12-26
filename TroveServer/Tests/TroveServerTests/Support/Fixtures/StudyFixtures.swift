@@ -15,6 +15,9 @@ import TroveAPIServer
 
 
 enum StudyFixtures {
+    /// A consent text without response controls in the language of the default study details.
+    static let consent = LocalizationsDictionary([LocalizationKey.enUS: ConsentContent(title: "Consent", content: "Synthetic consent text.")])
+
     @discardableResult
     static func createStudy(
         on database: any Database,
@@ -22,6 +25,7 @@ enum StudyFixtures {
         id: UUID = UUID(),
         title: String = "Test Study",
         enrollmentCondition: EnrollmentConditions = .none,
+        consent: LocalizationsDictionary<ConsentContent> = StudyFixtures.consent,
         readinessFacts: StudyReadinessFacts = completeReadinessFacts()
     ) async throws -> Study {
         let study = Study(
@@ -29,6 +33,7 @@ enum StudyFixtures {
             locales: [.enUS],
             icon: "heart",
             details: StudyDetailData(sourceLanguage: try #require(LanguageTag(rawValue: "en")), source: StudyDetailContent(title: title)),
+            consent: consent,
             enrollmentCondition: enrollmentCondition,
             readinessFacts: readinessFacts,
             id: id

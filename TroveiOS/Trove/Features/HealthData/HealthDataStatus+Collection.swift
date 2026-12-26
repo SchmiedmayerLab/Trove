@@ -11,7 +11,7 @@ extension HealthDataStatus {
     static func combining(_ adapters: [Self], pending: Bool, synchronized: Bool) -> Self {
         let actionable: [Self] = [
             .blocked, .historyUnavailable, .storageFull, .refreshNeeded, .sensorConfigurationRequired,
-            .permissionNeeded, .catchUpPending, .revoked, .notSetUp
+            .sensorRecordTooLarge, .permissionNeeded, .catchUpPending, .revoked, .notSetUp
         ]
         if let status = actionable.first(where: adapters.contains) {
             return status

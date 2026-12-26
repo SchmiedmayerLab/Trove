@@ -148,6 +148,21 @@ public struct CollectionOmission: Codable, Sendable, Equatable {
         )
     }
 
+    /// The same evidence for fewer consents.
+    func targeting(_ consentIDs: [UUID]) throws -> Self {
+        try Self(
+            kind: kind,
+            profile: profile,
+            sourceTypeIdentifier: sourceTypeIdentifier,
+            recordSystem: recordSystem,
+            recordValue: recordValue,
+            effectiveStart: effectiveStart,
+            effectiveEnd: effectiveEnd,
+            reasons: reasons,
+            consentIDs: consentIDs
+        )
+    }
+
     /// The same evidence has one upload identity even when a later acquisition targets different consents.
     func submissionID(sourceID: UUID) throws -> UUID {
         try submissionRecord.deterministicNativeID(sourceID: sourceID)

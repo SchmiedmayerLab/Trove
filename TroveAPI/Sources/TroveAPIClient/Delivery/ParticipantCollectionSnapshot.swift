@@ -20,10 +20,8 @@ public struct ParticipantCollectionSnapshot: Sendable {
     }
 
     let plans: [Components.Schemas.ParticipantCollectionPlan]
-    private let reconciliation: NativeCollectionReconciliation?
-    var reconciliationExpiresAt: Date? { reconciliation?.expiresAt }
 
-    /// An active requirement is needed to start another query, even if historical windows remain.
+    /// Whether any accepted window requests heart rate.
     public var permitsHeartRateAcquisition: Bool {
         permitsAcquisition(of: .heartRate)
     }
@@ -36,12 +34,6 @@ public struct ParticipantCollectionSnapshot: Sendable {
         HealthKitQueryDefinition.Stream.allCases.filter { permitsAcquisition(stream: $0) }
     }
 
-    /// Previously accepted streams for enrollments still present in this snapshot.
-    /// These allow deletion processing on existing cursors, never collection of new samples.
-    public var retainedStreams: [HealthKitQueryDefinition.Stream] {
-        HealthKitQueryDefinition.Stream.allCases.filter { permitsRetractions(stream: $0) }
-    }
-
     public var permitsSleepAcquisition: Bool { permitsAcquisition(of: .sleepStage) }
 
     public var sleepQueryStart: Date? { queryStart(for: .sleepStage) }
@@ -49,9 +41,6 @@ public struct ParticipantCollectionSnapshot: Sendable {
     /// Earliest eligible measurement time for explicit creation of a new stream.
     /// Keep the resulting query fixed; later consent changes never reset an existing anchor.
     public var heartRateQueryStart: Date? { queryStart(for: .heartRate) }
-
-    /// The next authority change during a local query. The journal rechecks it before advancing a cursor.
-    var acquisitionDeadline: Date? { reconciliationExpiresAt ?? plans.compactMap(\.endsAt).min() }
 
     /// Input must contain exactly one response for each requested enrollment.
     public init(plans: [Components.Schemas.ParticipantCollectionPlan], enrollmentIDs: [UUID]) throws {
@@ -64,34 +53,7 @@ public struct ParticipantCollectionSnapshot: Sendable {
             try Self.validate(plan, consentIDs: &consentIDs)
         }
         self.plans = plans.sorted { $0.enrollmentId < $1.enrollmentId }
-        self.reconciliation = nil
     }
-
-    private init(reconciledPlan: Components.Schemas.ParticipantCollectionPlan, reconciliation: NativeCollectionReconciliation) {
-        self.plans = [reconciledPlan]
-        self.reconciliation = reconciliation
-    }
-
-    /// A temporary exact scope; the original enrollment end is preserved and cannot become an offline plan.
-    func reconciling(_ authority: NativeCollectionReconciliation) throws -> Self {
-        guard reconciliationExpiresAt == nil,
-              var selected = plans.first(where: { UUID(uuidString: $0.enrollmentId) == authority.enrollmentID }) else {
-            throw CollectionError.collectionNotAuthorized
-        }
-        let value = authority.instruction
-        selected.windows = selected.windows.filter { $0.consentId == value.consentId }.map { window in
-            var window = window
-            window.requirements = window.requirements.filter {
-                authority.definition.stream.includes($0) && $0.start == value.start && $0.end == value.end
-            }
-            return window
-        }
-        guard selected.windows.count == 1, selected.windows[0].requirements.count == 1 else {
-            throw CollectionError.collectionNotAuthorized
-        }
-        return Self(reconciledPlan: selected, reconciliation: authority)
-    }
-
 
     /// Uses exact half-open measurement windows. A point may be attributable to several studies.
     public func consentIDs(forHeartRateAt instant: Date) throws -> [UUID] {
@@ -116,13 +78,6 @@ public struct ParticipantCollectionSnapshot: Sendable {
               Self.validDate(start), end.map({ Self.validDate($0) && $0 >= start }) ?? true else {
             throw CollectionError.invalidPlan
         }
-        if let authority = reconciliation {
-            guard profile == authority.definition.profile,
-                  requiresWorkoutRoute == (authority.definition.stream == .workoutRoute),
-                  requiresWorkoutRoute || sourceTypeIdentifier == authority.instruction.sourceTypeIdentifier else {
-                return []
-            }
-        }
         // Select the latest eligible consent once per enrollment, including intervals crossing revisions.
         return try plans.compactMap { plan in
             guard let window = plan.windows.reversed().first(where: { window in
@@ -141,21 +96,21 @@ public struct ParticipantCollectionSnapshot: Sendable {
         }
     }
 
-    /// Evaluate the retained enrollment ends locally. Measurement windows alone never expire enrollment.
-    public func active(at instant: Date = .now) throws -> Self {
+    /// The current revision of every enrollment whose end lies ahead. Only these permit asking for access and recording
+    /// a sensor. Reading follows every accepted window of the whole snapshot until the study closes data collection.
+    public func ongoing(at instant: Date = .now) throws -> Self {
         guard Self.validDate(instant) else { throw CollectionError.invalidPlan }
-        if let deadline = reconciliationExpiresAt {
-            guard instant < deadline else { throw CollectionError.collectionNotAuthorized }
-            return self
+        let ongoing = plans.filter { $0.endsAt.map { instant < $0 } ?? true }.map { plan in
+            var current = plan
+            current.windows = Array(plan.windows.suffix(1))
+            return current
         }
-        let active = plans.filter { $0.endsAt.map { instant < $0 } ?? true }
-        return try Self(plans: active, enrollmentIDs: active.compactMap { UUID(uuidString: $0.enrollmentId) })
+        return try Self(plans: ongoing, enrollmentIDs: ongoing.compactMap { UUID(uuidString: $0.enrollmentId) })
     }
 
     /// Server observation time naturally changes on refresh; enrollment versions and policy must not.
     public func hasSameAuthority(as other: Self) -> Bool {
-        guard reconciliation?.id == other.reconciliation?.id, reconciliation?.definition == other.reconciliation?.definition,
-              reconciliationExpiresAt == other.reconciliationExpiresAt, plans.count == other.plans.count else {
+        guard plans.count == other.plans.count else {
             return false
         }
         return zip(plans, other.plans).allSatisfy { previous, current in
@@ -241,6 +196,16 @@ extension ParticipantCollectionSnapshot {
         }
     }
 
+    /// Whether the accepted windows of one enrollment request this native output.
+    static func plan(
+        _ plan: Components.Schemas.ParticipantCollectionPlan, requests profile: CollectionObservationProfile, sourceTypeIdentifier: String?
+    ) -> Bool {
+        plan.windows.flatMap(\.requirements).contains {
+            $0.sourceKind == .participantApp && $0.profile == profile.rawValue
+                && sourceMatches($0, sourceTypeIdentifier: sourceTypeIdentifier ?? profile.nativeSourceTypeIdentifier)
+        }
+    }
+
     private static func sourceMatches(
         _ requirement: Components.Schemas.CollectionPlanRequirement, sourceTypeIdentifier: String?, requiresWorkoutRoute: Bool = false
     ) -> Bool {
@@ -252,38 +217,51 @@ extension ParticipantCollectionSnapshot {
     private static func validDate(_ date: Date) -> Bool {
         (-62_135_596_800...253_402_300_799).contains(date.timeIntervalSince1970)
     }
-    /// Whether a current accepted window requests this measurement.
+
+    /// Whether any accepted window requests this measurement.
     public func permitsAcquisition(of profile: CollectionObservationProfile, sourceTypeIdentifier: String? = nil) -> Bool {
-        if let authority = reconciliation {
-            return authority.definition.profile == profile && authority.definition.stream != .workoutRoute
-                && sourceTypeIdentifier == authority.instruction.sourceTypeIdentifier
-        }
-        return plans.contains { plan in
-            plan.windows.last?.requirements.contains {
-                $0.sourceKind == .participantApp && $0.profile == profile.rawValue
-                    && Self.sourceMatches($0, sourceTypeIdentifier: sourceTypeIdentifier ?? profile.nativeSourceTypeIdentifier)
-            } == true
-        }
+        plans.contains { Self.plan($0, requests: profile, sourceTypeIdentifier: sourceTypeIdentifier) }
     }
 
-    /// Whether the current accepted requirements request this independently queried stream.
+    /// Whether any accepted window requests this independently queried stream.
     public func permitsAcquisition(stream: HealthKitQueryDefinition.Stream) -> Bool {
-        if let authority = reconciliation, authority.definition.stream != stream {
-            return false
-        }
-        return plans.contains { $0.windows.last?.requirements.contains(where: stream.includes) == true }
+        plans.flatMap(\.windows).flatMap(\.requirements).contains(where: stream.includes)
     }
 
-    /// A previous accepted requirement can maintain existing records after that requirement is disabled.
-    /// Call `active` first; locally stopped enrollments are already absent from the retained snapshot.
-    public func permitsRetractions(stream: HealthKitQueryDefinition.Stream) -> Bool {
-        if let authority = reconciliation, authority.definition.stream != stream {
-            return false
-        }
-        return plans.contains { plan in plan.windows.contains { $0.requirements.contains(where: stream.includes) } }
+    /// The end of the last accepted window of this stream, or nil while a window has no end.
+    /// No study accepts a measurement that starts at or after this instant.
+    public func measurementEnd(of stream: HealthKitQueryDefinition.Stream) -> Date? {
+        measurementEnd(where: stream.includes)
     }
 
-    /// Earliest nonempty measurement window for a currently requested profile.
+    /// The end of the last accepted window of this SensorKit source, or nil while a window has no end.
+    public func measurementEnd(ofSensorKitSource sourceTypeIdentifier: String) -> Date? {
+        measurementEnd { $0.sourceKind == .participantApp && $0.sourceTypeIdentifier == sourceTypeIdentifier }
+    }
+
+    private func measurementEnd(where isIncluded: (Components.Schemas.CollectionPlanRequirement) -> Bool) -> Date? {
+        let requirements = plans.flatMap(\.windows).flatMap(\.requirements).filter(isIncluded)
+        guard requirements.allSatisfy({ $0.end != nil }) else {
+            return nil
+        }
+        // A requirement whose start was never reached ends at that start, which lies after its window.
+        let reached = requirements.filter { requirement in requirement.end.map { $0 > requirement.start } == true }
+        return reached.compactMap(\.end).max() ?? requirements.compactMap(\.end).min()
+    }
+
+    /// The predicate to run for a stored query. A live query stops at the last accepted window, so that samples
+    /// measured later are not loaded. Its stored definition and anchor stay unchanged. A live query that starts after
+    /// every window has ended reads nothing.
+    public func readDefinition(for checkpoint: EventDeliveryJournal.Checkpoint) throws -> HealthKitQueryDefinition {
+        let definition = try HealthKitQueryDefinition(bytes: checkpoint.queryDefinition)
+        guard definition.kind == .live, let end = measurementEnd(of: definition.stream) else {
+            return definition
+        }
+        guard end > definition.start else { throw CollectionError.collectionNotAuthorized }
+        return definition.ending(at: end)
+    }
+
+    /// Earliest nonempty measurement window for an accepted profile.
     public func queryStart(for profile: CollectionObservationProfile) -> Date? {
         guard let stream = try? HealthKitQueryDefinition.Stream(profile) else {
             return nil

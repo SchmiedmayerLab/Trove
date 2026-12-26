@@ -119,7 +119,8 @@ const mountEditor = async (
       body: `<!doctype html><html lang="en"><head><title>Questionnaire editor</title></head><body><script type="module" src="${fixture}"></script></body></html>`,
     }),
   );
-  await page.route(new URL("/api/**", origin).href, (route) => {
+  let writeReleased = Promise.resolve();
+  await page.route(new URL("/api/**", origin).href, async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
     requests.push(`${request.method()} ${pathname}`);
@@ -137,6 +138,7 @@ const mountEditor = async (
       const body = request.postDataJSON() as {
         data: { questionnaire: string };
       };
+      await writeReleased;
       stored = body.data.questionnaire;
       writes.push(stored);
       revision += 1;
@@ -172,6 +174,14 @@ const mountEditor = async (
     preconditions,
     validations,
     revision: draftRevision,
+    /** Lets the next saves wait until the returned function is called. */
+    holdSaves: () => {
+      let release: () => void = () => undefined;
+      writeReleased = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
     stored: () => stored,
     digest: () => sha256(stored),
   };
@@ -269,6 +279,36 @@ test("edits both languages of a bilingual questionnaire and saves only those cha
     page.getByRole("region", { name: "Validation result" }),
   ).toBeVisible();
   expect(api.validations.at(-1)).toBe(saved);
+});
+
+test("still asks before leaving when text was typed during the save", async ({
+  page,
+}) => {
+  const api = await mountEditor(page, bilingual);
+  await page.getByRole("treeitem", { name: /What did you drink\?/ }).click();
+  const question = page.getByRole("textbox", { name: "Question", exact: true });
+  await question.fill("What did you drink today?");
+
+  const releaseSave = api.holdSaves();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await question.fill("What did you drink this morning?");
+  await page.getByRole("link", { name: "Other page" }).click();
+  const dialog = page.getByRole("dialog", { name: "Leave this page?" });
+  await expect(dialog).toBeVisible();
+  releaseSave();
+
+  // The saved text no longer counts as a change; the text typed after it does.
+  await expect(
+    page.getByRole("button", {
+      name: "Save",
+      exact: true,
+      includeHidden: true,
+    }),
+  ).toBeEnabled();
+  expect(api.writes).toHaveLength(1);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Stay" }).click();
+  await expect(question).toHaveValue("What did you drink this morning?");
 });
 
 test("shows a group move with unchanged linkIds before saving", async ({

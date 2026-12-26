@@ -7,14 +7,16 @@
 //
 
 import Foundation
+import GroveLocalization
 import TroveAPITypes
 
 
 /// Deterministic presence checks of the baseline study facts that publication requires.
 ///
 /// A fact missing in the source language of the study details, or a missing or incomplete contact, is an error that
-/// blocks publication. A fact missing in another details language is a warning. The check reads presence and basic
-/// form only; it does not judge the content.
+/// blocks publication. A fact missing in another details language is a warning. A consent text missing in any details
+/// language is an error, because a participant can only consent in a language the consent has. The check reads presence
+/// and basic form only; it does not judge the content.
 enum StudyReadinessCheck {
     static func diagnostics(details: StudyDetailData, facts: StudyReadinessFacts) -> [ValidationDiagnostic] {
         var diagnostics: [ValidationDiagnostic] = []
@@ -46,6 +48,49 @@ enum StudyReadinessCheck {
         }
         diagnostics += contactDiagnostics(facts.contacts)
         return diagnostics
+    }
+
+    /// Details languages without a consent text, as publication blockers, and every other blank consent text, as a warning.
+    ///
+    /// The consent of any region with the same language and script is accepted. A details language that the participant
+    /// bundle cannot key has its own finding. A blank text is not published. `consent` holds only texts in document languages of
+    /// the study, see ``Study/documentConsent``.
+    static func consentDiagnostics(details: StudyDetailData, consent: LocalizationsDictionary<ConsentContent>) -> [ValidationDiagnostic] {
+        let locales = consent.filter { present($0.value.content) }.map(\.key)
+        let blank = consent.map(\.key).filter { !locales.contains($0) }.sorted { $0.description < $1.description }
+        let missing = details.content.keys.sorted().compactMap { language -> ValidationDiagnostic? in
+            guard let bundled = StudyBundleService.bundleLocalization(for: language) else {
+                return nil
+            }
+            let spoken = Locale.Language(identifier: language.rawValue)
+            guard !locales.contains(where: { $0.hasLanguageAndScript(of: spoken) }) else {
+                return nil
+            }
+            // An existing blank text in the language is the one to write.
+            let locale = blank.contains(bundled) ? bundled : blank.first { $0.hasLanguageAndScript(of: spoken) } ?? bundled
+            // Removing a region of the main language would leave the main language without a text.
+            let isMainLanguage = bundled.hasLanguageAndScript(of: Locale.Language(identifier: details.sourceLanguage.rawValue))
+            let removal = isMainLanguage ? "" : ", or remove \(language) from the study details"
+            return .trove(
+                "readiness-consent-missing",
+                path: "consent.\(locale)",
+                message: "The study details are available in \(language), but the consent has no text in \(locale).",
+                nextAction: "Add the document locale \(locale) to the study if it is missing, and write the consent in it\(removal)."
+            )
+        }
+        // One blank text can be the one to write for several regions of a language.
+        var named: Set<String> = []
+        let blockers = missing.filter { named.insert($0.path).inserted }
+        let unpublished = blank.filter { !named.contains("consent.\($0)") }.map { locale -> ValidationDiagnostic in
+            .trove(
+                "readiness-consent-blank",
+                path: "consent.\(locale)",
+                message: "The consent text in \(locale) is empty, so this locale is not published.",
+                severity: .warning,
+                nextAction: "Write the consent in \(locale), or remove this document locale from the study."
+            )
+        }
+        return blockers + unpublished
     }
 
     private static func contactDiagnostics(_ contacts: [Components.Schemas.StudyContact]) -> [ValidationDiagnostic] {
@@ -82,7 +127,7 @@ enum StudyReadinessCheck {
         return diagnostics
     }
 
-    private static func present(_ value: String?) -> Bool {
+    static func present(_ value: String?) -> Bool {
         value.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
     }
 
