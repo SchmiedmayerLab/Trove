@@ -75,7 +75,8 @@ extension CollectionRefreshRuntimeTests {
             #expect(try await journal.pendingOmissionIDs().count == 1)
         }) { _, _ in }
         #expect(sensors == [.onWrist, .pedometer])
-        #expect(await transport.operations == [
+        let operations = await transport.operations
+        #expect(operations == [
             Operations.GetParticipantEnrollments.id,
             Operations.GetParticipantSourceInstallation.id,
             Operations.SubmitParticipantOmissions.id
