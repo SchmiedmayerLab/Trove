@@ -23,9 +23,12 @@ SPDX-License-Identifier: MIT
 - Preserve immutable accepted evidence and exact retry identities. Test forbidden
   side effects and persisted state, not just response codes. Use typed request and
   domain values; bind SQL values rather than constructing SQL from input strings.
-- Development schemas target fresh disposable databases. Do not add legacy-data
-  migrations or silently recreate a participant's queued data. Unsupported queued
-  formats must fail explicitly without deleting work.
+- Development schemas target fresh disposable databases. Until the first staging
+  deployment, change schemas, stored formats, APIs and code structure freely and
+  add no migrations, compatibility layers or upgrade paths; from then on, schema
+  and stored-format changes need a reviewed upgrade and recovery procedure. Never
+  silently recreate queued data; unsupported queued formats must fail explicitly
+  without deleting work.
 
 ## Localization and Accessibility
 

@@ -33,10 +33,14 @@ coordinated clients rather than adding legacy import or upgrade machinery for
 test data. Recreating a database must be an explicit operation on an identified
 disposable setup.
 
-A deployment that retains real study data needs a reviewed upgrade and recovery
-procedure before its first subsequent schema change. This applies to a research
-pilot as well as a production service. Preserve consent, grants, receipts,
-artifacts and pending work; an application rollback does not undo a database change.
+Migrations and data-preserving upgrades start with the first staging deployment.
+Until then, change any schema, stored format, API or code structure whenever
+that improves the system, and add no migrations, compatibility layers or upgrade
+paths. Development data is synthetic and is recreated explicitly after such a
+change. From the first staging deployment on, every change to a schema or stored
+format needs a reviewed upgrade and recovery procedure. Preserve consent, grants,
+receipts, artifacts and pending work; an application rollback does not undo a
+database change.
 
 ## Feature Verification
 
