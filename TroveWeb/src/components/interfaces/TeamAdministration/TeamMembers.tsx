@@ -230,11 +230,11 @@ const MemberRow = ({
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <div className="min-w-0 flex-1 basis-48">
-        <div className="text-text truncate text-sm" dir="auto">
+        <div className="text-text text-sm wrap-anywhere" dir="auto">
           {name}
         </div>
         {detail && (
-          <div className="text-text-tertiary truncate text-sm" dir="auto">
+          <div className="text-text-tertiary text-sm wrap-anywhere" dir="auto">
             {detail}
           </div>
         )}

@@ -136,6 +136,15 @@ run "staging_uses_a_configured_bounded_window" {
     condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 21
     error_message = "Staging must use the configured bounded recovery window."
   }
+
+  assert {
+    condition = (
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
+      output.secret_recovery_window_days == 7 && !aws_s3_bucket.backups.force_destroy &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled"
+    )
+    error_message = "Bounded environments keep backup versions, and deleted keys stay recoverable for a week."
+  }
 }
 
 run "production_defaults_to_bounded_recovery" {
@@ -1024,6 +1033,22 @@ run "disposable_dev_retains_existing_storage_and_keys" {
     )
     error_message = "Disposable mode changes the recovery policy while keeping the existing versioned backup bucket and key resources."
   }
+
+  assert {
+    condition = (
+      length(aws_secretsmanager_secret.deployment) == 10 && output.secret_recovery_window_days == 0 &&
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0]) &&
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
+    )
+    error_message = "Disposable mode keeps the deletion window of the keys, and only the provisioning role may delete earlier backup copies."
+  }
 }
 
 run "disposable_with_a_window_is_invalid" {
@@ -1383,6 +1408,57 @@ run "runtime_off_retains_environment" {
       aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
     )
     error_message = "The original bucket safeguards, provisioning-only write fences and all eleven secret containers remain managed during runtime removal."
+  }
+}
+
+run "disposable_runtime_off_retains_backups_and_keys" {
+  command = plan
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+    recovery_policy       = { mode = "disposable" }
+    archive_generation    = null
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = (
+      !output.runtime_enabled && output.recovery_policy.mode == "disposable" &&
+      !aws_s3_bucket.backups.force_destroy && output.backup_bucket == "trove-dev-backups-example" &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
+      length(aws_secretsmanager_secret.deployment) == 10 &&
+      aws_secretsmanager_secret.deployment["source-identity-keyring"].name == "source-identity-keyring" &&
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
+    )
+    error_message = "Removing a disposable runtime keeps the backup copies and the keys until their separate retirement."
   }
 }
 

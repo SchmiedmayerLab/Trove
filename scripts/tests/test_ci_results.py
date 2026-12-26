@@ -320,6 +320,8 @@ class CIResultTests(unittest.TestCase):
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
                          "--env TROVE_TEST_CLI_PATH=", "bash scripts/check server-test-shard",
                          "TROVE_RECOVERY_POSTGRES_DOCKER=1", "-p test_recovery_artifact_sql.py",
+                         "TROVE_OPERATOR_POSTGRES_DOCKER=1", "-p test_database_operator_transport.py",
+                         "grep -qE '^Ran [1-9][0-9]* test'",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
