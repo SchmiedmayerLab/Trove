@@ -78,6 +78,10 @@ It keeps one maintenance pull request open and dispatches verification on its pr
 Later runs reuse that pull request and start only checks that have yet to be dispatched.
 The [default branch ruleset](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/rulesets/main.json) defines the required checks.
 
+The macOS jobs of Build and Test run on self-hosted runners that pull request jobs of this repository share and that keep their disks.
+Pull requests from forks use GitHub-hosted runners instead.
+Every job with an environment, a repository secret or a token that can write runs on a GitHub-hosted runner, which is discarded after the job, and `scripts/tests/test_runner_isolation.py` checks this for every workflow.
+
 ## Image Candidates
 
 The [Dev Stack](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/dev-stack.yml) workflow builds the server,
