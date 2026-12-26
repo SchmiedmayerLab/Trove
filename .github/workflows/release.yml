@@ -48,6 +48,7 @@ jobs:
       environment: ${{ steps.target.outputs.environment }}
       candidate-artifact-id: ${{ steps.candidate.outputs.artifact-id }}
       prerelease: ${{ steps.evidence.outputs.prerelease }}
+      tag-object: ${{ steps.evidence.outputs.tag-object }}
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
@@ -106,7 +107,7 @@ jobs:
             --environment-file "$RUNNER_TEMP/settings/environment.json" "${options[@]}" --output "$output"
           tar --create --gzip --file "$output/release-inventories.tar.gz" --directory "$RUNNER_TEMP/release/inputs" \
             image-scans dependency-scan
-          echo "prerelease=$(jq -r .prerelease "$output/release-evidence.json")" >> "$GITHUB_OUTPUT"
+          jq -r '"prerelease=\(.prerelease)", "tag-object=\(.tag.object // "")"' "$output/release-evidence.json" >> "$GITHUB_OUTPUT"
           cat "$output/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,7 +140,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          TAG_OBJECT: ${{ needs.verify.outputs.tag-object }}
         run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)"
+          if [[ "$current" != "$TAG_OBJECT" ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME changed after its verification."
+            exit 1
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
             --prerelease="$PRERELEASE" --notes-file "$RUNNER_TEMP/release/release-notes.md" --generate-notes \
             "$RUNNER_TEMP/release/release-evidence.json" "$RUNNER_TEMP/release/release-inventories.tar.gz"
@@ -155,18 +163,16 @@ jobs:
     with:
       environment: ${{ needs.verify.outputs.environment }}
       evidence-artifact-id: ${{ needs.verify.outputs.candidate-artifact-id }}
+      tag-object: ${{ needs.verify.outputs.tag-object }}
 
   documentation:
-    name: Start Documentation Deployment
-    # GitHub starts no workflow for a release that a workflow token created, but it starts a dispatched one.
+    name: Deploy Documentation
+    # GitHub starts no workflow for a release that a workflow token created. The called workflow
+    # checks out the commit of this run, which is the verified one, and does not resolve the tag again.
     needs: [verify, publish]
     if: github.event_name == 'push' && needs.verify.outputs.prerelease == 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    uses: ./.github/workflows/documentation.yml
     permissions:
-      actions: write
-    steps:
-      - name: Deploy the documentation of the release tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run documentation.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+      contents: read
+      pages: write
+      id-token: write

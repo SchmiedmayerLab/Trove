@@ -24,6 +24,11 @@ on:
         required: false
         type: boolean
         default: false
+      tag-object:
+        description: Object ID of the verified release tag. A run on a tag deploys only while the tag still names this object.
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -73,12 +78,15 @@ jobs:
           # Pushes to main run in parallel; one whose newer successor deployed first is skipped. A manual
           # run or a release for an earlier commit fails and names the operator step instead.
           SKIP_EARLIER: ${{ inputs.skip-earlier }}
+          # The instance reports only its commit, which another candidate with other digests can share.
+          RELEASE: ${{ github.ref_type == 'tag' }}
         run: |
-          skip=()
-          if [[ "$SKIP_EARLIER" == true ]]; then skip=(--skip-earlier); fi
+          options=()
+          if [[ "$SKIP_EARLIER" == true ]]; then options+=(--skip-earlier); fi
+          if [[ "$RELEASE" == true ]]; then options+=(--redeploy); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
-            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${skip[@]}"
+            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${options[@]}"
       - name: Check the deployment role configuration
         if: steps.plan.outputs.action == 'deploy'
         env:
@@ -100,6 +108,18 @@ jobs:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           mask-aws-account-id: true
+      - name: Require the verified release tag
+        # The approval can take days, so the tag is read again right before the deployment.
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ inputs.tag-object }}
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)"
+          if [[ "$current" != "$TAG_OBJECT" ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME changed after its verification."
+            exit 1
+          fi
       - name: Invoke the deployment function
         if: steps.plan.outputs.action == 'deploy'
         env:

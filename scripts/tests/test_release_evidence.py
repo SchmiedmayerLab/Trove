@@ -447,7 +447,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
         verify, deploy = workflow["jobs"]["verify"], workflow["jobs"]["deploy"]
         self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
         self.assertEqual(deploy["with"], {"environment": "${{ needs.verify.outputs.environment }}",
-                                          "evidence-artifact-id": "${{ needs.verify.outputs.candidate-artifact-id }}"})
+                                          "evidence-artifact-id": "${{ needs.verify.outputs.candidate-artifact-id }}",
+                                          "tag-object": "${{ needs.verify.outputs.tag-object }}"})
         self.assertEqual(verify["outputs"]["environment"], "${{ steps.target.outputs.environment }}")
         self.assertEqual(verify["outputs"]["candidate-artifact-id"], "${{ steps.candidate.outputs.artifact-id }}")
         upload = next(step for step in verify["steps"] if step.get("id") == "candidate")
@@ -477,6 +478,13 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertNotIn(forbidden, source)
         self.assertEqual(source.count("gh release create"), 1)
         self.assertIn("--verify-tag", source)
+        # The release is created only while the tag still names the verified object.
+        publish = jobs["publish"]["steps"][-1]
+        self.assertEqual(publish["env"]["TAG_OBJECT"], "${{ needs.verify.outputs.tag-object }}")
+        self.assertLess(publish["run"].index('"$current" != "$TAG_OBJECT"'), publish["run"].index("gh release create"))
+        # A called workflow runs at the commit of this run; dispatching it would resolve the tag again.
+        self.assertEqual(jobs["documentation"]["uses"], "./.github/workflows/documentation.yml")
+        self.assertNotIn("gh workflow run", source)
 
 
 if __name__ == "__main__":
