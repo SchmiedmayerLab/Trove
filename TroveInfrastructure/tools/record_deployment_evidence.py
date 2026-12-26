@@ -55,44 +55,27 @@ def require(condition: object, message: str) -> None:
         raise Refused(message)
 
 
-def validate(value: object, schema: dict, root: dict, path: str = "record") -> None:
-    """Check a value against the JSON Schema keywords that the record's schema uses; any other keyword is an error."""
+def follows(value: object, schema: dict, root: dict) -> bool:
+    """Whether a value follows the JSON Schema keywords that the record's schema uses; any other keyword is an error."""
     kinds = {"object": dict, "array": list, "string": str, "null": type(None)}
-    for keyword, rule in schema.items():
-        if keyword == "$ref":
-            validate(value, root["$defs"][rule.removeprefix("#/$defs/")], root, path)
-        elif keyword == "type":
-            require(isinstance(value, kinds[rule]), f"{path} is not of type {rule}.")
-        elif keyword == "const":
-            require(type(value) is type(rule) and value == rule, f"{path} is not {rule!r}.")
-        elif keyword == "enum":
-            require(value in rule, f"{path} is none of {json.dumps(rule)}.")
-        elif keyword == "pattern":
-            require(not isinstance(value, str) or re.search(rule, value), f"{path} does not match {rule}.")
-        elif keyword == "required":
-            require(all(name in value for name in rule), f"{path} lacks {', '.join(sorted(set(rule) - set(value)))}.")
-        elif keyword == "minProperties" or keyword == "minItems":
-            require(len(value) >= rule, f"{path} is empty.")
-        elif keyword == "properties":
-            for name in set(rule) & set(value):
-                validate(value[name], rule[name], root, f"{path}.{name}")
-        elif keyword == "additionalProperties":
-            for name in sorted(set(value) - set(schema.get("properties", {}))):
-                require(rule is not False, f"{path} has the undefined field {name}.")
-                validate(value[name], rule, root, f"{path}.{name}")
-        elif keyword == "items":
-            for index, item in enumerate(value):
-                validate(item, rule, root, f"{path}[{index}]")
-        elif keyword == "oneOf":
-            failures = []
-            for option in rule:
-                try:
-                    validate(value, option, root, path)
-                except Refused as error:
-                    failures.append(str(error))
-            require(len(failures) == len(rule) - 1, f"{path} matches {len(rule) - len(failures)} of {len(rule)} forms: {' '.join(failures)}")
-        elif keyword not in ("$schema", "$defs", "title", "description"):
-            raise ValueError(f"The schema uses the unsupported keyword {keyword}")
+    keywords = {
+        "$ref": lambda rule: follows(value, root["$defs"][rule.removeprefix("#/$defs/")], root),
+        "type": lambda rule: isinstance(value, kinds[rule]),
+        "const": lambda rule: type(value) is type(rule) and value == rule,
+        "enum": lambda rule: value in rule,
+        "pattern": lambda rule: not isinstance(value, str) or re.search(rule, value),
+        "required": lambda rule: set(rule) <= set(value),
+        "minProperties": lambda rule: len(value) >= rule,
+        "minItems": lambda rule: len(value) >= rule,
+        "properties": lambda rule: all(follows(value[name], rule[name], root) for name in set(rule) & set(value)),
+        "additionalProperties": lambda rule: all(rule is not False and follows(value[name], rule, root)
+                                                 for name in set(value) - set(schema.get("properties", {}))),
+        "items": lambda rule: all(follows(item, rule, root) for item in value),
+        "oneOf": lambda rule: sum(follows(value, option, root) for option in rule) == 1,
+        **dict.fromkeys(("$schema", "$defs", "title", "description"), lambda rule: True),
+    }
+    # In the schema's order, so a type is checked before the keywords that depend on it.
+    return all(keywords[keyword](rule) for keyword, rule in schema.items())
 
 
 def identifiers(value: object, path: str = "record") -> list[str]:
@@ -162,9 +145,12 @@ def record(environment: str, candidate: dict, release_check: str | None, approva
     return result
 
 
-def check(value: object) -> None:
+def check(value: dict) -> None:
     schema = json.loads(SCHEMA.read_text())
-    validate(value, schema, schema)
+    names = schema["properties"]["entries"]["properties"]
+    for name in names:
+        require(name in value["entries"] and follows(value["entries"][name], names[name], schema), f"The entry {name} does not follow the schema.")
+    require(follows(value, schema, schema), "The record does not follow the schema.")
     found = identifiers(value)
     require(not found, "; ".join(found) + ".")
 

@@ -100,9 +100,9 @@ class EvidenceRecordTests(unittest.TestCase):
         for name in ("release", "approvals", "configuration", "other"):
             with self.subTest(name=name):
                 self.assertIn(f"must not contain {name}", self.run_command({**ENTRIES, name: {"value": "x", "attestedBy": "operator"}})[1])
-        self.assertIn("record.entries.decision", self.run_command({**ENTRIES, "decision": {"value": "maybe", "attestedBy": "owner"}})[1])
-        self.assertIn("record.entries.reviewDate", self.run_command({**ENTRIES, "reviewDate": {"value": "soon", "planned": True}})[1])
-        self.assertIn("record.environment", self.run_command(environment="test")[1])
+        self.assertIn("The entry decision does not follow", self.run_command({**ENTRIES, "decision": {"value": "maybe", "attestedBy": "owner"}})[1])
+        self.assertIn("The entry reviewDate does not follow", self.run_command({**ENTRIES, "reviewDate": {"value": "soon", "planned": True}})[1])
+        self.assertIn("The record does not follow", self.run_command(environment="test")[1])
 
     def test_the_schema_defines_every_field_of_the_record(self):
         schema = json.loads(evidence.SCHEMA.read_text())
@@ -126,8 +126,8 @@ class EvidenceRecordTests(unittest.TestCase):
             change(changed)
             with self.assertRaises(evidence.Refused):
                 evidence.check(changed)
-        with self.assertRaisesRegex(ValueError, "unsupported keyword"):
-            evidence.validate({}, {"maxProperties": 1}, schema)
+        with self.assertRaisesRegex(KeyError, "maxProperties"):
+            evidence.follows({}, {"maxProperties": 1}, schema)
 
     def test_identifiers_are_refused_without_repeating_them(self):
         for value, name in (("arn:aws:iam::111122223333:role/trove", "an ARN"), ("Account 111122223333", "an account ID"),
