@@ -625,7 +625,9 @@ class Reset:
             self.step("connect")
 
     def read(self, *arguments):
-        return subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), *arguments],
+        """Read with kubectl in one provisioning session, which also holds the repetitions."""
+        command = ["kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), f"--request-timeout={setup.REQUEST_TIMEOUT}s", *arguments]
+        return subprocess.run([str(setup.OPERATOR), sys.executable, "-B", str(setup.TOOLS / "repeated_reads.py"), *command],
                               capture_output=True, env=dict(os.environ, TROVE_ENVIRONMENT=self.p.environment))
 
     # Approvals

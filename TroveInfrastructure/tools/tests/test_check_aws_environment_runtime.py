@@ -2552,7 +2552,7 @@ class CompletionTests(unittest.TestCase):
 
         for answer, count, reason in ((b"Error from server (Conflict): changed", 3, "could not be started again"),
                                       (b"Error from server (Forbidden): no", 1, "Forbidden"),
-                                      (b"Unable to connect to the server: net/http: TLS handshake timeout", 1, "TLS handshake timeout")):
+                                      (b"Unable to connect to the server: net/http: TLS handshake timeout", 1, "did not answer in time")):
             attempts, answers[:] = [], [answer]
             with self.subTest(answer=answer), patch.object(self.operator.c, "run", side_effect=real), self.assertRaisesRegex(setup.Stop, reason):
                 self.operator.restart_given_up_syncs(self.fixture.config)

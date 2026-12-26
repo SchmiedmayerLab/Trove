@@ -612,6 +612,11 @@ class FreshArchiveTests(unittest.TestCase):
             with self.subTest(response=response), patch.object(self, "collisions", {(operation, prefix): response}), \
                     self.assertRaisesRegex(ValueError, "Archive target contains"):
                 reopen()
+        # The verifier shows only the message of a plain ValueError.
+        with patch.object(inventory, "_aws", side_effect=inventory.Unanswered("aws sts get-caller-identity did not answer in 3 attempts.")), \
+                self.assertRaisesRegex(ValueError, "^aws sts get-caller-identity did not answer") as unanswered:
+            reopen()
+        self.assertIs(type(unanswered.exception), ValueError)
         with patch.object(runtime, "cluster_state_evidence", side_effect=ValueError("requires an empty managed cluster state")), \
                 self.assertRaisesRegex(ValueError, "empty managed cluster state"):
             reopen()

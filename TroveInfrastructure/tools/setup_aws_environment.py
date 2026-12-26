@@ -102,6 +102,15 @@ PLAN_REJECTED = "AWS infrastructure plan rejected: "
 # deployment function, so a change for a marker would change the infrastructure.
 REVISION_REFUSED = re.compile(r"Failed: (?:kubectl \w+ failed|could not terminate .*|No sync of .*|Automated sync of root-aws is held off "
                               r"by a restore until it opens; no revision is deployed and no sync is started\.)|Not every child received .*")
+# How the output of kubectl or the operator wrapper starts, and what is shown for it.
+CLUSTER_FAILURES = (
+    ("error: You must be logged in to the server", "The API server answered Unauthorized."),
+    ("Error from server", "The API server answered with an error."),
+    ("(?:Unable to connect to the server|error): .*(?:[Tt]imeout|deadline exceeded)|kubectl [a-z]+ did not answer", "The API server did not answer in time."),
+    ("Unable to connect to the server|The connection to the server", "The API server cannot be reached."),
+    ("The provisioning role could not be assumed", "The provisioning role could not be assumed."),
+    ("The Keychain holds no ", "The Keychain holds no operator key."),
+)
 TRACEBACK = "Traceback (most recent call last)"
 INVALID = "Invalid configuration, evidence or operator command result."
 
@@ -147,13 +156,11 @@ def refusals(diagnostic):
 
 
 def cluster_reason(diagnostic):
-    """Why kubectl or the operator wrapper failed. Only an answer of the API server, a failed connection and the fixed
-    texts of the wrapper are shown. Other output can repeat what was sent."""
-    import check_aws_environment_runtime as observer
-    lines = observer.redacted_lines((diagnostic or b"").decode(errors="replace"))
-    return next((line for line in reversed(lines) if line.startswith((
-        "Error from server", "error: You must be logged in to the server", "Unable to connect to the server",
-        "The connection to the server", "The provisioning role could not be assumed.", "The Keychain holds no "))), "")
+    """Why kubectl or the operator wrapper failed, without their text, which can repeat configuration and what was sent."""
+    text = (diagnostic or b"").decode(errors="replace")
+    if status := re.search(r"^Error from server \(([A-Za-z]+)\)", text, re.MULTILINE):
+        return f"The API server answered {status[1]}."
+    return next((reason for pattern, reason in CLUSTER_FAILURES if re.search(f"^(?:{pattern})", text, re.MULTILINE)), "")
 
 
 def without_traceback(diagnostic):
@@ -660,9 +667,9 @@ class Commands:
         if result.returncode != 0:
             message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
-                # A lost connection. The AWS CLI repeats its requests itself.
+                # Also a refusal, because access can settle during a setup. An observation must still pass completely.
                 reason = cluster_reason(result.stderr)
-                kind = Conflict if reason.startswith("Error from server (Conflict)") else Settling
+                kind = Conflict if reason == "The API server answered Conflict." else Settling
                 raise kind(f"{message} {reason}".strip())
             # Only our own tools mark a reason that is safe to show. The output of any other program stays hidden.
             reasons = refusals(result.stderr) if args[0] == sys.executable else []

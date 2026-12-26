@@ -2812,18 +2812,22 @@ class RegistrationPauseTests(unittest.TestCase):
         self.assertEqual(process.wait.call_count, 3)
         process.kill.assert_not_called()
 
-    def test_failed_kubectl_command_names_its_sanitized_reason(self):
-        failed = Mock(returncode=1, stdout=b"", stderr=b"Error from server: token=synthetic-value is refused\nother-output\n")
-        with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
-            operator.Commands(self.environment).run("kubectl", "get", "pods")
-        self.assertRegex(str(raised.exception), r"^kubectl .*failed \(exit 1\)\. Error from server: token=\[redacted\]")
-        self.assertNotIn("synthetic-value", str(raised.exception))
-        self.assertNotIn("other-output", str(raised.exception))
-        # A value that began on an earlier line is recognized, because the output is redacted before it is split.
-        failed.stderr = b'password: "first\nError from server: synthetic-value"\n'
-        with patch.object(operator.subprocess, "run", return_value=failed), self.assertRaises(operator.Settling) as raised:
-            operator.Commands(self.environment).run("kubectl", "get", "pods")
-        self.assertNotIn("synthetic-value", str(raised.exception))
+    def test_a_failed_kubectl_command_is_explained_without_its_text(self):
+        private = "arn:aws:sts::111122223333:assumed-role/hunter2/session https://hunter2.eks.amazonaws.com"
+        for text, reason in (
+                (f'Error from server (Forbidden): pods is forbidden: User "{private}" cannot list', "The API server answered Forbidden."),
+                (f"Error from server (NotFound): {private}", "The API server answered NotFound."),
+                (f"Error from server: {private}", "The API server answered with an error."),
+                (f"error: You must be logged in to the server ({private})", "The API server answered Unauthorized."),
+                (f'Unable to connect to the server: Get "{private}": net/http: TLS handshake timeout', "The API server did not answer in time."),
+                (f"Unable to connect to the server: dial tcp: lookup {private}: no such host", "The API server cannot be reached."),
+                (f"The connection to the server {private} was refused", "The API server cannot be reached."),
+                (f"The Keychain holds no {private}", "The Keychain holds no operator key."), (private, "")):
+            failed = Mock(returncode=1, stdout=b"", stderr=f"{private}\n{text}\n{private}\n".encode())
+            with self.subTest(text=text), patch.object(operator.subprocess, "run", return_value=failed), \
+                    self.assertRaises(operator.Settling) as raised:
+                operator.Commands(self.environment).run("kubectl", "patch", "pods")
+            self.assertEqual(str(raised.exception).partition("(exit 1).")[2].strip(), reason)
 
     def test_repeated_approval_restarts_only_the_applied_spec(self):
         """The complete spec is compared, also when only the destination of an Application differs."""

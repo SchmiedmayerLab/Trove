@@ -14,6 +14,7 @@ once, because it can have taken effect before it was ended.
 
 import re
 import subprocess
+import sys
 
 ATTEMPTS = 3
 # The operations that the callers read with. None of them changes anything or writes a file.
@@ -31,7 +32,8 @@ OPTIONS = {"aws": {"--region": True, "--output": True, "--no-cli-pager": False, 
 # An answer of the API server, also in a command that reads several objects. It is never repeated.
 SERVER_ANSWER = re.compile(rb"^(?:Error from server|error: You must be logged in to the server)", re.MULTILINE)
 # How kubectl reports that its request timed out.
-KUBECTL_TIMEOUT = re.compile(rb"^Unable to connect to the server: .*(?:Client\.Timeout |i/o timeout|TLS handshake timeout)", re.MULTILINE)
+KUBECTL_TIMEOUT = re.compile(rb"^(?:Unable to connect to the server: .*(?:Client\.Timeout |i/o timeout|TLS handshake timeout)|"
+                             rb"error: .*\(Client\.Timeout or context cancellation while reading body\))", re.MULTILINE)
 
 
 class Unanswered(RuntimeError):
@@ -52,13 +54,10 @@ def read_name(command):
     return None
 
 
-def timed_out(command, result):
-    """Whether kubectl ended because of its own time limit, without any answer of the API server."""
-    if command[0] != "kubectl" or result.returncode == 0:
-        return False
-    error = result.stderr or b""
-    error = error.encode() if isinstance(error, str) else error
-    return KUBECTL_TIMEOUT.search(error) is not None and SERVER_ANSWER.search(error) is None
+def unanswered(error, *, ended=False):
+    """Whether this standard error holds no answer of the API server. Unless the caller ended it, kubectl names its time limit."""
+    error = error.encode() if isinstance(error, str) else error or b""
+    return SERVER_ANSWER.search(error) is None and (ended or KUBECTL_TIMEOUT.search(error) is not None)
 
 
 def repeat(command, call):
@@ -69,9 +68,11 @@ def repeat(command, call):
     for _ in range(ATTEMPTS):
         try:
             result = call()
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as expired:
+            if not unanswered(expired.stderr, ended=True):
+                raise
             continue
-        if not timed_out(command, result):
+        if command[0] != "kubectl" or result.returncode == 0 or not unanswered(result.stderr):
             return result
     raise Unanswered(f"{name} did not answer in {ATTEMPTS} attempts.")
 
@@ -79,3 +80,14 @@ def repeat(command, call):
 def run(command, **options):
     """subprocess.run with repeated reads."""
     return repeat(command, lambda: subprocess.run(command, **options))
+
+
+if __name__ == "__main__":
+    # Repeats the read of its arguments inside one session of the operator wrapper.
+    try:
+        ended = run(sys.argv[1:], capture_output=True)
+    except Unanswered as error:
+        sys.exit(str(error))
+    sys.stdout.buffer.write(ended.stdout)
+    sys.stderr.buffer.write(ended.stderr)
+    sys.exit(ended.returncode)

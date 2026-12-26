@@ -62,6 +62,8 @@ class RepeatedReadTests(unittest.TestCase):
                 (failed + "context deadline exceeded (Client.Timeout exceeded while awaiting headers)", 3),
                 ("E1226 memcache.go:265] warning\n" + failed + "net/http: request canceled (Client.Timeout exceeded while awaiting headers)", 3),
                 (failed + "dial tcp 192.0.2.1:443: i/o timeout", 3), (failed + "net/http: TLS handshake timeout", 3),
+                ("error: context deadline exceeded (Client.Timeout or context cancellation while reading body)", 3),
+                ("Error from server (Forbidden): no\nerror: context deadline exceeded (Client.Timeout or context cancellation while reading body)", 1),
                 (failed + "x509: certificate signed by unknown authority", 1),
                 ("The connection to the server 127.0.0.1:8443 was refused", 1),
                 ("Error from server (Forbidden): no\n" + failed + "net/http: TLS handshake timeout", 1),
@@ -71,6 +73,15 @@ class RepeatedReadTests(unittest.TestCase):
                 with self.subTest(text=text), patch("subprocess.run", side_effect=[ended(1, stderr=text)] * 2 + [ended()]) as run:
                     self.assertEqual(repeated_reads.run(("kubectl", "get", "pods")).returncode, 0 if attempts == 3 else 1)
                     self.assertEqual(run.call_count, attempts)
+
+    def test_an_answer_before_the_limit_of_the_caller_is_not_repeated(self):
+        for error, attempts in ((b"Error from server (Forbidden): no\n", 1), ("error: You must be logged in to the server (Unauthorized)", 1),
+                                (b"warning\n", 3), (None, 3)):
+            expired = subprocess.TimeoutExpired(("kubectl",), 1, stderr=error)
+            with self.subTest(error=error), patch("subprocess.run", side_effect=expired) as run, \
+                    self.assertRaises(subprocess.TimeoutExpired if attempts == 1 else repeated_reads.Unanswered):
+                repeated_reads.run(("kubectl", "get", "pods"), timeout=1)
+            self.assertEqual(run.call_count, attempts)
 
     def test_a_change_and_a_refusal_are_not_repeated(self):
         for command in ((*AWS, "secretsmanager", "put-secret-value"), ("kubectl", "patch", "secret", "name")):

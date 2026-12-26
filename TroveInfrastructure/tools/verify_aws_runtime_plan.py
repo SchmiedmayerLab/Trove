@@ -2070,8 +2070,12 @@ def reopening_evidence(plan, directory, binding, environment, *, cluster_data_di
     if planned["recovery_policy"]["value"]["mode"] != "disposable":
         if generation is None:
             raise ValueError("Reopening requires a named archive generation.")
-        recovery_inventory.require_empty_archives(environment, applied_backup_bucket(current, outputs, environment),
-                                                  binding["identity"]["account"], generation)
+        try:
+            recovery_inventory.require_empty_archives(environment, applied_backup_bucket(current, outputs, environment),
+                                                      binding["identity"]["account"], generation)
+        except recovery_inventory.Unanswered as error:
+            # Only the message of a plain ValueError is shown.
+            raise ValueError(str(error)) from None
     cluster = directory.parent / "aws-cluster"
     cluster_env = peer_environment(cluster_data_dir)
     cluster_backend = backend_binding(cluster, binding["identity"], environment, env=cluster_env)
