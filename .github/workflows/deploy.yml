@@ -19,6 +19,11 @@ on:
         required: false
         type: string
         default: ''
+      skip-earlier:
+        description: End without deploying, instead of failing, when a later commit is already deployed.
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -65,12 +70,12 @@ jobs:
         env:
           SOURCE_REVISION: ${{ inputs.revision || github.sha }}
           TROVE_HOSTNAME: ${{ vars.TROVE_HOSTNAME }}
-          # Pushes run in parallel; one whose newer successor deployed first is skipped. A manual
-          # run for an earlier commit fails and names the operator step instead.
-          PUSH_EVENT: ${{ github.event_name == 'push' }}
+          # Pushes to main run in parallel; one whose newer successor deployed first is skipped. A manual
+          # run or a release for an earlier commit fails and names the operator step instead.
+          SKIP_EARLIER: ${{ inputs.skip-earlier }}
         run: |
           skip=()
-          if [[ "$PUSH_EVENT" == true ]]; then skip=(--skip-earlier); fi
+          if [[ "$SKIP_EARLIER" == true ]]; then skip=(--skip-earlier); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
             --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${skip[@]}"

@@ -116,7 +116,7 @@ approval also covers what that deployment applies. Approval must arrive before t
 vulnerability database's next update recorded in the scan results, or verification
 fails and the run must be repeated. Re-running only the failed jobs of a run also
 fails verification, because the archives are bound to the run attempt that built
-them. Development candidates are not release evidence.
+them. A development candidate of a commit outside `main` cannot become a release.
 
 The environment must exist with required reviewers and a deployment branch policy
 that admits protected branches or names specific branch patterns, not only `*`,
@@ -135,6 +135,31 @@ function with the recorded commit and digests, waits until the instance serves t
 commit and runs a smoke check. It stops for an earlier commit, a schema change or an
 instance that does not report its revision. `TroveInfrastructure/AWS.md` describes it
 under Automatic Deployment.
+
+## Releases
+
+A release promotes a published candidate and builds nothing.
+A signed annotated tag such as `1.2.0` or `1.2.0-beta.1` on a `main` commit starts the Release workflow (`.github/workflows/release.yml`).
+Prereleases and versions below 1.0.0 deploy to `staging`, all other versions to `production`.
+
+The workflow takes the newest Build and Test run on `main` that published a candidate of the tagged commit and in which every component ran.
+A push runs only the components that it changes, so a release usually needs a manual run on `main` with `publish` set while the commit is its head.
+It checks that:
+
+- the tag is annotated, names the version, is on the commit and has a signature that GitHub verified,
+- the candidate was built from the unchanged commit, and its publication was approved,
+- every image has a digest, SBOM, provenance and vulnerability inventory without findings on AMD64 and ARM64, also when read back from the registry,
+- the dependency inventory covers the lockfiles of the commit and has no findings,
+- the target environment requires reviewers and admits the tag.
+
+The GitHub release holds `release-evidence.json` with these results, the dependency graph, the build inputs, the contract and schema versions, the completed checks and the boundaries of the recovery evidence, and `release-inventories.tar.gz` with the SBOMs and inventories.
+The Deploy workflow then deploys the unchanged candidate record after the approval in the target environment.
+A stable release also deploys the documentation of its tag.
+The evidence of a candidate is kept for 90 days, so a release needs a candidate that is not older.
+
+A manual run of the workflow is a dry run.
+It takes an unused version, a target environment and a commit on `main`, runs the same verification and keeps the evidence as the artifact `Trove-Release-Evidence`.
+It creates no tag, release, image or deployment. A dry run can also name `dev` as its target.
 
 ## Local Development and Deployment
 

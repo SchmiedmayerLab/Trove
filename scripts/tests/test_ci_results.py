@@ -214,6 +214,7 @@ class CIResultTests(unittest.TestCase):
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
         self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
         self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}",
+                                          "skip-earlier": "${{ github.event_name == 'push' }}",
                                           "evidence-artifact-id": "${{ needs.publish-images.outputs.evidence-artifact-id }}"})
         self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
 
@@ -230,7 +231,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(guard["env"], {"EVIDENCE_ARTIFACT_ID": "${{ inputs.evidence-artifact-id }}"})
         self.assertIn('=~ ^[0-9]+$ ]]', guard["run"])
         plan = next(step for step in steps if step.get("id") == "plan")
-        self.assertEqual(plan["env"]["PUSH_EVENT"], "${{ github.event_name == 'push' }}")
+        self.assertEqual(plan["env"]["SKIP_EARLIER"], "${{ inputs.skip-earlier }}")
         self.assertIn("skip=(--skip-earlier)", plan["run"])
         self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
         self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")

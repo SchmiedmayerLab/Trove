@@ -1641,6 +1641,7 @@ Access Argo CD through a port forward to the `argocd-server` Service in the `arg
 The [Deploy workflow](../.github/workflows/deploy.yml) deploys a published candidate to an environment.
 [Build and Test](../.github/workflows/build-and-test.yml) runs it for `dev` after Publish Verified Images on every push to `main`, and on a manual run with `revision`, `publish` and `deploy` set, which deploys a feature-branch commit.
 The workflow runs on a GitHub-hosted runner in the GitHub environment of the same name and never contacts the Kubernetes API.
+The [Release workflow](../.github/workflows/release.yml) runs it for `staging` or `production` with the candidate of a release tag.
 It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
 
 ### Deployment Function
@@ -1683,9 +1684,9 @@ The first stage of the [budget controls](#budget-controls) sets the function's r
 
 A deployment runs these steps:
 
-1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
+1. Read `candidate.json` from the evidence that the run uploaded, by its artifact ID, and require its commit to be the run's commit. A release run uploads the unchanged evidence of the candidate that it promotes.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
-3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
+3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
