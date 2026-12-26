@@ -13,6 +13,7 @@ path = [
     "TroveServer/Tests/TroveServerTests/Resources/HealthKitComponentEvents/**",
     "docs/images/**/*.png",
     "documentation/requirements.txt",
+    "TroveInfrastructure/evidence/*.json",
     "TroveInfrastructure/tools/requirements.txt",
     "TroveInfrastructure/tools/tests/fixtures/*.json",
     "TroveInfrastructure/validator/snapshot/**/SHA256SUMS",

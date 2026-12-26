@@ -23,6 +23,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_aws_certificate  # noqa: E402
 import recover_aws_environment  # noqa: E402
+import set_aws_revision  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -825,6 +826,32 @@ class DeploymentContractTests(unittest.TestCase):
                         "initContainers": [{"image": "busybox@sha256:" + "0" * 64}]}}
         self.assertEqual(undigested_images([pod, {"imageName": "postgres:18"}, {"reference": "registry/name"}]),
                          ["ghcr.io/schmiedmayerlab/trove-server:main", "postgres:18", "registry/name"])
+
+    def test_staging_and_production_sites_reference_images_only_by_digest(self):
+        for environment, hostname in (("staging", "staging.trove.example.net"), ("production", "trove.example.net")):
+            values = {name: value.replace("trove-test", f"trove-{environment}") for name, value in SITE_VALUES.items()}
+            values.update(infrastructure_overlay="aws", apps_overlay="aws", hostname=hostname, cluster_name=f"trove-{environment}",
+                          certificate_environment=environment,
+                          default_tags=json.dumps({"Environment": environment, "Project": "Trove"}))
+            annotations = deployment_annotations()
+            root, _, children = render_site(values, annotations)
+            with self.subTest(environment=environment):
+                self.assertEqual(set(children), {"infrastructure", "apps"})
+                for documents in (root, *children.values()):
+                    self.assertEqual(undigested_images(documents), [])
+                self.assertEqual(named(children["apps"], "ConfigMap", "trove-server-config")["data"]["KEYCLOAK_URL"],
+                                 f"https://{hostname}/auth")
+                rendered = json.dumps(children)
+                for name, repository in set_aws_revision.CANDIDATE.items():
+                    self.assertIn(f"{repository[1]}@{annotations[f'troveplatform.org/{name}-digest']}", rendered)
+        # An overlay that selects an image by tag is found in the same rendering.
+        with tempfile.TemporaryDirectory() as directory:
+            overlay = copy_tree(directory) / "apps/aws"
+            kustomization = yaml.safe_load((overlay / "kustomization.yaml").read_text())
+            kustomization["images"] = [{"name": image["name"], "newTag": "main"} for image in kustomization["images"]]
+            (overlay / "kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+            self.assertEqual(set(undigested_images(render(overlay))),
+                             {f"{repository}:main" for _, repository in set_aws_revision.CANDIDATE.values()})
 
     def test_aws_validator_and_extractor_keep_the_compose_restrictions(self):
         apps, infrastructure = self.rendered["apps", "aws"], self.rendered["infrastructure", "aws"]

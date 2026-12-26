@@ -214,6 +214,7 @@ class CIResultTests(unittest.TestCase):
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
         self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
         self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}",
+                                          "skip-earlier": "${{ github.event_name == 'push' }}",
                                           "evidence-artifact-id": "${{ needs.publish-images.outputs.evidence-artifact-id }}"})
         self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
 
@@ -230,9 +231,17 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(guard["env"], {"EVIDENCE_ARTIFACT_ID": "${{ inputs.evidence-artifact-id }}"})
         self.assertIn('=~ ^[0-9]+$ ]]', guard["run"])
         plan = next(step for step in steps if step.get("id") == "plan")
-        self.assertEqual(plan["env"]["PUSH_EVENT"], "${{ github.event_name == 'push' }}")
-        self.assertIn("skip=(--skip-earlier)", plan["run"])
+        self.assertEqual(plan["env"]["SKIP_EARLIER"], "${{ inputs.skip-earlier }}")
+        self.assertIn("options+=(--skip-earlier)", plan["run"])
+        self.assertEqual(plan["env"]["RELEASE"], "${{ inputs.tag-object != '' }}")
+        self.assertIn('if [[ "$RELEASE" == true ]]; then options+=(--redeploy); fi', plan["run"])
         self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
+        # Nothing runs between the comparison of the release tag and the deployment.
+        invoke = next(step for step in steps if "deploy_candidate.py invoke" in step.get("run", ""))
+        tag = steps[steps.index(invoke) - 1]
+        self.assertEqual(tag["if"], "inputs.tag-object != ''")
+        self.assertEqual(tag["env"]["TAG_OBJECT"], "${{ inputs.tag-object }}")
+        self.assertIn('"$current" != "$TAG_OBJECT"', tag["run"])
         self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
         self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))

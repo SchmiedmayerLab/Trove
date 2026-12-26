@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trove deployment evidence record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "environment",
+    "entries"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "environment": {
+      "enum": [
+        "dev",
+        "staging",
+        "production"
+      ]
+    },
+    "entries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "release",
+        "configuration",
+        "region",
+        "storageTopology",
+        "runtimeRoles",
+        "providerRoutes",
+        "backupPolicy",
+        "auditRetention",
+        "restoreTest",
+        "ingestionRateLimit",
+        "queueAgeLimit",
+        "artifactBytesLimit",
+        "exportConcurrencyLimit",
+        "recoveryPointObjective",
+        "recoveryTimeObjective",
+        "accessRevocationDelay",
+        "dataPolicy",
+        "institutionalApproval",
+        "schemaChangePolicyOwner",
+        "operator",
+        "approvals",
+        "decision",
+        "pilotReport",
+        "reviewDate"
+      ],
+      "properties": {
+        "release": {
+          "description": "Commit, candidate run and attempt, the four image references by digest and the validator identity",
+          "$ref": "#/$defs/entry"
+        },
+        "configuration": {
+          "description": "SHA-256 digests of the reviewed site configuration, by purpose",
+          "$ref": "#/$defs/entry"
+        },
+        "region": {
+          "description": "Processing region",
+          "$ref": "#/$defs/entry"
+        },
+        "storageTopology": {
+          "description": "Each database, bucket and secret store with its configuration",
+          "$ref": "#/$defs/entry"
+        },
+        "runtimeRoles": {
+          "description": "Each runtime role by purpose and the workload that uses it",
+          "$ref": "#/$defs/entry"
+        },
+        "providerRoutes": {
+          "description": "Each route to the load balancer, the provider endpoints and the Kubernetes API",
+          "$ref": "#/$defs/entry"
+        },
+        "backupPolicy": {
+          "description": "Backup schedule and retention of each store",
+          "$ref": "#/$defs/entry"
+        },
+        "auditRetention": {
+          "description": "Retention of the audit records",
+          "$ref": "#/$defs/entry"
+        },
+        "restoreTest": {
+          "description": "Date, scope and result of the last restore",
+          "$ref": "#/$defs/entry"
+        },
+        "ingestionRateLimit": {
+          "description": "Accepted ingestion rate",
+          "$ref": "#/$defs/entry"
+        },
+        "queueAgeLimit": {
+          "description": "Longest accepted age of queued work",
+          "$ref": "#/$defs/entry"
+        },
+        "artifactBytesLimit": {
+          "description": "Largest accepted artifact",
+          "$ref": "#/$defs/entry"
+        },
+        "exportConcurrencyLimit": {
+          "description": "Concurrent exports",
+          "$ref": "#/$defs/entry"
+        },
+        "recoveryPointObjective": {
+          "description": "Longest accepted loss of changes",
+          "$ref": "#/$defs/entry"
+        },
+        "recoveryTimeObjective": {
+          "description": "Longest accepted outage of a recovery",
+          "$ref": "#/$defs/entry"
+        },
+        "accessRevocationDelay": {
+          "description": "Longest time until a revocation takes effect",
+          "$ref": "#/$defs/entry"
+        },
+        "dataPolicy": {
+          "description": "Data that the environment may hold",
+          "$ref": "#/$defs/entry"
+        },
+        "institutionalApproval": {
+          "description": "Institutional approval for that data",
+          "$ref": "#/$defs/entry"
+        },
+        "schemaChangePolicyOwner": {
+          "description": "Owner of the schema change policy, by role",
+          "$ref": "#/$defs/entry"
+        },
+        "operator": {
+          "description": "Operator, by role",
+          "$ref": "#/$defs/entry"
+        },
+        "approvals": {
+          "description": "State of GitHub's approvals by environment",
+          "$ref": "#/$defs/entry"
+        },
+        "decision": {
+          "description": "go or no-go",
+          "$ref": "#/$defs/entry",
+          "properties": {
+            "value": {
+              "enum": [
+                "go",
+                "no-go",
+                null
+              ]
+            }
+          }
+        },
+        "pilotReport": {
+          "description": "Reference to the pilot report",
+          "$ref": "#/$defs/entry"
+        },
+        "reviewDate": {
+          "description": "Date of the next review",
+          "$ref": "#/$defs/entry",
+          "properties": {
+            "value": {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "checkedAt",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/$defs/text"
+          },
+          "checkedAt": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "attestedBy": {
+      "$ref": "#/$defs/text"
+    },
+    "entry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value",
+            "checks"
+          ],
+          "properties": {
+            "status": {
+              "const": "verified"
+            },
+            "value": {
+              "$ref": "#/$defs/value"
+            },
+            "checks": {
+              "$ref": "#/$defs/checks"
+            }
+          },
+          "description": "Shown by the named checks; each check names the SHA-256 of its retained output"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value",
+            "attestedBy"
+          ],
+          "properties": {
+            "status": {
+              "const": "attested"
+            },
+            "value": {
+              "$ref": "#/$defs/value"
+            },
+            "attestedBy": {
+              "$ref": "#/$defs/attestedBy"
+            }
+          },
+          "description": "Stated by the named role"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "const": "planned"
+            },
+            "value": {
+              "$ref": "#/$defs/value"
+            }
+          },
+          "description": "Intended and not in effect"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "const": "unknown"
+            },
+            "value": {
+              "type": "null"
+            }
+          },
+          "description": "Not determined"
+        }
+      ]
+    }
+  }
+}

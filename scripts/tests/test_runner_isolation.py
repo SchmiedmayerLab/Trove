@@ -1,0 +1,85 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Keep credentials away from the self-hosted runners, which pull request jobs share and which keep their disks."""
+
+import json
+from pathlib import Path
+import re
+import unittest
+
+import yaml
+
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+# GitHub-hosted labels. A self-hosted runner must never carry one of them.
+HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "xcode-27"}
+
+
+def jobs():
+    """Every job with the permissions that apply to it."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text())
+        for name, job in workflow["jobs"].items():
+            yield f"{path.name}: {name}", job, job.get("permissions", workflow.get("permissions"))
+
+
+def runners(job: dict) -> set[str]:
+    """The labels a job can run on, or none for a called workflow of this repository, whose own jobs are checked."""
+    if str(job.get("uses", "")).startswith("./"):
+        return set()
+    inputs = job.get("with", {})
+    value = job.get("runs-on") or inputs.get("runsonlabels") or inputs.get("runs_on_labels") or "default"
+    if value == "${{ matrix.runner }}":
+        return {entry["runner"] for entry in job["strategy"]["matrix"]["include"]}
+    lists = re.findall(r'\["[^\]]*"\]', value)
+    return {label for item in lists for label in json.loads(item)} if lists else {value}
+
+
+def credentials(job: dict, permissions: object) -> list[str]:
+    """What a job could leak or misuse: an environment, a repository secret or a token that can write."""
+    found = [f"{scope}: write" for scope, access in permissions.items() if access == "write"] if isinstance(permissions, dict) else ["permissions"]
+    found += ["environment"] if "environment" in job else []
+    # The token of the run is read-only unless the permissions above say otherwise.
+    found += [secret for secret in re.findall(r"secrets\.(\w+)", json.dumps(job)) if secret != "GITHUB_TOKEN"]
+    return found + (["secrets"] if "secrets" in job else [])
+
+
+class RunnerIsolationTests(unittest.TestCase):
+    def test_jobs_with_credentials_run_on_ephemeral_hosted_runners(self) -> None:
+        checked = []
+        for name, job, permissions in jobs():
+            if credentials(job, permissions):
+                with self.subTest(job=name):
+                    self.assertLessEqual(runners(job), HOSTED)
+                checked.append(name)
+        for name in ("publish-images.yml: publish", "timescaledb-extension.yml: publish", "deploy.yml: deploy", "release.yml: publish",
+                     "documentation.yml: deploy", "wolfi-runtime-refresh.yml: refresh", "build-and-test.yml: coverage"):
+            self.assertIn(name, checked)
+
+    def test_self_hosted_jobs_hold_only_a_read_only_token(self) -> None:
+        checked = {}
+        for name, job, permissions in jobs():
+            if runners(job) <= HOSTED:
+                continue
+            checked[name] = job
+            with self.subTest(job=name):
+                self.assertEqual(credentials(job, permissions), [])
+                for step in job.get("steps", []):
+                    if step.get("uses", "").startswith("actions/checkout@"):
+                        self.assertIs(step["with"]["persist-credentials"], False)
+        self.assertEqual(set(checked), {f"build-and-test.yml: {name}" for name in ("api-macos", "ios", "ios-ui", "native-line-coverage")})
+
+    def test_jobs_behind_an_environment_restore_no_cache(self) -> None:
+        # Jobs of other commits write the caches of the default branch.
+        for name, job, _ in jobs():
+            if "environment" in job:
+                with self.subTest(job=name):
+                    for step in job["steps"]:
+                        self.assertNotIn("actions/cache", step.get("uses", ""))
+                        self.assertNotIn("cache", step.get("with", {}))
+
+
+if __name__ == "__main__":
+    unittest.main()

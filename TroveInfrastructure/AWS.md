@@ -555,9 +555,11 @@ optional `github_protection` descriptor field to the agreed policy, for example:
 ```json
 {
   "reviewers": ["REVIEWER_LOGIN"],
-  "deployment_refs": [["branch", "main"], ["tag", "release-*"]]
+  "deployment_refs": [["branch", "main"]]
 }
 ```
+
+The refs of `staging` and `production` are release tags, as described under [Automatic Deployment](#automatic-deployment).
 
 With that field, use `plan github-initial-setup` followed by its own approved
 `apply github-initial-setup`. The record contains the exact reviewers, refs,
@@ -1642,7 +1644,23 @@ Access Argo CD through a port forward to the `argocd-server` Service in the `arg
 The [Deploy workflow](../.github/workflows/deploy.yml) deploys a published candidate to an environment.
 [Build and Test](../.github/workflows/build-and-test.yml) runs it for `dev` after Publish Verified Images on every push to `main`, and on a manual run with `revision`, `publish` and `deploy` set, which deploys a feature-branch commit.
 The workflow runs on a GitHub-hosted runner in the GitHub environment of the same name and never contacts the Kubernetes API.
+The [Release workflow](../.github/workflows/release.yml) runs it for `staging` or `production` with the candidate of a release tag.
 It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
+
+`staging` and `production` require reviewers and admit only release tags, which have no prefix:
+
+| Environment | Releases | Tag policies |
+| --- | --- | --- |
+| `staging` | Prereleases and versions below 1.0.0 | `0.*.*`, `1.*.*-*` |
+| `production` | Stable versions from 1.0.0 | `1.*.*` |
+
+The pattern `1.*.*` also admits prerelease tags such as `1.2.0-beta.1`; the Release workflow deploys them only to `staging`.
+A later major version needs its own policies.
+
+Protect release tags with two tag rulesets for `*.*.*`:
+
+- One restricts creation. Its bypass actors are the people who may create a release.
+- One prohibits update and deletion and has no bypass actors, so a release tag never changes.
 
 ### Deployment Function
 
@@ -1684,10 +1702,10 @@ The first stage of the [budget controls](#budget-controls) sets the function's r
 
 A deployment runs these steps:
 
-1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
+1. Read `candidate.json` from the evidence that the run uploaded, by its artifact ID, and require its commit to be the run's commit. A release run uploads the unchanged evidence of the candidate that it promotes.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
-3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
-4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
+3. If the instance serves the commit, skip to the smoke check, except for a release: another candidate of the same commit can have other digests, so a release always invokes the function. The instance reports only its commit, so the smoke check of such a release can reach the previous images while the sync runs. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
+4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once. A release first checks that its tag still names the verified object.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
@@ -2053,19 +2071,34 @@ kubectl delete pod -A -l troveplatform.org/check=network
 
 ### Evidence Record
 
-Each verification of an environment is recorded in `TroveInfrastructure/evidence/aws-ENVIRONMENT.md`, which a later verification updates; Git keeps the earlier versions.
+Each verification of an environment is recorded in `TroveInfrastructure/evidence/aws-ENVIRONMENT.json`, which a later verification updates; Git keeps the earlier versions.
+The [schema](evidence/record.schema.json) defines the entries: the release and configuration digests, region, storage, runtime roles, provider routes, backup and audit retention, restore test, limits, objectives, data policy and approvals, operator, decision, pilot report and review date.
+Each entry is marked as one of the following:
+
+| Status | Meaning |
+| --- | --- |
+| `verified` | Shown by the named checks. Each names the SHA-256 of its retained output. |
+| `attested` | Stated by the named role or service. |
+| `planned` | Intended and not in effect. |
+| `unknown` | Not determined. |
+
 The record names roles and resources by purpose, such as the server role or the backup bucket, and contains no account numbers, ARNs, IP addresses or resource IDs.
 Command logs, plans and outputs contain them, so they stay outside the repository.
-It distinguishes verified behavior, attestations, plans and unknowns, and it has these sections:
 
-| Section | Content |
-| --- | --- |
-| Release and Configuration | Commit, candidate run and attempt, the four image references with digests, validator identity, overlays and identity provider, Kubernetes version and nodes, region, date of the verification, operator by role, and review date. |
-| Stores and Retention | Each database, bucket and secret store with its configuration and retention. |
-| Runtime Roles | Each role by purpose, the service account that uses it, and what showed that it works. |
-| Provider Routes | Each route to the load balancer, the interface endpoints and the Kubernetes API, and what verified it. |
-| Verified Behavior | Each check of this section with its result. |
-| Limits and Unknowns | Checks not done and why, and observed limits. |
+[`record_deployment_evidence.py`](tools/record_deployment_evidence.py) writes the record from the published candidate, the results of the checks, GitHub's approvals of the publication and deployment runs and the digests of the reviewed configuration files.
+The remaining entries come from a file that names the checks or the role behind each value.
+The command refuses a value whose check did not pass and any record with an identifier listed above.
+From `TroveInfrastructure`:
+
+```bash
+gh api repos/SchmiedmayerLab/Trove/actions/runs/RUN/approvals > approvals.json
+python3 tools/record_deployment_evidence.py --environment "$TROVE_ENVIRONMENT" --candidate candidate.json \
+  --release-check CHECK --approvals approvals.json --checks index.tsv \
+  --configuration "site configuration=SITE_FILE" --entries entries.json \
+  --output "evidence/aws-$TROVE_ENVIRONMENT.json"
+```
+
+`python3 tools/record_deployment_evidence.py --help` describes the format of each input.
 
 ## Cost Estimate
 
