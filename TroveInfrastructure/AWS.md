@@ -2045,19 +2045,34 @@ kubectl delete pod -A -l troveplatform.org/check=network
 
 ### Evidence Record
 
-Each verification of an environment is recorded in `TroveInfrastructure/evidence/aws-ENVIRONMENT.md`, which a later verification updates; Git keeps the earlier versions.
+Each verification of an environment is recorded in `TroveInfrastructure/evidence/aws-ENVIRONMENT.json`, which a later verification updates; Git keeps the earlier versions.
+The [schema](evidence/record.schema.json) defines the entries: the release and configuration digests, region, storage, runtime roles, provider routes, backup and audit retention, restore test, limits, objectives, data policy and approvals, operator, decision, pilot report and review date.
+Each entry is marked as one of the following:
+
+| Status | Meaning |
+| --- | --- |
+| `verified` | Shown by the named checks. Each names the SHA-256 of its retained output. |
+| `attested` | Stated by the named role or service. |
+| `planned` | Intended and not in effect. |
+| `unknown` | Not determined. |
+
 The record names roles and resources by purpose, such as the server role or the backup bucket, and contains no account numbers, ARNs, IP addresses or resource IDs.
 Command logs, plans and outputs contain them, so they stay outside the repository.
-It distinguishes verified behavior, attestations, plans and unknowns, and it has these sections:
 
-| Section | Content |
-| --- | --- |
-| Release and Configuration | Commit, candidate run and attempt, the four image references with digests, validator identity, overlays and identity provider, Kubernetes version and nodes, region, date of the verification, operator by role, and review date. |
-| Stores and Retention | Each database, bucket and secret store with its configuration and retention. |
-| Runtime Roles | Each role by purpose, the service account that uses it, and what showed that it works. |
-| Provider Routes | Each route to the load balancer, the interface endpoints and the Kubernetes API, and what verified it. |
-| Verified Behavior | Each check of this section with its result. |
-| Limits and Unknowns | Checks not done and why, and observed limits. |
+[`record_deployment_evidence.py`](tools/record_deployment_evidence.py) writes the record from the published candidate, the results of the checks, GitHub's approvals of the publication and deployment runs and the digests of the reviewed configuration files.
+The remaining entries come from a file that names the checks or the role behind each value.
+The command refuses a value whose check did not pass and any record with an identifier listed above.
+From `TroveInfrastructure`:
+
+```bash
+gh api repos/SchmiedmayerLab/Trove/actions/runs/RUN/approvals > approvals.json
+python3 tools/record_deployment_evidence.py --environment "$TROVE_ENVIRONMENT" --candidate candidate.json \
+  --release-check CHECK --approvals approvals.json --checks index.tsv \
+  --configuration "site configuration=SITE_FILE" --entries entries.json \
+  --output "evidence/aws-$TROVE_ENVIRONMENT.json"
+```
+
+`python3 tools/record_deployment_evidence.py --help` describes the format of each input.
 
 ## Cost Estimate
 
