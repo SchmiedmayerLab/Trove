@@ -540,6 +540,27 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(api_rules, [{"to": [{"ipBlock": {"cidr": "192.0.2.1/32"}}],
                                              "ports": [{"protocol": "TCP", "port": 6443}]}])
 
+    def test_aws_admits_the_kubernetes_api_by_its_service_for_three_workloads(self):
+        documents = self.rendered["infrastructure", "aws"]
+        policy = named(documents, "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual(policy["metadata"]["namespace"], "trove")
+        # One egress rule for one Service, without an address, a port or a second destination.
+        self.assertEqual(policy["spec"], {
+            "tier": "default",
+            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-certificate-publisher'",
+            "types": ["Egress"],
+            "egress": [{"action": "Allow", "destination": {"services": {"name": "kubernetes", "namespace": "default"}}}],
+        })
+        # Calico reads the policy only from the API group that its operator uses.
+        operator = named(self.rendered["argocd-apps", "aws"], "Application", "calico")["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(operator["tigeraOperator"]["env"], [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
+        self.assertEqual(policy["apiVersion"], "crd.projectcalico.org/v1")
+        self.assertIs(operator["apiServer"]["enabled"], False)
+        for environment in ("aws", "dev", "prod"):
+            groups = {(item["apiVersion"], item["metadata"]["name"]) for item in self.rendered["infrastructure", environment]
+                      if item["kind"] == "NetworkPolicy" and item["apiVersion"] != "networking.k8s.io/v1"}
+            self.assertEqual(groups, {(policy["apiVersion"], policy["metadata"]["name"])} if environment == "aws" else set())
+
     def test_local_and_ci_object_stores_bound_collection_slots_and_disable_telemetry(self):
         storage = named(self.rendered["infrastructure", "dev"], "StatefulSet", "seaweedfs")
         arguments = storage["spec"]["template"]["spec"]["containers"][0]["args"]
@@ -2092,8 +2113,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         for environment, names in expected.items():
             with self.subTest(environment=environment):
+                # The Calico policy for the Kubernetes API has its own test.
                 policies = [document for document in self.rendered["infrastructure", environment]
-                            if document["kind"] == "NetworkPolicy"]
+                            if document["kind"] == "NetworkPolicy" and document["apiVersion"] == "networking.k8s.io/v1"]
                 egress = {policy["metadata"]["name"]: policy["spec"] for policy in policies
                           if "Egress" in policy["spec"]["policyTypes"] and selects(policy["spec"]["podSelector"], cleanup)}
                 self.assertEqual(set(egress) - {"default-deny-egress"}, names)

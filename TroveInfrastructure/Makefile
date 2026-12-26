@@ -114,11 +114,14 @@ validate: ## Validate all Kustomize overlays build cleanly
 
 lint: ## Run kubeconform schema validation (with CRD schemas) on all overlays
 	@failed=0; \
+	schemas=$$(mktemp -d); \
+	python3 tools/prepare-manifest-schemas.py "$$schemas" || exit 1; \
 	for overlay in $(OVERLAYS); do \
 		echo "Validating $$overlay..."; \
 		kubectl kustomize $$overlay | kubeconform \
 			-strict -summary -output text \
 			-schema-location default \
+			-schema-location "$$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
 			-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
 			-skip CustomResourceDefinition || failed=1; \
 	done; \

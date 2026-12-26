@@ -20,27 +20,30 @@ SPEC.loader.exec_module(SCHEMAS)
 
 
 class ManifestSchemaTests(unittest.TestCase):
-    def test_uses_only_the_served_v1_cluster_store_schema(self) -> None:
+    def test_uses_only_the_served_v1_schema_of_each_source(self) -> None:
         schema = {"type": "object", "properties": {"spec": {"type": "object"}}}
-        document = {
-            "kind": "CustomResourceDefinition",
-            "spec": {
-                "group": "external-secrets.io",
-                "names": {"kind": "ClusterSecretStore"},
-                "versions": [{"name": "v1", "served": True, "schema": {"openAPIV3Schema": schema}}],
-            },
-        }
-        self.assertEqual(SCHEMAS.cluster_store_schema(yaml.safe_dump_all([None, document])), schema)
-        for name, served in (("v1beta1", True), ("v1", False)):
-            with self.subTest(name=name, served=served):
-                document["spec"]["versions"][0].update(name=name, served=served)
-                with self.assertRaises(ValueError):
-                    SCHEMAS.cluster_store_schema(yaml.safe_dump(document))
+        for _, group, kind, _ in SCHEMAS.SOURCES:
+            document = {
+                "kind": "CustomResourceDefinition",
+                "spec": {
+                    "group": group,
+                    "names": {"kind": kind},
+                    "versions": [{"name": "v1", "served": True, "schema": {"openAPIV3Schema": schema}}],
+                },
+            }
+            self.assertEqual(SCHEMAS.served_schema(yaml.safe_dump_all([None, document]), group, kind), schema)
+            with self.subTest(kind=kind, group="other"), self.assertRaises(ValueError):
+                SCHEMAS.served_schema(yaml.safe_dump(document), "other.example.org", kind)
+            for name, served in (("v1beta1", True), ("v1", False)):
+                with self.subTest(kind=kind, name=name, served=served):
+                    document["spec"]["versions"][0].update(name=name, served=served)
+                    with self.assertRaises(ValueError):
+                        SCHEMAS.served_schema(yaml.safe_dump(document), group, kind)
 
     def test_missing_or_invalid_schema_fails(self) -> None:
         for bundle in ("", "null", "kind: ConfigMap", "- scalar"):
             with self.subTest(bundle=bundle), self.assertRaises(ValueError):
-                SCHEMAS.cluster_store_schema(bundle)
+                SCHEMAS.served_schema(bundle, "external-secrets.io", "ClusterSecretStore")
 
 
 if __name__ == "__main__":

@@ -122,7 +122,9 @@ def run(command: list[str], *, content: str | None = None, timeout: int = 120) -
 
 def rendered_policies() -> list[dict]:
     documents = yaml.safe_load_all(run(["kubectl", "kustomize", str(ROOT / "infrastructure/aws")]))
-    policies = [document for document in documents if document["kind"] == "NetworkPolicy"]
+    # The disposable cluster has no Calico, so the Calico policy for the Kubernetes API is not exercised here.
+    policies = [document for document in documents
+                if (document["apiVersion"], document["kind"]) == ("networking.k8s.io/v1", "NetworkPolicy")]
     names = [policy["metadata"]["name"] for policy in policies]
     if len(names) != len(set(names)) or not {"default-deny-ingress", "default-deny-egress"}.issubset(names):
         raise ValueError("Policy set is missing default denies or has duplicate names")

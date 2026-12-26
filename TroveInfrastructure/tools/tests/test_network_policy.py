@@ -30,12 +30,17 @@ class NetworkPolicyVerificationTests(unittest.TestCase):
         self.assertTrue(any(network_policy.ROLES[0].worker != role.worker for role in network_policy.ROLES))
 
     def test_rendering_rejects_missing_denies_duplicate_names_and_foreign_namespaces(self):
-        policies = [{"kind": "NetworkPolicy", "metadata": {"name": name, "namespace": "trove"}}
+        api = {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy"}
+        policies = [api | {"metadata": {"name": name, "namespace": "trove"}}
                     for name in ("default-deny-ingress", "default-deny-egress")]
         with patch.object(network_policy, "run", return_value="\n---\n".join(json.dumps(item) for item in policies)):
             self.assertEqual(network_policy.rendered_policies(), policies)
+        calico = {"apiVersion": "crd.projectcalico.org/v1", "kind": "NetworkPolicy",
+                  "metadata": {"name": "allow-kubernetes-api-egress", "namespace": "trove"}}
+        with patch.object(network_policy, "run", return_value="\n---\n".join(json.dumps(item) for item in [*policies, calico])):
+            self.assertEqual(network_policy.rendered_policies(), policies)
         invalid_sets = [policies[:1], policies + policies[:1],
-                        [policies[0], {"kind": "NetworkPolicy", "metadata": {
+                        [policies[0], api | {"metadata": {
                             "name": "default-deny-egress", "namespace": "other"}}]]
         for documents in invalid_sets:
             with self.subTest(documents=documents), \
