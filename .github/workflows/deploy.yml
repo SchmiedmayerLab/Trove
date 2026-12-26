@@ -25,7 +25,7 @@ on:
         type: boolean
         default: false
       tag-object:
-        description: Object ID of the verified release tag. A run on a tag deploys only while the tag still names this object.
+        description: Object ID of the verified release tag, set for a release. The release deploys only while its tag still names this object.
         required: false
         type: string
         default: ''
@@ -79,7 +79,7 @@ jobs:
           # run or a release for an earlier commit fails and names the operator step instead.
           SKIP_EARLIER: ${{ inputs.skip-earlier }}
           # The instance reports only its commit, which another candidate with other digests can share.
-          RELEASE: ${{ github.ref_type == 'tag' }}
+          RELEASE: ${{ inputs.tag-object != '' }}
         run: |
           options=()
           if [[ "$SKIP_EARLIER" == true ]]; then options+=(--skip-earlier); fi
@@ -110,7 +110,7 @@ jobs:
           mask-aws-account-id: true
       - name: Require the verified release tag
         # The approval can take days, so the tag is read again right before the deployment.
-        if: github.ref_type == 'tag'
+        if: inputs.tag-object != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_OBJECT: ${{ inputs.tag-object }}
