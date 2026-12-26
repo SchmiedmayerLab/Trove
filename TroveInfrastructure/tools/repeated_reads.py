@@ -28,7 +28,9 @@ AWS_READS = {
 # The global options that the callers pass before the command, with whether a value follows.
 OPTIONS = {"aws": {"--region": True, "--output": True, "--no-cli-pager": False, "--no-cli-auto-prompt": False, "--no-paginate": False},
            "kubectl": {"--kubeconfig": True}}
-# How kubectl reports that its request timed out. A timeout that the API server reports starts with "Error from server".
+# An answer of the API server, also in a command that reads several objects. It is never repeated.
+SERVER_ANSWER = re.compile(rb"^(?:Error from server|error: You must be logged in to the server)", re.MULTILINE)
+# How kubectl reports that its request timed out.
 KUBECTL_TIMEOUT = re.compile(rb"^Unable to connect to the server: .*(?:Client\.Timeout |i/o timeout|TLS handshake timeout)", re.MULTILINE)
 
 
@@ -44,17 +46,19 @@ def read_name(command):
         del rest[:2 if options.get(rest[0]) else 1]
     if program == "aws" and len(rest) > 1 and rest[1] in AWS_READS.get(rest[0], ()):
         return f"aws {rest[0]} {rest[1]}"
-    if program == "kubectl" and rest[:1] == ["get"]:
-        return "kubectl get"
+    if program == "kubectl" and (rest[:1] == ["get"] or rest[:1] == ["logs"] and not any(
+            option == "-f" or option.startswith("--follow") for option in rest)):
+        return f"kubectl {rest[0]}"
     return None
 
 
 def timed_out(command, result):
-    """Whether kubectl ended because of its own time limit."""
+    """Whether kubectl ended because of its own time limit, without any answer of the API server."""
     if command[0] != "kubectl" or result.returncode == 0:
         return False
     error = result.stderr or b""
-    return KUBECTL_TIMEOUT.search(error.encode() if isinstance(error, str) else error) is not None
+    error = error.encode() if isinstance(error, str) else error
+    return KUBECTL_TIMEOUT.search(error) is not None and SERVER_ANSWER.search(error) is None
 
 
 def repeat(command, call):

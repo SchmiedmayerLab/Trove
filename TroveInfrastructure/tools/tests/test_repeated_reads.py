@@ -37,6 +37,8 @@ class RepeatedReadTests(unittest.TestCase):
                 ((*AWS, "cognito-identity", "get-id"), None), ((*AWS, "s3api", "get-object"), None),
                 (("aws", "s3", "rm", "s3://bucket"), None), (("aws", "ec2", "wait", "volume-available"), None),
                 (("aws", "--unknown", "sts", "get-caller-identity"), None), (("aws",), None), (("aws", "sts"), None),
+                (("kubectl", "--kubeconfig", "path", "logs", "job/name", "--tail=300"), "kubectl logs"),
+                (("kubectl", "logs", "job/name", "--follow"), None), (("kubectl", "logs", "-f", "job/name"), None),
                 (("kubectl", "patch", "secret", "get"), None), (("kubectl", "--kubeconfig", "get", "delete", "pod"), None),
                 (("kubectl", "exec", "pod", "--", "get"), None), (("kubectl", "--unknown", "get"), None), (("kubectl",), None),
                 (("gh", "sts", "get-caller-identity"), None), ((sys.executable, "get"), None)):
@@ -62,6 +64,8 @@ class RepeatedReadTests(unittest.TestCase):
                 (failed + "dial tcp 192.0.2.1:443: i/o timeout", 3), (failed + "net/http: TLS handshake timeout", 3),
                 (failed + "x509: certificate signed by unknown authority", 1),
                 ("The connection to the server 127.0.0.1:8443 was refused", 1),
+                ("Error from server (Forbidden): no\n" + failed + "net/http: TLS handshake timeout", 1),
+                (failed + "net/http: TLS handshake timeout\nerror: You must be logged in to the server (Unauthorized)", 1),
                 ("Error from server (Forbidden): i/o timeout", 1), ("Error from server (Timeout): i/o timeout", 1), ("", 1)):
             for text in (error, error.encode()):
                 with self.subTest(text=text), patch("subprocess.run", side_effect=[ended(1, stderr=text)] * 2 + [ended()]) as run:

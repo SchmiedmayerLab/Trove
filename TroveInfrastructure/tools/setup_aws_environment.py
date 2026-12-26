@@ -115,6 +115,10 @@ class Settling(Stop):
     code = 75
 
 
+class Conflict(Settling):
+    """The API server refused a change, because the object changed after it was read."""
+
+
 class Publishing(Settling):
     """The scheduled certificate publisher runs. This refusal is also observed again before an apply."""
     code = 76
@@ -140,6 +144,16 @@ def refusals(diagnostic):
         return []
     marked = [line.removeprefix(REFUSED) for line in lines if line.startswith((REFUSED, PLAN_REJECTED))]
     return marked + [found[0] for line in lines if (found := REVISION_REFUSED.match(line))]
+
+
+def cluster_reason(diagnostic):
+    """Why kubectl or the operator wrapper failed. Only an answer of the API server, a failed connection and the fixed
+    texts of the wrapper are shown. Other output can repeat what was sent."""
+    import check_aws_environment_runtime as observer
+    lines = observer.redacted_lines((diagnostic or b"").decode(errors="replace"))
+    return next((line for line in reversed(lines) if line.startswith((
+        "Error from server", "error: You must be logged in to the server", "Unable to connect to the server",
+        "The connection to the server", "The provisioning role could not be assumed.", "The Keychain holds no "))), "")
 
 
 def without_traceback(diagnostic):
@@ -647,11 +661,9 @@ class Commands:
             message = f"{name} failed (exit {result.returncode})."
             if args[0] == "kubectl":
                 # A lost connection. The AWS CLI repeats its requests itself.
-                # Only an answer of the API server or a failed connection is shown. Other output can repeat what was sent.
-                import check_aws_environment_runtime as observer
-                reasons = [line for line in observer.redacted_lines((result.stderr or b"").decode(errors="replace"))
-                           if line.startswith(("Error from server", "Unable to connect to the server", "The connection to the server"))]
-                raise Settling(" ".join([message, *reasons[-1:]]))
+                reason = cluster_reason(result.stderr)
+                kind = Conflict if reason.startswith("Error from server (Conflict)") else Settling
+                raise kind(f"{message} {reason}".strip())
             # Only our own tools mark a reason that is safe to show. The output of any other program stays hidden.
             reasons = refusals(result.stderr) if args[0] == sys.executable else []
             raise CommandFailed(" ".join([message, *reasons]), result.returncode, result.stderr)
@@ -2770,8 +2782,8 @@ class Setup:
                 try:
                     self.c.run(*kubectl, "patch", "application", name, "--namespace", "argocd", "--type", "merge",
                                f"--field-manager={set_aws_revision.FIELD_MANAGER}", "--patch", json.dumps(body))
-                except Settling:
-                    # The Application changed after it was read. Read it again.
+                except Conflict:
+                    # The Application changed after it was read. Read it again. Any other failure can have taken effect.
                     continue
                 print(f"Started the sync of the Application {name} again.", flush=True)
         raise Stop("A sync that Argo CD gave up could not be started again.")

@@ -44,6 +44,10 @@ class Refusal(ValueError):
     """The target or inventory could not be established safely."""
 
 
+class Unanswered(Refusal):
+    """AWS did not answer a read. The message names only the operation."""
+
+
 @dataclass(frozen=True, order=True)
 class ObjectRef:
     bucket: str
@@ -180,7 +184,7 @@ def _aws(region: str, service: str, operation: str, request: dict | None = None)
                                             stdin=subprocess.DEVNULL, capture_output=True,
                                             encoding="utf-8", timeout=120, check=False)
     except repeated_reads.Unanswered as error:
-        raise Refusal(str(error)) from None
+        raise Unanswered(str(error)) from None
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise Refusal(f"AWS {operation} could not complete") from None
     _require(result.returncode == 0, f"AWS {operation} failed")
@@ -551,6 +555,8 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
             _require(stopped() == before, "Stopped runtime or provisioning fence changed")
         return {"empty_archive_prefixes": len(names),
                 "observation_digest": "sha256:" + runtime.digest_json({"generation": generation, "archive_names": names, "evidence": before})}
+    except Unanswered:
+        raise
     except Exception:
         raise Refusal("Could not verify fresh archive targets under the stopped provisioning fence") from None
 

@@ -579,6 +579,12 @@ def site_requests(items):
             item["metadata"].get("annotations", {}).get("cert-manager.io/certificate-name") == CERTIFICATE]
 
 
+# How kubectl reports a kubeconfig that is missing or unreadable, or that names an endpoint or CA the cluster no longer has.
+OUTDATED = re.compile(rb"^(?:error: (?:stat |error loading config file |no configuration has been provided)|"
+                      rb"The connection to the server .* was refused|"
+                      rb"Unable to connect to the server: .*(?:no such host|x509: |connection refused))", re.MULTILINE)
+
+
 class Reset:
     """Run the steps in order, each once, with the approvals between them."""
 
@@ -614,13 +620,9 @@ class Reset:
             result = self.read("get", f"{kind}.cert-manager.io", "--namespace", "trove", "--output", "json")
             if result.returncode == 0:
                 return read_object(result.stdout)["items"]
-            if any(line.startswith(b"Error from server (Forbidden)") for line in result.stderr.splitlines()):
-                # Another session gets the same answer.
-                break
-            if not renewed:
-                # The kubeconfig of the last session can be missing or outdated.
-                self.step("connect")
-        raise Stop(f"The {kind} of cert-manager cannot be read.")
+            if renewed or not OUTDATED.search(result.stderr):
+                raise Stop(f"The {kind} of cert-manager cannot be read. {setup.cluster_reason(result.stderr)}".strip())
+            self.step("connect")
 
     def read(self, *arguments):
         return subprocess.run([str(setup.OPERATOR), "kubectl", "--kubeconfig", str(self.p.work / "kubeconfig.json"), *arguments],

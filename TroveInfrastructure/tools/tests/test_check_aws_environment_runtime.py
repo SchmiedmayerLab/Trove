@@ -2523,7 +2523,7 @@ class CompletionTests(unittest.TestCase):
         def conflict(*args, **kwargs):
             if args[3] == "patch" and lost:
                 lost.pop()
-                raise setup.Settling("kubectl --kubeconfig failed (exit 1).")
+                raise setup.Conflict("kubectl --kubeconfig failed (exit 1). Error from server (Conflict): changed")
             return run(*args, **kwargs)
 
         with patch.object(self.operator.c, "run", side_effect=conflict), redirect_stdout(io.StringIO()):
@@ -2538,6 +2538,25 @@ class CompletionTests(unittest.TestCase):
             apps = self.fixture.objects["applications"][1]
             apps.pop("operation")
             self.operator.restart_given_up_syncs(self.fixture.config)
+        # The real runner classifies the answers. Only a conflict is followed by another patch.
+        commands, answers = setup.Commands(None), []
+
+        def real(*args, **kwargs):
+            if args[3] != "patch":
+                return run(*args, **kwargs)
+            with patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess(args, 1, b"", answers[0])) as started:
+                try:
+                    return commands.run(*args, **kwargs)
+                finally:
+                    attempts.extend(started.call_args_list)
+
+        for answer, count, reason in ((b"Error from server (Conflict): changed", 3, "could not be started again"),
+                                      (b"Error from server (Forbidden): no", 1, "Forbidden"),
+                                      (b"Unable to connect to the server: net/http: TLS handshake timeout", 1, "TLS handshake timeout")):
+            attempts, answers[:] = [], [answer]
+            with self.subTest(answer=answer), patch.object(self.operator.c, "run", side_effect=real), self.assertRaisesRegex(setup.Stop, reason):
+                self.operator.restart_given_up_syncs(self.fixture.config)
+            self.assertEqual(len(attempts), count)
 
     def test_a_cluster_stage_completes_when_the_site_settles_during_the_wait(self):
         service, = self.fixture.objects["services"]

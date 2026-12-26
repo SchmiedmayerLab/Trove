@@ -991,12 +991,33 @@ class ProcedureTests(unittest.TestCase):
         with patch.object(Run, "read", lambda *_: subprocess.CompletedProcess((), 1, b"", b"")), \
              self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
             self.attempt(deletion)
-        # Another session does not change a refusal.
-        refusal = subprocess.CompletedProcess((), 1, b"", b"Error from server (Forbidden): no\n")
-        with patch.object(Run, "read", return_value=refusal) as read, patch.object(Run, "step") as step, \
-             self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
-            self.attempt(deletion)
-        self.assertEqual((read.call_count, step.call_count), (1, 0))
+
+    def test_the_guard_starts_another_session_only_for_an_outdated_kubeconfig(self):
+        reset = procedure.Reset.__new__(procedure.Reset)
+        answer = subprocess.CompletedProcess((), 0, b'{"items": []}', b"")
+        failed = "Unable to connect to the server: "
+        for text, reason in (
+                ("Error from server (Forbidden): no", None), ("Error from server (TooManyRequests): no", None),
+                ("error: You must be logged in to the server (Unauthorized)", None), ("The provisioning role could not be assumed.", None),
+                (failed + "net/http: TLS handshake timeout", None), (failed + "context deadline exceeded", None),
+                ("hunter2", "")):
+            failure = subprocess.CompletedProcess((), 1, b"", text.encode() + b"\n")
+            with self.subTest(text=text), patch.object(reset, "read", side_effect=[failure, answer]) as read, \
+                    patch.object(reset, "step") as step, self.assertRaises(operator.Stop) as stopped:
+                reset.certificates("certificates")
+            self.assertEqual((read.call_count, step.call_count), (1, 0))
+            self.assertEqual(str(stopped.exception), f"The certificates of cert-manager cannot be read. {text if reason is None else reason}".strip())
+        for text in ("error: stat kubeconfig.json: no such file or directory", 'error: error loading config file "kubeconfig.json": yaml',
+                     "The connection to the server 127.0.0.1:8443 was refused - did you specify the right host or port?",
+                     failed + "dial tcp: lookup old.eks.amazonaws.com: no such host",
+                     failed + "tls: failed to verify certificate: x509: certificate signed by unknown authority"):
+            failure = subprocess.CompletedProcess((), 1, b"", text.encode() + b"\n")
+            with self.subTest(text=text), patch.object(reset, "step") as step:
+                with patch.object(reset, "read", side_effect=[failure, answer]):
+                    self.assertEqual(reset.certificates("certificates"), [])
+                with patch.object(reset, "read", return_value=failure) as read, self.assertRaisesRegex(operator.Stop, "cannot be read"):
+                    reset.certificates("certificates")
+            self.assertEqual((read.call_count, step.call_args_list), (2, [(("connect",),)] * 2))
 
     def test_no_parent_reports_the_traceback_of_a_child(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

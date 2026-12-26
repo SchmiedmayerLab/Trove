@@ -2920,12 +2920,14 @@ class CommandTests(unittest.TestCase):
                 self.assertRaisesRegex(operator.Settling, "^kubectl get did not answer in 3 attempts.$"):
             commands.run(*read)
         self.assertEqual(run.call_count, 3)
-        refusal = Mock(returncode=1, stdout=b"", stderr=b"Error from server (Forbidden): no\n")
-        for command, result in ((("kubectl", "patch", "application", "name"), hang), (read, refusal)):
+        refusal, conflict = (Mock(returncode=1, stdout=b"", stderr=f"Error from server ({reason}): no\n".encode()) for reason in ("Forbidden", "Conflict"))
+        patched = ("kubectl", "patch", "application", "name")
+        for command, result, kind in ((patched, hang, operator.Settling), (patched, refusal, operator.Settling),
+                                      (patched, conflict, operator.Conflict), (read, refusal, operator.Settling)):
             with self.subTest(command=command), patch.object(operator.subprocess, "run", return_value=result) as run, \
-                    self.assertRaises(operator.Settling):
+                    self.assertRaises(operator.Settling) as raised:
                 commands.run(*command)
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual((run.call_count, type(raised.exception)), (1, kind))
 
     def test_a_traceback_of_a_tool_is_not_reported(self):
         for text, shown in (("Stopped: Reason.\n", "Stopped: Reason."), ("", ""),
