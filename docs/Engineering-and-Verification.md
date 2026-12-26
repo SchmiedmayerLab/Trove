@@ -90,7 +90,7 @@ exact archives to `ghcr.io/schmiedmayerlab/trove-server`, `trove-web`,
 `trove-fhir-validator` and `trove-authoring-worker` after required verification on
 `main`. The tag `sha-<commit>-<run>-<attempt>` names the multi-architecture image,
 and the same tag with `-amd64` or `-arm64` names each platform image.
-`Trove-Published-Candidate/candidate.json` records the source commit, run, tag,
+`Trove-Published-Candidate/candidate.json` records the clean source commit and its file digest, run, tag,
 validator identity and the index and platform digests of every image.
 The TimescaleDB Extension workflow (`.github/workflows/timescaledb-extension.yml`)
 builds and verifies the PostgreSQL extension image from the recipe in
