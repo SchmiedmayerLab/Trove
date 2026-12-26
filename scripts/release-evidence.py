@@ -283,6 +283,8 @@ def read_back(registry: deploy_function.Registry, image: dict, revision: str) ->
             require(statement.get("predicateType") == kind, f"{name} has a {label} of another type.")
             require({subject["digest"]["sha256"] for subject in statement["subject"]} == {runtime.removeprefix("sha256:")},
                     f"{name} has the {label} of another image.")
+        packages = (statements[SBOM].get("predicate") or {}).get("packages")
+        require(isinstance(packages, list) and packages, f"{name} has an SBOM without packages.")
         result[architecture] = {
             "image": runtime, "sbom": layers[SBOM], "provenance": layers[PROVENANCE],
             "buildInputs": sorted(f"{item['uri'].split('?')[0]}@sha256:{item['digest']['sha256']}"
@@ -311,6 +313,7 @@ def evidence(root: Path, inputs: Path, version: str, environment: str, revision:
     run = ARTIFACT.object_file(inputs / "run.json")
     require(str(run.get("id")) == candidate["run"] and run.get("head_sha") == revision and run.get("head_branch") == "main"
             and run.get("path") == f".github/workflows/{WORKFLOW}", "The candidate is not from a Build and Test run of this commit on main.")
+    require(candidate["attempt"] == "1", "The candidate is from a re-run, and GitHub does not record which attempt was approved.")
     require(candidate["source"]["treeSHA256"] == tree_digest(root, revision), "The candidate was not built from the unchanged commit.")
 
     images = {}
@@ -359,12 +362,14 @@ def collect(revision: str, output: Path) -> None:
     failures = []
     for run in sorted(runs, key=lambda item: item["id"], reverse=True):
         pages = json.loads(api(f"actions/runs/{run['id']}/artifacts?per_page=100", "--paginate", "--slurp"))
-        artifacts = {artifact["name"]: artifact for page in pages for artifact in page["artifacts"]}
+        listed = [artifact for page in pages for artifact in page["artifacts"] if artifact["name"] in INPUTS]
+        artifacts = {artifact["name"]: artifact for artifact in listed}
         if CANDIDATE not in artifacts:
             continue
-        if run["run_attempt"] != 1:
-            failures.append(f"run {run['id']} was re-run, and GitHub does not record which attempt was approved; "
-                            "start a new run on main with publish set")
+        repeated = (f"run {run['id']} was re-run, and GitHub does not record which attempt was approved; "
+                    "start a new run on main with publish set")
+        if run["run_attempt"] != 1 or len(artifacts) != len(listed):
+            failures.append(repeated)
             continue
         unavailable = [name for name in INPUTS if name not in artifacts or artifacts[name]["expired"]]
         if unavailable:
@@ -378,6 +383,10 @@ def collect(revision: str, output: Path) -> None:
             with zipfile.ZipFile(archive) as content:
                 content.extractall(directory / target_directory)
             archive.unlink()
+        # A manual run on main can publish the candidate of another commit.
+        if ARTIFACT.object_file(directory / INPUTS[CANDIDATE] / "candidate.json").get("sourceRevision") != revision:
+            failures.append(f"run {run['id']} published another commit")
+            continue
         pages = json.loads(api(f"actions/runs/{run['id']}/attempts/1/jobs?per_page=100", "--paginate", "--slurp"))
         jobs = [job for page in pages for job in page["jobs"]]
         try:
@@ -388,6 +397,10 @@ def collect(revision: str, output: Path) -> None:
         (directory / "run.json").write_text(json.dumps({key: run[key] for key in ("id", "path", "head_sha", "head_branch", "event")}))
         (directory / "jobs.json").write_text(json.dumps(jobs))
         (directory / "approvals.json").write_bytes(api(f"actions/runs/{run['id']}/approvals"))
+        # A re-run that started meanwhile can have added its own approval.
+        if json.loads(api(f"actions/runs/{run['id']}"))["run_attempt"] != 1:
+            failures.append(repeated)
+            continue
         directory.rename(output / "inputs")
         print(f"The candidate of {revision} is from run {run['id']}.")
         return

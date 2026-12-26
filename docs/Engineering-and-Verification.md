@@ -146,7 +146,7 @@ A release promotes a published candidate and builds nothing.
 A signed annotated tag such as `1.2.0` or `1.2.0-beta.1` on a `main` commit starts the Release workflow (`.github/workflows/release.yml`).
 Prereleases and versions below 1.0.0 deploy to `staging`, all other versions to `production`.
 
-The workflow takes the newest Build and Test run on `main` that published a candidate of the tagged commit.
+The workflow takes the newest Build and Test run on `main` that published a candidate of the tagged commit, and passes over runs that published another commit.
 Required Verification, both architecture checks and the publication must have passed in it; the evidence lists the components that the run skipped.
 A commit whose push published no candidate needs a manual run on `main` with `publish` set while it is the head.
 The same applies to a run that was re-run, because GitHub does not record which attempt an approval belongs to.

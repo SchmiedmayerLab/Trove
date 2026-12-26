@@ -68,18 +68,18 @@ class Registry:
         return contextlib.closing(io.BytesIO(self.documents[path, reference]))
 
     def image(self, repository: str, architecture: str, revision: str, *, built: str = "", build: str = "", attests: str = "",
-              without: str = "", types: dict[str, str] | None = None) -> tuple[str, list[dict]]:
+              without: str = "", types: dict[str, str] | None = None, sbom: object = None) -> tuple[str, list[dict]]:
         """Add the index of one platform image with its SBOM and provenance, and return its digest and entries.
 
         The other arguments describe a wrong image: built for another architecture, from another build, with
-        statements that name another image, without one statement, or with a statement of another type.
+        statements that name another image, without one statement, with a statement of another type, or with another SBOM.
         """
         config = self.add(repository, {"config": {"Labels": {DEPLOY.REVISION_LABEL: revision}}, "os": "linux",
                                        "architecture": built or architecture, "build": build})
         image = self.add(repository, {"config": {"digest": config}, "layers": []})
         base = {"uri": f"{BASE_IMAGE}?platform=linux%2F{architecture}", "digest": {"sha256": "5" * 64}}
         layers = []
-        for kind, predicate in ((RELEASE.SBOM, {"packages": [{"name": "package"}]}),
+        for kind, predicate in ((RELEASE.SBOM, {"packages": [{"name": "package"}]} if sbom is None else sbom),
                                 (RELEASE.PROVENANCE, {"buildDefinition": {"resolvedDependencies": [base]}})):
             if kind != without:
                 statement = self.add(repository, {"predicateType": (types or {}).get(kind, kind), "predicate": predicate,
@@ -290,6 +290,10 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 self.refuses("not from a Build and Test run")
             (self.inputs / "run.json").write_text(original)
 
+    def test_a_candidate_of_a_repeated_run_is_refused(self) -> None:
+        self.change(self.inputs / "candidate/candidate.json", attempt="2", tag=f"sha-{self.revision}-123-2")
+        self.refuses("candidate is from a re-run")
+
     def test_dirty_or_changed_source_is_refused(self) -> None:
         path = self.inputs / "candidate/candidate.json"
         source = json.loads(path.read_text())["source"]
@@ -376,6 +380,9 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 self.read_back(without=kind)
             with self.subTest(type=label), self.assertRaisesRegex(RELEASE.Refused, f"has a {label} of another type"):
                 self.read_back(types={kind: "https://example.org/other"})
+        for sbom in ({}, {"packages": []}, {"packages": "package"}):
+            with self.subTest(sbom=sbom), self.assertRaisesRegex(RELEASE.Refused, "arm64 image of .* has an SBOM without packages"):
+                self.read_back(sbom=sbom)
         with self.assertRaisesRegex(RELEASE.Refused, "has the SBOM of another image"):
             self.read_back(attests="sha256:" + "0" * 64)
         # An advertised SBOM that the registry does not hold.
@@ -444,17 +451,29 @@ class ReleaseEvidenceTests(unittest.TestCase):
         listed = [{"id": number, "name": name, "expired": False, "digest": sha256(content)} for number, (name, content) in archives.items()]
         run = json.loads((self.inputs / "run.json").read_text())
         jobs = json.loads((self.inputs / "jobs.json").read_text())
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("candidate.json", json.dumps({"sourceRevision": self.later, "attempt": "1"}))
+        archives[9] = (RELEASE.CANDIDATE, content.getvalue())
+        # The newest run: started manually on the same commit of main, it published another commit.
+        other = [{**item, "id": 9, "digest": sha256(archives[9][1])} if item["name"] == RELEASE.CANDIDATE else item for item in listed]
+        attempts = [1]
 
         def answer(path: str, *_: str) -> bytes:
             if path.startswith("actions/workflows/"):
                 self.assertIn(f"branch=main&head_sha={self.revision}", path)
-                return json.dumps({"workflow_runs": [run, {**run, "id": 124, "run_attempt": 1}]}).encode()
+                return json.dumps({"workflow_runs": [run, {**run, "id": 124, "run_attempt": 1},
+                                                      {**run, "id": 125, "run_attempt": 1, "event": "workflow_dispatch"}]}).encode()
             if match := re.fullmatch(r"actions/artifacts/(\d+)/zip", path):
                 return archives[int(match[1])][1]
             if path.startswith("actions/runs/123/artifacts"):
                 return json.dumps([{"artifacts": listed}]).encode()
             if path.startswith("actions/runs/124/artifacts"):
                 return json.dumps([{"artifacts": [{**item, "expired": True} for item in listed]}]).encode()
+            if path.startswith("actions/runs/125/artifacts"):
+                return json.dumps([{"artifacts": other}]).encode()
+            if path == "actions/runs/123":
+                return json.dumps({"run_attempt": attempts[0]}).encode()
             if path.startswith("actions/runs/123/attempts/1/jobs"):
                 return json.dumps([{"jobs": jobs}]).encode()
             self.assertEqual(path, "actions/runs/123/approvals")
@@ -473,6 +492,14 @@ class ReleaseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(RELEASE.Refused, "run 123 was re-run, .* start a new run on main"):
             collect("repeated")
         run["run_attempt"] = 1
+        attempts[0] = 2
+        with self.assertRaisesRegex(RELEASE.Refused, "run 125 published another commit.* run 123 was re-run"):
+            collect("repeated-meanwhile")
+        attempts[0] = 1
+        listed.append({**listed[0], "id": 10})
+        with self.assertRaisesRegex(RELEASE.Refused, "run 123 was re-run"):
+            collect("duplicate")
+        listed.pop()
         jobs[0]["conclusion"] = "failure"
         with self.assertRaisesRegex(RELEASE.Refused, "No Build and Test run .* run 124 no longer has .* run 123: The candidate's check"):
             collect("failed")
@@ -533,6 +560,11 @@ class ReleaseEvidenceTests(unittest.TestCase):
         # A called workflow runs at the commit of this run; dispatching it would resolve the tag again.
         self.assertEqual(jobs["documentation"]["uses"], "./.github/workflows/documentation.yml")
         self.assertNotIn("gh workflow run", source)
+        self.assertEqual(jobs["documentation"]["permissions"], {"contents": "read", "pages": "write", "id-token": "write"})
+        documentation = yaml.safe_load((ROOT / ".github/workflows/documentation.yml").read_text())
+        self.assertEqual(documentation["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", documentation["jobs"]["build"])
+        self.assertEqual(documentation["jobs"]["deploy"]["permissions"], jobs["documentation"]["permissions"])
 
 
 if __name__ == "__main__":
