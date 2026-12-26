@@ -19,10 +19,16 @@ test.use({ locale: "ar-EG" });
 
 const layouts = [
   { width: 390, height: 844, textScale: 1 },
-  { width: 1280, height: 720, textScale: 2 },
+  { width: 390, height: 844, textScale: 2 },
+  // A phone held sideways, where the dialogs have to scroll.
+  { width: 844, height: 390, textScale: 2 },
 ].flatMap((layout) =>
   (["ltr", "rtl"] as const).map((direction) => ({ ...layout, direction })),
 );
+
+/** An address without a place to break the line, which a narrow page still has to fit. */
+const uniqueAddress = () =>
+  `${uniqueName("cardiology.invitee").replace(" ", ".")}@example.com`;
 
 type Layout = (typeof layouts)[number];
 
@@ -37,7 +43,7 @@ const applyLayout = async (page: Page, layout: Layout) => {
   }, layout);
 };
 
-/** What does not fit the width of the viewport, is cut off, or covers another control. */
+/** What does not fit the width of the viewport or of its own place, or covers another control. */
 const layoutProblems = (scope: Locator) =>
   scope.evaluate((root) => {
     const width = document.documentElement.clientWidth;
@@ -61,11 +67,13 @@ const layoutProblems = (scope: Locator) =>
       const { left, right } = element.getBoundingClientRect();
       if (left < -1 || right > width + 1)
         problems.push(`${describe(element)} leaves the viewport.`);
+      // Inline elements have no width of their own, and form fields scroll their text.
       if (
-        getComputedStyle(element).textOverflow === "ellipsis" &&
+        element.clientWidth > 0 &&
+        !element.matches("input, select") &&
         element.scrollWidth > element.clientWidth + 1
       )
-        problems.push(`${describe(element)} is cut off.`);
+        problems.push(`${describe(element)} is wider than its place.`);
     }
     const controls = visible("a, button, input, select");
     for (const [index, first] of controls.entries()) {
@@ -85,8 +93,17 @@ const layoutProblems = (scope: Locator) =>
 const textSize = (locator: Locator) =>
   locator.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
 
-/** Checks an open team page in every layout, and restores the layout of the browser project. */
-const checkPage = async (page: Page, title: string) => {
+/** A control that a layout hides, or that no scrolling brings into view, fails here. */
+const expectReachable = async (controls: Locator[]) => {
+  for (const control of controls) {
+    await expect(control).toBeVisible();
+    await control.scrollIntoViewIfNeeded();
+    await expect(control).toBeInViewport({ ratio: 0.99 });
+  }
+};
+
+/** Checks an open team page and its controls in every layout, and restores the layout of the browser project. */
+const checkPage = async (page: Page, title: string, controls: Locator[]) => {
   const heading = page.getByRole("heading", { level: 1, name: title });
   await expect(heading).toBeVisible();
   const content = page.locator("main").filter({ has: heading });
@@ -105,6 +122,7 @@ const checkPage = async (page: Page, title: string) => {
         initialTextSize * layout.textScale,
       );
       await expect.poll(() => layoutProblems(content)).toEqual([]);
+      await expectReachable([back, menu, ...controls]);
       const [backBox, menuBox] = [
         await back.boundingBox(),
         await menu.boundingBox(),
@@ -120,8 +138,12 @@ const checkPage = async (page: Page, title: string) => {
     });
 };
 
-/** Checks the open dialog in every layout, and that each of its controls can be scrolled into view. */
-const checkDialog = async (page: Page, name: string) => {
+/** Checks the open dialog and its controls in every layout, and restores the layout of the browser project. */
+const checkDialog = async (
+  page: Page,
+  name: string,
+  controls: (dialog: Locator) => Locator[],
+) => {
   const dialog = page.getByRole("dialog", { name });
   await expect(dialog).toBeVisible();
   await dialog.evaluate((element) =>
@@ -132,15 +154,11 @@ const checkDialog = async (page: Page, name: string) => {
     await test.step(`${name}, ${describeLayout(layout)}`, async () => {
       await applyLayout(page, layout);
       await expect.poll(() => layoutProblems(dialog)).toEqual([]);
-      const controls = dialog
-        .getByRole("heading")
-        .or(dialog.getByRole("button"))
-        .or(dialog.getByRole("combobox"))
-        .or(dialog.getByRole("radio"));
-      for (const control of await controls.all()) {
-        await control.scrollIntoViewIfNeeded();
-        await expect(control).toBeInViewport({ ratio: 0.99 });
-      }
+      await expectReachable([
+        dialog.getByRole("heading", { name }),
+        ...controls(dialog),
+        dialog.getByRole("button", { name: "Close" }),
+      ]);
     });
   if (initialSize)
     await applyLayout(page, {
@@ -150,13 +168,30 @@ const checkDialog = async (page: Page, name: string) => {
     });
 };
 
+const button = (scope: Page | Locator, name: string) =>
+  scope.getByRole("button", { name, exact: true });
+
+/** The controls that manage the members and invitations of a team. */
+const memberControls = (page: Page, invitee: string) => [
+  page.getByLabel(`Role of ${member}`),
+  button(page, `Remove ${member}`),
+  button(page, "Invite"),
+  button(page, `Revoke the invitation for ${invitee}`),
+];
+
+const settingsControls = (page: Page) => [
+  page.getByLabel("Name", { exact: true }),
+  page.getByRole("button", { name: /^Icon/ }),
+  button(page, "Save"),
+];
+
 test.describe("team page layout", () => {
   const teams: string[] = [];
   const createTeam = async () => {
     const team = await createTeamWithMembers("Layout Lab");
     teams.push(team.id);
     // An identity nobody signs in with, so no other test accepts the invitation.
-    const invitee = `${uniqueName("invitee").replace(" ", "-")}@example.com`;
+    const invitee = uniqueAddress();
     await invite(teamAdministrator, team.id, invitee, "researcher");
     return { ...team, invitee };
   };
@@ -165,7 +200,47 @@ test.describe("team page layout", () => {
       await removeMembership(groupId, member);
   });
 
-  test("fits phones, enlarged text and right-to-left layout for team administrators", async ({
+  test("fits members and invitations to phones, enlarged text and right-to-left layout", async ({
+    page,
+  }) => {
+    test.slow();
+    const team = await createTeam();
+    await signInResearcher(page, teamAdministrator);
+
+    await page.goto(`/${team.id}/settings/members`);
+    await expect(page.getByLabel(`Role of ${member}`)).toBeVisible();
+    const invitation = page
+      .getByRole("listitem")
+      .filter({ hasText: team.invitee });
+    // The expiry is written in the language of the locale. Its digits differ between browsers.
+    await expect(invitation.locator("time")).toHaveText(/\p{Script=Arabic}/u);
+    await checkPage(page, "Team members", memberControls(page, team.invitee));
+
+    await button(page, `Revoke the invitation for ${team.invitee}`).click();
+    await checkDialog(page, "Revoke invitation", (dialog) => [
+      button(dialog, "Cancel"),
+      button(dialog, "Revoke"),
+    ]);
+    await page.keyboard.press("Escape");
+    await button(page, "Invite").click();
+    await checkDialog(page, `Invite to ${team.name}`, (dialog) => [
+      dialog.getByLabel("Email address"),
+      dialog.getByRole("radio", { name: "Member" }),
+      dialog.getByRole("radio", { name: "Administrator" }),
+      dialog.getByLabel("Expires after"),
+      button(dialog, "Cancel"),
+      button(dialog, "Invite"),
+    ]);
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email address").fill(uniqueAddress());
+    await button(dialog, "Invite").click();
+    await checkDialog(page, "Invitation created", (created) => [
+      button(created, "Copy text"),
+      button(created, "Done"),
+    ]);
+  });
+
+  test("fits study access and team settings to phones, enlarged text and right-to-left layout", async ({
     page,
   }) => {
     test.slow();
@@ -178,37 +253,26 @@ test.describe("team page layout", () => {
     );
     await signInResearcher(page, teamAdministrator);
 
-    await page.goto(`/${team.id}/settings/members`);
-    await expect(page.getByLabel(`Role of ${member}`)).toBeVisible();
-    const invitation = page
-      .getByRole("listitem")
-      .filter({ hasText: team.invitee });
-    // The expiry is written in the digits of the locale.
-    await expect(invitation.locator("time")).toHaveText(/[٠-٩]/);
-    await checkPage(page, "Team members");
-
-    await page.getByRole("button", { name: `Remove ${member}` }).click();
-    await checkDialog(page, "Remove member");
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Invite", exact: true }).click();
-    await checkDialog(page, `Invite to ${team.name}`);
-    const dialog = page.getByRole("dialog");
-    await dialog
-      .getByLabel("Email address")
-      .fill(`${uniqueName("invitee").replace(" ", "-")}@example.com`);
-    await dialog.getByRole("button", { name: "Invite", exact: true }).click();
-    await checkDialog(page, "Invitation created");
-
     await page.goto(`/${team.id}/settings/access`);
-    await expect(page.getByRole("group", { name: member })).toBeVisible();
-    await checkPage(page, "Study access");
+    const grants = page.getByRole("group", { name: member });
+    await expect(grants).toBeVisible();
+    await checkPage(page, "Study access", [
+      page.getByLabel("Study", { exact: true }),
+      ...[
+        "Data reader",
+        "Data exporter",
+        "Audit reader",
+        "Study editor",
+        "Principal investigator",
+      ].map((name) => grants.getByRole("checkbox", { name })),
+    ]);
 
     await page.goto(`/${team.id}/settings/team`);
     await expect(page.getByLabel("Name", { exact: true })).toBeVisible();
-    await checkPage(page, "Team settings");
+    await checkPage(page, "Team settings", settingsControls(page));
   });
 
-  test("fits phones, enlarged text and right-to-left layout for platform administrators", async ({
+  test("fits platform teams to phones, enlarged text and right-to-left layout", async ({
     page,
   }) => {
     test.slow();
@@ -216,16 +280,27 @@ test.describe("team page layout", () => {
     await signInResearcher(page, platformAdministrator);
 
     await page.goto("/platform/teams");
-    await expect(page.getByRole("link", { name: team.name })).toBeVisible();
-    await checkPage(page, "Platform teams");
-    await page.getByRole("button", { name: "Create team" }).click();
-    await checkDialog(page, "Create team");
+    const link = page.getByRole("link", { name: team.name });
+    await expect(link).toBeVisible();
+    await checkPage(page, "Platform teams", [
+      link,
+      button(page, "Create team"),
+    ]);
+    await button(page, "Create team").click();
+    await checkDialog(page, "Create team", (dialog) => [
+      dialog.getByLabel("Name", { exact: true }),
+      button(dialog, "Cancel"),
+      button(dialog, "Create team"),
+    ]);
 
     await page.goto(`/platform/teams/${team.id}`);
     await expect(page.getByLabel(`Role of ${member}`)).toBeVisible();
     await expect(
       page.getByRole("listitem").filter({ hasText: team.invitee }),
     ).toBeVisible();
-    await checkPage(page, team.name);
+    await checkPage(page, team.name, [
+      ...settingsControls(page),
+      ...memberControls(page, team.invitee),
+    ]);
   });
 });
