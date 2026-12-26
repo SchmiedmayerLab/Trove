@@ -346,4 +346,20 @@ test.describe("team administration", () => {
     await page.reload();
     await expect(dataReader).not.toBeChecked();
   });
+
+  test("offers no research assistance without an inference provider", async ({
+    page,
+  }) => {
+    // The stack has no inference configuration, as a deployment with research assistance disabled.
+    const team = await createTeamWithMember("Assistance Lab");
+    await signInResearcher(page, teamAdministrator);
+    await page.goto(`/${team.id}/settings/inference`);
+    await expect(page.getByRole("alert")).toHaveText(
+      "Could not load available inference routes.",
+    );
+    await expect(page.getByLabel("Inference route")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Create connection" }),
+    ).toHaveCount(0);
+  });
 });
