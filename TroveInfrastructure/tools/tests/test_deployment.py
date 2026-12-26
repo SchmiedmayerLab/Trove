@@ -1924,8 +1924,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertGreaterEqual(int(parameters["controller.sync.timeout.seconds"]), 4 * 3600)
         operator = [item for item in yaml.safe_load_all(
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
-        image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        container, = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"]
+        self.assertRegex(container["image"], r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        # The operator receives the API group of the policy for the Kubernetes API.
+        policy = named(self.rendered["infrastructure", "aws"], "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual([entry for entry in container["env"] if entry["name"] == "CALICO_API_GROUP"],
+                         [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
 
     @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
                          "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")

@@ -41,7 +41,12 @@ class NetworkPolicyVerificationTests(unittest.TestCase):
             self.assertEqual(network_policy.rendered_policies(), policies)
         invalid_sets = [policies[:1], policies + policies[:1],
                         [policies[0], api | {"metadata": {
-                            "name": "default-deny-egress", "namespace": "other"}}]]
+                            "name": "default-deny-egress", "namespace": "other"}}],
+                        # Only the expected Calico policy, in its group, namespace and name, stays out of the check.
+                        [*policies, calico | {"metadata": {"name": "allow-all-egress", "namespace": "trove"}}],
+                        [*policies, calico | {"metadata": calico["metadata"] | {"namespace": "other"}}],
+                        [*policies, calico | {"apiVersion": "projectcalico.org/v3"}],
+                        [*policies, calico, calico]]
         for documents in invalid_sets:
             with self.subTest(documents=documents), \
                     patch.object(network_policy, "run", return_value="\n---\n".join(json.dumps(item) for item in documents)), \

@@ -26,6 +26,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_IMAGE = "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
+# The disposable cluster has no Calico, so it cannot exercise this one policy.
+CALICO_POLICY = ("crd.projectcalico.org/v1", "trove", "allow-kubernetes-api-egress")
 LISTENER = """
 import selectors, socket
 selector = selectors.DefaultSelector()
@@ -122,14 +124,16 @@ def run(command: list[str], *, content: str | None = None, timeout: int = 120) -
 
 def rendered_policies() -> list[dict]:
     documents = yaml.safe_load_all(run(["kubectl", "kustomize", str(ROOT / "infrastructure/aws")]))
-    # The disposable cluster has no Calico, so the Calico policy for the Kubernetes API is not exercised here.
-    policies = [document for document in documents
-                if (document["apiVersion"], document["kind"]) == ("networking.k8s.io/v1", "NetworkPolicy")]
+    policies = [document for document in documents if document["kind"] == "NetworkPolicy"]
     names = [policy["metadata"]["name"] for policy in policies]
     if len(names) != len(set(names)) or not {"default-deny-ingress", "default-deny-egress"}.issubset(names):
         raise ValueError("Policy set is missing default denies or has duplicate names")
     if any(policy["metadata"].get("namespace") != "trove" for policy in policies):
         raise ValueError("Unexpected policy namespace")
+    policies = [policy for policy in policies
+                if (policy["apiVersion"], policy["metadata"]["namespace"], policy["metadata"]["name"]) != CALICO_POLICY]
+    if any(policy["apiVersion"] != "networking.k8s.io/v1" for policy in policies):
+        raise ValueError("Unexpected policy API group or version")
     return policies
 
 
