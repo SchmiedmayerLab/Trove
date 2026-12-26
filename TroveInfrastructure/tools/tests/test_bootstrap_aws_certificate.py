@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -667,6 +668,39 @@ class BootstrapTests(unittest.TestCase):
         failure = SimpleNamespace(returncode=1, stdout=self.pair["tls.crt"].encode(), stderr=self.pair["tls.key"].encode())
         with patch.object(tool.subprocess, "run", return_value=failure):
             self.call(self.pin, refused=True)
+
+    def test_a_hanging_read_is_repeated_with_its_configuration(self):
+        limits = {}
+
+        def hang_once(command, **options):
+            # Every kind of command hangs once, after it has read its configuration.
+            result = self.simulate(command, **options)
+            name = (command[0], *command[4:7])
+            limits.setdefault(name, []).append(options["timeout"])
+            if len(limits[name]) == 1 and command[0] == "kubectl":
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"Unable to connect to the server: net/http: request canceled "
+                                       b"(Client.Timeout exceeded while awaiting headers)\n")
+            if len(limits[name]) == 1:
+                raise subprocess.TimeoutExpired(command, options["timeout"])
+            return result
+
+        with patch.object(tool.subprocess, "run", hang_once):
+            self.call(self.pin)
+        self.assertEqual({limit for name in limits for limit in limits[name]}, {45})
+        self.assertIn("kubectl", {name[0] for name in limits})
+
+    def test_a_hanging_change_is_not_repeated(self):
+        plan, calls = self.call(self.pin)["plan_sha256"], []
+
+        def hang(command, **options):
+            if "put-object" in command:
+                calls.append(options["timeout"])
+                raise subprocess.TimeoutExpired(command, options["timeout"])
+            return self.simulate(command, **options)
+
+        with patch.object(tool.subprocess, "run", hang):
+            self.call(self.pin, plan, refused=True)
+        self.assertEqual((calls, self.changes), ([45], []))
 
     def test_resource_change_after_approval_requires_new_plan(self):
         self.apply(self.pin)

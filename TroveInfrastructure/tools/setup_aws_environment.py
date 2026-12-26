@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import certificate_publisher_identity as publisher
+import repeated_reads
 import set_aws_revision
 import archive_generation
 import write_aws_secrets
@@ -93,10 +94,15 @@ PROVIDERS = {
 }
 
 
-# Marks the reason of the runtime observer among the lines of its standard error.
+# Marks the reason of one of our own tools among the lines of its standard error.
 REFUSED = "Refused: "
 # The same for the plan verifier, verify_aws_runtime_plan.py.
 PLAN_REJECTED = "AWS infrastructure plan rejected: "
+# The fixed texts of set_aws_revision.py, without the output of kubectl that it repeats. That file is also part of the
+# deployment function, so a change for a marker would change the infrastructure.
+REVISION_REFUSED = re.compile(r"Failed: (?:kubectl \w+ failed|could not terminate .*|No sync of .*|Automated sync of root-aws is held off "
+                              r"by a restore until it opens; no revision is deployed and no sync is started\.)|Not every child received .*")
+TRACEBACK = "Traceback (most recent call last)"
 INVALID = "Invalid configuration, evidence or operator command result."
 
 
@@ -115,7 +121,7 @@ class Publishing(Settling):
 
 
 class CommandFailed(Stop):
-    """The diagnostic may include configuration or secret material. Only the observer's own messages may be shown."""
+    """The diagnostic may include configuration or secret material. Only what refusals() returns may be shown."""
 
     def __init__(self, message, returncode, diagnostic):
         super().__init__(message)
@@ -125,6 +131,21 @@ class CommandFailed(Stop):
 def require(condition, message):
     if not condition:
         raise Stop(message)
+
+
+def refusals(diagnostic):
+    """The reasons that one of our own tools marked. Everything else, such as a traceback, can contain values."""
+    lines = (diagnostic or b"").decode(errors="replace").splitlines()
+    if any(TRACEBACK in line for line in lines):
+        return []
+    marked = [line.removeprefix(REFUSED) for line in lines if line.startswith((REFUSED, PLAN_REJECTED))]
+    return marked + [found[0] for line in lines if (found := REVISION_REFUSED.match(line))]
+
+
+def without_traceback(diagnostic):
+    """What a tool reported before an unexpected error. The traceback and everything after it can contain values."""
+    lines = diagnostic.splitlines()
+    return "\n".join(lines[:next((number for number, line in enumerate(lines) if TRACEBACK in line), None)]).strip()
 
 
 def sha(data):
@@ -610,12 +631,16 @@ class Commands:
                         TF_CLI_CONFIG_FILE=os.devnull, AWS_PAGER="")
 
     def run(self, *args, env=None, foreground=False, stdin=None, timeout=None):
-        name = f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
+        # Our own tools are named by their file, everything else by the command and its first argument.
+        script = next((Path(arg).name for arg in args[1:] if args[0] == sys.executable and arg.endswith(".py")), None)
+        name = script or f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
         if args[0] == "kubectl" and not any(arg.startswith("--request-timeout") for arg in args):
             args = (args[0], f"--request-timeout={REQUEST_TIMEOUT}s", *args[1:])
         try:
-            result = subprocess.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
-                                    capture_output=not foreground, check=False, timeout=timeout)
+            result = repeated_reads.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
+                                        capture_output=not foreground, check=False, timeout=timeout)
+        except repeated_reads.Unanswered as error:
+            raise Settling(str(error)) from None
         except subprocess.TimeoutExpired:
             raise Settling(f"{name} did not finish within {timeout} seconds.") from None
         if result.returncode != 0:
@@ -627,7 +652,9 @@ class Commands:
                 reasons = [line for line in observer.redacted_lines((result.stderr or b"").decode(errors="replace"))
                            if line.startswith(("Error from server", "Unable to connect to the server", "The connection to the server"))]
                 raise Settling(" ".join([message, *reasons[-1:]]))
-            raise CommandFailed(message, result.returncode, result.stderr)
+            # Only our own tools mark a reason that is safe to show. The output of any other program stays hidden.
+            reasons = refusals(result.stderr) if args[0] == sys.executable else []
+            raise CommandFailed(" ".join([message, *reasons]), result.returncode, result.stderr)
         return result.stdout
 
     def aws(self, *args, stdin=None):
@@ -1799,11 +1826,8 @@ class Setup:
         try:
             answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
         except CommandFailed as error:
-            # Only the marked lines are the observer's own reason. Python and its libraries can print warnings around it.
-            reasons = [line.removeprefix(REFUSED) for line in error.diagnostic.decode(errors="replace").splitlines()
-                       if line.startswith(REFUSED)]
             kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode, Stop)
-            raise kind("\n".join(reasons) or str(error)) from None
+            raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
         expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
                     "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
                     "candidate_sha256": self.e.data["candidate_sha256"]}

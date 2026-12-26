@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -990,6 +991,28 @@ class ProcedureTests(unittest.TestCase):
         with patch.object(Run, "read", lambda *_: subprocess.CompletedProcess((), 1, b"", b"")), \
              self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
             self.attempt(deletion)
+        # Another session does not change a refusal.
+        refusal = subprocess.CompletedProcess((), 1, b"", b"Error from server (Forbidden): no\n")
+        with patch.object(Run, "read", return_value=refusal) as read, patch.object(Run, "step") as step, \
+             self.assertRaisesRegex(operator.Stop, "certificaterequests of cert-manager cannot be read"):
+            self.attempt(deletion)
+        self.assertEqual((read.call_count, step.call_count), (1, 0))
+
+    def test_no_parent_reports_the_traceback_of_a_child(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tool = directory / "tool.py"
+        reset, session = procedure.Reset.__new__(procedure.Reset), procedure.Session.__new__(procedure.Session)
+        reset.p = SimpleNamespace(environment="dev")
+        session.c, session.kubeconfig, session.e = operator.Commands(None), directory / "kubeconfig", SimpleNamespace(work=directory)
+        for source, message in (("raise ValueError('hunter2')", None), ("import sys; sys.exit('Stopped: Reason.')", "Stopped: Reason.")):
+            tool.write_text(source)
+            with self.subTest(source=source), patch.object(operator, "TOOLS", directory):
+                with self.assertRaises(operator.Stop) as stopped:
+                    session.tool("tool.py", capture=True)
+                self.assertEqual(str(stopped.exception), message or "tool.py stopped.")
+                with self.assertRaises(operator.Stop) as stopped:
+                    reset.call(sys.executable, "-B", tool, session=False)
+                self.assertEqual(str(stopped.exception), message or "A command ended with status 1.")
 
     def test_a_changed_live_root_stops_every_automatic_step(self):
         def force(change=("Force=true",)):
