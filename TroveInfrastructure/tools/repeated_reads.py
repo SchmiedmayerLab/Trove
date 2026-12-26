@@ -88,24 +88,41 @@ def run(command, **options):
     return repeat(command, lambda: subprocess.run(command, **options))
 
 
-def limited(command):
-    """Run the command within the limit and end it together with its children, such as the `aws eks get-token` of kubectl."""
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, process_group=0) as process:
-        try:
-            output, error = process.communicate(timeout=LIMIT)
-        except BaseException:
+def limited(command, *, timeout, input=None, **options):
+    """subprocess.run with captured output that also ends the children of the command, such as the `aws eks get-token` of kubectl.
+
+    The command has its own process group, which a signal of the terminal does not reach. A signal that ends this process
+    therefore ends the group first and then takes its usual effect."""
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, process_group=0, **options) as process:
+        def end():
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
+
+        def interrupted(number, _):
+            end()
+            signal.signal(number, handlers[number])
+            signal.raise_signal(number)
+
+        handlers = {number: handler for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                    if (handler := signal.getsignal(number)) != signal.SIG_IGN}
+        try:
+            for number in handlers:
+                signal.signal(number, interrupted)
+            output, error = process.communicate(input, timeout=timeout)
+        except BaseException:
+            end()
             raise
+        finally:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
     return subprocess.CompletedProcess(command, process.returncode, output, error)
 
 
 if __name__ == "__main__":
-    # Repeats the read of its arguments inside one session of the operator wrapper. The terminal does not interrupt the
-    # group of the read, and a KeyboardInterrupt would first wait for it.
-    signal.signal(signal.SIGINT, lambda *_: sys.exit("Interrupted."))
+    # Repeats the read of its arguments inside one session of the operator wrapper.
     try:
-        ended = repeat(sys.argv[1:], lambda: limited(sys.argv[1:]))
+        ended = repeat(sys.argv[1:], lambda: limited(sys.argv[1:], timeout=LIMIT))
     except Unanswered as error:
         sys.exit(str(error))
     sys.stdout.buffer.write(ended.stdout)

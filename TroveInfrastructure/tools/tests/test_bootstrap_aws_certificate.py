@@ -130,11 +130,9 @@ class BootstrapTests(unittest.TestCase):
         read_bytes = Path.read_bytes
         self.enterContext(patch.object(Path, "read_bytes", lambda path: self.pem if str(path) == "roots"
                                       else read_bytes(path) if path.name == "former.json" else self.records.get(str(path), json.dumps(self.config).encode())))
-        self.enterContext(patch.object(tool.subprocess, "run", self.simulate))
+        self.enterContext(patch.object(tool.repeated_reads, "limited", self.simulate))
 
     def simulate(self, command, *, input, pass_fds, **options):
-        self.assertTrue(options["capture_output"])
-        self.assertFalse(options["check"])
         self.safe(str(command))
         if command[0] == "aws":
             self.assertIsNone(input)
@@ -666,7 +664,7 @@ class BootstrapTests(unittest.TestCase):
 
     def test_nonzero_exit_does_not_expose_command_output(self):
         failure = SimpleNamespace(returncode=1, stdout=self.pair["tls.crt"].encode(), stderr=self.pair["tls.key"].encode())
-        with patch.object(tool.subprocess, "run", return_value=failure):
+        with patch.object(tool.repeated_reads, "limited", return_value=failure):
             self.call(self.pin, refused=True)
 
     def test_a_hanging_read_is_repeated_with_its_configuration(self):
@@ -684,7 +682,7 @@ class BootstrapTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, options["timeout"])
             return result
 
-        with patch.object(tool.subprocess, "run", hang_once):
+        with patch.object(tool.repeated_reads, "limited", hang_once):
             self.call(self.pin)
         self.assertEqual({limit for name in limits for limit in limits[name]}, {45})
         self.assertIn("kubectl", {name[0] for name in limits})
@@ -698,7 +696,7 @@ class BootstrapTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, options["timeout"])
             return self.simulate(command, **options)
 
-        with patch.object(tool.subprocess, "run", hang):
+        with patch.object(tool.repeated_reads, "limited", hang):
             self.call(self.pin, plan, refused=True)
         self.assertEqual((calls, self.changes), ([45], []))
 

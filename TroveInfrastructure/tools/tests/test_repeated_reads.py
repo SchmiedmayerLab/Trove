@@ -4,6 +4,7 @@
 
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ import repeated_reads  # noqa: E402
 import sync_aws_external_credentials  # noqa: E402
 
 AWS = ("aws", "--region", "us-west-2", "--output", "json")
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 HANG = subprocess.TimeoutExpired(("aws", "secret marker"), 1, output="secret marker", stderr="secret marker")
 
 
@@ -106,17 +108,18 @@ class RepeatedReadTests(unittest.TestCase):
                 result = repeated_reads.run(("aws", "sts", "get-caller-identity"), timeout=2, capture_output=True, text=True)
         self.assertEqual(result.stdout, "answer\n")
 
-    def test_the_children_of_a_hanging_read_are_ended(self):
-        with tempfile.TemporaryDirectory() as directory:
-            pids = Path(directory) / "pids"
-            (Path(directory) / "kubectl").write_text(
-                f"#!/bin/sh\n[ -e '{pids}' ] && echo answer && exit\nsleep 60 &\necho \"$$ $!\" > '{pids}'\nwait\n")
-            (Path(directory) / "kubectl").chmod(0o755)
-            command = ("kubectl", "get", "pods")
-            with patch.dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"), patch.object(repeated_reads, "LIMIT", 2):
-                result = repeated_reads.repeat(command, lambda: repeated_reads.limited(command))
-            started = [int(pid) for pid in pids.read_text().split()]
-        self.assertEqual((result.returncode, result.stdout), (0, b"answer\n"))
+    def hanging(self):
+        """A kubectl that hangs with a child once and then answers, and the file with the process IDs of both."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        pids = directory / "pids"
+        (directory / "kubectl").write_text(
+            f"#!/bin/sh\n[ -e '{pids}' ] && cat <&\"$DESCRIPTOR\" && exit\nsleep 60 &\necho \"$$ $!\" > '{pids}.new'\nmv '{pids}.new' '{pids}'\nwait\n")
+        (directory / "kubectl").chmod(0o755)
+        self.enterContext(patch.dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"))
+        return pids
+
+    def assert_ended(self, pids):
+        started = [int(pid) for pid in pids.read_text().split()]
         self.assertEqual(len(started), 2)
         for pid in started:
             # The system collects an ended child of an ended process a moment later.
@@ -125,6 +128,31 @@ class RepeatedReadTests(unittest.TestCase):
                 while time.monotonic() < deadline:
                     os.kill(pid, 0)
                     time.sleep(0.05)
+
+    def test_the_children_of_a_hanging_read_are_ended(self):
+        pids, command = self.hanging(), ("kubectl", "get", "pods")
+        before = [signal.getsignal(number) for number in SIGNALS]
+        with tempfile.TemporaryFile() as file:
+            file.write(b"answer")
+            file.seek(0)
+            with patch.dict(os.environ, DESCRIPTOR=str(file.fileno())):
+                result = repeated_reads.repeat(command, lambda: repeated_reads.limited(command, timeout=2, pass_fds=(file.fileno(),)))
+        self.assertEqual((result.returncode, result.stdout), (0, b"answer"))
+        self.assert_ended(pids)
+        self.assertEqual([signal.getsignal(number) for number in SIGNALS], before)
+        self.assertEqual(repeated_reads.limited(("cat",), input=b"input", timeout=5).stdout, b"input")
+
+    def test_a_signal_ends_the_read_with_its_children(self):
+        for number in SIGNALS:
+            with self.subTest(signal=number):
+                pids = self.hanging()
+                with subprocess.Popen([sys.executable, "-B", repeated_reads.__file__, "kubectl", "get", "pods"], stderr=subprocess.DEVNULL) as helper:
+                    deadline = time.monotonic() + 20
+                    while not pids.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    helper.send_signal(number)
+                    self.assertEqual(helper.wait(timeout=10), -number)
+                self.assert_ended(pids)
 
     def test_the_tools_with_a_limit_repeat_their_reads_and_not_their_changes(self):
         store = sync_aws_external_credentials.Store.__new__(sync_aws_external_credentials.Store)

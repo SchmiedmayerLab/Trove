@@ -148,7 +148,7 @@ class CertificateTests(unittest.TestCase):
             metadata = {"ARN": ARN, "Tags": [OWNER, {"Key": "Environment", "Value": env}, {"Key": "Hostname", "Value": host}]}
             value = Versions(pair).get_secret_value(SecretId=ARN, VersionId=V1, VersionStage="AWSCURRENT")
             with (self.subTest(env=env), patch.dict(check.os.environ, TROVE_ENVIRONMENT=env, AWS_REGION="us-west-2"),
-                  patch("subprocess.run") as run):
+                  patch("repeated_reads.limited") as run):
                 run.side_effect = [SimpleNamespace(returncode=0, stdout=json.dumps(reply)) for reply in (identity, metadata, value)]
                 self.assertEqual(check.verify(store, V1, stored_only=True), store.validate(pair).fingerprint)
                 self.assertEqual([call.args[0][5:] for call in run.call_args_list], [
@@ -163,7 +163,7 @@ class CertificateTests(unittest.TestCase):
                 "--trust-roots", "unused.pem"]
         with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"),
               patch.object(sys, "argv", args), patch.object(sys, "stderr", io.StringIO()) as stderr,
-              patch("subprocess.run") as run):
+              patch("repeated_reads.limited") as run):
             with self.assertRaises(SystemExit) as stopped:
                 check.main()
             self.assertEqual(stopped.exception.code, 2)
@@ -187,7 +187,7 @@ class CertificateTests(unittest.TestCase):
             for stored_only in (True, False):
                 with (self.subTest(change=change, stored_only=stored_only),
                       patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"),
-                      patch("subprocess.run") as run):
+                      patch("repeated_reads.limited") as run):
                     run.side_effect = [SimpleNamespace(returncode=0, stdout=json.dumps(reply))
                                        for reply in (identity, metadata)]
                     with self.assertRaisesRegex(Refused, "certificate store"):
@@ -199,7 +199,7 @@ class CertificateTests(unittest.TestCase):
 
     def test_wrong_environment_or_role_cannot_read_either_pair(self):
         with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="tlsrehearsal", AWS_REGION="us-west-2"),
-              patch("subprocess.run") as run):
+              patch("repeated_reads.limited") as run):
             with self.assertRaises(Refused):
                 check.verify(self.store, V1)
             run.assert_not_called()
@@ -220,7 +220,7 @@ class CertificateTests(unittest.TestCase):
         value = SimpleNamespace(returncode=0, stdout=json.dumps(
             Versions(self.first).get_secret_value(SecretId=ARN, VersionId=V1, VersionStage="AWSCURRENT")))
         hang = subprocess.TimeoutExpired(["aws"], 30, output=b"secret marker")
-        with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"), patch("subprocess.run") as run):
+        with (patch.dict(check.os.environ, TROVE_ENVIRONMENT="dev", AWS_REGION="us-west-2"), patch("repeated_reads.limited") as run):
             run.side_effect = [hang, identity, metadata, hang, hang, value]
             self.assertEqual(check.verify(self.store, V1, stored_only=True), self.store.validate(self.first).fingerprint)
             self.assertEqual({call.kwargs["timeout"] for call in run.call_args_list}, {30})

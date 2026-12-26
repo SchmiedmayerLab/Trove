@@ -39,7 +39,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -84,8 +83,7 @@ def owned(item, kind, uids):
 
 
 def start(command, body=None, *, pass_fds=()):
-    return subprocess.run(command, input=json.dumps(body).encode() if body else None, pass_fds=pass_fds,
-                          capture_output=True, timeout=45, check=False)
+    return repeated_reads.limited(command, input=json.dumps(body).encode() if body else None, pass_fds=pass_fds, timeout=45)
 
 
 def run(command, call):

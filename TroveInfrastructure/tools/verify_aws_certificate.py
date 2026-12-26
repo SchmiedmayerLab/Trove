@@ -23,7 +23,7 @@ import repeated_reads
 
 def read(command, message):
     try:
-        result = repeated_reads.run(command, capture_output=True, timeout=30, check=False)
+        result = repeated_reads.repeat(command, lambda: repeated_reads.limited(command, timeout=30))
     except repeated_reads.Unanswered as error:
         raise Refused(str(error)) from None
     require(result.returncode == 0, message)
