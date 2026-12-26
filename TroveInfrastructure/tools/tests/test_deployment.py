@@ -33,6 +33,32 @@ EXTENSION_IMAGE = (r"^ghcr\.io/schmiedmayerlab/trove-timescaledb-oss:2\.32\.3-18
                    r"@sha256:[0-9a-f]{64}$")
 
 
+# Stands in for the AWS CLI of the artifact copy job. The backup bucket keeps every version of an object, and any
+# command or option other than the ones below, such as a deletion, fails.
+BACKUP_AWS = """\
+#!{python}
+import json, os, sys
+path, arguments = os.environ["STORE"], sys.argv[1:]
+store = json.load(open(path))
+if arguments[:2] == ["secretsmanager", "describe-secret"]:
+    print(json.dumps({{"Name": arguments[arguments.index("--secret-id") + 1], "VersionIdsToStages": store["keyring"]}}))
+elif arguments[:2] == ["s3", "cp"] and arguments[4:] == ["--only-show-errors"]:
+    key = arguments[3].removeprefix("s3://backups/")
+    store["backups"].setdefault(key, []).append(open(arguments[2]).read())
+elif arguments == ["s3", "sync", "s3://artifacts", "s3://backups/artifacts", "--copy-props", "metadata-directive",
+                   "--no-progress", "--only-show-errors"]:
+    if store["sync_fails"]:
+        sys.exit(1)
+    for key, content in store["artifacts"].items():
+        versions = store["backups"].setdefault("artifacts/" + key, [])
+        if versions[-1:] != [content]:
+            versions.append(content)
+else:
+    sys.exit("Unexpected command: " + " ".join(arguments))
+json.dump(store, open(path, "w"))
+"""
+
+
 def named(documents, kind, name):
     matches = [item for item in documents if item["kind"] == kind and item["metadata"]["name"] == name]
     if len(matches) != 1:
@@ -976,6 +1002,46 @@ class DeploymentContractTests(unittest.TestCase):
             if document["kind"] in ("Deployment", "StatefulSet", "Job"):
                 self.assertNotIn("troveplatform.org/backup", document["spec"]["template"]["metadata"].get("labels", {}))
 
+    def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
+        """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
+        job = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-artifact-backup")["spec"]
+        container, = job["jobTemplate"]["spec"]["template"]["spec"]["containers"]
+        with tempfile.TemporaryDirectory(prefix="trove-artifact-backup-") as directory:
+            root = Path(directory)
+            store = root / "store.json"
+            (root / "aws").write_text(BACKUP_AWS.format(python=sys.executable))
+            (root / "aws").chmod(0o755)
+            script = container["command"][2]
+            self.assertIn("/tmp/keyring-versions.json", script)
+            script = script.replace("/tmp/", f"{directory}/")
+
+            def run(artifacts, keyring, sync_fails=False):
+                state = json.loads(store.read_text()) if store.exists() else {"backups": {}}
+                store.write_text(json.dumps({**state, "artifacts": artifacts, "keyring": keyring, "sync_fails": sync_fails}))
+                result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30, env={
+                    "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "STORE": str(store),
+                    "ARTIFACT_BUCKET": "artifacts", "BACKUP_BUCKET": "backups", "KEYRING_SECRET": "source-identity-keyring"})
+                backups = json.loads(store.read_text())["backups"]
+                records = [json.loads(version)["VersionIdsToStages"] for key, versions in sorted(backups.items())
+                           if key.startswith("keyring-versions/") for version in versions]
+                return result, {key: value for key, value in backups.items() if key.startswith("artifacts/")}, records
+
+            first, second = {"version-1": ["AWSCURRENT"]}, {"version-1": ["AWSPREVIOUS"], "version-2": ["AWSCURRENT"]}
+            result, copies, records = run({"consent": "a", "response": "b"}, first)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first])
+            # The server deleted one artifact and the keyring was rotated.
+            result, copies, records = run({"response": "b"}, second)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first, second])
+            # A failed copy fails the job, but not before the keyring is recorded.
+            result, copies, records = run({}, second, sync_fails=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first, second, second])
+
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -1512,6 +1578,10 @@ class DeploymentContractTests(unittest.TestCase):
                     expected.append(document)
                 self.assertEqual(removed, backup_resources)
                 self.assertEqual(disposable_children["infrastructure"], expected)
+                # Deleting a database keeps its volume in both modes, and the deployment takes and expires no volume snapshots.
+                for documents in (infrastructure, disposable_children["infrastructure"]):
+                    self.assertEqual(named(documents, "StorageClass", "trove-ebs")["reclaimPolicy"], "Retain")
+                    self.assertFalse([item["kind"] for item in documents if item["kind"].startswith("VolumeSnapshot")])
                 self.assertFalse(any(item["kind"] in ("ScheduledBackup", "ObjectStore")
                                      for item in disposable_children["infrastructure"]))
                 patches = named(applications, "Application", "infrastructure")["spec"]["source"]["kustomize"]["patches"]

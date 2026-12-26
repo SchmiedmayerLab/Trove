@@ -1615,9 +1615,18 @@ class RuntimePlanTests(unittest.TestCase):
                         {"mode": "bounded"}, {}):
             with self.subTest(desired=desired), self.assertRaisesRegex(ValueError, "explicit matching desired policy"):
                 validator.verify_runtime_plan(plan, policy_change=True, desired_policy=desired)
-        next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")["change"]["actions"] = ["update"]
-        with self.assertRaisesRegex(ValueError, "reviewed separately"):
-            validator.verify_runtime_plan(plan, policy_change=True, desired_policy=DESIRED_POLICY)
+        # The switch deletes no backup copy or key and changes no retention or deletion window.
+        for address, actions in (("aws_eks_cluster.this", ["update"]),
+                                 ("aws_s3_bucket.backups", ["delete"]),
+                                 ("aws_s3_bucket_versioning.backups", ["update"]),
+                                 ("aws_s3_bucket_lifecycle_configuration.backups", ["update"]),
+                                 ("aws_s3_bucket_policy.backups", ["update"]),
+                                 ('aws_secretsmanager_secret.deployment["source-identity-keyring"]', ["update"]),
+                                 ('aws_secretsmanager_secret.deployment["source-identity-keyring"]', ["delete"])):
+            changed = copy.deepcopy(plan)
+            plan_change(changed, address)["actions"] = actions
+            with self.subTest(address=address, actions=actions), self.assertRaisesRegex(ValueError, "reviewed separately"):
+                validator.verify_runtime_plan(changed, policy_change=True, desired_policy=DESIRED_POLICY)
 
     def test_certificate_publisher_inventory_matches_persistent_store_setup(self):
         plan = add_certificate_publisher_creation(restoration_plan())
