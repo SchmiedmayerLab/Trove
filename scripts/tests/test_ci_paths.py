@@ -238,7 +238,8 @@ class CIPathTests(unittest.TestCase):
                 self.assertEqual(self.selected("TroveInfrastructure/tools/" + path), {"server", "infrastructure"})
 
     def test_database_operator_client_selects_the_postgres_job(self) -> None:
-        for path in ("database-operator/grant-runtime.sh", "tools/tests/test_database_operator_transport.py"):
+        for path in ("apps/base/server/configmap.yaml", "database-operator/grant-runtime.sh", "database-operator/grant-runtime.sql",
+                     "database-operator/job.yaml", "tools/tests/test_database_operator_transport.py"):
             with self.subTest(path=path):
                 self.assertEqual(self.selected("TroveInfrastructure/" + path), {"server", "infrastructure"})
 

@@ -28,6 +28,35 @@ struct DatabaseTransportTests {
         case wrongHostName
     }
 
+    /// What a server observed of the client.
+    private struct Observation {
+        var requestedTLS = false
+        var startedHandshake = false
+        /// The bytes that arrived inside TLS, or after the server declined TLS.
+        var received: [UInt8] = []
+    }
+
+    /// Records in front of the TLS handler that the client began the handshake.
+    private final class HandshakeObserver: ChannelInboundHandler {
+        typealias InboundIn = ByteBuffer
+        typealias InboundOut = ByteBuffer
+
+        private static let handshakeRecord: UInt8 = 22
+
+        private let observation: NIOLockedValueBox<Observation>
+
+        init(observation: NIOLockedValueBox<Observation>) {
+            self.observation = observation
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            if unwrapInboundIn(data).readableBytesView.first == Self.handshakeRecord {
+                observation.withLockedValue { $0.startedHandshake = true }
+            }
+            context.fireChannelRead(data)
+        }
+    }
+
     /// Answers the TLS request that opens a PostgreSQL connection, records what the client sends afterwards and refuses it.
     private final class PostgresServer: ChannelInboundHandler {
         typealias InboundIn = ByteBuffer
@@ -45,29 +74,32 @@ struct DatabaseTransportTests {
         }
 
         private let tls: NIOSSLContext?
-        private let received: NIOLockedValueBox<[UInt8]>
+        private let observation: NIOLockedValueBox<Observation>
         private var answeredTLSRequest = false
 
-        init(tls: NIOSSLContext?, received: NIOLockedValueBox<[UInt8]>) {
+        init(tls: NIOSSLContext?, observation: NIOLockedValueBox<Observation>) {
             self.tls = tls
-            self.received = received
+            self.observation = observation
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             let bytes = Array(unwrapInboundIn(data).readableBytesView)
             guard !answeredTLSRequest, bytes == Self.tlsRequest else {
-                received.withLockedValue { $0 += bytes }
+                observation.withLockedValue { $0.received += bytes }
                 context.writeAndFlush(wrapOutboundOut(Self.refusal), promise: nil)
                 context.close(promise: nil)
                 return
             }
             answeredTLSRequest = true
+            observation.withLockedValue { $0.requestedTLS = true }
             context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: tls == nil ? "N" : "S")), promise: nil)
             guard let tls else {
                 return
             }
             do {
-                try context.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: tls), position: .first)
+                try context.pipeline.syncOperations.addHandlers(
+                    [HandshakeObserver(observation: observation), NIOSSLServerHandler(context: tls)], position: .first
+                )
             } catch {
                 context.fireErrorCaught(error)
             }
@@ -83,27 +115,29 @@ struct DatabaseTransportTests {
 
     static func checkEveryEndpoint() async throws {
         for endpoint in Endpoint.allCases {
-            let received = try await startupMessage(at: endpoint)
+            let server = try await observeConnection(to: endpoint)
+            // Without these, a client that never reached the server would pass as one that refused it.
+            try #require(server.requestedTLS, "\(endpoint.rawValue) received no TLS request")
+            try #require(server.startedHandshake == (endpoint != .plaintext), "\(endpoint.rawValue) saw an unexpected handshake state")
             if endpoint == .trusted {
-                try #require(received.firstRange(of: Array(username.utf8)) != nil, "The trusted control received no startup message")
+                try #require(server.received.firstRange(of: Array(username.utf8)) != nil, "The trusted control received no startup message")
             } else {
-                try #require(received.isEmpty, "\(endpoint.rawValue) received data")
+                try #require(server.received.isEmpty, "\(endpoint.rawValue) received data")
             }
         }
     }
 
-    /// Opens a connection with the production configuration and returns what the server received inside TLS, or after
-    /// it declined TLS.
-    private static func startupMessage(at endpoint: Endpoint) async throws -> [UInt8] {
+    /// Opens a connection with the production configuration and returns what the server observed.
+    private static func observeConnection(to endpoint: Endpoint) async throws -> Observation {
         let certificates = try TransportCertificates(
             hostname: endpoint == .wrongHostName ? "wrong.example.test" : "localhost", expired: endpoint == .expired
         )
         let tls = try endpoint == .plaintext ? nil : NIOSSLContext(configuration: certificates.server)
-        let received = NIOLockedValueBox<[UInt8]>([])
+        let observation = NIOLockedValueBox(Observation())
         let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(PostgresServer(tls: tls, received: received))
+                    try channel.pipeline.syncOperations.addHandler(PostgresServer(tls: tls, observation: observation))
                 }
             }
             .bind(host: "127.0.0.1", port: 0)
@@ -138,7 +172,7 @@ struct DatabaseTransportTests {
             throw error
         }
         try await app.asyncShutdown()
-        return received.withLockedValue { $0 }
+        return observation.withLockedValue { $0 }
     }
 
     @Test

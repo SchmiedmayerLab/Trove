@@ -1044,7 +1044,9 @@ run "disposable_dev_retains_existing_storage_and_keys" {
       data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[1].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
-      }
+      } &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
     )
     error_message = "Disposable mode keeps the deletion window of the keys, and only the provisioning role may delete earlier backup copies."
   }
@@ -1445,6 +1447,7 @@ run "disposable_runtime_off_retains_backups_and_keys" {
       !output.runtime_enabled && output.recovery_policy.mode == "disposable" &&
       !aws_s3_bucket.backups.force_destroy && output.backup_bucket == "trove-dev-backups-example" &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
       length(aws_secretsmanager_secret.deployment) == 10 &&
       aws_secretsmanager_secret.deployment["source-identity-keyring"].name == "source-identity-keyring" &&
       data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
@@ -1452,7 +1455,9 @@ run "disposable_runtime_off_retains_backups_and_keys" {
       data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[1].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
-      }
+      } &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
     )
     error_message = "Removing a disposable runtime keeps the backup copies and the keys until their separate retirement."
   }

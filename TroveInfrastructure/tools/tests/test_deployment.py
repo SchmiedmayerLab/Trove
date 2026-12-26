@@ -40,8 +40,9 @@ BACKUP_AWS = """\
 import json, os, sys
 path, arguments = os.environ["STORE"], sys.argv[1:]
 store = json.load(open(path))
-if arguments[:2] == ["secretsmanager", "describe-secret"]:
-    print(json.dumps({{"Name": arguments[arguments.index("--secret-id") + 1], "VersionIdsToStages": store["keyring"]}}))
+if arguments == ["secretsmanager", "describe-secret", "--secret-id", "source-identity-keyring", "--query",
+                 "{{Name: Name, VersionIdsToStages: VersionIdsToStages}}", "--output", "json"]:
+    print(json.dumps({{"Name": "source-identity-keyring", "VersionIdsToStages": store["keyring"]}}))
 elif arguments[:2] == ["s3", "cp"] and arguments[4:] == ["--only-show-errors"]:
     key = arguments[3].removeprefix("s3://backups/")
     store["backups"].setdefault(key, []).append(open(arguments[2]).read())
@@ -2306,11 +2307,16 @@ class DeploymentContractTests(unittest.TestCase):
                     })
         config = named(self.rendered["apps", "prod"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(config["TLS_CA_FILE"], "/run/secrets/database/ca.crt")
+        self.assertEqual(config["PGSSLMODE"], "verify-full")
         job = named(self.rendered["apps", "prod"], "Job", "trove-database-operator")["spec"]["template"]["spec"]
-        for container, variable in ((job["initContainers"][0], "TLS_CA_FILE"),
-                                    (job["containers"][0], "PGSSLROOTCERT")):
-                self.assertEqual(next(item["value"] for item in container["env"] if item["name"] == variable),
-                             "/run/secrets/database/ca.crt")
+        initialize, grant, cleanup = job["initContainers"][0], *job["containers"]
+        for container, variable in ((initialize, "TLS_CA_FILE"), (grant, "PGSSLROOTCERT"), (cleanup, "PGSSLROOTCERT")):
+            self.assertEqual([item["value"] for item in container["env"] if item["name"] == variable],
+                             ["/run/secrets/database/ca.crt"])
+        # psql verifies the server only in this mode, which test_database_operator_transport.py checks against PostgreSQL.
+        for container in (grant, cleanup):
+            self.assertEqual([item for item in container["env"] if item["name"] == "PGSSLMODE"], [
+                {"name": "PGSSLMODE", "valueFrom": {"configMapKeyRef": {"name": "trove-server-config", "key": "PGSSLMODE"}}}])
 
     def test_production_database_has_matching_pinned_engine_and_extension(self):
         documents = self.rendered["infrastructure", "prod"]

@@ -283,6 +283,8 @@ jobs:
           set -euo pipefail
           TROVE_OPERATOR_POSTGRES_DOCKER=1 python3 -B -m unittest discover \
             -s TroveInfrastructure/tools/tests -p test_database_operator_transport.py -v 2>&1 | tee "$RUNNER_TEMP/operator-transport.log"
+          # A skipped test or a run that finds no test checks nothing.
+          grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/operator-transport.log"
           if grep -q 'skipped' "$RUNNER_TEMP/operator-transport.log"; then exit 1; fi
       - name: Start isolated object storage
         shell: bash
