@@ -1298,7 +1298,7 @@ class Setup:
         require(bool(values.get("session_manager_instance_id")) == e.private_api, "The API access mode differs from the descriptor.")
         if refreshed:
             require(all(values.get(name) for name in
-                        ("kubernetes_api_private_ips", "storage_endpoint_ips", "secrets_manager_endpoint_ips")),
+                        ("storage_endpoint_ips", "secrets_manager_endpoint_ips")),
                     "Refresh infrastructure outputs before cluster bootstrap.")
         return values
 

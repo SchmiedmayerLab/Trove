@@ -109,12 +109,9 @@
               patch: |
                 - op: replace
                   path: /spec/egress/0/to
-                  value: ${api_peers}
-                - op: replace
-                  path: /spec/egress/1/to
                   value: ${sts_peers}
                 - op: replace
-                  path: /spec/egress/2/to
+                  path: /spec/egress/1/to
                   value: ${secrets_manager_peers}
             # One issuer, selected for this environment.
             - target:
@@ -168,21 +165,6 @@
                               value: "https://${hostname}/auth"
                             - name: WEB_URL
                               value: "https://${hostname}"
-            # Kubernetes Service address and the private EKS API addresses.
-            - target:
-                kind: NetworkPolicy
-                name: allow-cnpg-to-k8s-api
-              patch: |
-                - op: replace
-                  path: /spec/egress/0/to
-                  value: ${api_peers}
-            - target:
-                kind: NetworkPolicy
-                name: allow-traefik-egress
-              patch: |
-                - op: replace
-                  path: /spec/egress/2/to
-                  value: ${api_peers}
             # Public addresses of the load balancer for the platform hostname.
             - target:
                 kind: NetworkPolicy

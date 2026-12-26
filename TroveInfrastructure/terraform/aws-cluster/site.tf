@@ -44,8 +44,6 @@ locals {
 
   peers = {
     for name, addresses in {
-      # The Kubernetes Service address and the private EKS API addresses.
-      api              = concat([local.infrastructure.kubernetes_service_ip], local.infrastructure.kubernetes_api_private_ips)
       load_balancer    = local.infrastructure.load_balancer_addresses
       storage_endpoint = local.infrastructure.storage_endpoint_ips
       secrets_manager  = local.infrastructure.secrets_manager_endpoint_ips
@@ -84,7 +82,6 @@ locals {
     load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
     load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
     default_tags                      = jsonencode(local.infrastructure.tags)
-    api_peers                         = local.peers.api
     load_balancer_peers               = local.peers.load_balancer
     storage_endpoint_peers            = local.peers.storage_endpoint
     secrets_manager_peers             = local.peers.secrets_manager
@@ -322,12 +319,11 @@ resource "terraform_data" "site_values" {
 
     precondition {
       condition = (
-        length(local.infrastructure.kubernetes_api_private_ips) > 0 &&
         length(local.infrastructure.storage_endpoint_ips) > 0 &&
         length(local.infrastructure.secrets_manager_endpoint_ips) > 0 &&
         length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
       )
-      error_message = "The ../aws outputs lack the API or endpoint addresses; review and apply a saved refresh-only plan there first."
+      error_message = "The ../aws outputs lack the endpoint or load balancer addresses; review and apply a saved refresh-only plan there first."
     }
   }
 }

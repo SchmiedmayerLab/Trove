@@ -128,7 +128,6 @@ SITE_VALUES = {
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
-    "api_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("172.20.0.1", "10.20.32.10")]),
     "load_balancer_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("16.0.0.10", "16.0.0.11")]),
     "storage_endpoint_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.32.{host}/32"}} for host in (20, 21, 22, 23)]),
     "sts_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.{subnet}.21/32"}} for subnet in (32, 64)]),
@@ -539,6 +538,35 @@ class DeploymentContractTests(unittest.TestCase):
                              if rule["ports"] == [{"protocol": "TCP", "port": 6443}]]
                 self.assertEqual(api_rules, [{"to": [{"ipBlock": {"cidr": "192.0.2.1/32"}}],
                                              "ports": [{"protocol": "TCP", "port": 6443}]}])
+
+    def test_aws_admits_the_kubernetes_api_by_its_service(self):
+        documents = self.rendered["infrastructure", "aws"]
+        policy = named(documents, "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual(policy["metadata"]["namespace"], "trove")
+        # One egress rule for one Service, without an address, a port or a second destination.
+        self.assertEqual(policy["spec"], {
+            "tier": "default",
+            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik'",
+            "types": ["Egress"],
+            "egress": [{"action": "Allow", "destination": {"services": {"name": "kubernetes", "namespace": "default"}}}],
+        })
+        # Calico reads the policy only from the API group that its operator uses.
+        operator = named(self.rendered["argocd-apps", "aws"], "Application", "calico")["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(operator["tigeraOperator"]["env"], [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
+        self.assertEqual(policy["apiVersion"], "crd.projectcalico.org/v1")
+        self.assertIs(operator["apiServer"]["enabled"], False)
+        # No Kubernetes NetworkPolicy keeps an address of the API, for these pods or others.
+        self.assertNotIn(("networking.k8s.io/v1", "allow-cnpg-to-k8s-api"),
+                         {(item["apiVersion"], item["metadata"]["name"]) for item in documents if item["kind"] == "NetworkPolicy"})
+        traefik = named(documents, "NetworkPolicy", "allow-traefik-egress")["spec"]["egress"]
+        self.assertEqual([(peer, rule["ports"]) for rule in traefik for peer in rule["to"]], [
+            ({"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["trove-server", "trove-web"]}]}},
+             [{"protocol": "TCP", "port": 8080}]),
+            ({"podSelector": {"matchLabels": {"app": "keycloak"}}}, [{"protocol": "TCP", "port": 8443}])])
+        for environment in ("aws", "dev", "prod"):
+            groups = {(item["apiVersion"], item["metadata"]["name"]) for item in self.rendered["infrastructure", environment]
+                      if item["kind"] == "NetworkPolicy" and item["apiVersion"] != "networking.k8s.io/v1"}
+            self.assertEqual(groups, {(policy["apiVersion"], policy["metadata"]["name"])} if environment == "aws" else set())
 
     def test_local_and_ci_object_stores_bound_collection_slots_and_disable_telemetry(self):
         storage = named(self.rendered["infrastructure", "dev"], "StatefulSet", "seaweedfs")
@@ -1178,7 +1206,14 @@ class DeploymentContractTests(unittest.TestCase):
                 }}])
                 peers = named(infra, "NetworkPolicy", "allow-certificate-publisher-egress")["spec"]["egress"]
                 self.assertEqual([rule["to"] for rule in peers], [json.loads(values[key]) for key in
-                                 ("api_peers", "sts_peers", "secrets_manager_peers")])
+                                 ("sts_peers", "secrets_manager_peers")])
+                # The publisher brings its own access to the Kubernetes API, equal to that of the other workloads except for the pods.
+                shared, own = (named(infra, "NetworkPolicy", name) for name in
+                               ("allow-kubernetes-api-egress", "allow-certificate-publisher-api-egress"))
+                self.assertEqual({key: own[key] for key in ("apiVersion", "spec")}, {
+                    "apiVersion": shared["apiVersion"], "spec": shared["spec"] | {"selector": "app == 'trove-certificate-publisher'"}})
+                self.assertEqual(own["metadata"]["namespace"], "trove")
+                self.assertNotIn("trove-certificate-publisher", shared["spec"]["selector"])
                 for route in ("trove-ingress", "auth-ingress"):
                     self.assertEqual(named(infra, "IngressRoute", route)["spec"]["tls"]["secretName"], "trove-main-tls-secret")
                 for workload in ("trove-server", "trove-web", "keycloak"):
@@ -1443,10 +1478,7 @@ class DeploymentContractTests(unittest.TestCase):
         key = re.fullmatch(r"metadata\.annotations\['(.+)'\]", identity["valueFrom"]["fieldRef"]["fieldPath"]).group(1)
         self.assertEqual(pod["metadata"]["annotations"][key], f"sha256:{'c' * 64}")
         peers = {name: named(infrastructure, "NetworkPolicy", name)["spec"]["egress"][index]["to"] for name, index in (
-            ("allow-cnpg-to-k8s-api", 0), ("allow-traefik-egress", 2), ("allow-server-to-keycloak-egress", 0),
-            ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}
-        self.assertEqual(peers["allow-cnpg-to-k8s-api"], json.loads(SITE_VALUES["api_peers"]))
-        self.assertEqual(peers["allow-traefik-egress"], json.loads(SITE_VALUES["api_peers"]))
+            ("allow-server-to-keycloak-egress", 0), ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}
         self.assertEqual(peers["allow-server-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-config-cli-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-server-to-aws-storage"], json.loads(SITE_VALUES["storage_endpoint_peers"]))
@@ -1899,8 +1931,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertGreaterEqual(int(parameters["controller.sync.timeout.seconds"]), 4 * 3600)
         operator = [item for item in yaml.safe_load_all(
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
-        image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        container, = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"]
+        self.assertRegex(container["image"], r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        # The operator receives the API group of the policy for the Kubernetes API.
+        policy = named(self.rendered["infrastructure", "aws"], "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual([entry for entry in container["env"] if entry["name"] == "CALICO_API_GROUP"],
+                         [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
 
     @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
                          "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
@@ -2092,8 +2128,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         for environment, names in expected.items():
             with self.subTest(environment=environment):
+                # The Calico policy for the Kubernetes API has its own test.
                 policies = [document for document in self.rendered["infrastructure", environment]
-                            if document["kind"] == "NetworkPolicy"]
+                            if document["kind"] == "NetworkPolicy" and document["apiVersion"] == "networking.k8s.io/v1"]
                 egress = {policy["metadata"]["name"]: policy["spec"] for policy in policies
                           if "Egress" in policy["spec"]["policyTypes"] and selects(policy["spec"]["podSelector"], cleanup)}
                 self.assertEqual(set(egress) - {"default-deny-egress"}, names)

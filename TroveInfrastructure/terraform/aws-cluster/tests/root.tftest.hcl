@@ -61,8 +61,6 @@ override_data {
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
       load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
-      kubernetes_service_ip             = "172.20.0.1"
-      kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
       sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
       secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
@@ -190,7 +188,6 @@ run "creates_the_root_with_the_site_values" {
         "role/trove-test-server", "role/trove-test-secret-reader", "role/trove-test-cert-manager",
         "role/trove-test-load-balancer-controller", "trove-test-artifacts-20260101", "vpc-0a1b2c3d4e5f60718",
         "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb", "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
-        "{\"ipBlock\":{\"cidr\":\"172.20.0.1/32\"}},{\"ipBlock\":{\"cidr\":\"10.20.32.10/32\"}}",
         "{\"ipBlock\":{\"cidr\":\"16.0.0.11/32\"}}", "{\"ipBlock\":{\"cidr\":\"10.20.64.21/32\"}}",
         "{\"Environment\":\"test\",\"Project\":\"Trove\"}",
         "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
@@ -303,8 +300,6 @@ run "archive_generation_requires_independently_applied_matching_state" {
         deployment_group                  = "trove-deployment"
         load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
         load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
-        kubernetes_service_ip             = "172.20.0.1"
-        kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
         storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
         sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
         secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
@@ -1086,8 +1081,6 @@ run "matching_archive_generation_opens_consumers_with_its_archive_names" {
         deployment_group                  = "trove-deployment"
         load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
         load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
-        kubernetes_service_ip             = "172.20.0.1"
-        kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
         storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
         sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
         secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]

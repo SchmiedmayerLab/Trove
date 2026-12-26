@@ -780,7 +780,6 @@ run "development" {
       output.load_balancer_addresses == ["198.51.100.10", "198.51.100.10"],
       output.secret_reader_identity != null,
       output.credentials_command == "aws eks update-kubeconfig --region us-west-2 --name trove-dev --alias trove-dev",
-      output.kubernetes_service_ip == "172.20.0.1",
       output.hostname == "dev.trove.example.org",
       output.port_forward_command == null,
       output.backup_bucket == "trove-dev-backups-example",
@@ -1315,7 +1314,7 @@ run "runtime_off_retains_environment" {
         aws_lambda_function.deploy, aws_eks_access_entry.deploy_function,
         data.aws_availability_zones.available, data.aws_iam_policy_document.s3_endpoint,
         data.aws_iam_policy_document.cluster_trust, data.aws_iam_policy_document.node_trust,
-        data.aws_network_interfaces.api, data.aws_route53_zone.this, data.archive_file.deploy_function,
+        data.aws_route53_zone.this, data.archive_file.deploy_function,
         data.aws_iam_policy_document.deploy_function_trust,
       ] : resource == null
     ])
@@ -1331,7 +1330,7 @@ run "runtime_off_retains_environment" {
         aws_iam_role_policy.workload, aws_iam_role.session_manager, aws_iam_role_policy_attachment.session_manager,
         aws_iam_instance_profile.session_manager, aws_security_group.session_manager, aws_vpc_security_group_egress_rule.session_manager,
         aws_vpc_security_group_ingress_rule.api_from_session_manager, aws_instance.session_manager,
-        data.aws_network_interface.api, data.aws_network_interface.storage_endpoint, data.aws_iam_policy_document.workload_trust,
+        data.aws_network_interface.storage_endpoint, data.aws_iam_policy_document.workload_trust,
         data.aws_ssm_parameter.session_manager_ami,
       ] : length(collection) == 0
     ])
@@ -1343,7 +1342,7 @@ run "runtime_off_retains_environment" {
       !output.runtime_enabled && output.runtime_access_fenced && alltrue([
         for value in [
           output.cluster_name, output.cluster_endpoint, output.load_balancer_addresses, output.secret_reader_identity,
-          output.credentials_command, output.vpc_id, output.kubernetes_service_ip, output.kubernetes_api_private_ips,
+          output.credentials_command, output.vpc_id,
           output.storage_endpoint_ips, output.secrets_manager_endpoint_ips, output.load_balancer_subnet_ids,
           output.load_balancer_allocation_ids, output.load_balancer_controller_role_arn, output.hostname, output.server_role_arn,
           output.hosted_zone_id, output.cert_manager_role_arn, output.deployment_group, output.session_manager_instance_id,

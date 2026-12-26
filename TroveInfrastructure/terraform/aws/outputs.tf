@@ -50,16 +50,6 @@ output "vpc_id" {
   value       = var.runtime_enabled ? aws_vpc.this.id : null
 }
 
-output "kubernetes_service_ip" {
-  description = "Address of the kubernetes.default Service."
-  value       = var.runtime_enabled ? cidrhost(local.service_cidr, 1) : null
-}
-
-output "kubernetes_api_private_ips" {
-  description = "Private addresses of the EKS API in the cluster subnets. Empty until the first plan after the cluster exists."
-  value       = var.runtime_enabled ? sort([for interface in data.aws_network_interface.api : interface.private_ip]) : null
-}
-
 output "storage_endpoint_ips" {
   description = "Private addresses of the S3 and STS interface endpoints."
   value       = var.runtime_enabled ? sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")]) : null
