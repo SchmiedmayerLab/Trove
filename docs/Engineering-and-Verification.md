@@ -146,19 +146,24 @@ A release promotes a published candidate and builds nothing.
 A signed annotated tag such as `1.2.0` or `1.2.0-beta.1` on a `main` commit starts the Release workflow (`.github/workflows/release.yml`).
 Prereleases and versions below 1.0.0 deploy to `staging`, all other versions to `production`.
 
-The workflow takes the newest Build and Test run on `main` that published a candidate of the tagged commit and in which every component ran.
-A push runs only the components that it changes, so a release usually needs a manual run on `main` with `publish` set while the commit is its head.
+The workflow takes the newest Build and Test run on `main` that published a candidate of the tagged commit.
+Required Verification, both architecture checks and the publication must have passed in it; the evidence lists the components that the run skipped.
+A commit whose push published no candidate needs a manual run on `main` with `publish` set while it is the head.
+The same applies to a run that was re-run, because GitHub does not record which attempt an approval belongs to.
 It checks that:
 
 - the tag is annotated, names the version, is on the commit and has a signature that GitHub verified,
 - the candidate was built from the unchanged commit, and its publication was approved,
-- every image has a digest, SBOM, provenance and vulnerability inventory without findings on AMD64 and ARM64, also when read back from the registry,
+- every image has a vulnerability inventory without findings on AMD64 and ARM64,
+- the registry holds exactly the scanned images under the published digests, each with an SBOM and provenance that name it,
 - the dependency inventory covers the lockfiles of the commit and has no findings,
 - the target environment requires reviewers and admits the tag.
 
 The GitHub release holds `release-evidence.json` with these results, the dependency graph, the build inputs, the contract and schema versions, the completed checks and the boundaries of the recovery evidence, and `release-inventories.tar.gz` with the SBOMs and inventories.
-The Deploy workflow then deploys the unchanged candidate record after the approval in the target environment.
-A stable release also deploys the documentation of its tag.
+The Deploy workflow then deploys the unchanged candidate record after the approval in the target environment, also when the instance already serves the commit.
+The workflow reads the tag again right before it creates the release and right before it deploys, and stops if the tag changed.
+A stable release also deploys the documentation of the verified commit.
+`TroveInfrastructure/AWS.md` describes the settings of `staging` and `production` under Automatic Deployment.
 The evidence of a candidate is kept for 90 days, so a release needs a candidate that is not older.
 
 A manual run of the workflow is a dry run.

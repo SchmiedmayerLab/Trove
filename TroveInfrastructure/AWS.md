@@ -555,9 +555,11 @@ optional `github_protection` descriptor field to the agreed policy, for example:
 ```json
 {
   "reviewers": ["REVIEWER_LOGIN"],
-  "deployment_refs": [["branch", "main"], ["tag", "release-*"]]
+  "deployment_refs": [["branch", "main"]]
 }
 ```
+
+The refs of `staging` and `production` are release tags, as described under [Automatic Deployment](#automatic-deployment).
 
 With that field, use `plan github-initial-setup` followed by its own approved
 `apply github-initial-setup`. The record contains the exact reviewers, refs,
@@ -1644,6 +1646,16 @@ The workflow runs on a GitHub-hosted runner in the GitHub environment of the sam
 The [Release workflow](../.github/workflows/release.yml) runs it for `staging` or `production` with the candidate of a release tag.
 It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
 
+`staging` and `production` require reviewers and admit only release tags, which have no prefix:
+
+| Environment | Releases | Tag policies |
+| --- | --- | --- |
+| `staging` | Prereleases and versions below 1.0.0 | `0.*.*`, `1.*.*-*` |
+| `production` | Stable versions from 1.0.0 | `1.*.*` |
+
+A later major version needs its own policies.
+A tag ruleset for `*.*.*` restricts the creation, update and deletion of release tags, so only its bypass actors can create or move one.
+
 ### Deployment Function
 
 The [infrastructure configuration](terraform/aws/deploy-function.tf) creates the function `trove-ENVIRONMENT-deploy` from [`deploy_function.py`](tools/deploy_function.py) and [`set_aws_revision.py`](tools/set_aws_revision.py), with the Python standard library and the runtime's AWS SDK.
@@ -1686,8 +1698,8 @@ A deployment runs these steps:
 
 1. Read `candidate.json` from the evidence that the run uploaded, by its artifact ID, and require its commit to be the run's commit. A release run uploads the unchanged evidence of the candidate that it promotes.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
-3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
-4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
+3. If the instance serves the commit, skip to the smoke check, except for a release: another candidate of the same commit can have other digests, so a release always invokes the function. The instance reports only its commit, so the smoke check of such a release can reach the previous images while the sync runs. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
+4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once. A release first checks that its tag still names the verified object.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
