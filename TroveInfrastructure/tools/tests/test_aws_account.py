@@ -1104,7 +1104,8 @@ class ScriptTest(unittest.TestCase):
                     del returned[-1]["ThresholdType"]
                     absolute = dict(selector, ThresholdType="ABSOLUTE_VALUE")
                     respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(absolute)}",
-                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"})
+                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"}
+                            if len(returned) % 2 else {})  # AWS Budgets gives both answers
                 respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(selector)}", {"Subscribers": n["Subscribers"]})
             respond(f"budgets describe-notifications-for-budget {args}", {"Notifications": returned})
         function = f"arn:aws:lambda:{REGIONAL}function:{prefix}-spend-limit"
