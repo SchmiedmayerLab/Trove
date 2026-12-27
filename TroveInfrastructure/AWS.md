@@ -84,6 +84,20 @@ This detaches the stop policy and unblocks the deploy function; the operator the
 Until then both stay blocked, also in the following month.
 A budget notifies once per threshold: after `--resume` with an unchanged budget, stage 1 does not repeat in that month, and stage 2 still applies at 90 percent.
 
+Scheduled work that came due while no node ran can be missing. Once the nodes run again:
+
+1. Compare the last scheduled and the last successful time of the artifact backup:
+
+   ```sh
+   kubectl get cronjob -n trove trove-artifact-backup \
+     -o jsonpath='{.status.lastScheduleTime}{"\n"}{.status.lastSuccessfulTime}{"\n"}'
+   ```
+
+   If the scheduled time is newer and no Job of it is running, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups). Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
+2. Check with `kubectl get backup -n trove` that `trove-db` and `keycloak-db` each have a completed backup since their last scheduled time, 03:00 and 03:15 UTC. If one is missing and none is running, create a `Backup` for that cluster as under [Backups](#backups).
+3. Delete the failed Jobs of `trove-certificate-publisher` whose pods never started. They [stop a reset](#development-database-reset), and the next run every two minutes replaces them.
+4. Wait until all Applications are Healthy. The hourly artifact cleanup makes up for missed runs with its next one.
+
 An administrator can start either stage by hand.
 With `"dry_run": true` the function only logs what it would do:
 
