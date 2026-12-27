@@ -20,6 +20,7 @@ PROJECT = File.expand_path("../Trove.xcodeproj", __dir__).freeze
 BUILD_DIRECTORY = File.expand_path("../build", __dir__).freeze
 SCREENSHOTS_DIRECTORY = File.expand_path("screenshots", __dir__).freeze
 SENSORKIT_ENTITLEMENT = "com.apple.developer.sensorkit.reader.allow".freeze
+ASSOCIATED_DOMAINS_ENTITLEMENT = "com.apple.developer.associated-domains".freeze
 # The study walk captures these screens on every display. Each display has its pixel size.
 SCREENSHOT_NAMES = %w[01-Studies 02-Study 03-Consent 04-Health-Data].freeze
 SCREENSHOT_DEVICES = {
@@ -27,7 +28,6 @@ SCREENSHOT_DEVICES = {
   "iPad Pro 13-inch (M5)" => { "landscape" => [2752, 2064] },
   "iPhone Duo" => { "outer" => [1398, 2034], "inner" => [2853, 2007] }
 }.freeze
-SCREENSHOT_STATUS_BAR_TIME = "2026-01-09T09:41:00.000-08:00".freeze
 
 def required_option(options, name, format)
   value = options[name].to_s
@@ -263,6 +263,8 @@ platform :ios do
     record("Signed Build", { "Commit" => commit, "Distribution" => "Internal testing only", **facts })
     require_values(facts, build_number, hostname)
     UI.user_error!("The app is signed with other entitlements.") unless signed_entitlements.slice(*entitlements.keys) == entitlements
+    unexpected = signed_entitlements.keys & [SENSORKIT_ENTITLEMENT, ASSOCIATED_DOMAINS_ENTITLEMENT]
+    UI.user_error!("The app is signed with #{unexpected.join(', ')}.") unless unexpected.empty?
     { ipa: ipa, commit: commit, version: facts["Version"], build_number: build_number }
   end
 
@@ -325,6 +327,9 @@ platform :ios do
     unless processing == "VALID" && %w[READY_FOR_BETA_TESTING IN_BETA_TESTING].include?(testing)
       UI.user_error!("The build is not available for internal testing.")
     end
+    unless group.has_access_to_all_builds || group.fetch_builds.any? { |build| build.id == uploaded.id }
+      UI.user_error!("The build is not assigned to #{group_name}.")
+    end
   end
 
   desc "Capture the App Store screenshots with synthetic data"
@@ -363,7 +368,7 @@ platform :ios do
              "--wifiMode", "active", "--wifiBars", "3", "--cellularBars", "4", "--operatorName", "",
              "--batteryState", "discharging", "--batteryLevel", "100")
           # Set last and alone: any other override gives the date of the iPad status bar a wrong weekday.
-          sh("xcrun", "simctl", "status_bar", device, "override", "--time", SCREENSHOT_STATUS_BAR_TIME)
+          sh("xcrun", "simctl", "status_bar", device, "override", "--time", Time.now.strftime("%Y-%m-%dT09:41:00.000%:z"))
           displays.each do |display, size|
             duo = model == "iPhone Duo"
             set_duo_display(device, display) if duo
