@@ -13,9 +13,11 @@ import Testing
 
 @Suite
 struct DeploymentConfigurationTests {
-    @Test
-    func hostnameSelectsTheDeployment() {
-        #expect(Config.deploymentURL(hostname: "study.example.org") == URL(string: "https://study.example.org"))
+    @Test(arguments: ["study.example.org", "trove.example.com"])
+    func hostnameSelectsTheProductionEndpoints(hostname: String) throws {
+        let production = Config.Environment.production(try #require(Config.deploymentURL(hostname: hostname)))
+        #expect(production.apiBaseURL.absoluteString == "https://\(hostname)/api/v0")
+        #expect(production.keycloakIssuer.absoluteString == "https://\(hostname)/auth/realms/trove")
     }
 
     @Test(arguments: [

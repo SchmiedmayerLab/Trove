@@ -15,8 +15,16 @@ enum Config {
     #if DEBUG
     private static let environment = Environment.development
     #else
-    private static let environment = Environment.production
+    private static let environment = Environment.production(deployment)
     #endif
+
+    /// The deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
+    private static var deployment: URL {
+        guard let url = deploymentURL(hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String) else {
+            preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
+        }
+        return url
+    }
 
     static var apiBaseURL: URL {
         #if DEBUG
@@ -75,30 +83,22 @@ enum Config {
 }
 
 extension Config {
-    fileprivate enum Environment {
+    enum Environment {
         case development
-        case production
-
-        /// The deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
-        private static var deployment: URL {
-            guard let url = Config.deploymentURL(hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String) else {
-                preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
-            }
-            return url
-        }
+        case production(URL)
 
         // The paths mirror the ingress routes in TroveInfrastructure; keep them in step when the deployment moves.
         var apiBaseURL: URL {
             switch self {
             case .development: Self.endpoint("http://localhost:8080/api/v0")
-            case .production: Self.deployment.appending(path: "api/v0")
+            case let .production(deployment): deployment.appending(path: "api/v0")
             }
         }
 
         var keycloakIssuer: URL {
             switch self {
             case .development: Self.endpoint("http://localhost:8180/realms/trove")
-            case .production: Self.deployment.appending(path: "auth/realms/trove")
+            case let .production(deployment): deployment.appending(path: "auth/realms/trove")
             }
         }
 
