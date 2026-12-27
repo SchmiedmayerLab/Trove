@@ -150,7 +150,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         cls.scan(inputs / "dependency-scan", inputs={path: ARTIFACT.digest(root / "source" / path) for path in RELEASE.SCANS.INPUTS})
         cls.write(inputs / "run.json", {"id": 123, "path": ".github/workflows/build-and-test.yml", "head_sha": cls.revision,
                                         "head_branch": "main", "event": "push", "run_attempt": 1})
-        names = [*RELEASE.REQUIRED_CHECKS, "API / Swift Test", "iOS Real Stack UI", "Upload Coverage Report"]
+        names = [*RELEASE.REQUIRED_CHECKS, RELEASE.RECOVERY_CHECK, "API / Swift Test", "iOS Real Stack UI", "Upload Coverage Report"]
         cls.write(inputs / "jobs.json", [{"name": name, "conclusion": "success", "head_sha": cls.revision} for name in names]
                   + [{"name": name, "conclusion": "skipped", "head_sha": cls.revision}
                      for name in ("API / PostgreSQL, Timescale and Full Validator Tests", "Deploy to Development")])
@@ -233,10 +233,25 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertIn("Required Verification", {check["name"] for check in result["checks"]["shared"]})
         self.assertEqual(result["publicationApproval"], [{"environment": "image-publication", "state": "approved"}])
         self.assertNotIn("reviewer", json.dumps(result))
-        self.assertTrue(result["recovery"])
+        self.assertEqual(result["recovery"], [RELEASE.RECOVERY_QUERIES[True], *RELEASE.RECOVERY])
         text = RELEASE.notes(result)
         for value in (*(image["digest"] for image in result["images"].values()), *result["recovery"]):
             self.assertIn(value, text)
+
+    def test_the_recovery_statement_follows_the_server_job(self) -> None:
+        path = self.inputs / "jobs.json"
+        jobs = json.loads(path.read_text())
+        others = [job for job in jobs if job["name"] != RELEASE.RECOVERY_CHECK]
+        skipped = {"name": "Server", "conclusion": "skipped", "head_sha": self.revision}
+        for changed in ([*others, skipped], [*others, {**skipped, "name": RELEASE.RECOVERY_CHECK}]):
+            self.write(path, changed)
+            self.assertEqual(self.verify()["recovery"], [RELEASE.RECOVERY_QUERIES[False], *RELEASE.RECOVERY])
+        # The name and the step that the statement relies on.
+        workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())["jobs"]
+        server = yaml.safe_load((ROOT / ".github/workflows/build-and-test.yml").read_text())["jobs"]["server"]
+        self.assertEqual(RELEASE.RECOVERY_CHECK, f"{server['name']} / {workflow['postgres-report']['name']}")
+        self.assertIn("postgres", workflow["postgres-report"]["needs"])
+        self.assertTrue(any("test_recovery_artifact_sql.py" in step.get("run", "") for step in workflow["postgres"]["steps"]))
 
     def test_version_selects_the_environment(self) -> None:
         for version, expected in (("0.1.0", ("staging", False)), ("1.0.0-beta.1", ("staging", True)), ("0.0.0-dryrun.1", ("staging", True)),
@@ -447,10 +462,12 @@ class ReleaseEvidenceTests(unittest.TestCase):
             with self.subTest(approvals=approvals):
                 self.refuses("no approval of the candidate's publication")
         shutil.copytree(self.template / "inputs", self.inputs, dirs_exist_ok=True)
-        for policies in ([{"name": "main", "type": "branch"}], [{"name": "timescaledb-*", "type": "tag"}]):
+        for policies in ([{"name": "2.*.*", "type": "tag"}, {"name": "0.*.*", "type": "tag"}], [{"name": "timescaledb-*", "type": "tag"}]):
             self.write(self.root / "policies.json", policies)
             with self.subTest(policies=policies):
                 self.refuses("does not admit the tag")
+        self.write(self.root / "policies.json", [{"name": "main", "type": "branch"}, {"name": "1.*.*-*", "type": "tag"}])
+        self.refuses("must admit only tags")
         self.write(self.root / "policies.json", [{"name": "*", "type": "tag"}])
         self.refuses("does not require an approval")
         self.change(self.root / "environment.json", protection_rules=[])
