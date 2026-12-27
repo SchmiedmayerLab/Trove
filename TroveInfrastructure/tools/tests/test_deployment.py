@@ -20,6 +20,11 @@ import urllib.parse
 
 import yaml
 
+try:
+    from lupa import lua51
+except ImportError:
+    lua51 = None
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_aws_certificate  # noqa: E402
 import recover_aws_environment  # noqa: E402
@@ -1117,6 +1122,54 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/prod/traefik-values.yaml",
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
+
+    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
+    def test_a_child_is_healthy_only_for_its_current_source(self):
+        values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
+        rule = values["configs"]["cm"]["resource.customizations.health.argoproj.io_Application"]
+        runtime = lua51.LuaRuntime()
+        check = runtime.eval(f"function(obj)\n{rule}\nend")
+        def health(application):
+            return check(runtime.table_from(application, recursive=True)).status
+        def changes(value):
+            """Every copy of the source with one scalar changed."""
+            for key, item in list(value.items() if isinstance(value, dict) else enumerate(value)):
+                if isinstance(item, (dict, list)):
+                    for changed in changes(item):
+                        value[key] = changed
+                        yield value
+                else:
+                    value[key] = not item if isinstance(item, bool) else f"{item}-changed"
+                    yield value
+                value[key] = item
+        for application in applications_of(self.rendered["argocd-apps", "aws"]):
+            field = "sources" if "sources" in application["spec"] else "source"
+            application["status"] = {"health": {"status": "Healthy"}, "operationState": {"phase": "Succeeded"}, "sync": {
+                "status": "Synced", "comparedTo": {field: set_aws_revision.without_empty(application["spec"][field])}}}
+            if field == "sources":
+                application["status"]["sync"]["comparedTo"]["source"] = {"repoURL": ""}
+            with self.subTest(application=application["metadata"]["name"]):
+                self.assertEqual(health(application), "Healthy")
+                # The root applied another source, and the status still describes the previous one.
+                for changed in changes(copy.deepcopy(application["spec"][field])):
+                    current = {**application, "spec": {**application["spec"], field: changed}}
+                    self.assertEqual(health(current), "Progressing")
+                for status, expected in (({"operationState": {"phase": "Running"}}, "Progressing"),
+                                         ({"operationState": {"phase": "Failed"}}, "Degraded"),
+                                         ({"health": {"status": "Degraded"}}, "Degraded"),
+                                         ({"sync": {"status": "Synced"}}, "Progressing"),
+                                         ({"sync": {**application["status"]["sync"], "status": "OutOfSync"}}, "Progressing")):
+                    self.assertEqual(health({**application, "status": {**application["status"], **status}}), expected)
+        for source, compared, expected in (
+            ({"path": "a", "kustomize": {"images": [], "namePrefix": ""}, "directory": {"recurse": False}}, {"path": "a"}, "Healthy"),
+            ({"path": "a"}, {"path": "a", "kustomize": {"images": ["b"]}}, "Progressing"),
+            ({"path": "a", "kustomize": {"images": ["b"]}}, {"path": "a", "kustomize": {"images": ["b", "c"]}}, "Progressing"),
+            ({"path": "a", "kustomize": {"images": ["b"]}}, {"path": "a", "kustomize": "b"}, "Progressing"),
+        ):
+            with self.subTest(source=source, compared=compared):
+                self.assertEqual(health({"spec": {"source": source}, "status": {
+                    "health": {"status": "Healthy"}, "sync": {"status": "Synced", "comparedTo": {"source": compared}}}}), expected)
+        self.assertEqual(health({"spec": {"source": {"path": "a"}}}), "Progressing")
 
     def test_aws_installs_the_cluster_components_the_overlays_need(self):
         applications = applications_of(self.rendered["argocd-apps", "aws"])

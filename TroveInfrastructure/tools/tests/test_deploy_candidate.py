@@ -137,19 +137,6 @@ class DeployCandidateTests(unittest.TestCase):
     def test_only_verifies_the_deployed_commit(self):
         self.assertEqual(self.plan(self.later, self.later)[0], "verify")
 
-    def test_a_release_only_confirms_the_digests_of_the_deployed_commit(self):
-        action, request = self.plan(self.later, self.later, confirm=True)
-        self.assertEqual(action, "deploy")
-        self.assertEqual(request["images"]["server"]["digest"], "sha256:" + "1" * 64)
-        self.assertIs(request["confirmOnly"], True)
-        # A release of a new commit is an ordinary deployment.
-        self.assertNotIn("confirmOnly", self.plan(self.later, self.main, confirm=True)[1])
-        # The other checks still apply to a release.
-        with self.assertRaisesRegex(deploy_candidate.Stop, "ancestor of the deployed commit"):
-            self.plan(self.main, self.later, confirm=True)
-        with self.assertRaisesRegex(deploy_candidate.Stop, "schema differs"):
-            self.plan(self.schema, self.later, confirm=True)
-
     def test_a_first_deployment_by_the_operator_is_verified_without_invoking_the_function(self):
         # Before the operator command, the instance does not answer and the workflow stops at the plan step.
         with self.assertRaisesRegex(deploy_candidate.Stop, "operator command under Revision and Image Digests"):
@@ -187,8 +174,7 @@ class DeployCandidateTests(unittest.TestCase):
         # An unchanged template and the deployed commit itself need no operator.
         self.assertEqual(self.plan(unchanged, first)[0], "deploy")
         self.assertEqual(self.plan(changed, changed)[0], "verify")
-        self.assertEqual(self.plan(changed, changed, confirm=True)[0], "deploy")
-        for options in ({}, {"skip_earlier": True}, {"confirm": True}):
+        for options in ({}, {"skip_earlier": True}):
             with self.subTest(options=options), \
                     self.assertRaisesRegex(deploy_candidate.Stop, f"{template}.*Changed Cluster Configuration in"):
                 self.plan(changed, unchanged, **options)
@@ -273,14 +259,20 @@ class DeployCandidateTests(unittest.TestCase):
 FAKE_AWS = textwrap.dedent("""\
     #!{python}
     import json, os, sys
+    behavior = os.environ["FAKE_AWS_BEHAVIOR"]
+    if behavior == "unfinished" and len(open(os.environ["FAKE_AWS_LOG"]).readlines()) == 2:
+        behavior = "deployed"
     with open(os.environ["FAKE_AWS_LOG"], "a") as log:
         log.write(json.dumps({{"arguments": sys.argv[1:], "attempts": os.environ.get("AWS_MAX_ATTEMPTS")}}) + "\\n")
-    behavior = os.environ["FAKE_AWS_BEHAVIOR"]
     if behavior == "throttled":
         sys.exit("An error occurred (TooManyRequestsException): Rate Exceeded.")
     request = json.load(open(sys.argv[sys.argv.index("--payload") + 1].removeprefix("fileb://")))
     if behavior == "refused":
         json.dump({{"errorMessage": "The web digest: placeholder.", "errorType": "Refused"}}, open(sys.argv[-1], "w"))
+        print(json.dumps({{"StatusCode": 200, "FunctionError": "Unhandled"}}))
+    elif behavior == "unfinished":
+        assert request["confirmOnly"] is True
+        json.dump({{"errorMessage": "The sync has not completed.", "errorType": "Unfinished"}}, open(sys.argv[-1], "w"))
         print(json.dumps({{"StatusCode": 200, "FunctionError": "Unhandled"}}))
     else:
         json.dump({{"previousRevision": "1" * 40, "revision": request["revision"]}}, open(sys.argv[-1], "w"))
@@ -289,7 +281,7 @@ FAKE_AWS = textwrap.dedent("""\
 
 
 class InvokeTests(unittest.TestCase):
-    def invoke(self, behavior):
+    def invoke(self, behavior, call=deploy_candidate.invoke):
         with tempfile.TemporaryDirectory() as directory:
             aws = Path(directory) / "aws"
             aws.write_text(FAKE_AWS.format(python=sys.executable))
@@ -302,7 +294,7 @@ class InvokeTests(unittest.TestCase):
             original = dict(os.environ)
             os.environ.update(environment)
             try:
-                return deploy_candidate.invoke("trove-dev-deploy", request), [
+                return call("trove-dev-deploy", request), [
                     json.loads(line) for line in log.read_text().splitlines()]
             except deploy_candidate.Stop as error:
                 return error, [json.loads(line) for line in log.read_text().splitlines()]
@@ -317,6 +309,20 @@ class InvokeTests(unittest.TestCase):
         arguments = calls[0]["arguments"]
         self.assertEqual(arguments[:4], ["lambda", "invoke", "--function-name", "trove-dev-deploy"])
         self.assertEqual(calls[0]["attempts"], "1")
+
+    def test_waits_a_bounded_time_for_the_confirmation_of_the_images(self):
+        def confirm(timeout):
+            return lambda function, request: deploy_candidate.confirm(function, request, timeout, interval=0.01)
+        result, calls = self.invoke("unfinished", confirm(60))
+        self.assertIsNone(result)
+        self.assertEqual(len(calls), 3)
+        result, calls = self.invoke("unfinished", confirm(0))
+        self.assertIn("The sync has not completed.", str(result))
+        self.assertEqual(len(calls), 1)
+        # Any other refusal ends the wait, for example other digests.
+        result, calls = self.invoke("refused", confirm(60))
+        self.assertIn("The web digest: placeholder.", str(result))
+        self.assertEqual(len(calls), 1)
 
     def test_reports_a_refusal_and_a_blocked_function(self):
         result, _ = self.invoke("refused")
