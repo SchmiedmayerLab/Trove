@@ -112,26 +112,47 @@ struct AWSCertificateStore: CertificatePublicationStore {
         }
     }
 
+    /// What this process changed. Every Secrets Manager read is eventually consistent, so a listing and a description that
+    /// agree can both be older than an acknowledged write. Such a history is out of date and never returned.
+    private final class AcknowledgedWrites: Sendable {
+        private let effects = Mutex<[@Sendable (CertificateHistory) -> Bool]>([])
+
+        func record(_ effect: @escaping @Sendable (CertificateHistory) -> Bool) {
+            effects.withLock { $0.append(effect) }
+        }
+
+        func areVisible(in history: CertificateHistory) -> Bool {
+            effects.withLock { $0 }.allSatisfy { $0(history) }
+        }
+    }
+
     private let identity: Identity
     private let service: SecretsManager
     private let expectedRegistration: CertificateServingRegistration
+    private let settling: CertificateSettlingBudget
     private let fence = RegistrationFence()
+    private let writes = AcknowledgedWrites()
 
     var site: CertificatePublicationSite { identity.site }
     var binding: CertificateServingBinding { expectedRegistration.binding }
 
-    private init(identity: Identity, service: SecretsManager, registration: CertificateServingRegistration) {
+    private init(
+        identity: Identity, service: SecretsManager, registration: CertificateServingRegistration, settling: CertificateSettlingBudget
+    ) {
         self.identity = identity
         self.service = service
         self.expectedRegistration = registration
+        self.settling = settling
     }
 
     /// The initial metadata read pins the complete independent registration for this worker, including bootstrap mode.
-    static func connect(identity: Identity, service: SecretsManager, generation: String) async throws -> Self {
+    static func connect(
+        identity: Identity, service: SecretsManager, generation: String, settling: CertificateSettlingBudget = .init()
+    ) async throws -> Self {
         guard service.endpoint + "/" == identity.secret.endpoint.absoluteString else { throw Failure.invalidConfiguration }
         let description = try await service.describeSecret(.init(secretId: identity.site.arn))
         let registered = try identity.registration(description, generation: generation)
-        return Self(identity: identity, service: service, registration: registered)
+        return Self(identity: identity, service: service, registration: registered, settling: settling)
     }
 
     func registration() async throws -> CertificateServingRegistration {
@@ -156,7 +177,20 @@ struct AWSCertificateStore: CertificatePublicationStore {
         }
     }
 
+    /// Read again while the versions have not settled. Every attempt repeats all checks, and only these reads are repeated.
     func history() async throws -> CertificateHistory {
+        while true {
+            do {
+                let history = try await readHistory()
+                guard writes.areVisible(in: history) else { throw Failure.unsettledHistory }
+                return history
+            } catch Failure.unsettledHistory {
+                try await settling.pause()
+            }
+        }
+    }
+
+    private func readHistory() async throws -> CertificateHistory {
         let description = try await describe()
         _ = try checkRegistration(description)
         let listing = try await service.listSecretVersionIds(.init(includeDeprecated: true, maxResults: 100, secretId: site.arn))
@@ -167,14 +201,25 @@ struct AWSCertificateStore: CertificatePublicationStore {
     }
 
     func read(version: String, stage: String) async throws -> PublishedCertificate {
-        _ = try await registration()
-        try fence.requireActive()
-        let result = try await service.getSecretValue(.init(secretId: site.arn, versionId: version, versionStage: stage))
+        let result = try await readValue(version: version, stage: stage)
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
         guard result.versionId == version, result.versionStages?.contains(stage) == true, result.secretBinary == nil,
               let value = result.secretString, value.utf8.count <= 65_536 else { throw Failure.unconfirmed }
         return try PublishedCertificate.decode(value)
+    }
+
+    /// A version whose label the history already shows can still be missing in this read.
+    private func readValue(version: String, stage: String) async throws -> SecretsManager.GetSecretValueResponse {
+        while true {
+            _ = try await registration()
+            try fence.requireActive()
+            do {
+                return try await service.getSecretValue(.init(secretId: site.arn, versionId: version, versionStage: stage))
+            } catch let error as SecretsManagerErrorType where error == .resourceNotFoundException {
+                try await settling.pause()
+            }
+        }
     }
 
     func stage(_ pair: PublishedCertificate, candidate: CertificateCandidate) async throws {
@@ -193,6 +238,7 @@ struct AWSCertificateStore: CertificatePublicationStore {
               labels.contains(label) || (candidate.predecessor == nil && labels.contains(CertificateHistory.currentLabel)) else {
             throw Failure.unconfirmed
         }
+        writes.record { $0.versions.contains(version) }
     }
 
     func promote(version: String, replacing predecessor: String) async throws {
@@ -206,6 +252,7 @@ struct AWSCertificateStore: CertificatePublicationStore {
         ))
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
+        writes.record { $0.current != predecessor }
     }
 
     func clearCandidate(_ candidate: CertificateCandidate) async throws {
@@ -217,12 +264,17 @@ struct AWSCertificateStore: CertificatePublicationStore {
         ))
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
+        writes.record { !$0.candidates.contains(candidate) }
     }
 }
 
 
 extension CertificateHistory {
+    /// A listing and a description that differ throw `unsettledHistory`. Whatever else is wrong with them is final.
     init(versions: [SecretsManager.SecretVersionsListEntry], described: [String: [String]]) throws {
+        guard Self.stages(versions) == described.mapValues({ $0.sorted() }).filter({ !$0.value.isEmpty }) else {
+            throw CertificatePublisher.Failure.unsettledHistory
+        }
         var labels: [String: String] = [:]
         var created: [String: Date] = [:]
         var candidates: Set<CertificateCandidate> = []
@@ -230,8 +282,7 @@ extension CertificateHistory {
         for entry in versions {
             guard let version = entry.versionId, Self.validVersion(version),
                   let date = entry.createdDate, date.timeIntervalSinceReferenceDate.isFinite,
-                  created.updateValue(date, forKey: version) == nil,
-                  (entry.versionStages ?? []).sorted() == (described[version] ?? []).sorted() else {
+                  created.updateValue(date, forKey: version) == nil else {
                 throw CertificatePublisher.Failure.uncertainHistory
             }
             for label in entry.versionStages ?? [] {
@@ -250,6 +301,17 @@ extension CertificateHistory {
         self.candidates = candidates
         creationDates = created
         try checkOrdering()
+    }
+
+    /// The labels of the listed versions, without the versions that carry none.
+    private static func stages(_ versions: [SecretsManager.SecretVersionsListEntry]) -> [String: [String]] {
+        var stages: [String: [String]] = [:]
+        for entry in versions {
+            if let version = entry.versionId, let labels = entry.versionStages, !labels.isEmpty {
+                stages[version, default: []] += labels
+            }
+        }
+        return stages.mapValues { $0.sorted() }
     }
 
     private func checkOrdering() throws {

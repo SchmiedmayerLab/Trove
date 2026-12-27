@@ -55,8 +55,8 @@ RENEWAL_MARGIN = timedelta(days=1)
 # A step that can create it must have ended before. A sync that it started can outlast the provisioning session of one hour:
 # Argo CD ends it after controller.sync.timeout.seconds in bootstrap/helm-values/aws.yaml, which is 6 hours.
 RENEWAL_REST = timedelta(hours=8)
-# The publisher runs every two minutes for at most 110 seconds.
-PUBLICATION_LIMIT = 600
+# The publisher runs every two minutes for at most 720 seconds.
+PUBLICATION_LIMIT = 900
 # The names of the steps in their order. The approval of the same step precedes it.
 STEPS = ("infrastructure", "inventory", "deletion", "closed", "certificate-issuance", "internal", "finish", "reconcile",
          "verify", "activation", "public", "site")
@@ -422,7 +422,7 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
             # The schedule keeps a failed run, and the internal stage would refuse it.
             observer.finished_publications(objects["Job"], objects["Pod"])
         except setup.Publishing:
-            # It ends by itself, long before the site closes.
+            # It ends by itself. The check after the site closes waits longer than a run can take.
             pass
 
     def require_unchanged_facts(self):

@@ -114,7 +114,8 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: 110
+      # The publisher waits up to 600 seconds for Secrets Manager to settle after a write (CertificateSettlingBudget.limit).
+      activeDeadlineSeconds: 720
       template:
         metadata:
           labels:

@@ -51,8 +51,8 @@ SETTLE_INTERVAL = 15
 # site takes about 75 commands and 32 registry requests, and a command took up to 2 s against the development environment.
 OBSERVATION_LIMIT = 420
 REQUEST_TIMEOUT = 30
-# A publisher Job ends after 110 seconds at the latest (activeDeadlineSeconds), and the next one starts every two minutes.
-PUBLISHER_LIMIT = 180
+# A publisher Job ends after 720 seconds at the latest (activeDeadlineSeconds). It takes that long only after a renewal.
+PUBLISHER_LIMIT = 780
 # Seconds that the controllers have to stop before the registration of the certificate, and to run again after it.
 PAUSE_LIMIT = 300
 RUNTIME_PLAN = TOOLS / "verify_aws_runtime_plan.py"
