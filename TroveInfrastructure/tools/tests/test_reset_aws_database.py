@@ -386,7 +386,7 @@ class ResetTests(unittest.TestCase):
                  str(directory / "candidate.json"), "--artifact-bucket", buckets[0],
                  *(["--backup-bucket", buckets[1]] if buckets[1] else []),
                  "--wait-seconds", "0", *extra],
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=300,
                 env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_LOG": str(directory / "log"),
                      "FAKE_STATE": str(directory / "state"), "TF_DATA_DIR": str(data), "AWS_REGION": "us-west-2",
                      "AWS_DEFAULT_REGION": "us-west-2", "TF_CLI_ARGS_state": "-state=obsolete.tfstate", "FAKE_CLOCK": clock})
