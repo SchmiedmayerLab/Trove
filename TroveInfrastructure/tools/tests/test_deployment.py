@@ -995,7 +995,8 @@ class DeploymentContractTests(unittest.TestCase):
         backup_label = policy["podSelector"]["matchLabels"]
         schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
         roles = set()
-        for cluster in ("trove-db", "keycloak-db"):
+        # CloudNativePG schedules start with the seconds.
+        for cluster, schedule in (("trove-db", "0 0 3 * * *"), ("keycloak-db", "0 15 3 * * *")):
             with self.subTest(cluster=cluster):
                 spec = named(infrastructure, "Cluster", cluster)["spec"]
                 # The minimal images lack the Barman Cloud tools of the built-in object store backup.
@@ -1009,7 +1010,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertIn(f'service_account = "trove:{cluster}"', identities)
                 self.assertEqual(schedules[cluster]["method"], "plugin")
                 self.assertEqual(schedules[cluster]["pluginConfiguration"], {"name": "barman-cloud.cloudnative-pg.io"})
-                self.assertEqual(len(schedules[cluster]["schedule"].split()), 6)
+                self.assertEqual(schedules[cluster]["schedule"], schedule)
                 self.assertFalse(schedules[cluster].get("suspend", False))
         self.assertEqual(len(roles), 2)
         self.assertEqual(set(schedules), {"trove-db", "keycloak-db"})
@@ -1030,6 +1031,8 @@ class DeploymentContractTests(unittest.TestCase):
         # The artifact copy only adds objects, with its own role.
         job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
         self.assertEqual(job["concurrencyPolicy"], "Forbid")
+        self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
+        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
         pod = job["jobTemplate"]["spec"]["template"]
         account = named(infrastructure, "ServiceAccount", pod["spec"]["serviceAccountName"])
         self.assertIn(f'service_account = "trove:{account["metadata"]["name"]}"', identities)
