@@ -797,8 +797,11 @@ SITE_JSON_FIELDS = {"infrastructure_components", "identity_provider_settings", "
                     "initial_teams", "apps_components", "inference_provider_settings", "directory_settings"}
 
 
-def canonical_site_patches(values, recovery_mode):
-    """Render only the committed site template using the existing OpenTofu YAML decoder.
+SITE_TEMPLATE = "terraform/aws-cluster/site-patches.yaml.tftpl"
+
+
+def canonical_site_patches(values, recovery_mode, template=None):
+    """Render only the committed site template, by default of this checkout, using the existing OpenTofu YAML decoder.
 
     The console runs in an empty private directory without AWS or OpenTofu
     overrides. Site values travel through stdin and are never written to disk.
@@ -807,7 +810,8 @@ def canonical_site_patches(values, recovery_mode):
     """
     if type(values) is not dict or values.get("recovery_mode") != recovery_mode:
         raise ValueError("Unknown root recovery site values.")
-    template = (Path(__file__).resolve().parents[1] / "terraform/aws-cluster/site-patches.yaml.tftpl").read_text()
+    if template is None:
+        template = (Path(__file__).resolve().parents[1] / SITE_TEMPLATE).read_text()
     values = {name: "" for name in OPTIONAL_SITE_VALUES} | values
     required = set(re.findall(r"\$\{([a-z_]+)\}", template)) | {"recovery_mode"}
     if set(values) != required or any(type(value) is not str or not value.isprintable() and value != "" for value in values.values()):
@@ -950,6 +954,39 @@ def _verify_root_archive(values, expected, *, observed=None, mask=None, creating
     _verify_root_document(observed, live, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
 
 
+def applied_site_patches(values, recovery_mode, root):
+    """The patches of the prior root, from the template of this checkout or of the commit that the root runs.
+
+    A new commit can change the template and its site values. The running commit rendered the root before that change.
+    The caller compares the result with the root, so patches from any other source stay refused.
+    """
+    def rendered(template=None):
+        try:
+            patches = canonical_site_patches(values, recovery_mode, template)
+            _verify_root_document(root.get("manifest"), patches)
+            return patches
+        except ValueError:
+            return None
+
+    current = rendered()
+    if current is None and (template := _running_site_template(root)) is not None:
+        current = rendered(template)
+    return canonical_site_patches(values, recovery_mode) if current is None else current
+
+
+def _running_site_template(root):
+    """The committed template of the revision that the live root runs, or None when this checkout does not have it."""
+    try:
+        revision = root["object"]["spec"]["source"]["targetRevision"]
+    except (LookupError, TypeError):
+        return None
+    if type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        return None
+    result = subprocess.run(["git", "show", f"{revision}:./{SITE_TEMPLATE}"], cwd=Path(__file__).resolve().parents[1],
+                            text=True, capture_output=True, timeout=120)
+    return result.stdout if result.returncode == 0 else None
+
+
 def _verify_root_archive_revisions(before, after):
     # The base overlay also contributes the archive configuration. Normal
     # cluster plans preserve both the configured and deployment-owned revision.
@@ -1057,9 +1094,8 @@ def verify_cluster_archive_generation(plan, snapshots, outputs, rendered=None):
         raise ValueError("Planned root site values are inconsistent.")
     recovery_mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
     recorded, rendered = rendered is not None, rendered or (prior_site or {}).get("input")
-    before_patches = canonical_site_patches(rendered, recovery_mode) if root_address in prior else None
-    after_patches = (before_patches if before_patches is not None and rendered == planned_site["input"] else
-                     canonical_site_patches(planned_site["input"], recovery_mode))
+    before_patches = applied_site_patches(rendered, recovery_mode, prior[root_address]["values"]) if root_address in prior else None
+    after_patches = canonical_site_patches(planned_site["input"], recovery_mode)
     # Only the root of a recorded rendering can already show the planned one. See rendered_site_values.
     patched = (recorded and before_patches is not None and before_patches != after_patches and
                _root_shows(prior[root_address]["values"], after_patches))

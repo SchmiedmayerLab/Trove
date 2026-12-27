@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
@@ -28,6 +29,7 @@ import setup_aws_environment as operator
 from test_archive_generation import archive_snapshot
 
 
+RUN, POPEN = subprocess.run, subprocess.Popen
 ACCOUNT = "123456789012"
 REGION = "us-west-2"
 REVISION = "1" * 40
@@ -1328,6 +1330,90 @@ class SetupTests(unittest.TestCase):
         del self.data["site"]["archive_generation"]
         with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
             self.configure()
+
+    def run_documented(self, *blocks, before="", after=""):
+        """Run commands of the guide in bash. Each wrapper prints its arguments and the backend and environment that it receives."""
+        account = self.root / "checkout/aws/account"
+        account.mkdir(parents=True, exist_ok=True)
+        for wrapper in ("tofu", "kubectl", "aws"):
+            path = account / f"{wrapper}-operator.sh"
+            path.write_text("#!/usr/bin/env bash\n[[ \"$*\" != *metadata.uid* ]] || { [[ \"$*\" == *kube-system* ]] && "
+                            f"printf %s {CLUSTER_UID} || printf %s {SERVING_UID}; exit; }}\n"
+                            f"echo \"{wrapper} [$*] $TROVE_ENVIRONMENT $TF_WORKSPACE $TF_DATA_DIR $KUBECONFIG\"\n")
+            path.chmod(0o755)
+        environment = {key: value for key, value in os.environ.items() if not key.startswith(("TF_", "TROVE_")) and key != "KUBECONFIG"}
+        # The other tests of this class start no process.
+        with patch.object(subprocess, "Popen", POPEN):
+            return RUN(["bash", "-euo", "pipefail", "-c", "\n".join((before, *blocks, after))], cwd=account, text=True,
+                       capture_output=True, check=True, env=environment | {"SITE": str(self.descriptor)}).stdout
+
+    def documented_block(self, heading, start):
+        section = (Path(__file__).resolve().parents[2] / "AWS.md").read_text().split(f"\n{heading}\n", 1)[1].split(f"\n{heading.split()[0]} ", 1)[0]
+        return next(block for block in map(textwrap.dedent, re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", section)) if block.startswith(start))
+
+    def test_documented_operator_shell_selects_the_backends_that_setup_initializes(self):
+        shell = self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT")
+        initialize = self.documented_block("### Operator Shell", "mkdir -p")
+        for name in ("dev", "staging", "production"):
+            self.descriptor.write_bytes(operator.encode(self.data | {"environment": name}))
+            work = self.root.resolve() / f"trove-{name}-operator"
+            infrastructure, cluster, kubeconfig = work / "data-aws", work / "data-aws-cluster", work / "kubeconfig.json"
+            answers = self.run_documented(shell, initialize, before="RECORDS=/records", after=(
+                "recover verify; echo $(output -raw backup_bucket); cluster plan -out=p; kubectl get nodes; aws sts get-caller-identity")).splitlines()
+            backend = (f"-backend-config=bucket=trove-{name}-tofu-state-{ACCOUNT} -backend-config=key=ROOT/terraform.tfstate "
+                       f"-backend-config=region={REGION} -backend-config=encrypt=true -backend-config=use_lockfile=true")
+            with self.subTest(environment=name):
+                self.assertEqual(answers, [
+                    f"tofu [../../terraform/aws init -lockfile=readonly {backend.replace('ROOT', 'aws')}] {name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws-cluster init -lockfile=readonly {backend.replace('ROOT', 'aws-cluster')}] {name} default {cluster} {kubeconfig}",
+                    f"kubectl [{kubeconfig} python3 ../../tools/recover_aws_environment.py --environment {name} --records /records verify] "
+                    f"{name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws output -raw backup_bucket] {name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws-cluster --infrastructure-data-dir {infrastructure} plan -out=p] {name} default {cluster} {kubeconfig}",
+                    f"kubectl [{kubeconfig} kubectl get nodes] {name} default {infrastructure} {kubeconfig}",
+                    f"aws [aws sts get-caller-identity] {name} default {infrastructure} {kubeconfig}"])
+                self.assertEqual(backend.replace("ROOT", "aws").split("=key=")[1].split()[0], operator.STATE_KEYS["aws"])
+
+    def test_documented_activation_record_of_a_rebuild_is_valid(self):
+        self.ready_activation()
+        path, records = self.root / "activation.json", self.root / "records"
+        reviewed = json.loads(path.read_bytes())
+        records.mkdir()
+        proof = evidence_file(records, "data-authority.json", {"mode": "retained-restored"})
+        reviewed["data_authority"] = {"mode": "retained-restored", "proof": proof | {"path": str(records / "data-authority.json")}}
+        self.run_documented(self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT"),
+                            self.documented_block("#### Rebuild Steps", "jq --arg cluster_uid"),
+                            before=f"RECORDS='{records}' WORK='{self.root}'")
+        self.assertEqual(json.loads(path.read_bytes()), reviewed)
+        self.data["activation_evidence"] = {"path": path.name, "sha256": operator.sha(path.read_bytes())}
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.assertEqual(operator.Environment(self.descriptor).activation_record, reviewed)
+
+    def test_documented_rebuild_files_and_retained_authorization(self):
+        records = self.root / "applied"
+        records.mkdir()
+        (records / "site.tfvars.json").write_bytes(operator.encode({"archive_generation": "former", "kept": 1}))
+        ended = self.root / "ended.json"
+        ended.write_bytes(operator.encode({"registration": {"ActiveGeneration": "former"}}))
+        self.run_documented(
+            self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT"),
+            self.documented_block("#### Rebuild Preparation", "jq --arg generation").replace("infra plan", ": infra plan"),
+            self.documented_block("#### Rebuild Steps", "jq -n --arg environment"),
+            before=(f"WORK='{self.root}' AWS_RECORD='{records}' CLUSTER_RECORD='{records}' CANDIDATE='{self.environment.candidate_path}' "
+                    f"SOURCE_GENERATION=served AWS_VARS='{self.root}/aws.json' CLUSTER_VARS='{self.root}/cluster.json' RECORD='{ended}' "
+                    f"CERTIFICATE_ARN={CERT_ARN} CERTIFICATE_VERSION={CERT_VERSION} CERTIFICATE_FINGERPRINT={CERT_FINGERPRINT}"))
+        self.assertEqual(json.loads((self.root / "aws.json").read_bytes()), {"archive_generation": "served", "kept": 1})
+        self.assertEqual(json.loads((self.root / "cluster.json").read_bytes()), {
+            "archive_generation": "served", "kept": 1, "certificate_serving_ready": True, "public_access": False,
+            "certificate_candidate": self.environment.certificate_candidate()})
+        authorization = json.loads((self.root / "retained-authorization.json").read_bytes())
+        outputs = {name: authorization.pop(name) for name in ("generation", "publisher_role_id")}
+        self.assertIn("output -raw certificate_publisher_generation", outputs["generation"])
+        self.assertIn("output -raw certificate_publisher_role_id", outputs["publisher_role_id"])
+        self.assertEqual(authorization, {
+            "environment": "dev", "account": ACCOUNT, "region": REGION, "hostname": HOST, "arn": CERT_ARN, "cluster_uid": CLUSTER_UID,
+            "version": CERT_VERSION, "fingerprint": CERT_FINGERPRINT, "authorization": "register-retained-unregistered-certificate",
+            "ended_registration": json.loads(ended.read_bytes())})
 
     def test_archive_generation_descriptor_pins_both_roots(self):
         generation = "12345678-1234-4234-8234-123456789abc"

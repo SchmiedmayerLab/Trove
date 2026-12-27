@@ -40,6 +40,13 @@ DASHBOARD_PATH = "/"
 OPENID_CONFIGURATION_PATHS = tuple(f"/auth/realms/{realm}/.well-known/openid-configuration" for realm in ("trove", "trove-researchers"))
 # Sources of the database schema: the server's migrations and the schema Job.
 SCHEMA_PATHS = ("TroveServer/Sources/TroveServer/Migrations", "TroveInfrastructure/database-operator")
+# Sources of the Argo CD release, its project and the root Application, which only an apply of terraform/aws-cluster
+# delivers. Of CHART_VERSION_PATH it reads one line, the version of the Argo CD chart.
+CLUSTER_ROOT_PATHS = tuple(f"TroveInfrastructure/{path}" for path in (
+    "terraform/aws-cluster/site-patches.yaml.tftpl", "terraform/aws-cluster/site.tf", "terraform/aws-cluster/argocd.tf",
+    "argocd-apps/aws/root-app.yaml", "argocd-apps/aws/project.yaml",
+    "bootstrap/helm-values/base.yaml", "bootstrap/helm-values/aws.yaml"))
+CHART_VERSION_PATH = "TroveInfrastructure/tools/setup.py"
 TIMEOUT = 15
 
 FIRST_DEPLOYMENT = ("The instance does not report its revision at {url}. "
@@ -49,6 +56,9 @@ EARLIER_COMMIT = ("{revision} is an ancestor of the deployed commit {deployed}. 
 SCHEMA_CHANGE = ("The database schema differs between the deployed commit {deployed} and {revision} in {paths}. "
                  "Reset the development environment with tools/run_aws_procedure.py as described under "
                  "Development Database Reset in TroveInfrastructure/AWS.md, then run the deployment again.")
+CLUSTER_ROOT_CHANGE = ("The cluster configuration differs between the deployed commit {deployed} and {revision} in {paths}. "
+                       "The deployment function does not deliver it. Follow Changed Cluster Configuration in "
+                       "TroveInfrastructure/AWS.md.")
 
 
 class Stop(Exception):
@@ -112,6 +122,10 @@ def deployed_revision(base_url: str, attempts: int, interval: float) -> str:
     raise Stop(FIRST_DEPLOYMENT.format(url=base_url + REVISION_PATH))
 
 
+def changed_files(deployed: str, revision: str, paths: tuple[str, ...], *options: str) -> list[str]:
+    return git("diff", "--name-only", "--no-renames", *options, deployed, revision, "--", *paths).stdout.splitlines()
+
+
 def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15,
          skip_earlier: bool = False, redeploy: bool = False) -> tuple[str, dict]:
     """Return ("deploy", request), ("verify", request) or ("skip", request), or raise Stop.
@@ -133,7 +147,7 @@ def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, i
     if not has_commit(revision):
         raise Stop(f"{revision} is not in this checkout.")
     if not has_commit(deployed) and git("fetch", "--no-tags", "--quiet", "origin", deployed, check=False).returncode != 0:
-        raise Stop(f"The deployed commit {deployed} cannot be fetched, so its schema cannot be compared. "
+        raise Stop(f"The deployed commit {deployed} cannot be fetched, so its schema and cluster configuration cannot be compared. "
                    "Deploy with the operator command under Revision and Image Digests in TroveInfrastructure/AWS.md.")
     if git("merge-base", "--is-ancestor", revision, deployed, check=False).returncode == 0:
         if skip_earlier:
@@ -141,9 +155,15 @@ def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, i
                   f"{revision} is its ancestor and is not deployed.")
             return "skip", request
         raise Stop(EARLIER_COMMIT.format(revision=revision, deployed=deployed))
-    changed = git("diff", "--name-only", deployed, revision, "--", *SCHEMA_PATHS).stdout.split()
-    if changed:
-        raise Stop(SCHEMA_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(SCHEMA_PATHS)))
+    reasons = []
+    if changed_files(deployed, revision, SCHEMA_PATHS):
+        reasons.append(SCHEMA_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(SCHEMA_PATHS)))
+    cluster = (changed_files(deployed, revision, CLUSTER_ROOT_PATHS) +
+               changed_files(deployed, revision, (CHART_VERSION_PATH,), "-G^ARGOCD_CHART_VERSION ="))
+    if cluster:
+        reasons.append(CLUSTER_ROOT_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(cluster)))
+    if reasons:
+        raise Stop(" ".join(reasons))
     print(f"Deploying {revision} over {deployed}.")
     return "deploy", request
 
