@@ -15,6 +15,7 @@ REALM="${KEYCLOAK_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_PASSWORD="${KEYCLOAK_DEV_PASSWORD:?KEYCLOAK_DEV_PASSWORD is required}"
 STUDY_TITLE="${TROVE_UI_TEST_STUDY_TITLE:-Trove UI Test Study}"
+STUDY_SUMMARY="${TROVE_UI_TEST_STUDY_SUMMARY:-}"
 
 token_for() {
     local username="$1"
@@ -112,7 +113,7 @@ study_id="$(jq --exit-status --raw-output '.id' <<< "$created_study")"
 created_revision="$(jq --exit-status --raw-output '.draftRevision' <<< "$created_study")"
 
 updated_study="$(
-jq --null-input '{collectionRequirements: [{
+jq --null-input --arg title "$STUDY_TITLE" --arg summary "$STUDY_SUMMARY" '{collectionRequirements: [{
     profile: "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate",
     sourceKind: "participant-app"
 }], consent: {"en-US": {
@@ -128,7 +129,8 @@ jq --null-input '{collectionRequirements: [{
     concernRoute: "Participants contact the synthetic coordinator.",
     coverage: "The synthetic coordinator answers on working days.",
     coEnrollment: "Synthetic participants may enroll in other studies."
-}}, contacts: [{name: "Synthetic Coordinator", role: "Coordinator", email: "coordinator@example.org"}]}}' \
+}}, contacts: [{name: "Synthetic Coordinator", role: "Coordinator", email: "coordinator@example.org"}]}}
++ if $summary == "" then {} else {details: {sourceLanguage: "en", content: {en: {title: $title, shortExplanationText: $summary}}}} end' \
     | curl --fail-with-body --silent --show-error \
         --request PATCH "$SERVER_URL/studies/$study_id" \
         --header "Authorization: Bearer $researcher_token" \

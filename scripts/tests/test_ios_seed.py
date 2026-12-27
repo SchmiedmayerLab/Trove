@@ -24,7 +24,7 @@ CANDIDATE = "33333333-3333-4333-8333-333333333333"
 
 
 class IOSSeedTests(unittest.TestCase):
-    def run_seed(self, patch_status=200, receipt_revision=UPDATED):
+    def run_seed(self, patch_status=200, receipt_revision=UPDATED, environment=None):
         calls = []
         routes = [
             ("POST", "/realms/trove/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
@@ -72,7 +72,7 @@ class IOSSeedTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(ROOT / "TroveiOS/scripts/seed-ui-test.sh")],
                 env={**os.environ, "KEYCLOAK_URL": endpoint, "SERVER_URL": endpoint,
-                     "KEYCLOAK_DEV_PASSWORD": "synthetic", "GITHUB_OUTPUT": ""},
+                     "KEYCLOAK_DEV_PASSWORD": "synthetic", "GITHUB_OUTPUT": "", **(environment or {})},
                 capture_output=True, timeout=15, check=False,
             )
         finally:
@@ -91,6 +91,12 @@ class IOSSeedTests(unittest.TestCase):
         patch = json.loads(calls[10][3])
         self.assertEqual(set(patch), {"consent", "collectionRequirements", "readinessFacts"})
         self.assertFalse(any("questionnaire" in call[1] for call in calls))
+
+    def test_a_summary_adds_the_study_details(self):
+        result, calls = self.run_seed(environment={"TROVE_UI_TEST_STUDY_SUMMARY": "A summary."})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(calls[10][3])["details"], {
+            "sourceLanguage": "en", "content": {"en": {"title": "Trove UI Test Study", "shortExplanationText": "A summary."}}})
 
     def test_stale_patch_stops_without_refresh_or_publication(self):
         result, calls = self.run_seed(patch_status=412)

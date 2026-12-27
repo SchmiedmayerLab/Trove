@@ -64,10 +64,13 @@ final class TroveUITests: XCTestCase {
     @MainActor
     private func focus(_ field: XCUIElement, in application: XCUIApplication) {
         let keyboard = application.keyboards.firstMatch
-        // The form toolbar is the upper edge of the keyboard. A tap below it reaches the keyboard instead of the field.
-        let dismissKeyboard = application.toolbars.buttons["Done"].firstMatch
+        // The toolbar for moving between the fields of a form is the upper edge of the keyboard.
+        // A tap below it reaches the keyboard instead of the field.
+        let formToolbar = application.toolbars.containing(.button, identifier: "Next")
+        let dismissKeyboard = formToolbar.buttons["Done"].firstMatch
         for _ in 0..<3 {
-            if dismissKeyboard.exists, field.frame.midY > dismissKeyboard.frame.minY {
+            if keyboard.exists, keyboard.isHittable, dismissKeyboard.exists, dismissKeyboard.isHittable,
+               field.frame.midY > dismissKeyboard.frame.minY {
                 dismissKeyboard.tap()
                 XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10), "The keyboard still covers the field.")
             }

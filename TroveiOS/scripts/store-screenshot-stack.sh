@@ -65,8 +65,16 @@ start() {
     done
     GITHUB_ENV="$work/environment" RUNNER_TEMP="$work" bash TroveiOS/scripts/start-ui-test-stack.sh
     password="$(jq --raw-output '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
-    env -u GITHUB_OUTPUT TROVE_UI_TEST_STUDY_TITLE="Daily Activity Study" KEYCLOAK_DEV_PASSWORD="$password" \
-        bash TroveiOS/scripts/seed-ui-test.sh
+    # The walk opens the Daily Activity Study. The others fill the study list.
+    while IFS='|' read -r title summary; do
+        env -u GITHUB_OUTPUT TROVE_UI_TEST_STUDY_TITLE="$title" TROVE_UI_TEST_STUDY_SUMMARY="$summary" \
+            KEYCLOAK_DEV_PASSWORD="$password" bash TroveiOS/scripts/seed-ui-test.sh < /dev/null
+    done <<'STUDIES'
+Daily Activity Study|Learn how everyday movement relates to heart rate.
+Sleep and Recovery Study|Learn how heart rate changes between sleep and waking hours.
+Walking Commute Study|Learn how walking to work or school affects heart rate.
+Rest and Stress Study|Learn how heart rate responds to busy days and quiet days.
+STUDIES
 }
 
 stop() {
