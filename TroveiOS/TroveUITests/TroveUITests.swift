@@ -60,14 +60,21 @@ final class TroveUITests: XCTestCase {
         return app
     }
 
-    /// The keyboard can still be visible from the previously focused web field.
+    /// The keyboard can still be visible from the previously focused web field and covers the next one on a short display.
     @MainActor
     private func focus(_ field: XCUIElement, in application: XCUIApplication) {
+        let keyboard = application.keyboards.firstMatch
+        // The form toolbar is the upper edge of the keyboard. A tap below it reaches the keyboard instead of the field.
+        let dismissKeyboard = application.toolbars.buttons["Done"].firstMatch
         for _ in 0..<3 {
+            if dismissKeyboard.exists, field.frame.midY > dismissKeyboard.frame.minY {
+                dismissKeyboard.tap()
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10), "The keyboard still covers the field.")
+            }
             field.tap()
             if field.wait(for: \.hasFocus, toEqual: true, timeout: 2) {
                 XCTAssertTrue(
-                    application.keyboards.firstMatch.waitForExistence(timeout: 10),
+                    keyboard.waitForExistence(timeout: 10),
                     "The keyboard did not appear for the focused field."
                 )
                 return
