@@ -176,7 +176,8 @@ class ServerTestShardTests(unittest.TestCase):
         steps = jobs["postgres"]["steps"]
         self.assertEqual([step["name"] for step in steps if step.get("if") == "matrix.shard == 1"],
                          ["Check resources that need unpinned packages with the offline validator",
-                          "Check the recovered artifact query on PostgreSQL"])
+                          "Check the recovered artifact query on PostgreSQL",
+                          "Check the TLS policy of the database operator's client"])
         for step in steps:
             if step.get("if") == "matrix.shard == 1":
                 self.assertIn("if grep -q 'skipped'", step["run"])

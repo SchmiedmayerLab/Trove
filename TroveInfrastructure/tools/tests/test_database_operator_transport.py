@@ -51,11 +51,11 @@ def openssl(directory, *arguments):
     subprocess.run(["openssl", *arguments], cwd=directory, capture_output=True, check=True, timeout=60)
 
 
-def create_authority(directory):
+def create_authority(directory, name):
     directory.mkdir()
     (directory / "index.txt").write_text("")
     (directory / "serial").write_text("01\n")
-    (directory / "authority.cnf").write_text(AUTHORITY.format(name="Trove Synthetic Test CA"))
+    (directory / "authority.cnf").write_text(AUTHORITY.format(name=name))
     openssl(directory, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-config", "authority.cnf", "-days", "2",
             "-keyout", "authority.key", "-out", "authority.pem")
     return directory
@@ -104,8 +104,8 @@ class DatabaseOperatorTransportTests(unittest.TestCase):
     def install(cls, path, content):
         cls.execute("sh", "-c", 'umask 077; cat > "$1"', "install", path, content=content)
 
-    def grant(self, authority, certificate):
-        """Runs the grant script as the Job does and returns its result with the log of the server it was given."""
+    def grant(self, authority, certificate, login):
+        """Runs the grant script for one login as the Job does and returns its result with the log of the server it was given."""
         log = f"/tmp/server-{uuid4().hex}.log"
         options = "-c listen_addresses=localhost -c unix_socket_directories=/tmp -c log_connections=on"
         self.install("/tmp/authority.pem", authority)
@@ -119,7 +119,7 @@ class DatabaseOperatorTransportTests(unittest.TestCase):
             environment = {
                 "PGHOST": "localhost", "PGPORT": "5432", "PGDATABASE": "postgres", "PGUSER": "trove_operator",
                 "PGPASSWORD": "synthetic-operator-only", "PGSSLMODE": mode, "PGSSLROOTCERT": "/tmp/authority.pem",
-                "PGCONNECT_TIMEOUT": "10", "DATABASE_USERNAME": "trove_runtime", "DATABASE_PASSWORD": "synthetic-runtime-only",
+                "PGCONNECT_TIMEOUT": "10", "DATABASE_PASSWORD": "synthetic-runtime-only", **login,
             }
             result = self.execute("env", *(f"{name}={value}" for name, value in environment.items()),
                                   "bash", "/tmp/operator/grant-runtime.sh", check=False)
@@ -129,8 +129,9 @@ class DatabaseOperatorTransportTests(unittest.TestCase):
 
     def test_only_a_verified_server_receives_the_operator_session(self):
         with tempfile.TemporaryDirectory(prefix="trove-operator-transport-") as directory:
-            trusted = create_authority(Path(directory) / "trusted")
-            unknown = create_authority(Path(directory) / "unknown")
+            # With the name of the trusted authority, the unknown one would fail at a signature, with varying messages.
+            trusted = create_authority(Path(directory) / "trusted", "Trove Synthetic Test CA")
+            unknown = create_authority(Path(directory) / "unknown", "Trove Synthetic Unknown CA")
             authority = (trusted / "authority.pem").read_text()
             certificate = create_certificate(trusted, "localhost")
             refused = {
@@ -140,18 +141,23 @@ class DatabaseOperatorTransportTests(unittest.TestCase):
                 "wrong host name": (create_certificate(trusted, "wrong.example.test"), 'does not match host name "localhost"'),
             }
 
-        # The control reaches SQL and fails there, because this database has no Trove schema.
-        result, log = self.grant(authority, certificate)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Initialize the database schema before granting runtime access", result.stderr)
-        self.assertRegex(log, r"connection authorized: user=trove_operator .*SSL enabled")
-
-        for name, (certificate, message) in refused.items():
-            with self.subTest(server=name):
-                result, log = self.grant(authority, certificate)
+        serving = {"DATABASE_USERNAME": "trove_runtime"}
+        cleanup = {"DATABASE_USERNAME": "trove_cleanup", "DATABASE_RUNTIME_CLEANUP": "true",
+                   "SERVING_DATABASE_USERNAME": serving["DATABASE_USERNAME"]}
+        for login in (serving, cleanup):
+            # The control reaches SQL and fails there, because this database has no Trove schema.
+            with self.subTest(login=login["DATABASE_USERNAME"], server="trusted"):
+                result, log = self.grant(authority, certificate, login)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertNotIn("connection authorized", log)
+                self.assertIn("Initialize the database schema before granting runtime access", result.stderr)
+                self.assertRegex(log, r"connection authorized: user=trove_operator .*SSL enabled")
+
+            for name, (unacceptable, message) in refused.items():
+                with self.subTest(login=login["DATABASE_USERNAME"], server=name):
+                    result, log = self.grant(authority, unacceptable, login)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("connection authorized", log)
 
 
 if __name__ == "__main__":

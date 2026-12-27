@@ -1008,6 +1008,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(schedules[cluster]["method"], "plugin")
                 self.assertEqual(schedules[cluster]["pluginConfiguration"], {"name": "barman-cloud.cloudnative-pg.io"})
                 self.assertEqual(len(schedules[cluster]["schedule"].split()), 6)
+                self.assertFalse(schedules[cluster].get("suspend", False))
         self.assertEqual(len(roles), 2)
         self.assertEqual(set(schedules), {"trove-db", "keycloak-db"})
 
@@ -1061,7 +1062,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
         """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
         job = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-artifact-backup")["spec"]
-        self.assertFalse(job.get("suspend", False))
+        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
         container, = job["jobTemplate"]["spec"]["template"]["spec"]["containers"]
         with tempfile.TemporaryDirectory(prefix="trove-artifact-backup-") as directory:
             root = Path(directory)
@@ -2386,8 +2387,18 @@ class DeploymentContractTests(unittest.TestCase):
         pod = named(apps, "Job", "trove-database-operator")["spec"]["template"]["spec"]
         self.assertEqual([item["secret"] for item in pod["volumes"] if item["name"] == "database-ca"],
                          [{"secretName": "trove-db-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}])
+        # A command, a script or a connection string that sets TLS would override the environment.
+        source, = [item["configMap"]["name"] for item in pod["volumes"] if item["name"] == "operator"]
+        scripts = {name: (ROOT / "database-operator" / name).read_text() for name in ("grant-runtime.sh", "grant-runtime.sql")}
+        self.assertEqual(named(apps, "ConfigMap", source)["data"], scripts)
+        self.assertNotRegex("".join(scripts.values()), r"(?i)pgssl|sslmode|sslrootcert")
+        grant = ["bash", "/operator/grant-runtime.sh"]
+        commands = {"initialize-schema": ["./TroveServer", "migrate", "--yes"], "grant-runtime": grant, "grant-cleanup": grant,
+                    "provision-inference": ["./TroveServer", "provision-inference"]}
         for container in pod["initContainers"] + pod["containers"]:
             with self.subTest(container=container["name"]):
+                self.assertEqual(container["command"], commands[container["name"]])
+                self.assertNotIn("args", container)
                 self.assertIn({"name": "database-ca", "mountPath": "/run/secrets/database", "readOnly": True},
                               container["volumeMounts"])
                 mode, authority = (("PGSSLMODE", "PGSSLROOTCERT") if container["name"].startswith("grant-")
