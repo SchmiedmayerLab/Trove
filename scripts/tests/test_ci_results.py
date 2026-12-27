@@ -321,10 +321,18 @@ class CIResultTests(unittest.TestCase):
                          "--env TROVE_TEST_CLI_PATH=", "bash scripts/check server-test-shard",
                          "TROVE_RECOVERY_POSTGRES_DOCKER=1", "-p test_recovery_artifact_sql.py",
                          "TROVE_OPERATOR_POSTGRES_DOCKER=1", "-p test_database_operator_transport.py",
-                         "grep -qE '^Ran [1-9][0-9]* test'",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
+        logs = {"test_offline_validator.py": "offline-validator", "test_recovery_artifact_sql.py": "artifact-query",
+                "test_database_operator_transport.py": "operator-transport"}
+        for pattern, log in logs.items():
+            with self.subTest(tests=pattern):
+                run = next(step["run"] for step in steps if f"-p {pattern} -v" in step.get("run", ""))
+                self.assertIn(f'tee "$RUNNER_TEMP/{log}.log"', run)
+                self.assertIn(f"""grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/{log}.log\"""", run)
+                self.assertIn(f"""if grep -q 'skipped' "$RUNNER_TEMP/{log}.log"; then exit 1; fi""", run)
+        self.assertEqual(commands.count("unittest discover"), len(logs))
         build = "\n".join(step.get("run", "") for step in workflow["jobs"]["real-store-build"]["steps"])
         self.assertIn("--product trove", build)
         self.assertIn("bash scripts/check server-test-build", build)
