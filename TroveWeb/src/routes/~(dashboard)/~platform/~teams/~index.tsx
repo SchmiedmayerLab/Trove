@@ -49,7 +49,7 @@ const PlatformTeamsPage = () => {
                     <Link
                       to="/platform/teams/$team"
                       params={{ team: team.id }}
-                      className="text-text min-w-0 flex-1 rounded-sm text-sm wrap-anywhere underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+                      className="text-text min-w-0 flex-1 rounded-sm text-sm underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
                       dir="auto"
                     >
                       {team.name}

@@ -17,16 +17,17 @@ import {
 // The interface text is English in every locale; dates and numbers follow the locale of the browser.
 test.use({ locale: "ar-EG" });
 
+const enlargedPhone = { width: 390, height: 844, textScale: 2 };
 const layouts = [
   { width: 390, height: 844, textScale: 1 },
-  { width: 390, height: 844, textScale: 2 },
+  enlargedPhone,
   // A phone held sideways, where the dialogs have to scroll.
   { width: 844, height: 390, textScale: 2 },
 ].flatMap((layout) =>
   (["ltr", "rtl"] as const).map((direction) => ({ ...layout, direction })),
 );
 
-/** An address without a place to break the line, which a narrow page still has to fit. */
+/** An address without a place to break the line, as the name of the team, which a narrow page still has to fit. */
 const uniqueAddress = () =>
   `${uniqueName("cardiology.invitee").replace(" ", ".")}@example.com`;
 
@@ -43,7 +44,24 @@ const applyLayout = async (page: Page, layout: Layout) => {
   }, layout);
 };
 
-/** What does not fit the width of the viewport or of its own place, or covers another control. */
+/** Runs the check in each layout, and restores the layout of the browser project. */
+const inLayouts = async (
+  page: Page,
+  name: string,
+  selected: Layout[],
+  check: (layout: Layout) => Promise<void>,
+) => {
+  const initialSize = page.viewportSize();
+  for (const layout of selected)
+    await test.step(`${name}, ${describeLayout(layout)}`, async () => {
+      await applyLayout(page, layout);
+      await check(layout);
+    });
+  if (initialSize)
+    await applyLayout(page, { ...initialSize, textScale: 1, direction: "ltr" });
+};
+
+/** What leaves the viewport or its own place, covers another control, or needs scrolling that is not available. */
 const layoutProblems = (scope: Locator) =>
   scope.evaluate((root) => {
     const width = document.documentElement.clientWidth;
@@ -76,6 +94,35 @@ const layoutProblems = (scope: Locator) =>
         problems.push(`${describe(element)} is wider than its place.`);
     }
     const controls = visible("a, button, input, select");
+    // A container that hides its overflow scrolls for the test, but not for a person.
+    const containers = new Set<Element>();
+    const dialog = root.matches("[role=dialog]") ? root : undefined;
+    for (const control of controls)
+      for (
+        let element = control.parentElement;
+        element && element !== dialog?.parentElement;
+        element = element.parentElement
+      )
+        containers.add(element);
+    for (const element of containers) {
+      // The browser applies the overflow of the body to the page.
+      const box =
+        element === document.body ? document.documentElement : element;
+      const { overflowY } = getComputedStyle(element);
+      if (
+        box.scrollHeight > box.clientHeight + 1 &&
+        (element === dialog ?
+          !["auto", "scroll"].includes(overflowY)
+        : ["hidden", "clip"].includes(overflowY))
+      )
+        problems.push(`${describe(element)} hides what does not fit.`);
+    }
+    if (
+      dialog &&
+      dialog.getBoundingClientRect().height >
+        document.documentElement.clientHeight
+    )
+      problems.push("The dialog is higher than the viewport.");
     for (const [index, first] of controls.entries()) {
       const a = first.getBoundingClientRect();
       for (const second of controls.slice(index + 1)) {
@@ -90,6 +137,9 @@ const layoutProblems = (scope: Locator) =>
     return problems;
   });
 
+const button = (scope: Page | Locator, name: string) =>
+  scope.getByRole("button", { name, exact: true });
+
 const textSize = (locator: Locator) =>
   locator.evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
 
@@ -102,43 +152,34 @@ const expectReachable = async (controls: Locator[]) => {
   }
 };
 
-/** Checks an open team page and its controls in every layout, and restores the layout of the browser project. */
-const checkPage = async (page: Page, title: string, controls: Locator[]) => {
+/** Checks an open team page and its controls. */
+const checkPage = async (
+  page: Page,
+  title: string,
+  controls: Locator[],
+  selected = layouts,
+) => {
   const heading = page.getByRole("heading", { level: 1, name: title });
   await expect(heading).toBeVisible();
   const content = page.locator("main").filter({ has: heading });
-  const back = page
-    .locator("header")
-    .filter({ has: page.getByRole("button", { name: "User menu" }) })
-    .getByRole("link");
-  const menu = page.getByRole("button", { name: "User menu" });
-  const initialSize = page.viewportSize();
+  const menu = button(page, "User menu");
+  const back = page.locator("header").filter({ has: menu }).getByRole("link");
   const initialTextSize = await textSize(heading);
-  for (const layout of layouts)
-    await test.step(`${title}, ${describeLayout(layout)}`, async () => {
-      await applyLayout(page, layout);
-      // Every text size of the pages is relative, so the browser's text size applies.
-      expect(await textSize(heading)).toBeCloseTo(
-        initialTextSize * layout.textScale,
-      );
-      await expect.poll(() => layoutProblems(content)).toEqual([]);
-      await expectReachable([back, menu, ...controls]);
-      const [backBox, menuBox] = [
-        await back.boundingBox(),
-        await menu.boundingBox(),
-      ];
-      if (!backBox || !menuBox) throw new Error("page header not found");
-      expect(backBox.x < menuBox.x).toBe(layout.direction === "ltr");
-    });
-  if (initialSize)
-    await applyLayout(page, {
-      ...initialSize,
-      textScale: 1,
-      direction: "ltr",
-    });
+  await inLayouts(page, title, selected, async ({ textScale, direction }) => {
+    // Every text size of the pages is relative, so the browser's text size applies.
+    expect(await textSize(heading)).toBeCloseTo(initialTextSize * textScale);
+    await expect.poll(() => layoutProblems(content)).toEqual([]);
+    await expectReachable([back, menu, ...controls]);
+    const [backBox, menuBox] = [
+      await back.boundingBox(),
+      await menu.boundingBox(),
+    ];
+    if (!backBox || !menuBox) throw new Error("page header not found");
+    expect(backBox.x < menuBox.x).toBe(direction === "ltr");
+  });
 };
 
-/** Checks the open dialog and its controls in every layout, and restores the layout of the browser project. */
+/** Checks the open dialog and its controls. */
 const checkDialog = async (
   page: Page,
   name: string,
@@ -149,34 +190,22 @@ const checkDialog = async (
   await dialog.evaluate((element) =>
     Promise.all(element.getAnimations().map(({ finished }) => finished)),
   );
-  const initialSize = page.viewportSize();
-  for (const layout of layouts)
-    await test.step(`${name}, ${describeLayout(layout)}`, async () => {
-      await applyLayout(page, layout);
-      await expect.poll(() => layoutProblems(dialog)).toEqual([]);
-      await expectReachable([
-        dialog.getByRole("heading", { name }),
-        ...controls(dialog),
-        dialog.getByRole("button", { name: "Close" }),
-      ]);
-    });
-  if (initialSize)
-    await applyLayout(page, {
-      ...initialSize,
-      textScale: 1,
-      direction: "ltr",
-    });
+  await inLayouts(page, name, layouts, async () => {
+    await expect.poll(() => layoutProblems(dialog)).toEqual([]);
+    await expectReachable([
+      dialog.getByRole("heading", { name }),
+      ...controls(dialog),
+      button(dialog, "Close"),
+    ]);
+  });
 };
 
-const button = (scope: Page | Locator, name: string) =>
-  scope.getByRole("button", { name, exact: true });
-
 /** The controls that manage the members and invitations of a team. */
-const memberControls = (page: Page, invitee: string) => [
+const memberControls = (page: Page, invitee?: string) => [
   page.getByLabel(`Role of ${member}`),
   button(page, `Remove ${member}`),
   button(page, "Invite"),
-  button(page, `Revoke the invitation for ${invitee}`),
+  ...(invitee ? [button(page, `Revoke the invitation for ${invitee}`)] : []),
 ];
 
 const settingsControls = (page: Page) => [
@@ -188,7 +217,7 @@ const settingsControls = (page: Page) => [
 test.describe("team page layout", () => {
   const teams: string[] = [];
   const createTeam = async () => {
-    const team = await createTeamWithMembers("Layout Lab");
+    const team = await createTeamWithMembers("CardiovascularOutcomesResearch");
     teams.push(team.id);
     // An identity nobody signs in with, so no other test accepts the invitation.
     const invitee = uniqueAddress();
@@ -221,7 +250,14 @@ test.describe("team page layout", () => {
       button(dialog, "Cancel"),
       button(dialog, "Revoke"),
     ]);
-    await page.keyboard.press("Escape");
+    await button(page.getByRole("dialog"), "Revoke").click();
+    // The message of the page names the address once more.
+    await expect(
+      page.getByText(`The invitation for ${team.invitee} was revoked.`),
+    ).toBeVisible();
+    await checkPage(page, "Team members", memberControls(page), [
+      { ...enlargedPhone, direction: "ltr" },
+    ]);
     await button(page, "Invite").click();
     await checkDialog(page, `Invite to ${team.name}`, (dialog) => [
       dialog.getByLabel("Email address"),

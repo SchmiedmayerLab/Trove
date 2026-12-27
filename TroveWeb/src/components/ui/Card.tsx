@@ -48,7 +48,7 @@ export const CardHeader = ({
         <h2 className="text-text">{title}</h2>
         <p className="text-text-tertiary text-sm">{description}</p>
       </div>
-      <div>{children}</div>
+      <div className="empty:hidden">{children}</div>
     </div>
   );
 };

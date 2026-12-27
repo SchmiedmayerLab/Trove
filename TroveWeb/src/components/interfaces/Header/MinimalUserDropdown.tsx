@@ -44,7 +44,7 @@ export const MinimalUserDropdown = () => {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        className="min-w-60! rounded-lg"
+        className="max-w-[calc(100vw-2rem)] min-w-[min(--spacing(60),calc(100vw-2rem))]! rounded-lg wrap-anywhere"
         side="top"
         align="end"
         sideOffset={4}
@@ -55,7 +55,7 @@ export const MinimalUserDropdown = () => {
               user={user}
               className="text-sm [--avatar-size:--spacing(8)]"
             />
-            <div>
+            <div className="min-w-0">
               <div className="text-sm">{user.name}</div>
               <div className="text-text-tertiary text-xs">{user.email}</div>
             </div>

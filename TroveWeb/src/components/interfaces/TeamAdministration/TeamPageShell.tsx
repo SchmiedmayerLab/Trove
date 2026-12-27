@@ -35,7 +35,8 @@ export const TeamPageShell = ({
       </Link>
       <MinimalUserDropdown />
     </header>
-    <main className="mx-auto grid w-full max-w-3xl gap-6 px-4 py-8 sm:px-6">
+    {/* Addresses and names can be long and without a space; they break anywhere instead of widening the page. */}
+    <main className="mx-auto grid w-full max-w-3xl gap-6 px-4 py-8 wrap-anywhere sm:px-6">
       <div className="grid gap-1">
         <h1 className="text-text text-xl font-medium">{title}</h1>
         {description !== undefined && (

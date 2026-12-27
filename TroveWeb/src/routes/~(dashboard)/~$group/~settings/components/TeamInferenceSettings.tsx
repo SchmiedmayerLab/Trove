@@ -307,7 +307,7 @@ const TeamInferenceConnections = ({
   return (
     <section className="bg-bg-secondary border-border-secondary grid gap-4 rounded-lg border p-4 sm:p-5">
       {teamName && (
-        <p className="text-text-secondary text-sm">
+        <p className="text-text-secondary text-sm wrap-anywhere">
           Team <bdi>{teamName}</bdi>
         </p>
       )}
