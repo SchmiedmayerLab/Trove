@@ -140,7 +140,10 @@ run "staging_uses_a_configured_bounded_window" {
   assert {
     condition = (
       alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 7 &&
       output.secret_recovery_window_days == 7 && !aws_s3_bucket.backups.force_destroy &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
+      aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled"
     )
     error_message = "Bounded environments keep backup versions, and deleted keys stay recoverable for a week."
@@ -1038,12 +1041,15 @@ run "disposable_dev_retains_existing_storage_and_keys" {
     condition = (
       length(aws_secretsmanager_secret.deployment) == 10 && output.secret_recovery_window_days == 0 &&
       alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 0 &&
       data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
       data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
       data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[1].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
       } &&
+      aws_s3_bucket_policy.backups.bucket == output.backup_bucket && aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
       one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
       toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
     )
@@ -1455,6 +1461,8 @@ run "disposable_runtime_off_retains_backups_and_keys" {
       one(data.aws_iam_policy_document.backups.statement[1].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
       } &&
+      aws_s3_bucket_policy.backups.bucket == output.backup_bucket && aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
       one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
       toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
     )

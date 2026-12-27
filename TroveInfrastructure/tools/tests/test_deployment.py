@@ -1061,6 +1061,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
         """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
         job = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-artifact-backup")["spec"]
+        self.assertFalse(job.get("suspend", False))
         container, = job["jobTemplate"]["spec"]["template"]["spec"]["containers"]
         with tempfile.TemporaryDirectory(prefix="trove-artifact-backup-") as directory:
             root = Path(directory)
@@ -1623,6 +1624,7 @@ class DeploymentContractTests(unittest.TestCase):
                 bounded_children = render_site(bounded, deployment_annotations())[2]
                 root, applications, disposable_children = render_site(disposable, deployment_annotations())
                 self.assertEqual(bounded_children["apps"], disposable_children["apps"])
+                self.assert_operator_verifies_the_database(bounded_children["apps"])
                 infrastructure = bounded_children["infrastructure"]
                 self.assertNotIn("retentionPolicy", named(infrastructure, "ObjectStore", "trove-backup")["spec"])
                 expected = []
@@ -1641,6 +1643,8 @@ class DeploymentContractTests(unittest.TestCase):
                 # Deleting a database keeps its volume in both modes, and the deployment takes and expires no volume snapshots.
                 for documents in (infrastructure, disposable_children["infrastructure"]):
                     self.assertEqual(named(documents, "StorageClass", "trove-ebs")["reclaimPolicy"], "Retain")
+                    self.assertEqual({item["spec"]["storage"]["storageClass"] for item in documents if item["kind"] == "Cluster"},
+                                     {"trove-ebs"})
                     self.assertFalse([item["kind"] for item in documents if item["kind"].startswith("VolumeSnapshot")])
                 self.assertFalse(any(item["kind"] in ("ScheduledBackup", "ObjectStore")
                                      for item in disposable_children["infrastructure"]))
@@ -1670,6 +1674,7 @@ class DeploymentContractTests(unittest.TestCase):
                   "inference_routes_digest": hashlib.sha256(routes.encode()).hexdigest()}
         apps = render_site(values, deployment_annotations())[2]["apps"]
         self.assertLessEqual(component, {(item["kind"], item["metadata"]["name"]) for item in apps})
+        self.assert_operator_verifies_the_database(apps)
         provider, = named(apps, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"]
         self.assertEqual(provider, {"to": json.loads(values["inference_provider_peers"]), "ports": [{"protocol": "TCP", "port": 443}]})
         narrowed = render_site({**values, "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "192.0.2.0/24"}}]),
@@ -2371,16 +2376,33 @@ class DeploymentContractTests(unittest.TestCase):
                     })
         config = named(self.rendered["apps", "prod"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(config["TLS_CA_FILE"], "/run/secrets/database/ca.crt")
-        self.assertEqual(config["PGSSLMODE"], "verify-full")
-        job = named(self.rendered["apps", "prod"], "Job", "trove-database-operator")["spec"]["template"]["spec"]
-        initialize, grant, cleanup = job["initContainers"][0], *job["containers"]
-        for container, variable in ((initialize, "TLS_CA_FILE"), (grant, "PGSSLROOTCERT"), (cleanup, "PGSSLROOTCERT")):
-            self.assertEqual([item["value"] for item in container["env"] if item["name"] == variable],
-                             ["/run/secrets/database/ca.crt"])
-        # psql verifies the server only in this mode, which test_database_operator_transport.py checks against PostgreSQL.
-        for container in (grant, cleanup):
-            self.assertEqual([item for item in container["env"] if item["name"] == "PGSSLMODE"], [
-                {"name": "PGSSLMODE", "valueFrom": {"configMapKeyRef": {"name": "trove-server-config", "key": "PGSSLMODE"}}}])
+
+    def assert_operator_verifies_the_database(self, apps):
+        """Every client of the operator Job requires a certificate of the database's own authority for its host name."""
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        # The server's client leaves out TLS only in development. psql verifies the server only in this mode, which
+        # test_database_operator_transport.py checks against PostgreSQL.
+        self.assertEqual((config["APP_ENVIRONMENT"], config["PGSSLMODE"]), ("production", "verify-full"))
+        pod = named(apps, "Job", "trove-database-operator")["spec"]["template"]["spec"]
+        self.assertEqual([item["secret"] for item in pod["volumes"] if item["name"] == "database-ca"],
+                         [{"secretName": "trove-db-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}])
+        for container in pod["initContainers"] + pod["containers"]:
+            with self.subTest(container=container["name"]):
+                self.assertIn({"name": "database-ca", "mountPath": "/run/secrets/database", "readOnly": True},
+                              container["volumeMounts"])
+                mode, authority = (("PGSSLMODE", "PGSSLROOTCERT") if container["name"].startswith("grant-")
+                                   else ("APP_ENVIRONMENT", "TLS_CA_FILE"))
+                self.assertEqual([item for item in container["env"] if item["name"] == mode], [
+                    {"name": mode, "valueFrom": {"configMapKeyRef": {"name": "trove-server-config", "key": mode}}}])
+                self.assertEqual([item for item in container["env"] if item["name"] == authority],
+                                 [{"name": authority, "value": "/run/secrets/database/ca.crt"}])
+
+    def test_database_operator_verifies_the_database_in_every_production_overlay(self):
+        # The AWS site tests check the overlays with their site values and the inference component.
+        for site, apps in (("prod", self.rendered["apps", "prod"]), ("aws", self.rendered["apps", "aws"]),
+                           ("gke", render(ROOT / "apps/gke"))):
+            with self.subTest(site=site):
+                self.assert_operator_verifies_the_database(apps)
 
     def test_production_database_has_matching_pinned_engine_and_extension(self):
         documents = self.rendered["infrastructure", "prod"]
