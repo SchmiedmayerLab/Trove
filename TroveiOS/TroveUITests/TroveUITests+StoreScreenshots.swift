@@ -59,8 +59,10 @@ extension TroveUITests {
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         _ = element.waitForExistence(timeout: 10)
-        for _ in 0..<8 where !(element.exists && element.isHittable) { app.swipeUp(velocity: .slow) }
-        for _ in 0..<16 where !(element.exists && element.isHittable) { app.swipeDown(velocity: .slow) }
+        // On the inner display of the iPhone Duo, a vertical swipe on the application itself moves horizontally.
+        let form = app.collectionViews.firstMatch
+        for _ in 0..<8 where !(element.exists && element.isHittable) { form.swipeUp(velocity: .slow) }
+        for _ in 0..<16 where !(element.exists && element.isHittable) { form.swipeDown(velocity: .slow) }
         XCTAssertTrue(element.exists && element.isHittable, "The screen does not offer \(element).")
     }
 
