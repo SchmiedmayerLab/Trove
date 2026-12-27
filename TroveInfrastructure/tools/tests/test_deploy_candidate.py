@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import deploy_candidate  # noqa: E402
 import set_aws_revision  # noqa: E402
+
+REPOSITORY = Path(__file__).resolve().parents[3]
 
 
 class Instance(http.server.ThreadingHTTPServer):
@@ -172,6 +175,52 @@ class DeployCandidateTests(unittest.TestCase):
             with self.subTest(revision=revision, deployed=deployed):
                 with self.assertRaisesRegex(deploy_candidate.Stop, "run_aws_procedure.py"):
                     self.plan(revision, deployed)
+
+    def test_stops_on_a_change_that_only_the_cluster_configuration_delivers(self):
+        template = "TroveInfrastructure/terraform/aws-cluster/site-patches.yaml.tftpl"
+        first = commit(Path.cwd(), template, "patch: one")
+        unchanged = commit(Path.cwd(), "TroveInfrastructure/apps/base/feature.yaml", "other")
+        changed = commit(Path.cwd(), template, "patch: two")
+        # An unchanged template and the deployed commit itself need no operator.
+        self.assertEqual(self.plan(unchanged, first)[0], "deploy")
+        self.assertEqual(self.plan(changed, changed)[0], "verify")
+        self.assertEqual(self.plan(changed, changed, redeploy=True)[0], "deploy")
+        for options in ({}, {"skip_earlier": True}, {"redeploy": True}):
+            with self.subTest(options=options), \
+                    self.assertRaisesRegex(deploy_candidate.Stop, f"{template}.*Changed Cluster Configuration in"):
+                self.plan(changed, unchanged, **options)
+        # A change that is undone again is not one.
+        self.assertEqual(self.plan(commit(Path.cwd(), template, "patch: one"), unchanged)[0], "deploy")
+        for path in deploy_candidate.CLUSTER_ROOT_PATHS:
+            deployed = git(Path.cwd(), "rev-parse", "HEAD")
+            with self.subTest(path=path), self.assertRaisesRegex(deploy_candidate.Stop, path):
+                self.plan(commit(Path.cwd(), path, "changed"), deployed)
+        # Both reasons are named, because the operator needs both steps.
+        deployed = git(Path.cwd(), "rev-parse", "HEAD")
+        commit(Path.cwd(), template, "patch: three")
+        both = commit(Path.cwd(), "TroveInfrastructure/database-operator/job.yaml", "both")
+        with self.assertRaisesRegex(deploy_candidate.Stop, "run_aws_procedure.py.*Changed Cluster Configuration"):
+            self.plan(both, deployed)
+
+    def test_of_the_setup_tool_only_the_chart_version_counts(self):
+        path = deploy_candidate.CHART_VERSION_PATH
+        deployed = commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.0.0"\nother = 1\n')
+        self.assertEqual(self.plan(commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.0.0"\nother = 2\n'), deployed)[0], "deploy")
+        with self.assertRaisesRegex(deploy_candidate.Stop, path):
+            self.plan(commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.1.0"\nother = 2\n'), deployed)
+
+    def test_the_checked_paths_are_the_files_that_the_cluster_configuration_embeds(self):
+        directory = REPOSITORY / "TroveInfrastructure/terraform/aws-cluster"
+        embedded, readers = set(), set()
+        for source in directory.glob("*.tf"):
+            calls = re.findall(r'\b(?:templatefile|file[a-z0-9]*)\(\s*("[^"]+")?', source.read_text())
+            for call in calls:
+                path = call.strip('"').replace("${local.repository}", str(directory / "../..")).replace("${path.module}", str(directory))
+                self.assertTrue(Path(path).is_file(), f"{source.name} embeds an unknown file: {call}")
+                embedded.add(str(Path(path).resolve().relative_to(REPOSITORY)))
+                readers.add(str(source.relative_to(REPOSITORY)))
+        self.assertEqual(embedded | readers, {*deploy_candidate.CLUSTER_ROOT_PATHS, deploy_candidate.CHART_VERSION_PATH})
+        self.assertRegex((REPOSITORY / deploy_candidate.CHART_VERSION_PATH).read_text(), r"(?m)^ARGOCD_CHART_VERSION =")
 
     def test_stops_when_the_instance_does_not_report_its_revision(self):
         with self.assertRaisesRegex(deploy_candidate.Stop, "does not report its revision.*Revision and Image Digests"):

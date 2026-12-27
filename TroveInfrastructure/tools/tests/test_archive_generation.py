@@ -141,6 +141,57 @@ class GenerationGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown applied site"):
             generation.require_existing_root(site | {"output": archive_site(OTHER)})
 
+    def test_a_changed_template_updates_a_root_of_the_running_commit(self):
+        address, site = "kubernetes_manifest.root", "terraform_data.site_values"
+        outputs = {"recovery_policy": POLICY, "archive_generation": NEW}
+        committed = (Path(runtime.__file__).resolve().parents[1] / runtime.SITE_TEMPLATE).read_text()
+        # The running commit has a patch and a site value that this checkout no longer has.
+        running = committed + ("\n- target:\n    kind: Application\n    name: retired\n"
+                               "  patch: |\n    value: ${retired_value}\n")
+        planned, prior = self.snapshot(NEW), self.snapshot(NEW)
+        for field in ("input", "output"):
+            prior[site]["values"][field]["retired_value"] = "10.0.0.1/32"
+        patches = runtime.canonical_site_patches(prior[site]["values"]["input"], "bounded", running)
+        self.assertEqual(len(patches), len(runtime.canonical_site_patches(planned[site]["values"]["input"], "bounded")) + 1)
+        for field in ("manifest", "object"):
+            prior[address]["values"][field]["spec"]["source"]["kustomize"]["patches"] = copy.deepcopy(patches)
+        plan = self.plan(NEW, NEW)
+        plan["resource_changes"] = [{"address": address, "change": {"actions": ["update"],
+            "before": prior[address]["values"], "after": planned[address]["values"], "after_unknown": {}}}]
+
+        def verify(template, snapshots=(planned, prior)):
+            with patch.object(runtime, "_running_site_template", return_value=template):
+                runtime.verify_cluster_archive_generation(plan, snapshots, outputs)
+
+        verify(running)
+        # Without the running template, or with another one, the root counts as customized.
+        for template in (None, committed, running.replace("retired\n", "other\n")):
+            with self.subTest(template=template and template[-60:]), self.assertRaisesRegex(ValueError, "root site values|canonical applied"):
+                verify(template)
+        # The planned root always follows the template of this checkout.
+        stale = copy.deepcopy(planned)
+        stale[address] = copy.deepcopy(prior[address])
+        with self.assertRaisesRegex(ValueError, "canonical applied"):
+            verify(running, (stale, prior))
+        edited = copy.deepcopy(prior)
+        edited[address]["values"]["object"]["spec"]["source"]["kustomize"]["patches"][0]["patch"] += "\n# edited"
+        with self.assertRaisesRegex(ValueError, "canonical applied"):
+            verify(running, (planned, edited))
+
+    def test_the_running_template_comes_from_the_commit_of_the_live_root(self):
+        directory = Path(runtime.__file__).resolve().parents[1]
+        head = runtime.subprocess.run(["git", "rev-parse", "HEAD"], cwd=directory, text=True, capture_output=True, check=True).stdout.strip()
+        committed = runtime.subprocess.run(["git", "show", f"HEAD:./{runtime.SITE_TEMPLATE}"], cwd=directory, text=True,
+                                           capture_output=True, check=True).stdout
+
+        def root(revision):
+            return {"object": {"spec": {"source": {"targetRevision": revision}}}}
+
+        self.assertEqual(runtime._running_site_template(root(head)), committed)
+        for unknown in (root("f" * 40), root("HEAD"), root(None), {"object": None}, {}):
+            with self.subTest(unknown=unknown):
+                self.assertIsNone(runtime._running_site_template(unknown))
+
     def test_both_workloads_check_the_database_generation_exactly_when_it_is_named(self):
         named = runtime.canonical_site_patches(archive_site(NEW), "bounded")
         unnamed = runtime.canonical_site_patches(archive_site(None), "bounded")
