@@ -44,7 +44,8 @@ def credentials(job: dict, permissions: object) -> list[str]:
     found += ["environment"] if "environment" in job else []
     # Any use of the secrets context counts, however it is written. Only the token of the run is
     # allowed, which is read-only unless the permissions above say otherwise.
-    expressions = " ".join(re.findall(r"\$\{\{.*?\}\}", json.dumps(job), re.DOTALL))
+    # A quoted string can contain the closing braces.
+    expressions = " ".join(re.findall(r"\$\{\{(?:'[^']*'|[^'])*?\}\}", json.dumps(job)))
     expressions = re.sub(r"\bsecrets\.GITHUB_TOKEN\b(?!-)", "", expressions)
     return found + (["secrets"] if "secrets" in job or re.search(r"\bsecrets\b", expressions, re.IGNORECASE) else [])
 
@@ -82,7 +83,8 @@ class RunnerIsolationTests(unittest.TestCase):
 
         for value in ("${{ secrets.EXAMPLE_TOKEN }}", "${{ secrets['EXAMPLE_TOKEN'] }}", '${{ secrets["EXAMPLE_TOKEN"] }}',
                       "${{ secrets[inputs.name] }}", "${{ toJSON(secrets) }}", "${{ SECRETS.EXAMPLE_TOKEN }}", "${{ secrets.GITHUB_TOKEN_2 }}",
-                      "${{ secrets.GITHUB_TOKEN || secrets['EXAMPLE_TOKEN'] }}"):
+                      "${{ secrets.GITHUB_TOKEN || secrets['EXAMPLE_TOKEN'] }}", "${{ '}}' && secrets['EXAMPLE_TOKEN'] }}",
+                      "${{ 'it''s }}' && secrets.EXAMPLE_TOKEN }}"):
             with self.subTest(value=value):
                 self.assertEqual(found({"steps": [{"env": {"TOKEN": value}}]}), ["secrets"])
                 self.assertEqual(found({}, env={"TOKEN": value}), ["secrets"])
