@@ -861,6 +861,17 @@ The kubelet updates the mounted certificate files within about a minute of that 
 The server and web pods check their files once a minute, so they use the renewed certificate for new connections within about two minutes of the Secret update; Keycloak checks once an hour.
 Traefik verifies the chain and hostname of these backends, so it also accepts a backend's earlier certificate until that one expires.
 
+### Recording a Renewal
+
+The descriptor and its activation record name the certificate version and its fingerprint, and every setup stage compares them with the store. After a renewal, record the new version before the next stage. A reset reads the version itself.
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" record-renewal
+python3 tools/setup_aws_environment.py "$SITE" record-renewal --approve "$APPROVAL"
+```
+
+The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash and writes nothing. The second repeats the verification, writes a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
 ### Stored Certificate
 
 The independent environment store `tls-certificate` contains one JSON value with `tls.crt` and `tls.key`. OpenTofu manages the generation-specific publisher role, reads store metadata and its resource policy, and leaves all certificate values outside its state. The publisher uses the regional Secrets Manager endpoint and the standard Secrets Manager encryption key.

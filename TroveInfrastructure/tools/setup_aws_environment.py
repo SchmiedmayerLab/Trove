@@ -289,6 +289,13 @@ def private_directory(path):
     return path
 
 
+def activation_certificate(certificate, registration):
+    """What an activation record pins: the certificate of the descriptor and the targets of the live registration."""
+    return {"arn": certificate["store_arn"], "generation": certificate["generation"],
+            "version": certificate["current_version"], "leaf_sha256": certificate["leaf_sha256"],
+            "cluster_uid": registration["tags"]["ClusterUID"], "serving_secret_uid": registration["tags"]["ServingSecretUID"]}
+
+
 class Environment:
     def __init__(self, descriptor):
         self.path = outside(descriptor)
@@ -1916,35 +1923,84 @@ class Setup:
         self.c.run("git", "ls-files", "--error-unmatch", "--", str(path))
         return path
 
+    def verified_leaf(self, version, kubeconfig=None, *target):
+        """The leaf fingerprint of this current version. With a kubeconfig, the serving Secret and the registration match it too."""
+        roots, _ = self.e.evidence("trust_roots")
+        tool = self.checked_tool("verify_aws_certificate.py")
+        env = self.c.env
+        if kubeconfig:
+            env = dict(env, KUBECONFIG=str(kubeconfig))
+            target = target or ("--publisher-role-id", self.publisher_id())
+        else:
+            target = ("--stored-only",)
+        result = self.c.run(sys.executable, "-B", str(tool), "--environment", self.e.name, "--arn", self.e.certificate["store_arn"],
+                            "--version", version, "--hostname", self.e.data["hostname"], "--trust-roots", str(roots), *target,
+                            env=env).decode().strip()
+        scope = "Matching stored and serving certificates" if kubeconfig else "Stored certificate"
+        prefix = f"{scope}, version {version}, leaf SHA-256 "
+        leaf = result.removeprefix(prefix)
+        require(result.startswith(prefix) and matches(leaf, r"[0-9a-f]{64}"), "Certificate verification differs from approved evidence.")
+        return leaf
+
     def verify_certificate(self, kubeconfig=None, *, legacy=False):
         certificate = self.e.certificate
         require(not legacy or kubeconfig is not None, "Legacy migration requires the pinned serving target.")
         version, leaf = certificate.get("current_version"), certificate.get("leaf_sha256")
         require(version and leaf and self.certificate_state()["current"] == version,
                 "Independently verified current certificate version and fingerprint are pending.")
-        roots, _ = self.e.evidence("trust_roots")
-        tool = self.checked_tool("verify_aws_certificate.py")
-        args = ["--environment", self.e.name, "--arn", certificate["store_arn"], "--version", version,
-                "--hostname", self.e.data["hostname"], "--trust-roots", str(roots)]
-        env = self.c.env
-        if kubeconfig:
-            env = dict(env, KUBECONFIG=str(kubeconfig))
-            if legacy:
-                uid = certificate.get("legacy_cluster_uid")
-                require(uid and uid == self.cluster_uid(kubeconfig) and
-                        certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
-                        "Legacy migration cluster or serving Secret UID differs.")
-                args.extend(("--legacy-migration", "--cluster-uid", uid))
-            else:
-                args.extend(("--publisher-role-id", self.publisher_id()))
-        else:
-            args.append("--stored-only")
-        result = self.c.run(sys.executable, "-B", str(tool), *args, env=env).decode().strip()
-        scope = "Matching stored and serving certificates" if kubeconfig else "Stored certificate"
-        require(result == f"{scope}, version {version}, leaf SHA-256 {leaf}", "Certificate verification differs from approved evidence.")
+        target = ()
+        if legacy:
+            uid = certificate.get("legacy_cluster_uid")
+            require(uid and uid == self.cluster_uid(kubeconfig) and
+                    certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
+                    "Legacy migration cluster or serving Secret UID differs.")
+            target = ("--legacy-migration", "--cluster-uid", uid)
+        require(self.verified_leaf(version, kubeconfig, *target) == leaf, "Certificate verification differs from approved evidence.")
         if legacy:
             require(uid == self.cluster_uid(kubeconfig) and certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
                     "Legacy migration target changed during verification.")
+
+    def record_renewal(self, approval=None):
+        """Name the renewed certificate in the descriptor and its activation record. Only these local files change."""
+        e, old = self.e, self.e.certificate
+        unfinished = [path.parent.name for path in e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
+        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". AWS.md, Renewal During a Reset, describes how to continue.")
+        kubeconfig = self.kubeconfig(self.outputs())
+        state = self.certificate_state()
+        require(state["current"], "The certificate store holds no current version.")
+        require(state["tags"].get("ActiveGeneration") == old["generation"], "The registration names another generation than the descriptor.")
+        # The verifier compares the registration, both live UIDs, the serving Secret and its annotations with this version.
+        leaf = self.verified_leaf(state["current"], kubeconfig)
+        require(self.certificate_state() == state, "The certificate store changed during the verification. Repeat the command.")
+        certificate = old | {"current_version": state["current"], "leaf_sha256": leaf}
+        if certificate == old:
+            print("The descriptor names the current certificate. Nothing to record.")
+            return
+        data, activation, path = e.data | {"certificate": certificate}, None, None
+        if e.activation_record is not None:
+            pin, former = activation_certificate(certificate, state), e.activation_record["certificate"]
+            require(all(pin[key] == former[key] for key in ("cluster_uid", "serving_secret_uid")),
+                    "The registration names another cluster or serving Secret than the activation record, so this is not a renewal.")
+            activation = encode(e.activation_record | {"certificate": pin})
+            # The earlier record stays, so that an interrupted command leaves the descriptor valid.
+            path = e.evidence("activation")[0].with_name(f"activation-{state['current']}.json")
+            data["activation_evidence"] = {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}
+        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+        for name in ("current_version", "leaf_sha256"):
+            print(f"certificate.{name}: {old.get(name)} -> {certificate[name]}")
+        if activation:
+            for name in ("path", "sha256"):
+                print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
+        digest = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
+        if approval is None:
+            print(f"Nothing was written. To write this change, repeat the command with\n  --approve {digest}")
+            return
+        require(approval == digest, "The approval does not match this change. Repeat the command without --approve to review it.")
+        if activation:
+            replace_file(path, activation)
+        replace_file(e.path, descriptor)
+        Environment(e.path)
+        print("The descriptor names the renewed certificate.")
 
     def serving_uid(self, kubeconfig):
         uid = self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "secret", "trove-main-tls-secret",
@@ -3110,7 +3166,7 @@ def interactive_run(environment, from_stage=None, resume_intent=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("descriptor", type=Path)
-    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc"))
+    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc", "record-renewal"))
     parser.add_argument("stage", nargs="?", choices=STAGES)
     parser.add_argument("--record", type=Path)
     parser.add_argument("--approve")
@@ -3132,8 +3188,8 @@ def main(argv=None):
     elif args.action == "plan":
         if not args.stage or args.approve or args.ready_file:
             parser.error("plan requires a stage and may specify a new record")
-    elif args.stage or args.record or args.approve or (args.ready_file and args.action != "connect"):
-        parser.error("connect and run take no stage or approval")
+    elif args.stage or args.record or (args.approve and args.action != "record-renewal") or (args.ready_file and args.action != "connect"):
+        parser.error("connect, run and record-renewal take no stage, and only record-renewal takes an approval")
     os.umask(0o077)
     environment = Environment(args.descriptor)
     if args.action == "oidc":
@@ -3160,8 +3216,10 @@ def main(argv=None):
     with lock_file(ledger / "operator.lock"), lock_file(checkout_lock):
         setup.source()
         setup.preflight()
-        if args.action == "connect":
+        if args.action in ("connect", "record-renewal"):
             setup.initialize()
+            if args.action == "record-renewal":
+                setup.record_renewal(args.approve)
         else:
             if args.action == "apply":
                 record = args.record.resolve()

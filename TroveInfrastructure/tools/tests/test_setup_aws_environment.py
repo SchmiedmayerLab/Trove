@@ -1527,6 +1527,100 @@ class SetupTests(unittest.TestCase):
             self.assertNotIn("--publisher-role-id", stored)
             self.assertEqual(registered[registered.index("--publisher-role-id") + 1], ROLE_ID)
 
+    def renewed(self, version="f" * 32, leaf="d" * 64):
+        """The state after a renewal: another current version, which the verifier confirms as the serving one."""
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", version)
+        run = self.c.run
+
+        def verifier(*args, **options):
+            if args[0] == sys.executable and Path(args[2]).name == "verify_aws_certificate.py":
+                self.c.calls.append(args)
+                self.assertEqual(options["env"]["KUBECONFIG"], str(self.environment.work / "kubeconfig.json"))
+                return f"Matching stored and serving certificates, version {args[args.index('--version') + 1]}, leaf SHA-256 {leaf}\n".encode()
+            return run(*args, **options)
+        self.enterContext(patch.object(self.c, "run", side_effect=verifier))
+        self.enterContext(patch.object(self.setup, "checked_tool", side_effect=lambda name: operator.TOOLS / name))
+        return version, leaf
+
+    def record_renewal(self, approval=None):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.setup.record_renewal(approval)
+        return output.getvalue()
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.root.glob("*.json")}
+
+    def test_a_renewal_is_recorded_after_its_review_and_changes_only_the_certificate(self):
+        version, leaf = self.renewed()
+        before, data, record = self.files(), copy.deepcopy(self.data), json.loads((self.root / "activation.json").read_bytes())
+        review = self.record_renewal()
+        for change in (f"certificate.current_version: {CERT_VERSION} -> {version}", f"certificate.leaf_sha256: {CERT_FINGERPRINT} -> {leaf}",
+                       f"activation_evidence.path: activation.json -> activation-{version}.json"):
+            self.assertIn(change, review)
+        self.assertEqual(self.files(), before)
+        self.record_renewal(re.search("--approve ([0-9a-f]{64})", review)[1])
+        after = self.files()
+        activation = after.pop(f"activation-{version}.json")
+        descriptor = json.loads(after.pop(self.descriptor.name))
+        del before[self.descriptor.name]
+        self.assertEqual(after, before)
+        self.assertEqual(json.loads(activation), record | {"certificate": record["certificate"] | {"version": version, "leaf_sha256": leaf}})
+        self.assertEqual(descriptor, data | {
+            "certificate": data["certificate"] | {"current_version": version, "leaf_sha256": leaf},
+            "activation_evidence": {"path": f"activation-{version}.json", "sha256": operator.sha(activation)}})
+        verifier = next(call for call in self.c.calls if str(call[2]).endswith("verify_aws_certificate.py"))
+        self.assertEqual(verifier[verifier.index("--publisher-role-id") + 1], ROLE_ID)
+        changing = {"put-secret-value", "update-secret-version-stage", "tag-resource", "apply", "patch", "create", "delete", "annotate", "replace"}
+        self.assertFalse([call for call in self.c.calls if changing.intersection(map(str, call))])
+        # The new descriptor passes the check that refused the renewed site, and a repetition changes nothing.
+        self.environment = self.c.e = operator.Environment(self.descriptor)
+        self.setup = operator.Setup(self.environment, self.c)
+        self.enterContext(patch.object(self.setup, "checked_tool", side_effect=lambda name: operator.TOOLS / name))
+        self.setup.certificate_registration(self.setup.kubeconfig(self.c.values), ready=True)
+        self.assertIn("Nothing to record", self.record_renewal())
+
+    def test_a_renewal_without_an_activation_record_changes_two_fields(self):
+        version, leaf = self.renewed()
+        del self.data["activation_evidence"]
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.setup.e = operator.Environment(self.descriptor)
+        self.record_renewal(re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1])
+        self.assertEqual(json.loads(self.descriptor.read_bytes()), self.data | {
+            "certificate": self.data["certificate"] | {"current_version": version, "leaf_sha256": leaf}})
+
+    def test_a_renewal_that_does_not_match_the_site_is_refused(self):
+        self.renewed()
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1]
+        before = self.files()
+        reset = self.environment.work / "reset-one"
+
+        def refused(reason, **options):
+            with self.assertRaisesRegex(operator.Stop, reason):
+                self.setup.record_renewal(options.get("approval", approval))
+            self.assertEqual(self.files(), before)
+        refused("does not match this change", approval="0" * 64)
+        with patch.dict(self.c.certificate_tags, ActiveGeneration="other"):
+            refused("another generation")
+        for tag in ("ClusterUID", "ServingSecretUID"):
+            with self.subTest(tag=tag), patch.dict(self.c.certificate_tags, {tag: "9" * 8 + "-9999-9999-9999-" + "9" * 12}):
+                refused("another cluster or serving Secret")
+        # The verifier refuses a serving Secret, registration, chain or hostname that does not match.
+        failure = operator.Stop("Refused: Serving Secret does not match the registered generation and version.")
+        with patch.object(self.setup, "verified_leaf", side_effect=failure):
+            refused("Serving Secret does not match")
+        with patch.object(self.c, "certificate_version", None):
+            refused("no current version")
+        with patch.object(self.setup, "certificate_state", side_effect=[self.setup.certificate_state(), {}]):
+            refused("changed during the verification")
+        reset.mkdir()
+        (reset / "procedure.json").write_text("{}")
+        refused("reset-one")
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        self.setup.record_renewal(approval)
+        self.assertNotEqual(self.files(), before)
+
     def test_outputs_require_exact_certificate_store_arn(self):
         for arn in (None, CERT_ARN.removesuffix("ABC123") + "XYZ456"):
             with self.subTest(arn=arn):

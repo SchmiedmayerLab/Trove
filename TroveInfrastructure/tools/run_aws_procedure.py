@@ -353,10 +353,7 @@ class Session:
                 "descriptor. Complete or abandon the earlier reset first.")
         version = self.s.certificate_state()["current"]
         require(version, "The certificate store holds no certificate, so a new one would be requested.")
-        result = self.c.run(sys.executable, "-B", str(self.s.checked_tool("verify_aws_certificate.py")), "--environment", self.e.name,
-                            "--arn", self.e.certificate["store_arn"], "--version", version, "--hostname", self.e.data["hostname"],
-                            "--trust-roots", str(self.e.evidence("trust_roots")[0]), "--stored-only").decode().strip()
-        current = (version, result.removeprefix(f"Stored certificate, version {version}, leaf SHA-256 "))
+        current = (version, self.s.verified_leaf(version))
         if current != known:
             described(*current)
         renewal = self.certificate()
@@ -542,10 +539,7 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
             "schema_version": 1, **{key: self.e.data[key] for key in ("account", "environment", "region", "hostname")},
             "authorization": "activate-consumers", "archive_generation": self.p.state["archive_generation"],
             "candidate_sha256": self.e.data["candidate_sha256"], "custody_evidence_sha256": self.e.data["custody_evidence"]["sha256"],
-            "certificate": {"arn": certificate["store_arn"], "generation": certificate["generation"],
-                            "version": certificate["current_version"], "leaf_sha256": certificate["leaf_sha256"],
-                            "cluster_uid": registration["tags"]["ClusterUID"],
-                            "serving_secret_uid": registration["tags"]["ServingSecretUID"]},
+            "certificate": setup.activation_certificate(certificate, registration),
             "data_authority": {"mode": read_object(authority.read_bytes())["mode"], "proof": self.p.reference(authority)}})
         self.p.describe(activation_evidence=self.p.reference(path))
 
