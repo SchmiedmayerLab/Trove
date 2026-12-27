@@ -1017,7 +1017,7 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
                 and cron["spec"].get("schedule") == "*/2 * * * *" and cron["spec"].get("timeZone") == "Etc/UTC"
                 and cron["spec"].get("startingDeadlineSeconds") == 60
                 and type(template.get("backoffLimit")) is int and template["backoffLimit"] == 0
-                and template.get("activeDeadlineSeconds") == 110 and not template.get("suspend")
+                and template.get("activeDeadlineSeconds") == 720 and not template.get("suspend")
                 and all(type(template.get(key, 1)) is int and template.get(key, 1) == 1 for key in ("parallelism", "completions")),
                 "Unexpected inactive publisher or prior publication.")
     publisher(e, template["template"]["spec"], generation, staged=staged)

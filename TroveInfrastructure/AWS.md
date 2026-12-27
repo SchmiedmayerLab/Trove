@@ -84,6 +84,20 @@ This detaches the stop policy and unblocks the deploy function; the operator the
 Until then both stay blocked, also in the following month.
 A budget notifies once per threshold: after `--resume` with an unchanged budget, stage 1 does not repeat in that month, and stage 2 still applies at 90 percent.
 
+Scheduled work that came due while no node ran can be missing. Once the nodes run again:
+
+1. Compare the last scheduled and the last successful time of the artifact backup:
+
+   ```sh
+   kubectl get cronjob -n trove trove-artifact-backup \
+     -o jsonpath='{.status.lastScheduleTime}{"\n"}{.status.lastSuccessfulTime}{"\n"}'
+   ```
+
+   If the scheduled time is newer and no Job of it is running, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups). Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
+2. Check with `kubectl get backup -n trove` that `trove-db` and `keycloak-db` each have a completed backup since their last scheduled time, 03:00 and 03:15 UTC. If one is missing and none is running, create a `Backup` for that cluster as under [Backups](#backups).
+3. Delete the failed Jobs of `trove-certificate-publisher` whose pods never started. They [stop a reset](#development-database-reset), and the next run every two minutes replaces them.
+4. Wait until all Applications are Healthy. The hourly artifact cleanup makes up for missed runs with its next one.
+
 An administrator can start either stage by hand.
 With `"dry_run": true` the function only logs what it would do:
 
@@ -888,6 +902,17 @@ The kubelet updates the mounted certificate files within about a minute of that 
 The server and web pods check their files once a minute, so they use the renewed certificate for new connections within about two minutes of the Secret update; Keycloak checks once an hour.
 Traefik verifies the chain and hostname of these backends, so it also accepts a backend's earlier certificate until that one expires.
 
+### Recording a Renewal
+
+The descriptor and its activation record name the certificate version and its fingerprint, and every setup stage compares them with the store. After a renewal, record the new version before the next stage. A reset reads the version itself.
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" record-renewal
+python3 tools/setup_aws_environment.py "$SITE" record-renewal --approve "$APPROVAL"
+```
+
+The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash and writes nothing. The second repeats the verification, writes a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
 ### Stored Certificate
 
 The independent environment store `tls-certificate` contains one JSON value with `tls.crt` and `tls.key`. OpenTofu manages the generation-specific publisher role, reads store metadata and its resource policy, and leaves all certificate values outside its state. The publisher uses the regional Secrets Manager endpoint and the standard Secrets Manager encryption key.
@@ -929,6 +954,8 @@ The candidate object maps `revision` to `sourceRevision`, `server_digest` to `im
 7. For first use, the provisioning identity alone confirms `ServingBootstrap=ready` and the matching state-bound `BootstrapIntent` in `certificate-ready` after verifying the authorized publication. For a ready seeded or newly published pair, review the activation evidence and plan `cluster` with the same verified candidate and `certificate_serving_ready=true`. Immediately before applying that plan, the operator reads all eight registration tags and both live UIDs again, verifies the serving generation and `AWSCURRENT` version annotations against the verified stored pair, and confirms no other publication attempt is active. The activation apply rechecks the registration snapshot before changing the root. This unsuspends scheduled renewal and starts the consumers, without public access until `public_access` is true as well. Reconcile and verify the resulting live gateway and consumers. An independently reviewed closure must unset `certificate_generation` and `certificate_candidate`, set `certificate_serving_ready=false` and pass [`--close-public-access`](#archive-generations). Confirm the public Service, ingress, consumer workloads and outstanding Jobs are gone before changing registrations. The publisher cannot change registration metadata.
 
 The publisher mounts the issuance Secret read-only at `/var/run/trove/tls-issued/`, with an optional volume so recovery of an already promoted durable version can proceed without issuance files. New issuance still requires a valid pair. The command is `./TroveServer publish-certificate`. The site sets `TROVE_ENVIRONMENT`, `TROVE_TLS_HOSTNAME`, `TROVE_TLS_SECRET_ARN`, `TROVE_TLS_ACTIVE_GENERATION` and `AWS_REGION`; IRSA supplies `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. The Kubernetes service account may get `kube-system` and get/patch the named serving Secret.
+
+The CronJob starts a run every two minutes, and only one at a time. Secrets Manager reads are eventually consistent, so for some minutes after a write the version list and the description of the store can disagree or show the state before it. The run then reads both again every five seconds, with the registration check each time and without repeating a write. All waits of a run together take at most ten minutes, and the Job ends after twelve. A run that is still waiting then fails with `unsettledHistory`; `uncertainHistory` means that both reads agree on a history that the publisher does not accept.
 
 A failed check stops setup. Reconcile the live registration, outstanding Jobs and consumed approvals before [resuming](#tls-registration-and-runtime-fencing). Never promote an older stored version to retry setup.
 
@@ -1805,7 +1832,7 @@ Between the approvals a stage continues only when its plan holds exactly the cha
 
 After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Five causes need more than that:
 
-- A failed run of the certificate publisher stops the preflight, the deletion, the internal stage and the public stage. Read its log, then delete that Job.
+- A failed run of the certificate publisher stops the preflight, the deletion, the internal stage and the public stage. Read its log, then delete that Job. After `unsettledHistory`, wait for a completed run first.
 - A changed tool needs its new commit as `configuration_revision` in the descriptor. An OpenTofu apply that ended early is finished with the unchanged tool first.
 - A state lock that an interrupted OpenTofu run left is removed by hand, as [Planning and Applying](#planning-and-applying) describes.
 - A request for the site's certificate stops every run until the request no longer exists.

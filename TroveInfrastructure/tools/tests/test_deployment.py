@@ -23,7 +23,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_aws_certificate  # noqa: E402
 import recover_aws_environment  # noqa: E402
+import run_aws_procedure  # noqa: E402
 import set_aws_revision  # noqa: E402
+import setup_aws_environment  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1278,6 +1280,16 @@ class DeploymentContractTests(unittest.TestCase):
                 cron = named(infra, "CronJob", "trove-certificate-publisher")["spec"]
                 self.assertEqual(cron["concurrencyPolicy"], "Forbid")
                 self.assertIs(cron["suspend"], False)
+                self.assertEqual((cron["schedule"], cron["startingDeadlineSeconds"]), ("*/2 * * * *", 60))
+                # Beside the longest wait for Secrets Manager, a run has two minutes for its start and its work.
+                settling = int(re.search(r"static let limit = Duration\.seconds\((\d+)\)", (
+                    ROOT.parent / "TroveServer/Sources/TroveServer/Core/CertificateSettlingBudget.swift").read_text()).group(1))
+                deadline = cron["jobTemplate"]["spec"]["activeDeadlineSeconds"]
+                self.assertEqual((cron["jobTemplate"]["spec"]["backoffLimit"], deadline), (0, settling + 120))
+                self.assertGreater(setup_aws_environment.PUBLISHER_LIMIT, deadline)
+                self.assertGreater(setup_aws_environment.SETTLE_LIMIT, deadline)
+                # The first run after a site opens starts at the next even minute.
+                self.assertGreater(run_aws_procedure.PUBLICATION_LIMIT, deadline + 120)
                 pod = cron["jobTemplate"]["spec"]["template"]["spec"]
                 self.assertEqual(pod["serviceAccountName"], "trove-certificate-publisher")
                 container, = pod["containers"]

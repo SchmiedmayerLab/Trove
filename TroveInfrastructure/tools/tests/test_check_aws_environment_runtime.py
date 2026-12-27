@@ -335,7 +335,7 @@ class RuntimeTests(unittest.TestCase):
             {"name": "issued-tls", "mountPath": "/var/run/trove/tls-issued/", "readOnly": True}]
         self.objects["cronjobs"] = [item(runtime.PUBLISHER, spec={"suspend": True, "schedule": "*/2 * * * *",
             "timeZone": "Etc/UTC", "concurrencyPolicy": "Forbid", "startingDeadlineSeconds": 60, "jobTemplate": {
-            "spec": {"template": {"spec": self.publisher}, "backoffLimit": 0, "activeDeadlineSeconds": 110}}})]
+            "spec": {"template": {"spec": self.publisher}, "backoffLimit": 0, "activeDeadlineSeconds": 720}}})]
 
     def register(self):
         generation = self.e.certificate["generation"]
