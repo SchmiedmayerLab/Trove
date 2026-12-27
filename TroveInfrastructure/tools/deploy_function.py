@@ -13,6 +13,8 @@ four images in the shape of a published candidate's candidate.json:
                 "web": {...}, "validator": {...}, "authoring": {...}},
      "validatorIdentity": "sha256:<64 hex>"}
 
+With "confirmOnly": true the function writes nothing: it refuses unless these
+digests are the root's source and its last sync and every child are healthy.
 Any other field, repository or format is refused. For each digest the function
 reads the image index from GitHub Container Registry anonymously, checks the
 digest of every document it reads, and requires the label
@@ -70,8 +72,9 @@ class Refused(Exception):
 
 def request_values(event: object) -> tuple[str, dict[str, str], dict[str, str], str]:
     """The revision, the digests and repositories by annotation name, and the validator identity of a request."""
-    if not isinstance(event, dict) or set(event) != {"revision", "images", "validatorIdentity"}:
-        raise Refused("The request has exactly the fields revision, images and validatorIdentity.")
+    if (not isinstance(event, dict) or set(event) - {"confirmOnly"} != {"revision", "images", "validatorIdentity"}
+            or event.get("confirmOnly", True) is not True):
+        raise Refused("The request has exactly the fields revision, images and validatorIdentity, and confirmOnly only as true.")
     validator_identity = event["validatorIdentity"]
     if not isinstance(validator_identity, str):
         raise Refused("The validator identity is not a string.")
@@ -287,11 +290,32 @@ def kubernetes_opener(certificate: str) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context))
 
 
+def confirm(application: dict, deployment: dict) -> None:
+    """Refuse unless the root's source is this deployment, its last sync succeeded and every child is synced and healthy."""
+    source, wanted = application["spec"]["source"], deployment["spec"]["source"]
+    if (source.get("targetRevision") != wanted["targetRevision"]
+            or (source.get("kustomize") or {}).get("commonAnnotations") != wanted["kustomize"]["commonAnnotations"]):
+        raise Refused("The environment runs this commit with other image digests. Replace them with the operator command under "
+                      "Revision and Image Digests in TroveInfrastructure/AWS.md, verify the environment and run the deployment again.")
+    set_aws_revision.require_not_held(application)
+    status = application.get("status") or {}
+    # The root's health includes its children, by the Application health rule in bootstrap/helm-values/base.yaml.
+    if (application.get("operation") or not set_aws_revision.uses_spec(application)
+            or [(status.get(field) or {}).get(key) for field, key in (("operationState", "phase"), ("sync", "status"), ("health", "status"))]
+            != ["Succeeded", "Synced", "Healthy"]):
+        raise Refused("The environment has not completed the sync of these image digests. Run the deployment again once "
+                      "root-aws and its children are synced and healthy.")
+
+
 def deploy(event: object, registry: Registry, kubernetes_for) -> dict:
     revision, digests, repositories, validator_identity = request_values(event)
     for name in set_aws_revision.DIGESTS:
         registry.verify(repositories[name], digests[name], revision)
-    root = kubernetes_for(set_aws_revision.patch(revision, digests, validator_identity))
+    deployment = set_aws_revision.patch(revision, digests, validator_identity)
+    root = kubernetes_for(deployment)
+    if event.get("confirmOnly"):
+        confirm(root.get(), deployment)
+        return {"previousRevision": revision, "revision": revision}
     previous = set_aws_revision.deploy(root, revision, digests, validator_identity, WAIT_SECONDS)
     return {"previousRevision": previous, "revision": revision}
 

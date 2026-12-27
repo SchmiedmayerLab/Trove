@@ -160,7 +160,8 @@ It checks that:
 - the target environment requires reviewers and admits the tag.
 
 The GitHub release holds `release-evidence.json` with these results, the dependency graph, the build inputs, the contract and schema versions, the completed checks and the boundaries of the recovery evidence, and `release-inventories.tar.gz` with the SBOMs and inventories.
-The Deploy workflow then deploys the unchanged candidate record after the approval in the target environment, also when the instance already serves the commit.
+The Deploy workflow then deploys the unchanged candidate record after the approval in the target environment.
+When the instance already serves the commit, the workflow only confirms that it runs the digests of the release, and otherwise stops.
 The workflow reads the tag again right before it creates the release and right before it deploys, and stops if the tag changed.
 A stable release also deploys the documentation of the verified commit.
 `TroveInfrastructure/AWS.md` describes the settings of `staging` and `production` under Automatic Deployment.

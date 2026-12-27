@@ -134,15 +134,18 @@ class DeployCandidateTests(unittest.TestCase):
     def test_only_verifies_the_deployed_commit(self):
         self.assertEqual(self.plan(self.later, self.later)[0], "verify")
 
-    def test_a_release_sends_its_digests_for_the_deployed_commit(self):
-        action, request = self.plan(self.later, self.later, redeploy=True)
+    def test_a_release_only_confirms_the_digests_of_the_deployed_commit(self):
+        action, request = self.plan(self.later, self.later, confirm=True)
         self.assertEqual(action, "deploy")
         self.assertEqual(request["images"]["server"]["digest"], "sha256:" + "1" * 64)
+        self.assertIs(request["confirmOnly"], True)
+        # A release of a new commit is an ordinary deployment.
+        self.assertNotIn("confirmOnly", self.plan(self.later, self.main, confirm=True)[1])
         # The other checks still apply to a release.
         with self.assertRaisesRegex(deploy_candidate.Stop, "ancestor of the deployed commit"):
-            self.plan(self.main, self.later, redeploy=True)
+            self.plan(self.main, self.later, confirm=True)
         with self.assertRaisesRegex(deploy_candidate.Stop, "schema differs"):
-            self.plan(self.schema, self.later, redeploy=True)
+            self.plan(self.schema, self.later, confirm=True)
 
     def test_a_first_deployment_by_the_operator_is_verified_without_invoking_the_function(self):
         # Before the operator command, the instance does not answer and the workflow stops at the plan step.

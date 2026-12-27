@@ -83,7 +83,7 @@ jobs:
         run: |
           options=()
           if [[ "$SKIP_EARLIER" == true ]]; then options+=(--skip-earlier); fi
-          if [[ "$RELEASE" == true ]]; then options+=(--redeploy); fi
+          if [[ "$RELEASE" == true ]]; then options+=(--confirm); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
             --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${options[@]}"

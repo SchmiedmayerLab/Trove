@@ -234,7 +234,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(plan["env"]["SKIP_EARLIER"], "${{ inputs.skip-earlier }}")
         self.assertIn("options+=(--skip-earlier)", plan["run"])
         self.assertEqual(plan["env"]["RELEASE"], "${{ inputs.tag-object != '' }}")
-        self.assertIn('if [[ "$RELEASE" == true ]]; then options+=(--redeploy); fi', plan["run"])
+        self.assertIn('if [[ "$RELEASE" == true ]]; then options+=(--confirm); fi', plan["run"])
         self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
         # Nothing runs between the comparison of the release tag and the deployment.
         invoke = next(step for step in steps if "deploy_candidate.py invoke" in step.get("run", ""))
