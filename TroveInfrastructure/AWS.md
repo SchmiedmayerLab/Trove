@@ -71,7 +71,7 @@ Two stages on actual spend run the function `trove-ENVIRONMENT-spend-limit` in t
 
 Neither stage deletes clusters, volumes, snapshots, buckets, secrets or hosted zones; data on the nodes themselves is lost.
 After stage 2, OpenTofu recreates the NAT gateways, endpoints and Elastic IPs with new addresses, and the AWS Load Balancer Controller recreates the load balancer once nodes run again.
-After `--resume`, plan and apply `terraform/aws` with `tofu-operator.sh` without `--setup`, then `terraform/aws-cluster`, to update the DNS record and site values to the new addresses.
+After `--resume`, plan and apply `terraform/aws` without `--setup`, then `terraform/aws-cluster`, with the functions `infra` and `cluster` of the [operator shell](#operator-shell), to update the DNS record and site values to the new addresses.
 The plan is accepted while the runtime is open and when it creates each missing NAT gateway, endpoint and Elastic IP with the configuration last applied. A refresh-only plan is refused, because it would only drop them from the state.
 When a stage is reached early in a month, the remaining resources keep billing until the month ends; remove the deployment in that case.
 
@@ -489,9 +489,8 @@ interrupted `cluster` stage that opens public access has completed, the opening 
 comes after it.
 
 A failed OpenTofu run reports its error without source excerpts. An interrupted one can leave its state lock, and the next
-run then names the identifier of the lock. Confirm that no other operation runs, and remove exactly that lock from
-`TroveInfrastructure/aws/account`, with `aws` or `aws-cluster` as `ROOT` and the operator directory as `OPERATOR_DIR`. No
-command removes a lock by itself.
+run then names the identifier of the lock. Confirm that no other operation runs, and remove exactly that lock in the
+[operator shell](#operator-shell), with `aws` or `aws-cluster` as `ROOT`. No command removes a lock by itself.
 
 ```sh
 TF_DATA_DIR="$OPERATOR_DIR/data-ROOT" ./aws-operator.sh tofu -chdir=../../terraform/ROOT force-unlock LOCK_ID
@@ -568,6 +567,48 @@ only missing approved refs and refuses divergent existing policy. The ordinary
 `github` stage accepts descriptors without this field and leaves protection
 unchanged. The repository-wide deployment variable requires a separate
 administrator action.
+
+### Operator Shell
+
+The setup and reset commands set their own environment. Every other command on this page that uses `infra`, `cluster`, `output`, `kubectl`, `aws` or `recover` runs in a shell prepared as follows, for each environment. The setup command initializes each OpenTofu root in its own data directory below the operator directory, outside `terraform/aws/.terraform`. The tools read the infrastructure backend from `TF_DATA_DIR`, so the variable is exported.
+
+Start in `TroveInfrastructure/aws/account` of the dedicated checkout. Set `SITE` to the absolute path of the [descriptor](#operator-environment-setup).
+
+```bash
+export TROVE_ENVIRONMENT="$(jq -er .environment "${SITE:?}")"
+export OPERATOR_DIR="$(cd "$(dirname "$SITE")" && pwd -P)/trove-$TROVE_ENVIRONMENT-operator"
+export KUBECONFIG="$OPERATOR_DIR/kubeconfig.json"
+export TF_DATA_DIR="$OPERATOR_DIR/data-aws" TF_WORKSPACE=default
+ACCOUNT="$(jq -er .account "$SITE")" REGION="$(jq -er .region "$SITE")" TROVE_HOSTNAME="$(jq -er .hostname "$SITE")"
+
+kubectl() { ./kubectl-operator.sh "$KUBECONFIG" kubectl "$@"; }
+aws() { ./aws-operator.sh aws "$@"; }
+infra() { ./tofu-operator.sh ../../terraform/aws "$@"; }
+output() { infra output "$@"; }
+cluster() {
+  TF_DATA_DIR="$OPERATOR_DIR/data-aws-cluster" ./tofu-operator.sh ../../terraform/aws-cluster \
+    --infrastructure-data-dir "$OPERATOR_DIR/data-aws" "$@"
+}
+recover() {
+  ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/recover_aws_environment.py \
+    --environment "$TROVE_ENVIRONMENT" --records "${RECORDS:?}" "$@"
+}
+```
+
+`output -raw hostname` must print the hostname of the descriptor. `cluster` accepts only `plan` and `apply`.
+
+A new checkout has no provider files. The setup command initializes both roots itself, but it refuses a fenced or disabled runtime. Initialize them by hand in that case, or after the operator directory was lost:
+
+```bash
+mkdir -p ../../terraform/aws/.terraform
+for root in aws aws-cluster; do
+  TF_DATA_DIR="$OPERATOR_DIR/data-$root" ./tofu-operator.sh "../../terraform/$root" init -lockfile=readonly \
+    -backend-config="bucket=trove-$TROVE_ENVIRONMENT-tofu-state-$ACCOUNT" -backend-config="key=$root/terraform.tfstate" \
+    -backend-config="region=$REGION" -backend-config=encrypt=true -backend-config=use_lockfile=true
+done
+```
+
+For a checkout whose roots are initialized in their own `.terraform` directories instead, unset `TF_DATA_DIR` and leave out every option `--infrastructure-data-dir` and `--cluster-data-dir`.
 
 ### TLS Registration and Runtime Fencing
 
@@ -1244,7 +1285,7 @@ Three states of a site follow from the last cluster stage:
 | Internal | Also Keycloak, the web client and the server configuration. The server has zero replicas, the artifact cleanup is suspended, and Traefik and its load balancer are absent. |
 | Public | Everything. |
 
-The first setup, the end of a reset and the restore of a rebuilt runtime use the internal state for `reconcile` and `verify`. The plan verifier refuses to open public access from [`tofu-operator.sh`](aws/account/tofu-operator.sh); only the `cluster` stage of the setup command opens it, after it compared the live databases with the activation record. The variable file of a public site holds `certificate_serving_ready = true` and `public_access = true`. The verifier refuses a plan that stops the consumers of a running site, for example because one of them is missing in the variable file. To close a site on purpose, set them to `false` and pass `--close-public-access` before both `plan` and `apply`.
+The first setup, the end of a reset and the restore of a rebuilt runtime use the internal state for `reconcile` and `verify`. The plan verifier refuses to open public access from [`tofu-operator.sh`](aws/account/tofu-operator.sh); only the `cluster` stage of the setup command opens it, after it compared the live databases with the activation record. The variable file of a public site holds `certificate_serving_ready = true` and `public_access = true`. The verifier refuses a plan that stops the consumers of a running site, for example because one of them is missing in the variable file. To close a site on purpose, set them to `false` and pass `--close-public-access` before both `plan` and `apply`, as in [Runtime Rebuild](#runtime-rebuild), step 1.
 
 An operator chooses the UUID, for example with `uuidgen | tr A-F a-f`. These steps put it into effect:
 
@@ -1254,15 +1295,12 @@ An operator chooses the UUID, for example with `uuidgen | tr A-F a-f`. These ste
 | Cluster stage | Renders the archive names and `TROVE_DATABASE_GENERATION` into the root Application. It refuses a generation that the infrastructure stage has not recorded, and a change while automated sync of the root is on. |
 | `recover_aws_environment.py reconcile` | Writes the generation into the Trove database with `TroveServer restore reconcile`. Nothing else writes it. |
 
-A [first setup](#planning-and-applying), a [reset](#development-database-reset) and a [restore](#replacing-a-cluster) each take a generation of their own, and no archive is ever written by two databases. The setup command does not change the infrastructure of an active runtime. For a reset or a restore, set the generation in the variable files of both roots and in the descriptor, and apply both stages with [`tofu-operator.sh`](aws/account/tofu-operator.sh).
+A [first setup](#planning-and-applying), a [reset](#development-database-reset) and a [restore](#replacing-a-cluster) each take a generation of their own, and no archive is ever written by two databases. The setup command does not change the infrastructure of an active runtime. For a reset or a restore, set the generation in the variable files of both roots and in the descriptor, and apply both stages with `infra` and `cluster` of the [operator shell](#operator-shell).
 
-In a first setup, run `verify` in the closed state, after the last certificate stage. It proves that the databases are empty, which nothing can prove any more once Keycloak has started and created its tables. Set `database_evidence` in the descriptor to the path and SHA-256 that it prints; without it the setup command stops before the `cluster` stage of a closed site. Then run the `cluster` stage without activation evidence and `reconcile` in the internal state. Write the activation record and run the `cluster` stage again. `reconcile` stops the server and the artifact cleanup, holds automated sync for its duration and starts again what ran before. Give both commands the same records directory, and use another one for every generation. `reconcile` requires the record of the empty databases that `verify` wrote there:
+In a first setup, run `verify` in the closed state, after the last certificate stage. It proves that the databases are empty, which nothing can prove any more once Keycloak has started and created its tables. Set `database_evidence` in the descriptor to the path and SHA-256 that it prints; without it the setup command stops before the `cluster` stage of a closed site. Then run the `cluster` stage without activation evidence and `reconcile` in the internal state. Write the activation record and run the `cluster` stage again. `reconcile` stops the server and the artifact cleanup, holds automated sync for its duration and starts again what ran before. Give both commands the same records directory, and use another one for every generation. `reconcile` requires the record of the empty databases that `verify` wrote there. In the [operator shell](#operator-shell), which defines `recover`:
 
 ```bash
-recover() {
-  ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/recover_aws_environment.py \
-    --environment dev --records "$RECORDS" "$@"
-}
+RECORDS="$OPERATOR_DIR/records-$(output -raw archive_generation)"
 install -d -m 700 "$RECORDS"
 recover verify
 recover reconcile
@@ -1270,24 +1308,23 @@ recover reconcile
 
 `reconcile` writes one `restore.reconciled` audit event per generation into the Trove database. The event names the role session that AWS reports for the operator's credentials, `arn:aws:sts::ACCOUNT:assumed-role/ROLE/SESSION`, and the SHA-256 digests of the records of the procedure: those of `close`, `restore` and the sign-in steps after a restore, the inventory record after a reset, or the record of the empty databases in a first setup. It keeps a copy of each as `audited-NAME-DIGEST.json` in the records directory, because a repeated step replaces the original. The records of the steps name the session that ran the step, `reset.json` names the one that recorded the deletion, and `data-authority.json` names none. The event names the operator identity of the environment, which every operator uses, and no person. The caller chooses the session name; [`aws-operator.sh`](aws/account/aws-operator.sh) uses the name of the environment's operator user. The `AssumeRole` record in CloudTrail is the evidence of which access key opened the session. Retain the records directory for as long as the audit history.
 
-The commands run from `TroveInfrastructure/aws/account` in the checkout whose `terraform/aws` is initialized. They require open runtime access and a Python environment with PyYAML. With disposable recovery a first setup needs only `verify`.
+The commands require open runtime access and a Python environment with PyYAML. With disposable recovery a first setup needs only `verify`, and `RECORDS` is any new directory, because there is no generation.
 
-The read-only [recovery inventory](tools/recovery_inventory.py) checks the archive names of a generation while the runtime is stopped and fenced. Run it from the repository root:
+The read-only [recovery inventory](tools/recovery_inventory.py) checks the archive names of a generation in `dev` while the runtime is stopped and fenced. In every environment, step 6 of [Runtime Rebuild](#runtime-rebuild) makes the same check. Run it in the operator shell:
 
 ```sh
-TROVE_ENVIRONMENT=dev TroveInfrastructure/aws/account/aws-operator.sh \
-  python3 -B TroveInfrastructure/tools/recovery_inventory.py --environment dev \
-  --bucket "$BACKUP_BUCKET" --expected-account "$ACCOUNT" \
-  --fresh-archive-generation "$ARCHIVE_GENERATION"
+./aws-operator.sh python3 -B ../../tools/recovery_inventory.py --environment dev \
+  --bucket "$(output -raw backup_bucket)" --expected-account "$ACCOUNT" \
+  --cluster-data-dir "$OPERATOR_DIR/data-aws-cluster" --fresh-archive-generation "${ARCHIVE_GENERATION:?}"
 ```
 
-It fails when a prefix holds an object, version, delete marker or upload, when a listing is incomplete, or when the runtime state or the bucket policies differ from the fenced configuration. Supply `--cluster-data-dir` when the infrastructure uses a separate `TF_DATA_DIR`, as in [Runtime Rebuild](#runtime-rebuild).
+It fails when a prefix holds an object, version, delete marker or upload, when a listing is incomplete, or when the runtime state or the bucket policies differ from the fenced configuration.
 
 ### Replacing a Cluster
 
 A restore recovers a lost database to the end of its archive. When a volume is lost, the restored database lacks the last changes that were not archived yet. With working archiving this is up to about five minutes, because PostgreSQL closes a WAL segment at least that often while it writes. The loss of a node loses nothing, because the volume remains. The database that is not restored has no base backup under its new archive name until the restore has taken one, and losing its volume in that time requires a restore from its earlier archive.
 
-[`recover_aws_environment.py`](tools/recover_aws_environment.py) performs the steps with the `recover` function from [Archive Generations](#archive-generations). Each step can be repeated after an interruption, and the tool deletes no archive and no backup. Automated sync stays off from `close` to `open`, and [`set_aws_revision.py`](tools/set_aws_revision.py) refuses a deployment in that time.
+[`recover_aws_environment.py`](tools/recover_aws_environment.py) performs the steps with the `recover` function of the [operator shell](#operator-shell). Set `RECORDS` to a new private directory for the new generation. Each step can be repeated after an interruption, and the tool deletes no archive and no backup. Automated sync stays off from `close` to `open`, and [`set_aws_revision.py`](tools/set_aws_revision.py) refuses a deployment in that time.
 
 1. Set a new `archive_generation` and apply the infrastructure stage.
 2. Run `recover close --cluster trove-db`, `keycloak-db` or `both` with the lost databases. It holds automated sync, stops the server and the artifact cleanup, waits until none of their pods is left and configures the new generation, which no database holds. It refuses when a lost database has no completed base backup, and when the other database does not archive its WAL, which is also the state of an empty replacement of a lost database. For `keycloak-db` it records which accounts exist and which are disabled, then stops Keycloak. When Keycloak does not answer and no record exists, the step requires `--without-sign-in-record`. When either database came from an earlier restore, add `--previous-records` with the records directory of the generation that the databases archive under. When these records are lost, or that generation came from a reset, leave the option out and repeat the step with the printed `--confirm TOKEN`, which accepts that nothing proves the earlier recovery complete.
@@ -1618,7 +1655,7 @@ The cluster configuration sets the revision only when it creates the root and tr
 An apply sends their current values back unchanged; if a deployment changes them between plan and apply, the apply fails with a field conflict and is planned again.
 
 Setup uses `candidate-staging` for the first closed deployment. The final `deployment` stage records a plan only. For a separately approved operator promotion or return to a previous candidate, verify the exact artifact and use the provisioning role. Keep the current verified certificate and registration independent of application rollback.
-From `TroveInfrastructure/aws/account`, with setup’s scoped `kubeconfig.json` and the `candidate.json` from the `Trove-Published-Candidate` artifact of a published candidate:
+In the [operator shell](#operator-shell), with the `candidate.json` from the `Trove-Published-Candidate` artifact of a published candidate:
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/set_aws_revision.py --candidate candidate.json
@@ -1646,6 +1683,7 @@ The [Deploy workflow](../.github/workflows/deploy.yml) deploys a published candi
 The workflow runs on a GitHub-hosted runner in the GitHub environment of the same name and never contacts the Kubernetes API.
 The [Release workflow](../.github/workflows/release.yml) runs it for `staging` or `production` with the candidate of a release tag.
 It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
+The variable applies to every environment. During a [Runtime Rebuild](#runtime-rebuild) an administrator sets it to `false`.
 
 `staging` and `production` require reviewers and admit only release tags, which have no prefix:
 
@@ -1704,7 +1742,7 @@ A deployment runs these steps:
 
 1. Read `candidate.json` from the evidence that the run uploaded, by its artifact ID, and require its commit to be the run's commit. A release run uploads the unchanged evidence of the candidate that it promotes.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
-3. If the instance serves the commit, skip to the smoke check, except for a release: another candidate of the same commit can have other digests, so a release always invokes the function. The instance reports only its commit, so the smoke check of such a release can reach the previous images while the sync runs. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
+3. If the instance serves the commit, skip to the smoke check, except for a release: another candidate of the same commit can have other digests, so a release always invokes the function. The instance reports only its commit, so the smoke check of such a release can reach the previous images while the sync runs. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset). Stop also if a file differs that only an apply of the cluster configuration delivers, as described under [Changed Cluster Configuration](#changed-cluster-configuration).
 4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once. A release first checks that its tag still names the verified object.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
@@ -1728,6 +1766,18 @@ A manual candidate run on `main` with `revision` set to a feature-branch commit 
 A deployment applies the commit's manifests, including Applications, RBAC and NetworkPolicies, with Argo CD's cluster permissions.
 Verify the exact published candidate and its manifests before granting the separate deployment approval.
 The next deployment from `main` replaces a feature-branch commit.
+
+### Changed Cluster Configuration
+
+A deployment changes only the revision and the six annotations of `root-aws`. The Argo CD release with its values, the `trove` project and the site patches of the root come from [`terraform/aws-cluster`](terraform/aws-cluster) and change only when that configuration is applied. The Deploy workflow therefore stops when [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl), another source of the root or the Argo CD chart version differs between the deployed commit and the requested one, and names the changed files. The operator then deploys that commit:
+
+1. Read the release notes of the new commit and review its infrastructure plan. Follow [Runtime Rebuild](#runtime-rebuild) instead when the notes require it or when the plan replaces or removes a runtime resource.
+2. Check out the new commit in the dedicated checkout and set `configuration_revision` in the descriptor to it. Keep `candidate` and `candidate_sha256` of the running candidate, because the `cluster` stage compares them with the live root.
+3. If `terraform/aws` has changes, plan and apply them with `infra` in the [operator shell](#operator-shell), with the variable file `AWS_VARS` from [Rebuild Preparation](#rebuild-preparation).
+4. From `TroveInfrastructure`, run `python3 tools/setup_aws_environment.py "$SITE" plan cluster`, review the changed patches and apply the record. The plan verifier renders the present root from the template of the commit that it runs, and the new one from the checkout. It refuses a root with any other patches.
+5. Put the new candidate at the descriptor's `candidate` path and update `candidate_sha256`. Deploy it with the operator command under [Revision and Image Digests](#revision-and-image-digests), or with the [reset](#development-database-reset) when the database schema changed as well.
+
+Between steps 4 and 5 the new patches apply to the manifests of the running commit, so run step 5 directly afterwards. When Argo CD cannot render this combination, the running resources stay as they are and the stage reports the error. Step 5 ends this state.
 
 ## Development Database Reset
 
@@ -1765,13 +1815,13 @@ The daily backups run between 02:45 and 04:30 UTC. The command refuses the start
 
 Its records are in `trove-dev-operator/reset-GENERATION` next to the descriptor. The command runs only in `dev`. Every other environment keeps one approval per setup stage, and there the approval of public access and the confirmations of the [restore tool](#replacing-a-cluster) are entered at a terminal.
 
-For a diagnosis, `reset_aws_database.py` without `--yes` prints the inventory and changes nothing. Run it from `TroveInfrastructure/aws/account`:
+For a diagnosis, `reset_aws_database.py` without `--yes` prints the inventory and changes nothing. Run it in the [operator shell](#operator-shell):
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
   --environment dev --candidate candidate.json --new-generation "$ARCHIVE_GENERATION" \
-  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)" \
-  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)"
+  --artifact-bucket "$(output -raw artifact_bucket)" \
+  --backup-bucket "$(output -raw backup_bucket)"
 ```
 
 An isolated dev environment with disposable recovery has no generation. The command then takes `--no-backups` in place of `--new-generation` and `--backup-bucket`, and requires the applied disposable policy and the absence of every backup resource:
@@ -1779,7 +1829,7 @@ An isolated dev environment with disposable recovery has no generation. The comm
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
   --environment dev --candidate candidate.json --no-backups \
-  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)"
+  --artifact-bucket "$(output -raw artifact_bucket)"
 ```
 
 Review the inventory and repeat the command with `--yes` after approval.
@@ -1807,19 +1857,19 @@ Finish an interrupted opening of public access before the certificate is renewed
 
 ### Abandoning a Reset
 
-A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, plan and apply `terraform/aws` with the earlier archive generation again through [`tofu-operator.sh`](aws/account/tofu-operator.sh), because the setup command refuses the infrastructure stage of a public site. The reset keeps the variables of the applied state:
+A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, plan and apply `terraform/aws` with the earlier archive generation again in the [operator shell](#operator-shell), because the setup command refuses the infrastructure stage of a public site. The reset keeps the variables of the applied state:
 
 ```bash
 PLAN="$OPERATOR_DIR/abandon.tfplan"
-TF_DATA_DIR="$OPERATOR_DIR/data-aws" ./tofu-operator.sh ../../terraform/aws --setup plan \
+infra --setup plan \
   -var-file="$OPERATOR_DIR/reset-GENERATION/preflight-aws/site.tfvars.json" -out="$PLAN"
-TF_DATA_DIR="$OPERATOR_DIR/data-aws" ./tofu-operator.sh ../../terraform/aws --setup apply "$PLAN"
+infra --setup apply "$PLAN"
 ```
 
 Then move the directory `reset-GENERATION` out of the operator directory, restore the earlier candidate and, from `previous-site.json` in that directory, the descriptor, and turn automated sync on:
 
 ```bash
-./kubectl-operator.sh "$KUBECONFIG" kubectl patch application root-aws --namespace argocd --type merge \
+kubectl patch application root-aws --namespace argocd --type merge \
   --field-manager trove-deployment --patch '{"spec": {"syncPolicy": {"automated": {"prune": true, "selfHeal": true, "enabled": true}}}}'
 ```
 
@@ -1853,18 +1903,7 @@ With one node in each of the two zones, a node drain or replacement stops the po
 `GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`, or with `503` when the image was built without one.
 
 The checks below run against the target cluster, which local renders do not replace.
-From `TroveInfrastructure/aws/account`, set `TROVE_ENVIRONMENT` to the reviewed
-environment and `OPERATOR_DIR` to the absolute path of the corresponding
-`trove-ENVIRONMENT-operator` directory. Use the isolated configuration and
-backend from [Operator Environment Setup](#operator-environment-setup).
-
-```bash
-export TROVE_ENVIRONMENT="${TROVE_ENVIRONMENT:?}"
-export KUBECONFIG="${OPERATOR_DIR:?}/kubeconfig.json"
-kubectl() { ./kubectl-operator.sh "$KUBECONFIG" kubectl "$@"; }
-aws() { ./aws-operator.sh aws "$@"; }
-output() { TF_DATA_DIR="$OPERATOR_DIR/data-aws" TF_WORKSPACE=default ./tofu-operator.sh ../../terraform/aws output "$@"; }
-```
+Run them in the [operator shell](#operator-shell), which uses the isolated configuration and backend of the environment.
 
 For private access, keep the [setup connection](#kubernetes-api-access) open during verification.
 The scoped kubeconfig already specifies the loopback address and the original TLS server name.
@@ -2173,72 +2212,219 @@ Do not use targeted plans or state changes to circumvent this protection.
 
 ### Runtime Rebuild
 
-Keep the existing environment, account setup, backend keys, bucket objects, secret values and stored certificate. Use the following sequence for an approved rebuild after recovery and certificate qualification.
+A rebuild removes the cluster and its network and creates them again. It keeps the account setup, the backend keys, the buckets, the secret values and the stored certificate. The site is offline from step 1 to step 8. With bounded recovery both databases are restored from their archives. With disposable recovery the data is lost, and [Disposable Fixtures](#disposable-fixtures) lists the different steps.
 
-Run each command from `TroveInfrastructure/aws/account` in the same dedicated checkout. Set `OPERATOR_DIR` to the absolute private directory from [Operator Environment Setup](#operator-environment-setup). Set `AWS_VARS` and `CLUSTER_VARS` to the absolute paths of the reviewed infrastructure and cluster variable files for this environment. Keep the private API connection open during cluster operations. Run each plan separately, review its full contents, cost and receipt, and obtain approval before running its apply command.
+Run each plan separately, review its full contents, cost and receipt, and obtain approval before running its apply command. Runtime teardown retains the existing storage and secret charges. Budgets and account-level spend stops remain in force. A stopped environment requires explicit recovery before any rebuild step that depends on its controllers or blocked permissions.
+
+#### Rebuild Preparation
+
+Use these two checkouts. They are the same one when the rebuild does not change the version.
+
+| Steps | Checkout | Reason |
+| --- | --- | --- |
+| 1 to 4 | The commit in `configuration_revision` of the descriptor, whose configuration is applied | The fence and the removal accept no other change of the infrastructure, and the site values of the running site belong to that configuration. The application can run a different revision. |
+| 5 to 8 | The reviewed new version | Its infrastructure and its published candidate are created. |
+
+Leave the descriptor and the running candidate as they are until step 5. The operator directory with both data directories serves both checkouts.
+
+Before the new version's candidate is published, an administrator holds the automatic deployments of all environments and waits for a running deployment to end. Candidates are still published.
 
 ```bash
-export TROVE_ENVIRONMENT="${TROVE_ENVIRONMENT:?}"
-export TF_WORKSPACE=default
-infra_data="${OPERATOR_DIR:?}/data-aws"
-cluster_data="$OPERATOR_DIR/data-aws-cluster"
-infra() { TF_DATA_DIR="$infra_data" ./tofu-operator.sh ../../terraform/aws "$@"; }
-cluster_off() {
-  TF_DATA_DIR="$cluster_data" ./tofu-operator.sh ../../terraform/aws-cluster --cluster-teardown \
-    --infrastructure-data-dir "$infra_data" "$@"
-}
-runtime_off() { infra --cluster-data-dir "$cluster_data" "$@"; }
+gh variable set TROVE_DEPLOYMENT_ENABLED --body false
 ```
 
-Use both initialized directories for teardown and runtime removal. The default workspace keys are `aws/terraform.tfstate` and `aws-cluster/terraform.tfstate`. The receipt binds the two backends and the state evidence read from the peer. The operator repeats those checks before apply. For a checkout initialized in each root's own `.terraform`, leave `TF_DATA_DIR` unset and omit both peer options.
+Open the [operator shell](#operator-shell) in the first checkout and keep the shell for all steps, or set the variables again. `infra`, `output`, `kubectl`, `aws` and `recover` come from there. Add:
 
-For separately approved manual Argo CD bootstrap, use `TF_DATA_DIR="$cluster_data" ./tofu-operator.sh ../../terraform/aws-cluster --infrastructure-data-dir "$infra_data"` before both `plan` and `apply`. The only partial plans allowed target `-target=helm_release.argocd` alone or followed by `-target=terraform_data.initial_revision`. Normal setup uses both. Teardown always requires a full destroy plan.
+```bash
+cluster_mode() {
+  local mode="$1"; shift
+  TF_DATA_DIR="$OPERATOR_DIR/data-aws-cluster" ./tofu-operator.sh ../../terraform/aws-cluster "$mode" \
+    --infrastructure-data-dir "$OPERATOR_DIR/data-aws" "$@"
+}
+runtime_off() { infra --cluster-data-dir "$OPERATOR_DIR/data-aws-cluster" "$@"; }
 
-When a new version adds or removes a required site value, run steps 1 to 4 from the checkout of the applied infrastructure configuration, which `configuration_revision` in the descriptor names, and keep the running candidate for the inputs of the active certificate. The application can run a different revision. Check out the reviewed new version before step 5. Then also set `configuration_revision`, `candidate` and `candidate_sha256` in the descriptor to that version and its published candidate, because step 7 starts Argo CD at the candidate's revision. The plan verifier of the new version refuses the site values of the running site in step 1, and in step 2 a plan that also changes other infrastructure outputs.
+WORK="$OPERATOR_DIR/rebuild-$(date +%Y%m%d)"
+install -d -m 700 "$WORK"
+AWS_VARS="$WORK/aws.tfvars.json" CLUSTER_VARS="$WORK/aws-cluster.tfvars.json"
+SOURCE_GENERATION="$(output -raw archive_generation)"
+FORMER_GENERATION="$(output -raw certificate_publisher_generation)"
+CERTIFICATE_ARN="$(output -raw certificate_secret_arn)"
+CERTIFICATE_VERSION="$(aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
+  --query "Versions[?contains(VersionStages, 'AWSCURRENT')].VersionId" --output text)"
+```
 
-1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop application writes, imports, cleanup and automated deployments, and verify a recovery point for both databases, their WAL, the retained artifacts and the required key versions. Then stop the public consumers while the archive generation is still the earlier one: set `public_access = false`, keep `certificate_serving_ready = true`, and apply a cluster plan with [`--close-public-access`](#archive-generations). Wait until the routes and the load balancer are gone. This has to come first, because `recover close` holds automated sync and a later cluster plan reaches no workload. The [internal state](#archive-generations) keeps Keycloak and the server configuration, which `close` needs; the closed state has neither. To record the accounts and stop the remaining writers, apply the new generation to the infrastructure and run `recover close --cluster both`, with `--previous-records` when a database came from an earlier restore. On a runtime whose own recovery was refused, leave `--previous-records` out and confirm the printed token; its archives do not become the source. Then run `SELECT pg_switch_wal()` in both databases and wait until that segment is archived, so that the restored data matches the closed environment. Verify the stored certificate and key privately, suspend the publisher and close the store with the provisioning-only policy before removing the cluster. Retain required log evidence and recovery copies before removing runtime resources.
-2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. It is refused while the state differs from AWS, for example because it lacks the readback of a new role's policy. An ordinary apply records the readback. Without one, first review and apply a `-refresh-only` plan with `runtime_access_fenced = false`. Verify that the artifact and backup policies restrict writes to provisioning, public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+Record these values in the private environment record. `CERTIFICATE_VERSION` must be one identifier. The outputs of the runtime are absent after step 4. The receipt of a plan binds the two backends and the state evidence read from the peer, and the operator repeats those checks before apply.
+
+`AWS_VARS` and `CLUSTER_VARS` are the variable files of the two roots. Setup keeps the file of each stage as `site.tfvars.json` in its record folder `STAGE-ID` below the operator directory, and a completed apply leaves `apply-completed` there. Set `AWS_RECORD` to the folder of the last applied `infrastructure` or `refresh` stage and `CLUSTER_RECORD` to that of the last applied `cluster` stage. After a [reset](#development-database-reset), use `reset-GENERATION/preflight-aws` for `AWS_RECORD`; it holds an earlier archive generation, which the command corrects. When `terraform/aws` was applied by hand since then, as in an earlier rebuild, copy the variable file of that apply to `site.tfvars.json` in a new folder and use this folder. Set `CANDIDATE` to the publication evidence of the running commit, which `CLUSTER_RECORD` does not name when a later commit was deployed automatically.
+
+```bash
+jq --arg generation "$SOURCE_GENERATION" '.archive_generation = $generation' \
+  "${AWS_RECORD:?}/site.tfvars.json" > "$AWS_VARS"
+jq --arg generation "$SOURCE_GENERATION" --slurpfile candidate "${CANDIDATE:?}" '
+  .archive_generation = $generation | .certificate_serving_ready = true | .public_access = false |
+  .certificate_candidate = ($candidate[0] | {
+    revision: .sourceRevision, server_digest: .images.server.digest, web_digest: .images.web.digest,
+    fhir_validator_digest: .images.validator.digest, document_extractor_digest: .images.authoring.digest,
+    fhir_validator_identity: .validatorIdentity})' \
+  "${CLUSTER_RECORD:?}/site.tfvars.json" > "$CLUSTER_VARS"
+infra plan -var-file="$AWS_VARS" -out="$WORK/unchanged.tfplan"
+```
+
+The last plan must show no change. A change means that the file or the checkout does not match the applied configuration.
+
+With the private API setting, open the [setup connection](#planning-and-applying) with the present descriptor before step 1 and keep it open to the end of step 3, because the setup command opens none while the runtime is fenced. When it ends during the fence, open the forward with `./aws-operator.sh bash -c "$(output -raw port_forward_command)"`.
+
+#### Rebuild Steps
+
+1. Close the site and make the archives and the certificate final.
+
+   1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop imports and verify a recovery point for both databases, their WAL, the retained artifacts and the required key versions, as under [Restore Check](#restore-check).
+   2. Verify the stored certificate and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names.
+
+      ```bash
+      ./aws-operator.sh python3 -B ../../tools/verify_aws_certificate.py --environment "$TROVE_ENVIRONMENT" --stored-only \
+        --arn "$CERTIFICATE_ARN" --version "$CERTIFICATE_VERSION" --hostname "$TROVE_HOSTNAME" --trust-roots "${TRUST_ROOTS:?}"
+      ```
+
+   3. Stop the public consumers while the archive generation is still the earlier one. The site then has the [internal state](#archive-generations), which keeps Keycloak and the server configuration that `close` needs. This comes first, because `recover close` holds automated sync and a later cluster plan reaches no workload.
+
+      ```bash
+      cluster_mode --close-public-access plan -var-file="$CLUSTER_VARS" -out="$WORK/close.tfplan"
+      ```
+
+      After approval, run
+
+      ```bash
+      cluster_mode --close-public-access apply "$WORK/close.tfplan"
+      ```
+
+      Wait until the routes, the Traefik Service and its load balancer are gone:
+
+      ```bash
+      kubectl get ingressroute,service -n trove
+      aws elbv2 describe-load-balancers --region "$REGION" --query 'LoadBalancers[].LoadBalancerArn'
+      ```
+
+   4. Choose the new archive generation and write it into both variable files. Plan the infrastructure. The plan changes only the output `archive_generation`.
+
+      ```bash
+      ARCHIVE_GENERATION="$(uuidgen | tr A-F a-f)"
+      for file in "$AWS_VARS" "$CLUSTER_VARS"; do
+        jq --arg generation "$ARCHIVE_GENERATION" '.archive_generation = $generation' "$file" > "$file.new" && mv "$file.new" "$file"
+      done
+      infra plan -var-file="$AWS_VARS" -out="$WORK/generation.tfplan"
+      ```
+
+      After approval, run
+
+      ```bash
+      infra apply "$WORK/generation.tfplan"
+      ```
+
+   5. Record the accounts and stop the remaining writers. Add `--previous-records` with the records directory of the earlier generation when a database came from an earlier restore. On a runtime whose own recovery was refused, leave `--previous-records` out and confirm the printed token; its archives do not become the source.
+
+      ```bash
+      CLOSE_RECORDS="$OPERATOR_DIR/records-$ARCHIVE_GENERATION-close"
+      install -d -m 700 "$CLOSE_RECORDS"
+      RECORDS="$CLOSE_RECORDS" recover close --cluster both
+      ```
+
+   6. Archive the last WAL segment of both databases, so that the restored data matches the closed environment. Repeat the second query until `last_archived_wal` is the segment that the first one printed, or a later one.
+
+      ```bash
+      query() {
+        kubectl exec -n trove "$(kubectl get pod -n trove -l "cnpg.io/cluster=$1,cnpg.io/instanceRole=primary" -o name)" \
+          -c postgres -- psql -U postgres -At -c "$2"
+      }
+      for database in trove-db keycloak-db; do query "$database" 'SELECT pg_walfile_name(pg_switch_wal())'; done
+      for database in trove-db keycloak-db; do
+        query "$database" 'SELECT last_archived_wal, last_archived_time, last_failed_wal, last_failed_time FROM pg_stat_archiver'
+      done
+      ```
+
+   7. Suspend the certificate publisher, wait until none of its Jobs is active, and close the store with the provisioning-only policy. The comparison must print nothing.
+
+      ```bash
+      store_policy() {
+        python3 ../../tools/certificate_publisher_identity.py --arn "$CERTIFICATE_ARN" --environment "$TROVE_ENVIRONMENT" "$@" \
+          > "$WORK/store-policy.json" || return
+        jq . "$WORK/store-policy.json"
+      }
+      install_store_policy() {
+        aws secretsmanager put-resource-policy --region "$REGION" --secret-id "$CERTIFICATE_ARN" \
+          --resource-policy "file://$WORK/store-policy.json" --block-public-policy
+        aws secretsmanager get-resource-policy --region "$REGION" --secret-id "$CERTIFICATE_ARN" \
+          --query ResourcePolicy --output text | jq -S . | diff - <(jq -S . "$WORK/store-policy.json")
+      }
+      kubectl patch cronjob trove-certificate-publisher -n trove --type merge --patch '{"spec": {"suspend": true}}'
+      kubectl get jobs -n trove
+      store_policy --closed
+      ```
+
+      After approval of the printed policy, run
+
+      ```bash
+      install_store_policy
+      ```
+
+      When the publisher stored another version since the preparation, read `CERTIFICATE_VERSION` again and repeat sub-step 2.
+   8. Retain required log evidence and recovery copies.
+
+2. Fence the runtime. This transition permits only the removal of the public DNS record and of the deployment function's access entry, and two bucket policy updates. It is refused while the state differs from AWS, for example because it lacks the readback of a new role's policy. An ordinary apply records the readback. Without one, first review and apply a `-refresh-only` plan with `runtime_access_fenced = false`.
 
    ```bash
-   infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/fence.tfplan"
+   infra plan -var-file="$AWS_VARS" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$WORK/fence.tfplan"
    ```
 
    After approval, run
 
    ```bash
-   infra apply "$OPERATOR_DIR/fence.tfplan"
+   infra apply "$WORK/fence.tfplan"
    ```
 
-3. Remove the cluster applications and controller-owned load balancers, validation records and other replaceable resources while the cluster API and controllers work. Verify the empty cluster inventory before disabling the runtime. Retained database volumes and snapshots remain recovery sources until restoration is verified and their individual disposal approved.
+   Verify that the artifact and backup policies restrict writes to provisioning, that public DNS and the deployment function's cluster access are removed, and that `kubectl get nodes` still answers. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+
+3. Record the database volumes and remove the Argo CD applications while the cluster API and its controllers work.
 
    ```bash
-   cluster_off plan -destroy -var-file="${CLUSTER_VARS:?}" -out="$OPERATOR_DIR/cluster-off.tfplan"
-   ```
-
-   After approval, run
-
-   ```bash
-   cluster_off apply "$OPERATOR_DIR/cluster-off.tfplan"
-   ```
-
-4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. Keep `certificate_publisher_generation` unchanged, because the plan verifier compares the new generation of step 5 with the last applied one. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed.
-
-   ```bash
-   runtime_off plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=false -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-off.tfplan"
+   kubectl get persistentvolume -o custom-columns=CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle,POLICY:.spec.persistentVolumeReclaimPolicy | tee "$WORK/volumes.txt"
+   cluster_mode --cluster-teardown plan -destroy -var-file="$CLUSTER_VARS" -out="$WORK/cluster-off.tfplan"
    ```
 
    After approval, run
 
    ```bash
-   runtime_off apply "$OPERATOR_DIR/runtime-off.tfplan"
+   cluster_mode --cluster-teardown apply "$WORK/cluster-off.tfplan"
    ```
 
-   Then end the registration of the stored certificate, which still names the former cluster and publisher generation. Set `ACCOUNT`, `REGION`, `TROVE_HOSTNAME`, `CERTIFICATE_ARN`, `CERTIFICATE_VERSION`, `CERTIFICATE_FINGERPRINT` and `FORMER_GENERATION` from the private environment record, `TRUST_ROOTS` to the reviewed roots and `RECORD` to a new absolute path in an existing directory outside the repository.
+   Before step 4, no Service of type `LoadBalancer`, no load balancer in the network and no DNS validation record may be left. The load balancer controller and cert-manager remove theirs only while they run, so delete a remaining Traefik Service or Certificate now, as under [Approved Environment Retirement](#approved-environment-retirement). Keep the volumes and snapshots. They remain recovery sources until the restoration is verified and their individual disposal approved.
 
    ```bash
-   end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "${ACCOUNT:?}" --region "${REGION:?}" --hostname "${TROVE_HOSTNAME:?}"
+   kubectl get service,certificate,challenge --all-namespaces
+   aws elbv2 describe-load-balancers --region "$REGION" --query 'LoadBalancers[].LoadBalancerArn'
+   ```
+
+4. Remove the runtime, keeping the fence. `AWS_VARS` keeps the former `certificate_publisher_generation`, because the plan verifier compares the new generation of step 5 with the last applied one.
+
+   ```bash
+   runtime_off plan -var-file="$AWS_VARS" -var=runtime_enabled=false -var=runtime_access_fenced=true -out="$WORK/runtime-off.tfplan"
+   ```
+
+   After approval, run
+
+   ```bash
+   runtime_off apply "$WORK/runtime-off.tfplan"
+   ```
+
+   The operator requires the plan-time fence precondition to pass, both bucket policy readbacks to equal their fenced configuration, and the persistent resource inventory to remain unchanged. Both cluster teardown and runtime removal recheck the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
+
+   Then end the registration of the stored certificate, which still names the former cluster and publisher generation. `RECORD` is a new file.
+
+   ```bash
+   RECORD="$WORK/ended-registration.json"
+   end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "$ACCOUNT" --region "$REGION" --hostname "$TROVE_HOSTNAME"
         --arn "${CERTIFICATE_ARN:?}" --generation "${FORMER_GENERATION:?}" --version "${CERTIFICATE_VERSION:?}"
-        --fingerprint "${CERTIFICATE_FINGERPRINT:?}" --trust-roots "${TRUST_ROOTS:?}" --record "${RECORD:?}")
+        --fingerprint "${CERTIFICATE_FINGERPRINT:?}" --trust-roots "${TRUST_ROOTS:?}" --record "$RECORD")
    ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py plan "${end[@]}"
    ```
 
@@ -2248,64 +2434,163 @@ When a new version adds or removes a required site value, run steps 1 to 4 from 
    ./aws-operator.sh python3 -B ../../tools/bootstrap_aws_certificate.py apply "${end[@]}" --approve "${APPROVAL:?}"
    ```
 
-   The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the registration lock and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
+   The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the [registration lock](#registration-lock) and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
 
-5. Set `runtime_enabled = true` with the fence still applied, and `certificate_publisher_generation` to a value that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The operator refuses the generation that the removed runtime had last applied. Review and apply the runtime creation plan through the operator, then plan with `-refresh-only` and the same values, and apply that plan. It records the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer. Keep the new `archive_generation` of step 1 in the variable file and in the descriptor. Cluster installation needs the open runtime of step 6.
+5. Create the new runtime behind the fence. Go to `TroveInfrastructure/aws/account` of the second checkout, at the reviewed commit of the new version, and run the initialization of both roots from [Operator Shell](#operator-shell) there. Compare `AWS_VARS` with `terraform/aws/variables.tf` of that version. Choose a `PUBLISHER_GENERATION` that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The new `archive_generation` of step 1 stays.
 
    ```bash
-   infra plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/runtime-on.tfplan"
+   jq --arg generation "${PUBLISHER_GENERATION:?}" '.certificate_publisher_generation = $generation' "$AWS_VARS" > "$AWS_VARS.new" &&
+     mv "$AWS_VARS.new" "$AWS_VARS"
+   infra plan -var-file="$AWS_VARS" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$WORK/runtime-on.tfplan"
    ```
 
    After approval, run
 
    ```bash
-   infra apply "$OPERATOR_DIR/runtime-on.tfplan"
-   infra plan -refresh-only -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$OPERATOR_DIR/refresh.tfplan"
+   infra apply "$WORK/runtime-on.tfplan"
+   infra plan -refresh-only -var-file="$AWS_VARS" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$WORK/refresh.tfplan"
    ```
 
    After approval, run
 
    ```bash
-   infra apply "$OPERATOR_DIR/refresh.tfplan"
+   infra apply "$WORK/refresh.tfplan"
    ```
 
-6. Open the runtime. The plan may add only the DNS record, the deployment function's access entry and the open bucket policies. The operator refuses it unless the cluster state is empty, the load balancer addresses that the preceding fenced plan created have no association, no load balancer exists in the runtime's network and, with bounded recovery, no object, version, delete marker or upload exists under the archive names of the new generation. It repeats these checks immediately before apply. Afterwards approve the certificate store's policy for the new publisher role, as described under [TLS Registration and Runtime Fencing](#tls-registration-and-runtime-fencing).
+   The second plan records the readback of the new roles, which the reopening would refuse as drift. Verify replacement role paths, trust, permissions and the new cluster issuer.
+
+6. Open the runtime. The plan may add only the DNS record, the deployment function's access entry and the open bucket policies. The operator refuses it unless the cluster state is empty, the load balancer addresses that the preceding fenced plan created have no association, no load balancer exists in the runtime's network and, with bounded recovery, no object, version, delete marker or upload exists under the archive names of the new generation. It repeats these checks immediately before apply.
 
    ```bash
-   runtime_off plan -var-file="${AWS_VARS:?}" -var=runtime_enabled=true -var=runtime_access_fenced=false -out="$OPERATOR_DIR/reopen.tfplan"
+   runtime_off plan -var-file="$AWS_VARS" -var=runtime_enabled=true -var=runtime_access_fenced=false -out="$WORK/reopen.tfplan"
    ```
 
    After approval, run
 
    ```bash
-   runtime_off apply "$OPERATOR_DIR/reopen.tfplan"
+   runtime_off apply "$WORK/reopen.tfplan"
    ```
 
-7. Restore both databases. Set `recovery_bootstrap` in the descriptor to both clusters and the source generation, and leave `activation_evidence` out. The source generation is the last one that the site served: the last for which `open` completed or, after a first setup or a reset, `reconcile`. A generation that was closed or restored but never opened is not one. After a refused recovery it is the generation of the original archives. The plan verifier refuses a new root with only one of them. Run the setup stages from `argocd` to `cluster`. For `certificate-registration`, record a new `retained_authorization` for the new cluster UID, generation and publisher role ID. The stage pauses the controllers itself. When a publisher wrote the current version, add `ended_registration` to it with the complete content of `RECORD`. The `cluster-closed` stage creates the databases from the end of their earlier archives, and the last stage leaves the site in the [internal state](#archive-generations). Then finish the restore with the `recover` function:
+   Then render the certificate store's policy for the new publisher role:
 
    ```bash
-   recover close --cluster both
-   recover restore
-   recover sign-in-reset
-   recover reconcile
-   recover verify
-   recover open
+   store_policy --publisher-role-id "$(output -raw certificate_publisher_role_id)"
    ```
 
-   `close` adopts the restored databases and `restore` deletes nothing. The new Keycloak already runs on restored data, so it is no source for a sign-in record. Copy `sign-in-record.json` from the records directory of step 1 into the new, otherwise empty one, or pass `--without-sign-in-record` to `close`. When the source generation itself came from a restore, `close` also requires its records with `--previous-records`, or the printed `--confirm TOKEN` when they are lost. Here `open` waits for earlier access tokens and turns automated sync on, but starts no server.
-8. Write the activation record from the new data authority record, and run the `cluster` stage again. It starts the server and opens public access.
+   After approval of the printed policy, run `install_store_policy`.
 
-Runtime teardown retains the existing storage and secret charges. Budgets and account-level spend stops remain in force. A stopped environment requires explicit recovery before any rebuild step that depends on its controllers or blocked permissions.
+7. Start Argo CD and restore both databases.
+
+   1. Change the descriptor as listed under [Descriptor of the New Runtime](#descriptor-of-the-new-runtime), all rows except the last two. With the private API setting, open a new [setup connection](#planning-and-applying).
+   2. From `TroveInfrastructure` of the second checkout, plan and apply the stage `argocd` with the [setup command](#planning-and-applying). It writes the kubeconfig of the new cluster.
+   3. Write the retained authorization, get it approved, and add it to the descriptor. In the operator shell:
+
+      ```bash
+      jq -n --arg environment "$TROVE_ENVIRONMENT" --arg account "$ACCOUNT" --arg region "$REGION" --arg hostname "$TROVE_HOSTNAME" \
+        --arg arn "$CERTIFICATE_ARN" --arg generation "$(output -raw certificate_publisher_generation)" \
+        --arg cluster_uid "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" \
+        --arg version "$CERTIFICATE_VERSION" --arg fingerprint "$CERTIFICATE_FINGERPRINT" \
+        --arg publisher_role_id "$(output -raw certificate_publisher_role_id)" --slurpfile ended "$RECORD" \
+        '$ARGS.named | del(.ended) | . + {authorization: "register-retained-unregistered-certificate", ended_registration: $ended[0]}' \
+        > "$WORK/retained-authorization.json"
+      shasum -a 256 "$WORK/retained-authorization.json"
+      ```
+
+      The file contains exactly these fields. `ended_registration` is the complete content of `RECORD`. It is required when a publisher wrote the current version, and accepted otherwise.
+   4. Plan and apply `cluster-closed`, `candidate-staging`, `certificate-registration`, `certificate-issuance` and `cluster` in this order. `cluster-closed` creates the databases from the end of their earlier archives. `certificate-registration` pauses the controllers itself. `cluster` leaves the site in the [internal state](#archive-generations), because the descriptor has no `activation_evidence`. Retained secrets need no `credentials` stage.
+   5. Finish the restore in the operator shell, with a new empty records directory. The new Keycloak already runs on restored data, so it is no source for a sign-in record, and the record of step 1 is copied. Without that record, pass `--without-sign-in-record` to `close`.
+
+      ```bash
+      RECORDS="$OPERATOR_DIR/records-$ARCHIVE_GENERATION"
+      install -d -m 700 "$RECORDS"
+      install -m 600 "$CLOSE_RECORDS/sign-in-record.json" "$RECORDS/"
+      recover close --cluster both
+      recover restore
+      recover sign-in-reset
+      recover reconcile
+      recover verify
+      recover open
+      ```
+
+      `close` adopts the restored databases and `restore` deletes nothing. When the source generation itself came from a restore, `close` also requires its records with `--previous-records`, or the printed `--confirm TOKEN` when they are lost. Here `open` waits for earlier access tokens and turns automated sync on, but starts no server.
+
+8. Write the [activation record](#reviewed-authority-records) from the data authority record, get it approved and add `activation_evidence` with the printed SHA-256 to the descriptor.
+
+   ```bash
+   jq --arg cluster_uid "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')" \
+     --arg serving_uid "$(kubectl get secret trove-main-tls-secret -n trove -o jsonpath='{.metadata.uid}')" \
+     --arg proof "$RECORDS/data-authority.json" --arg digest "$(shasum -a 256 "$RECORDS/data-authority.json" | cut -d' ' -f1)" \
+     --slurpfile authority "$RECORDS/data-authority.json" '
+     {schema_version: 1, account, environment, region, hostname, authorization: "activate-consumers",
+      archive_generation: .site.archive_generation, candidate_sha256, custody_evidence_sha256: .custody_evidence.sha256,
+      certificate: {arn: .certificate.store_arn, generation: .certificate.generation, version: .certificate.current_version,
+                    leaf_sha256: .certificate.leaf_sha256, cluster_uid: $cluster_uid, serving_secret_uid: $serving_uid},
+      data_authority: {mode: $authority[0].mode, proof: {path: $proof, sha256: $digest}}}' "$SITE" > "$WORK/activation.json"
+   shasum -a 256 "$WORK/activation.json"
+   ```
+
+   Then plan and apply the `cluster` stage again. Outside `dev`, this apply requires a terminal. It starts the server and opens public access. Verify the site as under [Deployment Verification](#deployment-verification). An administrator then turns automatic deployments on again:
+
+   ```bash
+   gh variable set TROVE_DEPLOYMENT_ENABLED --body true
+   ```
+
+#### Descriptor of the New Runtime
+
+Keep a copy of the former descriptor in `WORK`. Relative evidence paths start at the descriptor's directory. Record the SHA-256 of each referenced file.
+
+| Field | Value |
+| --- | --- |
+| `configuration_revision` | The commit of the second checkout |
+| `candidate`, `candidate_sha256` | The published candidate of the new version. The `argocd` stage starts at its revision. |
+| `site.archive_generation` | `ARCHIVE_GENERATION` of step 1 |
+| `site.recovery_bootstrap` | `{"clusters": ["trove-db", "keycloak-db"], "source_archive_generation": "SOURCE_GENERATION"}` |
+| `certificate.generation` | `PUBLISHER_GENERATION` of step 5 |
+| `certificate.source` | `retained` |
+| `certificate.current_version`, `certificate.leaf_sha256` | `CERTIFICATE_VERSION` and `CERTIFICATE_FINGERPRINT` of step 1 |
+| `certificate.first_use_job`, `first_use_job_uid`, `server_platform_record`, `server_runtime_manifest`, `legacy_cluster_uid`, `legacy_serving_secret_uid` | Remove |
+| `activation_evidence`, `database_evidence` | Remove. They belong to the former databases. |
+| `certificate.retained_authorization` | Path and SHA-256 of the file of step 7, after the `argocd` stage. Remove a former one before that stage. |
+| `activation_evidence` | Path and SHA-256 of the new activation record, in step 8 |
+
+`certificate.store_arn`, `certificate.trust_roots`, `credential_mode`, `custody_evidence`, `runtime_lifecycle` and `recovery_policy` stay.
+
+`SOURCE_GENERATION` is the last generation that the site served: the last for which `open` completed or, after a first setup or a reset, `reconcile`. A generation that was closed or restored but never opened is not one. After a refused recovery it is the generation of the original archives, so replace the value of the preparation. Leave `source_archive_generation` out for archives named after the cluster alone. The plan verifier refuses a new root with only one of the two databases.
+
+#### Disposable Fixtures
+
+A `dev` environment with disposable recovery has no archive generation and no archives, and `recover` accepts only `verify`. The [backup section](#backups) describes this mode. The rebuild replaces the databases with empty ones. Obtain approval for the loss of all study data, accounts and artifacts before step 1. The steps differ as follows, and everything else stays.
+
+| Step | Difference |
+| --- | --- |
+| Preparation | `SOURCE_GENERATION` does not exist. Leave its assignments out of the commands, so that `archive_generation` stays `null` in both files. Set `certificate_serving_ready` to `false` in `CLUSTER_VARS`, so that step 1 reaches the closed state, which also stops Keycloak and suspends the certificate publisher. |
+| 1 | Skip the sub-steps 4 to 6 and the `kubectl patch` of sub-step 7. |
+| 3 | After the teardown, empty the artifact bucket and delete the platform inference credentials with the commands below. |
+| 4 | After the removal, delete the approved volumes of `volumes.txt` individually with `aws ec2 delete-volume --region "$REGION" --volume-id VOLUME_ID`. |
+| 6 | The operator has no archive names to check. |
+| 7 | Leave `site.archive_generation` and `site.recovery_bootstrap` out of the descriptor. Apply the stages up to `certificate-issuance`, then run only `recover verify`, with a new `RECORDS` directory, while the site is closed. It proves that the databases and the bucket are empty. Do not run the `cluster` stage yet. |
+| 8 | The activation record has `archive_generation: null` and the mode `fresh-empty`, which requires `credential_mode: "initialize"`. The `cluster` stage goes from the closed to the public state. |
+
+```bash
+aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
+./aws-operator.sh python3 ../../tools/remove_aws_platform_credentials.py --region "$REGION" \
+  --namespace "$(output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(output -raw secret_recovery_window_days)"
+```
+
+#### Manual Argo CD Bootstrap
+
+For a separately approved manual Argo CD bootstrap, use `cluster plan` and `cluster apply` of the [operator shell](#operator-shell). The only partial plans allowed target `-target=helm_release.argocd` alone or followed by `-target=terraform_data.initial_revision`. Normal setup uses both. Teardown always requires a full destroy plan.
 
 ### Approved Environment Retirement
 
 Reserve the following procedure for permanent removal of an environment. It deletes data and credentials. Inventory the retained data, secret versions, objects, volumes and snapshots, verify any required recovery copies, then obtain explicit approval of the deletion scope, protection changes and retirement plan before executing any step.
-Fence writers before removing data and keep keys while retained data still requires them. Apply the infrastructure access fence as in step 2 of Runtime Rebuild before cluster teardown. An approved retirement configuration must explicitly account for each protected resource and its safeguards before OpenTofu can remove them.
+Hold automatic deployments with the repository variable `TROVE_DEPLOYMENT_ENABLED`, fence writers before removing data and keep keys while retained data still requires them. Apply the infrastructure access fence as in step 2 of Runtime Rebuild before cluster teardown. An approved retirement configuration must explicitly account for each protected resource and its safeguards before OpenTofu can remove them.
 
 Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
 Remove them while the cluster still runs, in this order:
 
-1. Use the isolated backend commands in [Runtime Rebuild](#runtime-rebuild), step 3, to plan and apply the approved cluster teardown. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
+1. Use the commands in [Runtime Rebuild](#runtime-rebuild), steps 2 and 3, to plan and apply the approved cluster teardown. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
 4. Delete the approved volume claims and retained volumes, and empty only the approved live artifact bucket. Keep backup history until separately retired.
@@ -2316,17 +2601,17 @@ Runtime rebuild keeps the [stored certificate](#stored-certificate) outside Open
 It costs 0.40 USD per month while it exists. Delete it only in a separately approved retirement after verifying the exact ARN, the last version, recovery requirements and the absence of consumers and publication attempts.
 
 Set `CERTIFICATE_NAME` to `trove-main-tls-cert` in development, staging and production. Only `tlsrehearsal` uses `trove-rehearsal-tls-cert`.
-Run steps 2 to 5 from `terraform/aws`.
+Run steps 2 to 5 in the [operator shell](#operator-shell).
 
 ```bash
 kubectl delete certificate -n trove "${CERTIFICATE_NAME:?set the environment certificate name}"   # cert-manager removes the TXT record
 kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
 kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
-aws ec2 describe-volumes --region "$(tofu output -raw region)" \
-  --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$ENVIRONMENT" \
+aws ec2 describe-volumes --region "$(output -raw region)" \
+  --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$TROVE_ENVIRONMENT" \
   --query 'Volumes[].VolumeId' --output text
-aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each approved volume ID
-aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
+aws ec2 delete-volume --region "$(output -raw region)" --volume-id VOLUME_ID   # for each approved volume ID
+aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
 ```
 
 Backup retirement requires a complete [inventory](tools/recovery_inventory.py) of versions, delete markers and their dependencies. Do not bulk-delete versions or markers. Stop retirement while any dependency or ownership is unresolved.
@@ -2334,9 +2619,9 @@ Backup retirement requires a complete [inventory](tools/recovery_inventory.py) o
 Verify the deletion inventory against the approved scope. After retiring dependent data, remove the platform inference credentials if the entire credential namespace is approved for deletion:
 
 ```bash
-python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
-  --namespace "$(tofu output -raw inference_platform_namespace)" \
-  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
+./aws-operator.sh python3 ../../tools/remove_aws_platform_credentials.py --region "$(output -raw region)" \
+  --namespace "$(output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(output -raw secret_recovery_window_days)"
 ```
 
 [The removal script](tools/remove_aws_platform_credentials.py) deletes secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the configured recovery window.
