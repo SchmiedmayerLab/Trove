@@ -117,7 +117,7 @@ jq --null-input '{collectionRequirements: [{
     sourceKind: "participant-app"
 }], consent: {"en-US": {
     title: "Study Consent",
-    content: "Please review this synthetic study consent.\n\n<toggle id=\"agree\" expected-value=\"true\">I agree to participate.</toggle>\n\n<signature id=\"participant\"/>"
+    content: "Please review this study consent.\n\n<toggle id=\"agree\" expected-value=\"true\">I agree to participate.</toggle>\n\n<signature id=\"participant\"/>"
 }}, readinessFacts: {content: {en: {
     aims: "Exercise the participant app with a synthetic study.",
     population: "Synthetic test participants.",

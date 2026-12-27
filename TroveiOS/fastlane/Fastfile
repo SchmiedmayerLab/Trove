@@ -359,9 +359,11 @@ platform :ios do
         begin
           sh("xcrun", "simctl", "bootstatus", device, "-b")
           sh("xcrun", "simctl", "ui", device, "appearance", "light")
-          sh("xcrun", "simctl", "status_bar", device, "override", "--time", SCREENSHOT_STATUS_BAR_TIME, "--dataNetwork", "wifi",
+          sh("xcrun", "simctl", "status_bar", device, "override", "--dataNetwork", "wifi",
              "--wifiMode", "active", "--wifiBars", "3", "--cellularBars", "4", "--operatorName", "",
              "--batteryState", "discharging", "--batteryLevel", "100")
+          # Set last and alone: any other override gives the date of the iPad status bar a wrong weekday.
+          sh("xcrun", "simctl", "status_bar", device, "override", "--time", SCREENSHOT_STATUS_BAR_TIME)
           displays.each do |display, size|
             duo = model == "iPhone Duo"
             set_duo_display(device, display) if duo

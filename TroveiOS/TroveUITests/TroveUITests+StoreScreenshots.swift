@@ -59,7 +59,7 @@ extension TroveUITests {
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         _ = element.waitForExistence(timeout: 10)
-        // On the inner display of the iPhone Duo, a vertical swipe on the application itself moves horizontally.
+        // On the inner display of the iPhone Duo, a swipe on the application itself goes to the outer one.
         let form = app.collectionViews.firstMatch
         for _ in 0..<8 where !(element.exists && element.isHittable) { form.swipeUp(velocity: .slow) }
         for _ in 0..<16 where !(element.exists && element.isHittable) { form.swipeDown(velocity: .slow) }
