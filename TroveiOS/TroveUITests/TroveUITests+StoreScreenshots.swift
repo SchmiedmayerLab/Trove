@@ -21,7 +21,8 @@ extension TroveUITests {
         XCUIDevice.shared.orientation = environment["TROVE_STORE_ORIENTATION"] == "landscape" ? .landscapeLeft : .portrait
         let app = launchAndSignIn()
 
-        let study = app.buttons.matching(identifier: "Daily Activity Study").firstMatch
+        // The label of a row contains the title and the description of the study.
+        let study = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Daily Activity Study,")).firstMatch
         XCTAssertTrue(study.waitForExistence(timeout: 60))
         try capture("01-Studies", in: directory)
 
