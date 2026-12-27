@@ -61,7 +61,7 @@ const inLayouts = async (
     await applyLayout(page, { ...initialSize, textScale: 1, direction: "ltr" });
 };
 
-/** What leaves the viewport or its own place, covers another control, or needs scrolling that is not available. */
+/** What leaves the viewport or its own place, or covers another control. */
 const layoutProblems = (scope: Locator) =>
   scope.evaluate((root) => {
     const width = document.documentElement.clientWidth;
@@ -94,35 +94,6 @@ const layoutProblems = (scope: Locator) =>
         problems.push(`${describe(element)} is wider than its place.`);
     }
     const controls = visible("a, button, input, select");
-    // A container that hides its overflow scrolls for the test, but not for a person.
-    const containers = new Set<Element>();
-    const dialog = root.matches("[role=dialog]") ? root : undefined;
-    for (const control of controls)
-      for (
-        let element = control.parentElement;
-        element && element !== dialog?.parentElement;
-        element = element.parentElement
-      )
-        containers.add(element);
-    for (const element of containers) {
-      // The browser applies the overflow of the body to the page.
-      const box =
-        element === document.body ? document.documentElement : element;
-      const { overflowY } = getComputedStyle(element);
-      if (
-        box.scrollHeight > box.clientHeight + 1 &&
-        (element === dialog ?
-          !["auto", "scroll"].includes(overflowY)
-        : ["hidden", "clip"].includes(overflowY))
-      )
-        problems.push(`${describe(element)} hides what does not fit.`);
-    }
-    if (
-      dialog &&
-      dialog.getBoundingClientRect().height >
-        document.documentElement.clientHeight
-    )
-      problems.push("The dialog is higher than the viewport.");
     for (const [index, first] of controls.entries()) {
       const a = first.getBoundingClientRect();
       for (const second of controls.slice(index + 1)) {
@@ -134,6 +105,40 @@ const layoutProblems = (scope: Locator) =>
           problems.push(`${describe(first)} covers ${describe(second)}.`);
       }
     }
+    return problems;
+  });
+
+/** Containers of controls whose content does not fit and that a person cannot scroll, although the test can. */
+const scrollProblems = (scope: Locator) =>
+  scope.evaluate((root) => {
+    const viewport = document.documentElement;
+    const isDialog = root.matches("[role=dialog]");
+    const end = isDialog ? root.parentElement : null;
+    const containers = new Set<Element>();
+    for (const control of root.querySelectorAll("a, button, input, select")) {
+      let element = control.parentElement;
+      while (element && element !== end) {
+        containers.add(element);
+        element = element.parentElement;
+      }
+    }
+    const problems = [...containers]
+      .filter((element) => {
+        // The browser applies the overflow of the body to the page.
+        const box = element === document.body ? viewport : element;
+        const { overflowY } = getComputedStyle(element);
+        const scrolls =
+          isDialog && element === root ?
+            ["auto", "scroll"].includes(overflowY)
+          : !["hidden", "clip"].includes(overflowY);
+        return box.scrollHeight > box.clientHeight + 1 && !scrolls;
+      })
+      .map(
+        (element) =>
+          `${element.tagName.toLowerCase()} "${element.textContent.trim().slice(0, 60)}" hides what does not fit.`,
+      );
+    if (isDialog && root.getBoundingClientRect().height > viewport.clientHeight)
+      problems.push("The dialog is higher than the viewport.");
     return problems;
   });
 
@@ -169,6 +174,7 @@ const checkPage = async (
     // Every text size of the pages is relative, so the browser's text size applies.
     expect(await textSize(heading)).toBeCloseTo(initialTextSize * textScale);
     await expect.poll(() => layoutProblems(content)).toEqual([]);
+    expect(await scrollProblems(content)).toEqual([]);
     await expectReachable([back, menu, ...controls]);
     const [backBox, menuBox] = [
       await back.boundingBox(),
@@ -192,6 +198,7 @@ const checkDialog = async (
   );
   await inLayouts(page, name, layouts, async () => {
     await expect.poll(() => layoutProblems(dialog)).toEqual([]);
+    expect(await scrollProblems(dialog)).toEqual([]);
     await expectReachable([
       dialog.getByRole("heading", { name }),
       ...controls(dialog),
