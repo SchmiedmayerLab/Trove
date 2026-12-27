@@ -622,8 +622,6 @@ for root in aws aws-cluster; do
 done
 ```
 
-For a checkout whose roots are initialized in their own `.terraform` directories instead, unset `TF_DATA_DIR` and leave out every option `--infrastructure-data-dir` and `--cluster-data-dir`.
-
 ### TLS Registration and Runtime Fencing
 
 Infrastructure and refresh both use the
@@ -912,6 +910,23 @@ python3 tools/setup_aws_environment.py "$SITE" record-renewal --approve "$APPROV
 ```
 
 The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash and writes nothing. The second repeats the verification, writes a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
+### Recording a Deployment
+
+The descriptor and its activation record name the candidate that the setup stages compare with the live root. The Deploy workflow and the operator command under [Revision and Image Digests](#revision-and-image-digests) change only the root. Before the next setup stage, record the candidate that runs. A reset records its candidate itself.
+
+Save the `candidate.json` of the deployment under a new name next to the descriptor, for example `candidate-REVISION.json`, and keep the earlier file:
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" record-deployment --candidate "$CANDIDATE"
+python3 tools/setup_aws_environment.py "$SITE" record-deployment --candidate "$CANDIDATE" --approve "$APPROVAL"
+```
+
+The first command validates the candidate and requires that the live root selects exactly its revision, its four image digests and its validator identity, and that Argo CD has synchronized this revision. It prints the change and its approval hash and writes nothing. The second repeats these checks, writes a new activation record next to the earlier one and changes `candidate`, `candidate_sha256` and `activation_evidence` in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
+The first recorded deployment of a site with first-use issuance also changes the certificate's `source` to `retained` and removes the evidence of the first publication, which belongs to the earlier candidate. The command then names the completed first-use Job. Delete that Job before the next stage, because it refers to the earlier image.
+
+The OpenTofu state keeps the candidate of the last `cluster` stage. The next `cluster` stage accepts that candidate, compares the live root and the running images with the recorded one, and updates the state. Run it before a GitHub or `deployment` stage, which require the recorded candidate in the state.
 
 ### Stored Certificate
 
@@ -1800,10 +1815,10 @@ The next deployment from `main` replaces a feature-branch commit.
 A deployment changes only the revision and the six annotations of `root-aws`. The Argo CD release with its values, the `trove` project and the site patches of the root come from [`terraform/aws-cluster`](terraform/aws-cluster) and change only when that configuration is applied. The Deploy workflow therefore stops when [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl), another source of the root or the Argo CD chart version differs between the deployed commit and the requested one, and names the changed files. The operator then deploys that commit:
 
 1. Read the release notes of the new commit and review its infrastructure plan. Follow [Runtime Rebuild](#runtime-rebuild) instead when the notes require it or when the plan replaces or removes a runtime resource.
-2. Check out the new commit in the dedicated checkout and set `configuration_revision` in the descriptor to it. Keep `candidate` and `candidate_sha256` of the running candidate, because the `cluster` stage compares them with the live root.
+2. Check out the new commit in the dedicated checkout and set `configuration_revision` in the descriptor to it. If a deployment ran since the descriptor's `candidate` was recorded, [record it](#recording-a-deployment). If the certificate was renewed, [record the renewal](#recording-a-renewal). The descriptor names the running candidate until step 5, because the `cluster` stage compares it with the live root.
 3. If `terraform/aws` has changes, plan and apply them with `infra` in the [operator shell](#operator-shell), with the variable file `AWS_VARS` from [Rebuild Preparation](#rebuild-preparation).
 4. From `TroveInfrastructure`, run `python3 tools/setup_aws_environment.py "$SITE" plan cluster`, review the changed patches and apply the record. The plan verifier renders the present root from the template of the commit that it runs, and the new one from the checkout. It refuses a root with any other patches.
-5. Put the new candidate at the descriptor's `candidate` path and update `candidate_sha256`. Deploy it with the operator command under [Revision and Image Digests](#revision-and-image-digests), or with the [reset](#development-database-reset) when the database schema changed as well.
+5. Deploy the new candidate with the operator command under [Revision and Image Digests](#revision-and-image-digests) and [record it](#recording-a-deployment). When the database schema changed as well, use the [reset](#development-database-reset) instead.
 
 Between steps 4 and 5 the new patches apply to the manifests of the running commit, so run step 5 directly afterwards. When Argo CD cannot render this combination, the running resources stay as they are and the stage reports the error. Step 5 ends this state.
 

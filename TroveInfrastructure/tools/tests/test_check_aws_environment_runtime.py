@@ -1352,6 +1352,80 @@ class RuntimeTests(unittest.TestCase):
              self.assertRaisesRegex(setup.Stop, "ReplicaSet"):
             self.observe("deployment")
 
+    def test_a_cluster_change_follows_an_automatic_deployment(self):
+        """The marker names the candidate of the last cluster stage, and the live root the recorded one."""
+        self.ready_runtime()
+        marker = next(item for item in self.resources if item["name"] == "certificate_activation")["instances"][0]["attributes"]["input"]
+        running = marker["candidate"]
+        marker["candidate"] = activated = {name: "sha256:" + "8" * 64 for name in running} | {"revision": "8" * 40}
+        self.assertEqual(self.observe("cluster")["evidence"]["consumer_gate"], "ready")
+        for stage, phase in (("cluster", "verify"), ("deployment", "prepare"), ("deployment", "verify"), ("github", "prepare")):
+            with self.subTest(stage=stage, phase=phase), self.assertRaisesRegex(setup.Stop, "activation differs"):
+                self.observe(stage, phase)
+        for change in ({"revision": "main"}, {"server_digest": "8" * 64}, {"web_digest": None}, {"other": "value"}):
+            with self.subTest(change=change), patch.dict(activated, change), self.assertRaisesRegex(setup.Stop, "activation differs"):
+                self.observe("cluster")
+        for change in ({"candidate": None}, {"generation": "another"}, {"other": "value"}):
+            with self.subTest(change=change), patch.dict(marker, change), self.assertRaisesRegex(setup.Stop, "activation differs"):
+                self.observe("cluster")
+        with patch.object(self.e, "activation_record", None), self.assertRaisesRegex(setup.Stop, "activation differs"):
+            self.observe("cluster")
+        source = self.fake.root["spec"]["source"]
+        for name in source["kustomize"]["commonAnnotations"]:
+            with self.subTest(name=name), patch.dict(source["kustomize"]["commonAnnotations"], {name: "sha256:" + "8" * 64}), \
+                    self.assertRaisesRegex(setup.Stop, "immutable candidate"):
+                self.observe("cluster")
+        with patch.dict(source, targetRevision=activated["revision"]), self.assertRaisesRegex(setup.Stop, "immutable candidate"):
+            self.observe("cluster")
+        # After the apply the marker names the running candidate.
+        marker["candidate"] = running
+        for stage, phase in (("cluster", "verify"), ("deployment", "prepare"), ("github", "prepare")):
+            self.observe(stage, phase)
+
+    def test_the_first_publication_ends_with_the_first_recorded_deployment(self):
+        """Its finished Job runs the earlier candidate, so the operator deletes it."""
+        self.ready_runtime()
+        job, pod = self.publisher_job(1)
+        del job["metadata"]["ownerReferences"]
+        with self.assertRaisesRegex(setup.Settling, "has not run with the candidate"):
+            self.observe("cluster")
+        self.objects["jobs"].remove(job)
+        self.objects["pods"].remove(pod)
+        self.observe("cluster")
+
+    def test_disposable_recovery_selects_the_disposable_infrastructure(self):
+        disposable = {"mode": "disposable", "window_days": None}
+        self.ready_runtime()
+        infrastructure, apps = (next(app for app in self.objects["applications"] if app["metadata"]["name"] == name)["spec"]["source"]
+                                for name in ("infrastructure", "apps"))
+        marker = next(item for item in self.resources if item["name"] == "certificate_activation")["instances"][0]["attributes"]["input"]
+        root = Path(runtime.__file__).parents[2]
+
+        def applications(stage, phase):
+            live = {app["metadata"]["name"]: app for app in self.objects["applications"]}
+            return runtime.applications(self.operator, self.config, {"resources": self.resources}, live, stage, phase)
+        components = infrastructure["kustomize"]["components"]
+        gateway = self.objects["applications"][-1]["spec"]["sources"][0]["helm"]["valuesObject"]
+        for public in (True, False):
+            if not public:
+                marker["ready"], self.site["public_access"] = False, "false"
+                components.append("../components/consumers-closed")
+                for setting in gateway.values():
+                    setting["enabled"] = False
+            for overlay in ("aws", "aws-dev"):
+                apps["path"] = "TroveInfrastructure/apps/" + (overlay if public else "closed")
+                stage, gate = (("cluster", "verify"), "ready") if public else (("certificate-issuance", "verify"), "closed")
+                for policy, expected, other in (({"mode": "bounded", "window_days": 14}, overlay, overlay + "-disposable"),
+                                                (disposable, overlay + "-disposable", overlay)):
+                    self.assertTrue((root / "TroveInfrastructure/infrastructure" / expected / "kustomization.yaml").is_file())
+                    with self.subTest(public=public, expected=expected), patch.dict(self.e.data, recovery_policy=policy), \
+                            patch.dict(self.e.data["site"], overlay=overlay):
+                        infrastructure["path"] = "TroveInfrastructure/infrastructure/" + expected
+                        self.assertEqual(applications(*stage)[2], gate)
+                        infrastructure["path"] = "TroveInfrastructure/infrastructure/" + other
+                        with self.assertRaisesRegex(setup.Stop, "Unexpected Application source"):
+                            applications(*stage)
+
     def internal_runtime(self):
         """The consumers after a cluster stage without activation evidence."""
         self.ready_runtime()
