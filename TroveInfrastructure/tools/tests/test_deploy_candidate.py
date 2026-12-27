@@ -187,8 +187,8 @@ class DeployCandidateTests(unittest.TestCase):
         # An unchanged template and the deployed commit itself need no operator.
         self.assertEqual(self.plan(unchanged, first)[0], "deploy")
         self.assertEqual(self.plan(changed, changed)[0], "verify")
-        self.assertEqual(self.plan(changed, changed, redeploy=True)[0], "deploy")
-        for options in ({}, {"skip_earlier": True}, {"redeploy": True}):
+        self.assertEqual(self.plan(changed, changed, confirm=True)[0], "deploy")
+        for options in ({}, {"skip_earlier": True}, {"confirm": True}):
             with self.subTest(options=options), \
                     self.assertRaisesRegex(deploy_candidate.Stop, f"{template}.*Changed Cluster Configuration in"):
                 self.plan(changed, unchanged, **options)
