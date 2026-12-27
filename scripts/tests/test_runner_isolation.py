@@ -17,12 +17,11 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "xcode-27"}
 
 
-def jobs():
-    """Every job with the permissions that apply to it."""
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        workflow = yaml.safe_load(path.read_text())
-        for name, job in workflow["jobs"].items():
-            yield f"{path.name}: {name}", job, job.get("permissions", workflow.get("permissions"))
+def jobs(workflows=None):
+    """Every job with the environment variables of its workflow and the permissions that apply to it."""
+    for name, workflow in workflows or [(path.name, yaml.safe_load(path.read_text())) for path in sorted(WORKFLOWS.glob("*.y*ml"))]:
+        for key, job in workflow["jobs"].items():
+            yield f"{name}: {key}", {**job, "inherited": workflow.get("env")}, job.get("permissions", workflow.get("permissions"))
 
 
 def runners(job: dict) -> set[str]:
@@ -34,16 +33,20 @@ def runners(job: dict) -> set[str]:
     if value == "${{ matrix.runner }}":
         return {entry["runner"] for entry in job["strategy"]["matrix"]["include"]}
     lists = re.findall(r'\["[^\]]*"\]', value)
-    return {label for item in lists for label in json.loads(item)} if lists else {value}
+    # An expression can also select a label outside a list.
+    found = {label for item in lists for label in json.loads(item)} | ({"self-hosted"} if "self-hosted" in value else set())
+    return found or {value}
 
 
 def credentials(job: dict, permissions: object) -> list[str]:
     """What a job could leak or misuse: an environment, a repository secret or a token that can write."""
     found = [f"{scope}: write" for scope, access in permissions.items() if access == "write"] if isinstance(permissions, dict) else ["permissions"]
     found += ["environment"] if "environment" in job else []
-    # The token of the run is read-only unless the permissions above say otherwise.
-    found += [secret for secret in re.findall(r"secrets\.(\w+)", json.dumps(job)) if secret != "GITHUB_TOKEN"]
-    return found + (["secrets"] if "secrets" in job else [])
+    # Any use of the secrets context counts, however it is written. Only the token of the run is
+    # allowed, which is read-only unless the permissions above say otherwise.
+    expressions = " ".join(re.findall(r"\$\{\{.*?\}\}", json.dumps(job), re.DOTALL))
+    expressions = re.sub(r"\bsecrets\.GITHUB_TOKEN\b(?!-)", "", expressions)
+    return found + (["secrets"] if "secrets" in job or re.search(r"\bsecrets\b", expressions, re.IGNORECASE) else [])
 
 
 class RunnerIsolationTests(unittest.TestCase):
@@ -70,6 +73,28 @@ class RunnerIsolationTests(unittest.TestCase):
                     if step.get("uses", "").startswith("actions/checkout@"):
                         self.assertIs(step["with"]["persist-credentials"], False)
         self.assertEqual(set(checked), {f"build-and-test.yml: {name}" for name in ("api-macos", "ios", "ios-ui", "native-line-coverage")})
+
+    def test_every_form_of_a_credential_is_found(self) -> None:
+        def found(job: dict, **workflow: object) -> list[str]:
+            base = {"permissions": {"contents": "read"}, "jobs": {"ios": {"runs-on": ["self-hosted"], **job}}, **workflow}
+            [(_, merged, permissions)] = jobs([("fixture.yml", base)])
+            return credentials(merged, permissions)
+
+        for value in ("${{ secrets.EXAMPLE_TOKEN }}", "${{ secrets['EXAMPLE_TOKEN'] }}", '${{ secrets["EXAMPLE_TOKEN"] }}',
+                      "${{ secrets[inputs.name] }}", "${{ toJSON(secrets) }}", "${{ SECRETS.EXAMPLE_TOKEN }}", "${{ secrets.GITHUB_TOKEN_2 }}",
+                      "${{ secrets.GITHUB_TOKEN || secrets['EXAMPLE_TOKEN'] }}"):
+            with self.subTest(value=value):
+                self.assertEqual(found({"steps": [{"env": {"TOKEN": value}}]}), ["secrets"])
+                self.assertEqual(found({}, env={"TOKEN": value}), ["secrets"])
+        self.assertEqual(found({"secrets": "inherit"}), ["secrets"])
+        self.assertEqual(found({"environment": "dev"}), ["environment"])
+        self.assertEqual(found({"permissions": {"packages": "write"}}), ["packages: write"])
+        self.assertEqual(found({}, permissions=None), ["permissions"])
+        self.assertEqual(found({"steps": [{"run": "bash scripts/check secrets", "env": {"TOKEN": "${{ secrets.GITHUB_TOKEN }}"}}]}), [])
+
+    def test_a_label_outside_a_list_is_found(self) -> None:
+        self.assertEqual(runners({"runs-on": """${{ inputs.hosted && fromJSON('["ubuntu-24.04"]') || 'self-hosted' }}"""}),
+                         {"ubuntu-24.04", "self-hosted"})
 
     def test_jobs_behind_an_environment_restore_no_cache(self) -> None:
         # Jobs of other commits write the caches of the default branch.

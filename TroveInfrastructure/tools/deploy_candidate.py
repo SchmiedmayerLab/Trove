@@ -127,20 +127,20 @@ def changed_files(deployed: str, revision: str, paths: tuple[str, ...], *options
 
 
 def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15,
-         skip_earlier: bool = False, redeploy: bool = False) -> tuple[str, dict]:
+         skip_earlier: bool = False, confirm: bool = False) -> tuple[str, dict]:
     """Return ("deploy", request), ("verify", request) or ("skip", request), or raise Stop.
 
     With skip_earlier, set for pushes, an ancestor of the deployed commit is
     skipped: a later push deployed first, so the newer commit already runs.
-    With redeploy, set for releases, the deployed commit is deployed again,
-    because another candidate of the same commit can have other digests.
+    With confirm, set for releases, the function only confirms the digests of
+    the deployed commit, because another candidate can share the commit.
     """
     request = function_request(candidate_path, revision)
     deployed = deployed_revision(base_url, attempts, interval)
     print(f"The instance serves {deployed}.")
-    if deployed == revision and redeploy:
-        print(f"{revision} is deployed; deploying the digests of this candidate.")
-        return "deploy", request
+    if deployed == revision and confirm:
+        print(f"{revision} is deployed; confirming that its images are those of this candidate.")
+        return "deploy", {**request, "confirmOnly": True}
     if deployed == revision:
         print(f"{revision} is deployed; only verifying it.")
         return "verify", request
@@ -191,6 +191,9 @@ def invoke(function: str, request: dict) -> dict:
         raise Stop(f"The deployment function refused or failed: {message}")
     if not isinstance(answer, dict) or answer.get("revision") != request["revision"]:
         raise Stop(f"The deployment function returned an unexpected result: {answer}")
+    if request.get("confirmOnly"):
+        print(f"The deployment function confirmed the images of {answer['revision']}.")
+        return answer
     print(f"The deployment function set {answer['revision']} (previously {answer.get('previousRevision')}).")
     return answer
 
@@ -235,8 +238,8 @@ def main() -> None:
                                           help="file that receives action=deploy, action=verify or action=skip")
     commands.choices["plan"].add_argument("--skip-earlier", action="store_true",
                                           help="skip, instead of refusing, a commit that is an ancestor of the deployed one")
-    commands.choices["plan"].add_argument("--redeploy", action="store_true",
-                                          help="deploy, instead of only verifying, the commit that is already deployed")
+    commands.choices["plan"].add_argument("--confirm", action="store_true",
+                                          help="let the function confirm the digests of a commit that is already deployed")
     commands.choices["verify"].add_argument("--timeout", type=float, default=1800)
     invoke_command = commands.add_parser("invoke")
     invoke_command.add_argument("--function", required=True)
@@ -248,7 +251,7 @@ def main() -> None:
     try:
         if arguments.command == "plan":
             action, request = plan(arguments.candidate, arguments.revision, base_url,
-                                   skip_earlier=arguments.skip_earlier, redeploy=arguments.redeploy)
+                                   skip_earlier=arguments.skip_earlier, confirm=arguments.confirm)
             Path(arguments.request).write_text(json.dumps(request))
             with open(arguments.output, "a") as output:
                 output.write(f"action={action}\n")

@@ -141,6 +141,20 @@ class EvidenceRecordTests(unittest.TestCase):
                     self.assertIsNone(record)
                     self.assertIn(f"contains {name}", message)
                     self.assertNotIn(value, message)
+        # A field name is not repeated either, also when its value is refused.
+        for entries in ({**ENTRIES, "operator": {"value": {"111122223333": "10.20.32.10"}, "attestedBy": "operator"}},
+                        {**ENTRIES, "111122223333": {"value": "x", "attestedBy": "operator"}},
+                        {**ENTRIES, "operator": {"value": "x", "checks": ["111122223333"]}}):
+            with self.subTest(entries=entries):
+                record, message = self.run_command(entries)
+                self.assertIsNone(record)
+                self.assertNotIn("111122223333", message)
+        for run in ("arn:aws:iam::111122223333:role/trove", "10.20.32.10", "vpc-0a1b2c3d"):
+            with self.subTest(run=run):
+                record, message = self.run_command(candidate={**CANDIDATE, "run": run})
+                self.assertIsNone(record)
+                self.assertIn("record.entries.release.value", message)
+                self.assertNotIn(run, message)
         for value in ("PostgreSQL 18.7 with TimescaleDB 2.32.3", "03:00 and 03:15 UTC", "aws-dev", "sha256:" + "1" * 64):
             with self.subTest(value=value):
                 self.assertIsNotNone(self.run_command({**ENTRIES, "operator": {"value": value, "attestedBy": "operator"}})[0])

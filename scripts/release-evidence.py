@@ -60,8 +60,13 @@ REQUIRED_CHECKS = ("Required Verification", "Publish Verified Images / Publish t
                    *(f"Dev Stack / Docker Compose Smoke Test ({architecture})" for architecture in ARTIFACT.ARCHITECTURES))
 SBOM, PROVENANCE = "https://spdx.dev/Document", "https://slsa.dev/provenance/v1"
 OPENAPI = "TroveAPI/openapi.yaml"
+# The job that requires every shard of the real-store tests; the first shard runs the recovery queries.
+RECOVERY_CHECK = "Server / PostgreSQL, Timescale and Full Validator Tests"
+RECOVERY_QUERIES = {
+    True: "The candidate's checks ran the recovery queries on synthetic data in a disposable PostgreSQL database. They restored no backup.",
+    False: "The candidate's run skipped the Server tests, so it did not run the recovery queries.",
+}
 RECOVERY = (
-    "The candidate's checks run the recovery queries on synthetic data in a disposable PostgreSQL database. They restore no backup.",
     "No restore of the target environment's databases, artifacts, keys or certificates is part of this evidence. "
     "The environment's deployment evidence record holds its restore test.",
     "A restore goes to the latest recoverable point and loses the changes made after it, including erasures and revocations.",
@@ -127,7 +132,8 @@ def approval_boundary(path: Path, policies: Path | None, environment: str, versi
         raise Refused(f"The GitHub environment {environment} does not require an approval: {error}.") from None
     if environment != "dev":
         admitted = json.loads(policies.read_text()) if policies else []
-        require(any(entry["type"] == "tag" and fnmatch.fnmatchcase(version, entry["name"]) for entry in admitted),
+        require(all(entry["type"] == "tag" for entry in admitted), f"The GitHub environment {environment} admits branches; it must admit only tags.")
+        require(any( fnmatch.fnmatchcase(version, entry["name"]) for entry in admitted),
                 f"The GitHub environment {environment} does not admit the tag {version}.")
 
 
@@ -337,6 +343,7 @@ def evidence(root: Path, inputs: Path, version: str, environment: str, revision:
                                                component, architecture, identity),
         } for architecture, identity in image["platforms"].items()}
         images[component] = {"repository": image["repository"], "digest": image["digest"], "platforms": platforms}
+    completed = checks(json.loads((inputs / "jobs.json").read_text()), revision)
     return {
         "schemaVersion": 1, "version": version, "prerelease": prerelease, "environment": environment, "dryRun": tag is None, "tag": tag,
         "source": candidate["source"],
@@ -347,8 +354,8 @@ def evidence(root: Path, inputs: Path, version: str, environment: str, revision:
                       for architecture in ARTIFACT.ARCHITECTURES},
         "dependencies": dependency_inventory(inputs / INPUTS[DEPENDENCY_SCAN], root, revision),
         "contracts": contracts(root, revision, candidate["validatorIdentity"]),
-        "checks": checks(json.loads((inputs / "jobs.json").read_text()), revision),
-        "recovery": list(RECOVERY),
+        "checks": completed,
+        "recovery": [RECOVERY_QUERIES[{"name": RECOVERY_CHECK, "conclusion": "success"} in completed["shared"]], *RECOVERY],
     }
 
 

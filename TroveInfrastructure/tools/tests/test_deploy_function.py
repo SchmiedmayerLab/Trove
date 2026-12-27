@@ -255,6 +255,46 @@ class DeployFunctionTests(unittest.TestCase):
         self.assertEqual(set(patches[1]), {"metadata", "operation"})
         self.assertEqual(patches[1]["operation"]["sync"]["source"]["targetRevision"], REVISION)
 
+    def test_confirms_the_deployed_digests_without_writing(self):
+        registry = FakeRegistry()
+        digests = {name: registry.digests[component] for name, (component, _) in set_aws_revision.CANDIDATE.items()}
+        def deployed(**changes):
+            kubernetes = FakeKubernetes()
+            merge(kubernetes.app["spec"]["source"], copy.deepcopy(set_aws_revision.patch(REVISION, digests, IDENTITY)["spec"]["source"]))
+            kubernetes.app["status"] = {"sync": {"status": "Synced"}, "health": {"status": "Healthy"}, "operationState": {
+                "phase": "Succeeded", "operation": {"sync": {"source": copy.deepcopy(kubernetes.app["spec"]["source"])}}}}
+            merge(kubernetes.app, changes)
+            return kubernetes
+        request = {**event(registry), "confirmOnly": True}
+        result, opener = self.run_function(request, registry, deployed())
+        self.assertEqual(result, {"previousRevision": REVISION, "revision": REVISION})
+        self.assertEqual([item.get_method() for item in opener.kubernetes_requests()], ["GET"])
+
+        annotations = lambda **values: {"spec": {"source": {"kustomize": {"commonAnnotations": {
+            f"troveplatform.org/{name.replace('_', '-')}": value for name, value in values.items()}}}}}
+        for changes, message in (
+            (annotations(web_digest="sha256:" + "4" * 64), "with other image digests.*operator command"),
+            (annotations(fhir_validator_identity="sha256:" + "4" * 64), "with other image digests"),
+            ({"spec": {"source": {"targetRevision": OTHER}}}, "with other image digests"),
+            ({"status": {"operationState": {"phase": "Running"}}}, "has not completed the sync"),
+            ({"status": {"operationState": {"phase": "Failed"}}}, "has not completed the sync"),
+            ({"status": {"operationState": {"operation": {"sync": {"source": {"targetRevision": OTHER}}}}}}, "has not completed the sync"),
+            ({"status": {"sync": {"status": "OutOfSync"}}}, "has not completed the sync"),
+            ({"status": {"health": {"status": "Progressing"}}}, "has not completed the sync"),
+            ({"status": {"health": None}}, "has not completed the sync"),
+            ({"operation": {"sync": {}}}, "has not completed the sync"),
+        ):
+            kubernetes = deployed(**changes)
+            before = copy.deepcopy(kubernetes.app)
+            with self.subTest(changes=changes), self.assertRaisesRegex(deploy_function.Refused, message):
+                self.run_function(request, registry, kubernetes)
+            self.assertEqual(kubernetes.app, before)
+        with self.assertRaises(set_aws_revision.Held):
+            self.run_function(request, registry, deployed(spec={"syncPolicy": {"automated": {"enabled": False}}}))
+        for value in (False, None, "true", 1):
+            with self.subTest(value=value), self.assertRaisesRegex(deploy_function.Refused, "confirmOnly only as true"):
+                self.run_function({**request, "confirmOnly": value}, registry, deployed())
+
     def test_rejects_malformed_requests_before_any_call(self):
         registry = FakeRegistry()
         valid = event(registry)

@@ -213,7 +213,8 @@ jobs:
             --volume "$GITHUB_WORKSPACE/TroveInfrastructure/validator:/checks:ro" \
             --entrypoint python3 "$FHIR_VALIDATOR_IMAGE" \
             -B -m unittest discover -s /checks -p test_offline_validator.py -v 2>&1 | tee "$RUNNER_TEMP/offline-validator.log"
-          # The checks skip without assets; a skip here means they did not run.
+          # A skipped test or a run that finds no test checks nothing.
+          grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/offline-validator.log"
           if grep -q 'skipped' "$RUNNER_TEMP/offline-validator.log"; then exit 1; fi
       - name: Start the isolated offline validator
         shell: bash
@@ -272,7 +273,8 @@ jobs:
           set -euo pipefail
           TROVE_RECOVERY_POSTGRES_DOCKER=1 python3 -B -m unittest discover \
             -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v 2>&1 | tee "$RUNNER_TEMP/artifact-query.log"
-          # The tests skip without a database; a skip here means they did not run.
+          # A skipped test or a run that finds no test checks nothing.
+          grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/artifact-query.log"
           if grep -q 'skipped' "$RUNNER_TEMP/artifact-query.log"; then exit 1; fi
       - name: Check the TLS policy of the database operator's client
         if: matrix.shard == 1

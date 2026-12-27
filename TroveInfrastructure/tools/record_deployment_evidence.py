@@ -81,9 +81,15 @@ def follows(value: object, schema: dict, root: dict) -> bool:
 def identifiers(value: object, path: str = "record") -> list[str]:
     """Name each place that contains an account ID, an ARN, an address or a resource ID, without repeating it."""
     if isinstance(value, dict):
-        # A GitHub run ID may have as many digits as an account ID; the release entry is derived from the candidate.
-        return [found for name, item in value.items() if (path, name) != ("record.entries.release.value", "run")
-                for found in [*identifiers(name, f"{path} (field name)"), *identifiers(item, f"{path}.{name}")]]
+        found = []
+        for index, (name, item) in enumerate(value.items()):
+            # A GitHub run ID may have as many digits as an account ID.
+            if (path, name) == ("record.entries.release.value", "run") and isinstance(item, str) and re.fullmatch(r"[0-9]+", item):
+                continue
+            # The schema names the fields down to an entry's value; the ones inside are free text and are only counted.
+            found += identifiers(name, f"{path} (field name {index})")
+            found += identifiers(item, f"{path}[{index}]" if ".value" in path else f"{path}.{name}")
+        return found
     if isinstance(value, list):
         return [found for index, item in enumerate(value) for found in identifiers(item, f"{path}[{index}]")]
     # An image reference joins its repository and digest with the same sign as an email address.
@@ -178,7 +184,11 @@ def main() -> int:
                         check_results(args.checks), dict(args.configuration), json.loads(args.entries.read_text()))
         args.output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     except (Refused, OSError, KeyError, TypeError, ValueError, argparse.ArgumentTypeError) as error:
-        print(f"No record was written: {error}", file=sys.stderr)
+        # Names in the input files are free text, and some messages name them.
+        message = str(error)
+        for pattern in IDENTIFIERS.values():
+            message = re.sub(pattern, "[removed]", message)
+        print(f"No record was written: {message}", file=sys.stderr)
         return 1
     counts = {status: sum(entry["status"] == status for entry in result["entries"].values())
               for status in ("verified", "attested", "planned", "unknown")}
