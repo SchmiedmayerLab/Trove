@@ -57,7 +57,8 @@ def verify_environment(environment: object, policies: object, name: str) -> None
     """GitHub creates a missing environment without protection, so its protection is checked first."""
     if not isinstance(environment, dict) or environment.get("name") != name:
         raise ValueError(f"Environment {name} is missing")
-    if not any(rule["type"] == "required_reviewers" and rule["reviewers"] for rule in environment["protection_rules"]):
+    reviewers = [entry for rule in environment["protection_rules"] if rule["type"] == "required_reviewers" for entry in rule["reviewers"]]
+    if not reviewers or not all(isinstance(entry["reviewer"]["id"], int) for entry in reviewers):
         raise ValueError(f"Environment {name} has no required reviewer")
     if environment.get("can_admins_bypass") is not False:
         raise ValueError(f"Environment {name} lets administrators bypass its protection")

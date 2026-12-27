@@ -95,8 +95,10 @@ signing, export and upload.
 
 Every job that signs or uploads is skipped unless the repository variable
 `TESTFLIGHT_ENABLED` is exactly `true`. The run summary names a skipped release. With the
-variable set, a push also continues to the TestFlight upload. A manual start on `main`
-runs one operation:
+variable set, a push also continues to the TestFlight upload. Each run reads the variable
+once, at its start. To switch distribution off, change the variable and also cancel the
+runs that wait for checks or approval. The variable does not affect lanes started outside
+this workflow. A manual start on `main` runs one operation:
 
 | Operation | Result |
 | --- | --- |
@@ -108,11 +110,16 @@ runs one operation:
 
 Before a job can read signing or upload credentials, the release gate waits for the
 required checks and requires their success on that exact commit, and a reviewer of the
-`testflight` or `app-store-listing` environment approves the job. A commit whose checks
-were cancelled by a newer push is not uploaded. The run summary shows the reviewer the
-commit and version, with the build number and hostname of a build or the text of a
-listing upload. After a build it records the Xcode and fastlane versions, the
-entitlements, the SHA-256 digest of the exported file and Apple's processing result.
+`testflight` or `app-store-listing` environment approves the job. The gate takes the names
+of the required checks from the rules of `main` and accepts results from GitHub Actions
+only. It reads the rules and the protection of the environment again for each decision. If
+a newer push cancelled the checks of a commit, that commit is uploaded only after its
+checks were repeated successfully.
+
+The run summary shows the reviewer the commit and version, with the build number and
+hostname of a build or the text of a listing upload. After a build it records the Xcode
+and fastlane versions, the names of the entitlements and the SHA-256 digest of the
+exported file. After a successful upload it also records Apple's processing result.
 
 The reviewer is the control. The gate saves the reviewer from looking up the checks, but
 someone with write access can create a check run with the name of a required one. Check
@@ -148,9 +155,13 @@ settings.
 Repository variables name the deployment host (`TROVE_APP_HOSTNAME`) and the internal
 group (`TESTFLIGHT_GROUP`). `TESTFLIGHT_ENABLED` is set to `true` last.
 
-Signing jobs select the hosted runner image by its label `xcode-27`. No self-hosted
-runner may carry this label, because the shared workflow installs the certificate before
-the job can check its runner.
+Before setting `TESTFLIGHT_ENABLED`, verify in the runner settings of the organization
+and the repository that the label `xcode-27` selects hosted runners only. The jobs stop on
+a self-hosted runner, but only after the shared workflow has installed the certificate and
+received the secrets there.
+
+A rehearsal runs in the `testflight` environment, so its job can also read the upload
+secrets. Its lane does not upload. Approve a rehearsal with the same care as an upload.
 
 ### Failed Uploads
 
@@ -176,7 +187,8 @@ an empty privacy policy URL, its background task identifier and the background m
   answers, an age rating, review contact details, a demo account, a build selected for
   the version, and its submission to App Review in App Store Connect. The listing text
   and the screenshots come from the upload operations. The privacy answers must match
-  `TroveiOS/Trove/PrivacyInfo.xcprivacy`.
+  `TroveiOS/Trove/PrivacyInfo.xcprivacy`, which includes the contents of clinical documents
+  and the record of opened consent reviews. The publisher confirms them before distribution.
 
 ## Local Development and Deployment
 

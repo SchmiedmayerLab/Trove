@@ -82,7 +82,7 @@ jobs:
       xcodeversion: '27.2'
       fastlanelane: dry_run build_number:${{ github.run_number }}
 
-  # Runs without secrets. The jobs that name an environment wait for it and then for the environment's reviewer.
+  # Receives no Apple credentials. The jobs that name an environment wait for it and then for the environment's reviewer.
   gate:
     name: Release Gate
     needs: plan
@@ -114,11 +114,12 @@ jobs:
           ENVIRONMENT: ${{ startsWith(needs.plan.outputs.release, 'upload-') && 'app-store-listing' || 'testflight' }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
-          gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
-          gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
           while true; do
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+            # Read again for every decision, because the protection can change while the checks run.
+            gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
+            gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
+            gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
             result=0
             python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
               --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json" \
@@ -209,17 +210,15 @@ jobs:
     with:
       job_name: Archive and Export
       path: TroveiOS
-      # Self-hosted runners also run pull request jobs, so signing uses an ephemeral hosted runner.
-      # No self-hosted runner may carry this label: the certificate is installed before the command below starts.
+      # The label has to select hosted runners only. Self-hosted runners also run pull request jobs, and the shared
+      # workflow installs the certificate before the command below can check the runner.
       runs_on_labels: '["xcode-27"]'
       xcode_version: '27.2'
       environment: testflight
       setup_signing: true
-      # The first test stops the build on a self-hosted runner, but only after the certificate is on it.
-      # The second one keeps upload credentials out of a rehearsal.
+      # The job can read every secret of its environment, including the upload key. The archive lane does not upload.
       command: >-
         test "$RUNNER_ENVIRONMENT" = github-hosted
-        && test -z "$APP_STORE_CONNECT_API_KEY_BASE64$APP_STORE_CONNECT_API_KEY_ID$APP_STORE_CONNECT_ISSUER_ID"
         && fastlane archive build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
     secrets:
       BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}

@@ -41,7 +41,7 @@ class ReleaseGateTests(unittest.TestCase):
     environment = {
         "name": "testflight",
         "can_admins_bypass": False,
-        "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}],
+        "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 1}}]}],
         "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
     }
     main = {"type": "branch", "name": "main"}
@@ -81,8 +81,10 @@ class ReleaseGateTests(unittest.TestCase):
             GATE.verify_environment(without_bypass_setting, self.policies, "testflight")
         for change in ({"name": "other"}, {"protection_rules": []}, {"deployment_branch_policy": None}, {"can_admins_bypass": True},
                        {"deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": False}},
-                       {"protection_rules": [{"type": "required_reviewers", "reviewers": []}]}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
+                       {"protection_rules": [{"type": "required_reviewers", "reviewers": []}]},
+                       {"protection_rules": [{"type": "required_reviewers", "reviewers": [{}]}]},
+                       {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": None}}]}]}):
+            with self.subTest(change=change), self.assertRaises((ValueError, KeyError)):
                 GATE.verify_environment({**self.environment, **change}, self.policies, "testflight")
 
     def test_environment_accepts_only_the_main_branch(self) -> None:
@@ -145,39 +147,88 @@ class DistributionWorkflowTests(unittest.TestCase):
             self.assertIn("TESTFLIGHT_ENABLED is not set to true", summary)
         self.assertEqual(self.plan("true", "testflight"), ("release=testflight", ""))
         self.assertEqual(self.plan("true", "dry-run")[0], "release=none")
-        self.assertEqual(self.jobs["plan"]["steps"][0]["env"]["ENABLED"], "${{ vars.TESTFLIGHT_ENABLED }}")
+        plan = self.jobs["plan"]
+        self.assertEqual(plan["outputs"], {"release": "${{ steps.plan.outputs.release }}"})
+        self.assertEqual([step.get("id") for step in plan["steps"]], ["plan"])
+        self.assertEqual(plan["steps"][0]["env"], {
+            "ENABLED": "${{ vars.TESTFLIGHT_ENABLED }}",
+            "OPERATION": "${{ github.event_name == 'push' && 'testflight' || inputs.operation }}"})
 
-    def test_the_dry_run_uses_no_secret_and_no_environment(self) -> None:
+    def test_the_dry_run_only_archives_without_signing(self) -> None:
         job = self.jobs["dry-run"]
-        self.assertNotIn("needs", job)
-        self.assertNotIn("secrets", job)
-        self.assertNotIn("environment", job["with"])
-        self.assertNotIn("setupsigning", job["with"])
+        self.assertEqual(set(job), {"name", "if", "concurrency", "uses", "permissions", "with"})
+        self.assertEqual(job["if"], "github.event_name == 'push' || inputs.operation == 'dry-run'")
+        self.assertEqual({key: value for key, value in job["with"].items() if key != "job_name"}, {
+            "path": "TroveiOS", "runsonlabels": '["xcode-27"]', "xcodeversion": "27.2",
+            "fastlanelane": "dry_run build_number:${{ github.run_number }}"})
 
-    def test_every_job_with_secrets_waits_for_the_gate_and_an_environment(self) -> None:
-        with_secrets = {name for name, job in self.jobs.items() if "secrets." in json.dumps(job)}
-        self.assertEqual(with_secrets, {"rehearsal", "testflight", "listing"})
-        for name in with_secrets:
-            job = self.jobs[name]
-            self.assertEqual(job["needs"], ["plan", "gate"])
-            self.assertTrue(job["if"].startswith("needs.gate.outputs.ready == 'true' && "))
-            self.assertEqual(job["with"]["environment"], "app-store-listing" if name == "listing" else "testflight")
-            # Self-hosted runners also run pull request jobs.
-            self.assertEqual(job["with"]["runs_on_labels"], '["xcode-27"]')
-            self.assertRegex(job["uses"], r"^SchmiedmayerLab/\.github/\.github/workflows/xcode-deploy\.yml@[0-9a-f]{40}$")
-            self.assertNotEqual(job["secrets"], "inherit")
-            self.assertTrue(job["with"]["command"].startswith('test "$RUNNER_ENVIRONMENT" = github-hosted && '))
-        with_environment = {name for name, job in self.jobs.items() if "environment" in job or "environment" in job.get("with", {})}
-        self.assertEqual(with_environment, with_secrets)
-        self.assertEqual(self.jobs["gate"]["needs"], "plan")
-        self.assertEqual(self.jobs["gate"]["if"], "needs.plan.outputs.release != 'none'")
-        self.assertIn("refs/heads/main", json.dumps(self.jobs["gate"]))
+    def gate_step(self) -> dict:
+        return next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "checks")
 
-    def test_a_rehearsal_cannot_reach_app_store_connect(self) -> None:
-        self.assertNotIn("APP_STORE_CONNECT", json.dumps(self.jobs["rehearsal"]["secrets"]))
-        self.assertIn(' && test -z "$APP_STORE_CONNECT_API_KEY_BASE64$APP_STORE_CONNECT_API_KEY_ID$APP_STORE_CONNECT_ISSUER_ID" && fastlane ',
-                      self.jobs["rehearsal"]["with"]["command"])
-        self.assertNotIn("BUILD_CERTIFICATE", json.dumps(self.jobs["listing"]))
+    def test_the_gate_accepts_only_main_and_passes_on_its_own_result(self) -> None:
+        gate = self.jobs["gate"]
+        self.assertEqual((gate["needs"], gate["if"]), ("plan", "needs.plan.outputs.release != 'none'"))
+        self.assertEqual(gate["outputs"]["ready"], "${{ steps.checks.outputs.ready }}")
+        guard = gate["steps"][0]
+        self.assertEqual(guard["if"], "github.ref != 'refs/heads/main'")
+        self.assertEqual(subprocess.run(["bash", "-e", "-c", guard["run"]], capture_output=True).returncode, 1)
+        self.assertEqual(self.gate_step()["env"]["ENVIRONMENT"],
+                         "${{ startsWith(needs.plan.outputs.release, 'upload-') && 'app-store-listing' || 'testflight' }}")
+        # A step that continues after a failure would let the job succeed.
+        self.assertNotIn("continue-on-error", json.dumps(gate))
+
+    def test_the_gate_reads_the_protection_again_when_the_checks_have_passed(self) -> None:
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "A"}]}}]
+        unprotected = {**ReleaseGateTests.environment, "protection_rules": []}
+        for later, status, output in ((ReleaseGateTests.environment, 0, "ready=true\n"), (unprotected, 1, "")):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, value in (("rules", rules), ("policies", ReleaseGateTests.policies),
+                                    ("checks", [page(1, run("A", conclusion=None))]), ("environment", ReleaseGateTests.environment),
+                                    ("later-checks", [page(1, run("A"))]), ("later-environment", later)):
+                    (root / name).write_text(json.dumps(value))
+                # The checks pass and the environment changes while the gate waits.
+                for name, script in (("gh", """case "$*" in
+                    *check-runs*) cat "$ROOT/checks" ;; *branch-policies*) cat "$ROOT/policies" ;;
+                    *environments*) cat "$ROOT/environment" ;; *rules*) cat "$ROOT/rules" ;; *) exit 1 ;; esac"""),
+                                     ("sleep", 'mv "$ROOT/later-checks" "$ROOT/checks"; mv "$ROOT/later-environment" "$ROOT/environment"')):
+                    (root / name).write_text(f"#!/bin/bash\nset -e\n{script}\n")
+                    (root / name).chmod(0o755)
+                (root / "output").touch()
+                result = subprocess.run(["bash", "-e", "-c", self.gate_step()["run"]], cwd=ROOT, capture_output=True, text=True, timeout=60, env={
+                    "PATH": f"{directory}:{Path(sys.executable).parent}:{os.environ['PATH']}", "ROOT": directory, "RUNNER_TEMP": directory,
+                    "GITHUB_REPOSITORY": "owner/repository", "GITHUB_SHA": COMMIT, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "ENVIRONMENT": "testflight", "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
+                self.assertEqual((result.returncode, (root / "output").read_text()), (status, output), result.stderr)
+                self.assertFalse((root / "later-checks").exists())
+
+    def test_each_release_job_has_its_operation_lane_environment_and_secrets(self) -> None:
+        signing = {"BUILD_CERTIFICATE_BASE64", "BUILD_PROVISION_PROFILE_BASE64", "P12_PASSWORD"}
+        upload = {"APP_STORE_CONNECT_API_KEY_BASE64", "APP_STORE_CONNECT_API_KEY_ID", "APP_STORE_CONNECT_ISSUER_ID"}
+        build = 'build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"'
+        expected = {
+            "rehearsal": ("needs.plan.outputs.release == 'rehearsal'", "testflight", signing, f"archive {build}"),
+            "testflight": ("needs.plan.outputs.release == 'testflight'", "testflight", signing | upload,
+                           f'deploy {build} group:"${{{{ needs.gate.outputs.group }}}}"'),
+            "listing": ("startsWith(needs.plan.outputs.release, 'upload-')", "app-store-listing", upload,
+                        "${{ needs.plan.outputs.release == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}"),
+        }
+        # Any other job must not name a secret, inherit the secrets or select an environment.
+        self.assertEqual(set(self.jobs), {"plan", "dry-run", "gate", *expected})
+        for name in ("plan", "dry-run", "gate"):
+            self.assertNotRegex(json.dumps(self.jobs[name]), r"\bsecrets\b")
+            self.assertNotIn("environment", {*self.jobs[name], *self.jobs[name].get("with", {})})
+        for name, (condition, environment, secrets, lane) in expected.items():
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                self.assertEqual(job["needs"], ["plan", "gate"])
+                self.assertEqual(job["if"], f"needs.gate.outputs.ready == 'true' && {condition}")
+                self.assertRegex(job["uses"], r"^SchmiedmayerLab/\.github/\.github/workflows/xcode-deploy\.yml@[0-9a-f]{40}$")
+                self.assertEqual(job["secrets"], {secret: f"${{{{ secrets.{secret} }}}}" for secret in secrets})
+                self.assertEqual(job["with"]["environment"], environment)
+                self.assertEqual(job["with"].get("setup_signing", False), name != "listing")
+                self.assertEqual(job["with"]["runs_on_labels"], '["xcode-27"]')
+                self.assertEqual(job["with"]["command"], f'test "$RUNNER_ENVIRONMENT" = github-hosted && fastlane {lane}')
 
 
 if __name__ == "__main__":
