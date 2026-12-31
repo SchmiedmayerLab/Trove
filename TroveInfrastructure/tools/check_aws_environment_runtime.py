@@ -6,6 +6,7 @@
 """Observe a setup stage inside the existing provisioning session. Never apply or repair."""
 
 import argparse
+import datetime
 import itertools
 import json
 from pathlib import Path
@@ -314,6 +315,8 @@ def barman_evidence(operator, path, infrastructure):
                 "Expected one protected ObjectStore and both database clusters.")
         store = stores["trove-backup"]
         require(setup.encode(store["spec"]) == setup.encode(expected), "Unexpected Barman configuration or retention.")
+        backups = inventory(operator, path, "postgresql.cnpg.io/v1", "Backup", "backups", explicit_types=True)
+        now = datetime.datetime.now(datetime.timezone.utc)
         observed = {"store": [store["metadata"]["uid"], store["spec"]]}
         for name, cluster in clusters.items():
             spec = cluster["spec"]
@@ -336,8 +339,14 @@ def barman_evidence(operator, path, infrastructure):
                 setup.archive_generation.require_archiving(cluster, operator.c.run(
                     "kubectl", "--kubeconfig", str(path), *setup.archive_generation.query_arguments(
                         cluster, setup.archive_generation.DATABASES[name], setup.archive_generation.ARCHIVING_QUERY)).decode())
+                setup.archive_generation.require_volume_space(cluster, operator.c.run(
+                    "kubectl", "--kubeconfig", str(path), *setup.archive_generation.exec_arguments(
+                        cluster, *setup.archive_generation.VOLUME_COMMAND)).decode())
+                backup = setup.archive_generation.backup_state(cluster, backups.values(), now)
             except ValueError as error:
                 raise setup.Stop(str(error)) from None
+            # A new cluster starts its first base backup with it.
+            settled(backup == "current", f"Waiting for the running base backup of the database {name}.")
             observed[name] = [cluster["metadata"]["uid"], spec["plugins"], template[annotation]]
             observed[name + "-account"] = [meta["uid"], meta["annotations"][annotation]]
         require(len({entry[0] for entry in observed.values()}) == 5 and all(

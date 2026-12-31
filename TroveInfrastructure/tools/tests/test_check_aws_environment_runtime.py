@@ -6,6 +6,8 @@
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
+import datetime
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -25,6 +27,21 @@ import test_runtime_images
 ISSUED_UID = "12345678-1234-1234-1234-123456789def"
 JOB_UID = "12345678-1234-1234-1234-123456789aaa"
 POD_UID = "12345678-1234-1234-1234-123456789bbb"
+# The output of df -P -k with used and available kibibytes.
+VOLUME = b"Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme1n1 10218772 %d %d 3%% /var/lib/postgresql/data\n"
+
+
+def timestamp(age):
+    return (datetime.datetime.now(datetime.timezone.utc) - age).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def backup(name, cluster, age, phase="completed"):
+    status = {"phase": phase} | ({"stoppedAt": timestamp(age - datetime.timedelta(minutes=5))} if phase == "completed" else {})
+    value = item(name, kind="Backup", apiVersion="postgresql.cnpg.io/v1", spec={"cluster": {"name": cluster}}, status=status)
+    digest = hashlib.sha256(name.encode()).hexdigest()
+    value["metadata"].update(uid=f"{digest[:8]}-{digest[8:12]}-4{digest[13:16]}-8{digest[17:20]}-{digest[20:32]}",
+                             creationTimestamp=timestamp(age))
+    return value
 
 
 def item(name, namespace="trove", **values):
@@ -82,7 +99,7 @@ class RuntimeTests(unittest.TestCase):
     directory = Path("/runtime-fixture")
 
     def setUp(self):
-        self.files, self.archiving, self.archiving_queries = {}, {}, []
+        self.files, self.archiving, self.archiving_queries, self.volumes = {}, {}, [], {}
         self.logs, self.patches = {}, []
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
@@ -211,6 +228,10 @@ class RuntimeTests(unittest.TestCase):
             return setup.encode(result)
         if args[0] == "kubectl" and args[3] == "exec":
             self.assertEqual(args[1:3], ("--kubeconfig", str(self.config)))
+            command = setup.archive_generation.VOLUME_COMMAND
+            if args[-len(command):] == command:
+                self.assertEqual(args[3:], ("exec", "--namespace", "trove", args[6], "-c", "postgres", "--", *command))
+                return self.volumes.get(args[6], VOLUME % (300000, 9700000))
             self.assertEqual(args[-1], setup.archive_generation.ARCHIVING_QUERY)
             self.archiving_queries.append((args[6], args[-3]))
             return self.archiving.get(args[6], b"t\n")
@@ -496,6 +517,10 @@ class RuntimeTests(unittest.TestCase):
         generation = self.e.data["site"]["archive_generation"]
         clusters = self.objects["clusters"] = [item(name, spec={"plugins": live_plugins(generation, name)})
                                                for name in ("trove-db", "keycloak-db")]
+        for cluster in clusters:
+            cluster["metadata"]["creationTimestamp"] = timestamp(datetime.timedelta(days=30))
+        self.objects["backups"] = [backup(f"{name}-daily-{day}", name, datetime.timedelta(days=day, hours=1))
+                                   for name in ("trove-db", "keycloak-db") for day in (0, 1)]
         plugin = clusters[0]["spec"]["plugins"][0]
         accounts = self.objects["serviceaccounts"] = {}
         annotation = "eks.amazonaws.com/role-arn"
@@ -551,6 +576,51 @@ class RuntimeTests(unittest.TestCase):
                     runtime.barman_evidence(self.operator, self.config, state)
             with patch.dict(cluster["status"], currentPrimary=None), self.assertRaisesRegex(setup.Stop, "no known primary"):
                 runtime.barman_evidence(self.operator, self.config, state)
+
+    def test_barman_requires_a_recent_base_backup_and_free_volume_space(self):
+        self.barman_fixture()
+        state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
+                 "resources": self.infrastructure_resources}
+
+        def observe():
+            return runtime.barman_evidence(self.operator, self.config, state)
+
+        observe()
+        hours = datetime.timedelta(hours=1)
+        for name in ("trove-db", "keycloak-db"):
+            backups = [value for value in self.objects["backups"] if value["spec"]["cluster"]["name"] != name]
+            cases = [
+                # The scheduled backups stopped two days ago.
+                ([backup(f"{name}-old", name, 50 * hours)], setup.Stop, f"{name} has no base backup from the last 26 hours"),
+                # The newest scheduled backup failed, also when an earlier one is recent.
+                ([backup(f"{name}-earlier", name, 3 * hours), backup(f"{name}-new", name, hours, "failed")],
+                 setup.Stop, f"base backup of the database {name}, {name}-new, failed"),
+                ([backup(f"{name}-new", name, hours, "walArchivingFailing")], setup.Stop, f"{name}-new, failed"),
+                # A new cluster waits for its first backup.
+                ([backup(f"{name}-first", name, hours, "running")], setup.Settling, f"running base backup of the database {name}"),
+            ]
+            for own, error, message in cases:
+                with self.subTest(database=name, backups=[value["metadata"]["name"] for value in own]), \
+                        patch.dict(self.objects, backups=backups + own), self.assertRaisesRegex(error, message):
+                    observe()
+            # A recent backup of an earlier cluster with the same name does not count for a cluster created after it.
+            cluster = next(value for value in self.objects["clusters"] if value["metadata"]["name"] == name)
+            with patch.dict(cluster["metadata"], creationTimestamp=timestamp(hours / 2)), \
+                    self.assertRaisesRegex(setup.Stop, f"{name} has no base backup"):
+                observe()
+            # The day's backup is still running, and yesterday's is recent.
+            with patch.dict(self.objects, backups=backups + [backup(f"{name}-done", name, 25 * hours),
+                                                             backup(f"{name}-now", name, hours, "running")]):
+                observe()
+            for used, available in ((8000000, 2000000), (10000000, 0)):
+                with self.subTest(database=name, used=used), patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (used, available)}), \
+                        self.assertRaisesRegex(setup.Stop, f"volume of the database {name} is (80|100) percent full"):
+                    observe()
+            for answer in (b"", b"df: /var/lib/postgresql/data: No such file or directory\n", VOLUME % (0, 0)):
+                with patch.dict(self.volumes, {f"pod/{name}-1": answer}), self.assertRaisesRegex(setup.Stop, "reports no usage"):
+                    observe()
+            with patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (7900000, 2100000)}):
+                observe()
 
     def test_barman_requires_fresh_exact_protected_configuration(self):
         store, plugin, clusters, accounts = self.barman_fixture()

@@ -4,6 +4,7 @@
 
 """Names, applied binding and health of the two Barman archives."""
 
+import datetime
 import re
 
 
@@ -71,14 +72,19 @@ def require_existing_root(site):
 ARCHIVING_QUERY = "SELECT last_failed_time IS NULL OR coalesce(last_archived_time >= last_failed_time, false) FROM pg_stat_archiver"
 
 
-def query_arguments(cluster, database, query):
-    """kubectl arguments that run a query as the local superuser in the cluster's primary."""
+def exec_arguments(cluster, *command):
+    """kubectl arguments that run a command in the postgres container of the cluster's primary."""
     name = cluster["metadata"]["name"]
     primary = cluster.get("status", {}).get("currentPrimary")
     if type(primary) is not str or not re.fullmatch(rf"{name}-[0-9]+", primary):
         raise ValueError(f"The database {name} has no known primary.")
-    return ("exec", "--namespace", "trove", f"pod/{primary}", "-c", "postgres", "--", "psql", "--no-psqlrc", "--tuples-only",
-            "--no-align", "--set", "ON_ERROR_STOP=1", "--dbname", database, "--command", query)
+    return ("exec", "--namespace", "trove", f"pod/{primary}", "-c", "postgres", "--", *command)
+
+
+def query_arguments(cluster, database, query):
+    """kubectl arguments that run a query as the local superuser in the cluster's primary."""
+    return exec_arguments(cluster, "psql", "--no-psqlrc", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
+                          "--dbname", database, "--command", query)
 
 
 def require_archiving(cluster, answer):
@@ -87,6 +93,48 @@ def require_archiving(cluster, answer):
                 if condition.get("type") == "ContinuousArchiving"]
     if reported != ["True"] or answer.strip() != "t":
         raise ValueError(f"The database {cluster['metadata']['name']} does not archive its WAL.")
+
+
+# The data volume, which also holds the WAL. Unarchived WAL stays there until the volume is full and PostgreSQL stops.
+VOLUME_COMMAND = ("df", "-P", "-k", "/var/lib/postgresql/data")
+VOLUME_LIMIT_PERCENT = 80
+
+
+def require_volume_space(cluster, answer):
+    """The data volume, as VOLUME_COMMAND reports it, is used below VOLUME_LIMIT_PERCENT."""
+    name = cluster["metadata"]["name"]
+    lines = answer.strip().splitlines()
+    fields = lines[-1].split() if len(lines) == 2 else []
+    if len(fields) != 6 or not all(field.isdigit() for field in fields[2:4]) or int(fields[2]) + int(fields[3]) == 0:
+        raise ValueError(f"The volume of the database {name} reports no usage.")
+    used, available = int(fields[2]), int(fields[3])
+    percent = 100 * used / (used + available)
+    if percent >= VOLUME_LIMIT_PERCENT:
+        raise ValueError(f"The volume of the database {name} is {percent:.0f} percent full. Grow it and check its WAL archiving.")
+
+
+# The daily base backup with two hours for it to finish.
+BACKUP_AGE_LIMIT = datetime.timedelta(hours=26)
+FAILED_BACKUP_PHASES = ("failed", "walArchivingFailing")
+
+
+def backup_state(cluster, backups, now):
+    """`current` when the cluster has a base backup that ended within BACKUP_AGE_LIMIT and its newest backup did not fail,
+    `running` when it has no recent one but one runs. Raises when the newest backup failed or none is recent or running."""
+    name, created = cluster["metadata"]["name"], cluster["metadata"]["creationTimestamp"]
+    # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count.
+    own = sorted((backup for backup in backups if backup.get("spec", {}).get("cluster", {}).get("name") == name and
+                  backup["metadata"]["creationTimestamp"] >= created),
+                 key=lambda backup: backup["metadata"]["creationTimestamp"])
+    if own and own[-1].get("status", {}).get("phase") in FAILED_BACKUP_PHASES:
+        raise ValueError(f"The last base backup of the database {name}, {own[-1]['metadata']['name']}, failed.")
+    ended = [datetime.datetime.fromisoformat(backup["status"]["stoppedAt"]) for backup in own
+             if backup.get("status", {}).get("phase") == "completed" and backup["status"].get("stoppedAt")]
+    if ended and now - max(ended) <= BACKUP_AGE_LIMIT:
+        return "current"
+    if own and own[-1].get("status", {}).get("phase") != "completed":
+        return "running"
+    raise ValueError(f"The database {name} has no base backup from the last 26 hours.")
 
 
 SITE = ("account", "environment", "region", "hostname")

@@ -1127,6 +1127,26 @@ class DeploymentContractTests(unittest.TestCase):
         ])
 
     @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
+    def test_a_database_is_degraded_while_archiving_or_its_last_backup_fails(self):
+        values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
+        rule = values["configs"]["cm"]["resource.customizations.health.postgresql.cnpg.io_Cluster"]
+        runtime = lua51.LuaRuntime()
+        check = runtime.eval(f"function(obj)\n{rule}\nend")
+        def health(*conditions, phase="Cluster in healthy state"):
+            status = {"phase": phase, "conditions": list(conditions)}
+            return check(runtime.table_from({"status": status}, recursive=True)).status
+        archiving = {"type": "ContinuousArchiving", "status": "True", "reason": "ContinuousArchivingSuccess"}
+        succeeded = {"type": "LastBackupSucceeded", "status": "True", "reason": "LastBackupSucceeded"}
+        self.assertEqual(health(), "Healthy")
+        self.assertEqual(health(archiving, succeeded), "Healthy")
+        # A backup that is starting is not a failure.
+        self.assertEqual(health(archiving, succeeded | {"status": "False", "reason": "BackupStarted"}), "Healthy")
+        self.assertEqual(health(archiving | {"status": "False", "reason": "ContinuousArchivingFailing"}, succeeded), "Degraded")
+        self.assertEqual(health(archiving, succeeded | {"status": "False", "reason": "LastBackupFailed"}), "Degraded")
+        self.assertEqual(health(archiving, succeeded, phase="Setting up primary"), "Progressing")
+        self.assertEqual(health(archiving, succeeded, phase="Not enough disk space"), "Degraded")
+
+    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
     def test_a_child_is_healthy_only_for_its_current_source(self):
         values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
         rule = values["configs"]["cm"]["resource.customizations.health.argoproj.io_Application"]
