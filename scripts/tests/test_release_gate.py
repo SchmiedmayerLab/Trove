@@ -83,7 +83,8 @@ class ReleaseGateTests(unittest.TestCase):
                        {"deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": False}},
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": []}]},
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": [{}]}]},
-                       {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": None}}]}]}):
+                       {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": None}}]}]},
+                       {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": True}}]}]}):
             with self.subTest(change=change), self.assertRaises((ValueError, KeyError)):
                 GATE.verify_environment({**self.environment, **change}, self.policies, "testflight")
 

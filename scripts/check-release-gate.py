@@ -58,7 +58,8 @@ def verify_environment(environment: object, policies: object, name: str) -> None
     if not isinstance(environment, dict) or environment.get("name") != name:
         raise ValueError(f"Environment {name} is missing")
     reviewers = [entry for rule in environment["protection_rules"] if rule["type"] == "required_reviewers" for entry in rule["reviewers"]]
-    if not reviewers or not all(isinstance(entry["reviewer"]["id"], int) for entry in reviewers):
+    # JSON true is an int in Python, so it is excluded explicitly.
+    if not reviewers or not all(type(entry["reviewer"]["id"]) is int for entry in reviewers):
         raise ValueError(f"Environment {name} has no required reviewer")
     if environment.get("can_admins_bypass") is not False:
         raise ValueError(f"Environment {name} lets administrators bypass its protection")

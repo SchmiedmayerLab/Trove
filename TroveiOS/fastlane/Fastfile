@@ -327,7 +327,7 @@ platform :ios do
     unless processing == "VALID" && %w[READY_FOR_BETA_TESTING IN_BETA_TESTING].include?(testing)
       UI.user_error!("The build is not available for internal testing.")
     end
-    unless group.has_access_to_all_builds || group.fetch_builds.any? { |build| build.id == uploaded.id }
+    unless group.has_access_to_all_builds || group.fetch_builds.any? { |assigned| assigned.id == uploaded.id }
       UI.user_error!("The build is not assigned to #{group_name}.")
     end
   end
