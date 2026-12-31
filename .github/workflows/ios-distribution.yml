@@ -179,7 +179,8 @@ jobs:
               ;;
           esac
           # Both values become part of the deployment command, so only plain characters are accepted.
-          if [[ ! "$HOSTNAME_VALUE" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+          label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+          if [[ ! "$HOSTNAME_VALUE" =~ ^$label(\.$label)+$ ]] || [ "${#HOSTNAME_VALUE}" -gt 253 ]; then
             echo "::error::Set the repository variable TROVE_APP_HOSTNAME to a hostname."
             exit 1
           fi
@@ -200,10 +201,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The jobs with an environment have no concurrency group. A request that nobody approves would hold it for up to 30 days.
+  # A repeated run reuses the switch and the gate of its first attempt, so only a first attempt signs or uploads.
   rehearsal:
     name: Rehearsal
     needs: [plan, gate]
-    if: needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'rehearsal'
+    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'rehearsal'
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -228,7 +230,7 @@ jobs:
   testflight:
     name: TestFlight
     needs: [plan, gate]
-    if: needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'testflight'
+    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'testflight'
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
@@ -254,7 +256,7 @@ jobs:
   listing:
     name: App Store Listing
     needs: [plan, gate]
-    if: needs.gate.outputs.ready == 'true' && startsWith(needs.plan.outputs.release, 'upload-')
+    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && startsWith(needs.plan.outputs.release, 'upload-')
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
