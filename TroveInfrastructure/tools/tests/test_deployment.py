@@ -1623,7 +1623,9 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(application["spec"]["project"], root["spec"]["project"])
         self.assertEqual(named(applications, "Application", "infrastructure")["spec"]["source"]["path"],
                          "TroveInfrastructure/infrastructure/aws-dev")
-        self.assertEqual(named(infrastructure, "Cluster", "trove-db")["spec"]["storage"]["size"], "10Gi")
+        # The development volumes have reached these sizes, and a volume does not shrink.
+        self.assertEqual({name: named(infrastructure, "Cluster", name)["spec"]["storage"]["size"]
+                          for name in ("trove-db", "keycloak-db")}, {"trove-db": "10Gi", "keycloak-db": "20Gi"})
         self.assertEqual(named(apps, "Deployment", "trove-server")["spec"]["replicas"], 1)
         host = SITE_VALUES["hostname"]
         self.assertNotIn("trove-main-tls-cert", {item["metadata"]["name"] for item in infrastructure})

@@ -1922,7 +1922,7 @@ The sync of the root turns the sync of `infrastructure` and `apps` on again, and
 
 ## Development Sizing
 
-The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change sizing: one server and one web replica without disruption budgets, database volumes of 10 GiB for `trove-db` and 20 GiB for `keycloak-db`, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
 `apps/aws-dev` also sets `VITE_DEVELOPMENT_PREVIEW` to `true`, so the dashboard marks every page as a development preview whose data may be reset; the `aws` overlay leaves it off.
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
@@ -2194,14 +2194,14 @@ Confirm the prices on those pages before relying on the figures.
 | --- | --- | --- | ---: | ---: |
 | EKS | One cluster, standard support | 0.10 per hour | 2.40 | 73.00 |
 | EC2 | Two `t3.large` on-demand nodes | 0.0832 per hour each | 3.99 | 121.47 |
-| EBS | Two 20 GiB node volumes and two 10 GiB database volumes, gp3 | 0.08 per GiB-month | 0.16 | 4.80 |
+| EBS | Two 20 GiB node volumes and database volumes of 10 and 20 GiB, gp3 | 0.08 per GiB-month | 0.18 | 5.60 |
 | NAT gateway | One gateway | 0.045 per hour | 1.08 | 32.85 |
 | Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
 | Secrets Manager | Twelve secrets and one per platform inference credential, assuming thirteen | 0.40 per secret-month | 0.17 | 5.20 |
 | S3 backups | Example with 4.5 GB average retained storage and 18,000 WAL PUT requests | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
-| Total | | | 10.29 | 313.07 |
+| Total | | | 10.31 | 313.87 |
 
 A month has 730 hours.
 The example excludes growth. Each additional 100 GB retained for a month adds 2.30 USD at the table rate, plus requests. Count base backups, WAL, artifact copies, legacy and noncurrent versions, markers and incomplete parts. Storage can grow without a fixed ceiling even with a bounded recovery window. Recalculate from measured inventory and growth before approval.
