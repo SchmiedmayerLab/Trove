@@ -78,17 +78,14 @@ jobs:
           # Pushes to main run in parallel; one whose newer successor deployed first is skipped. A manual
           # run or a release for an earlier commit fails and names the operator step instead.
           SKIP_EARLIER: ${{ inputs.skip-earlier }}
-          # The instance reports only its commit, which another candidate with other digests can share.
-          RELEASE: ${{ inputs.tag-object != '' }}
         run: |
           options=()
           if [[ "$SKIP_EARLIER" == true ]]; then options+=(--skip-earlier); fi
-          if [[ "$RELEASE" == true ]]; then options+=(--confirm); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
             --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${options[@]}"
       - name: Check the deployment role configuration
-        if: steps.plan.outputs.action == 'deploy'
+        if: steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''
         env:
           AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -102,7 +99,7 @@ jobs:
             exit 1
           fi
       - name: Obtain the deployment role
-        if: steps.plan.outputs.action == 'deploy'
+        if: steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -135,3 +132,11 @@ jobs:
         run: |
           python3 -B TroveInfrastructure/tools/deploy_candidate.py verify --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME"
+      - name: Confirm the images of the release
+        # The instance reports only its commit, which another candidate with other digests can share.
+        if: inputs.tag-object != ''
+        env:
+          DEPLOY_FUNCTION: trove-${{ inputs.environment }}-deploy
+        run: |
+          python3 -B TroveInfrastructure/tools/deploy_candidate.py confirm --function "$DEPLOY_FUNCTION" \
+            --request "$RUNNER_TEMP/request.json"

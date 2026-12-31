@@ -1777,6 +1777,169 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(json.loads(self.descriptor.read_bytes())["activation_evidence"],
                          {"path": path.name, "sha256": operator.sha(record)})
 
+    def deployed(self, revision="b" * 40, digest="sha256:" + "4" * 64, name="candidate-next.json"):
+        """The state after a deployment: another candidate in the live root, which Argo CD has synchronized."""
+        document = candidate()
+        document.update(sourceRevision=revision, run="124", tag=f"sha-{revision}-124-1")
+        for image in document["images"].values():
+            image.update(digest=digest)
+        path = self.root / name
+        path.write_bytes(operator.encode(document))
+        source = operator.set_aws_revision.patch(*operator.set_aws_revision.candidate_values(document))["spec"]["source"]
+        self.c.root = root_document(revision, source["kustomize"]["commonAnnotations"])
+        self.c.root["status"] = {"sync": {"status": "Synced", "revision": revision}}
+        run = self.c.run
+
+        def git(*args, **options):
+            if args[0] == "git":
+                return {"rev-parse": CONFIG.encode(), "show": b"manifest"}.get(args[1], b"")
+            return run(*args, **options)
+        self.enterContext(patch.object(self.c, "run", side_effect=git))
+        return path
+
+    def record_deployment(self, path, approval=None):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.setup.record_deployment(path, approval)
+        return output.getvalue()
+
+    def reload(self):
+        self.environment = self.c.e = operator.Environment(self.descriptor)
+        self.setup = operator.Setup(self.environment, self.c)
+
+    def test_a_cluster_change_and_a_renewal_follow_an_automatic_deployment(self):
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", CERT_VERSION)
+        initial = self.environment.certificate_candidate()
+        path = self.deployed()
+        with self.assertRaisesRegex(operator.Stop, "does not select the reviewed immutable candidate"):
+            self.setup.candidate_matches(self.c.root)
+        before, data, record = self.files(), copy.deepcopy(self.data), json.loads((self.root / "activation.json").read_bytes())
+        review = self.record_deployment(path)
+        self.assertEqual(self.files(), before)
+        for change_line in (f"Revision of the candidate: {REVISION} -> {'b' * 40}", "candidate: candidate.json -> candidate-next.json",
+                            f"candidate_sha256: {data['candidate_sha256']} -> {operator.sha(path.read_bytes())}",
+                            "certificate.source: first-use -> retained, without first_use_job",
+                            "The completed Job first-use-example runs the earlier candidate. Delete it before the next stage."):
+            self.assertIn(change_line, review)
+        self.record_deployment(path, re.search("--approve ([0-9a-f]{64})", review)[1])
+        after = self.files()
+        descriptor = json.loads(after.pop(self.descriptor.name))
+        activation = after.pop(descriptor["activation_evidence"]["path"])
+        del before[self.descriptor.name]
+        self.assertEqual(after, before)
+        self.assertEqual(json.loads(activation), record | {"candidate_sha256": operator.sha(path.read_bytes())})
+        certificate = data["certificate"] | {"source": "retained"}
+        del certificate["first_use_job"]
+        self.assertEqual(descriptor, data | {
+            "candidate": path.name, "candidate_sha256": operator.sha(path.read_bytes()), "certificate": certificate,
+            "activation_evidence": {"path": f"activation-{operator.sha(activation)}.json", "sha256": operator.sha(activation)}})
+        changing = {"put-secret-value", "update-secret-version-stage", "tag-resource", "apply", "patch", "create", "delete", "annotate", "replace"}
+        self.assertFalse([call for call in self.c.calls if changing.intersection(map(str, call))])
+
+        # The next cluster stage keeps the live root and moves the activation marker to its candidate.
+        self.reload()
+        self.assertIn("Nothing to record", self.record_deployment(path))
+        live = self.c.root
+        patched = root_document()
+        patched["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site"}]
+        applied = copy.deepcopy(live)
+        applied["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site"}]
+        variables = self.environment.variables("aws-cluster", stage="cluster")
+        self.assertNotEqual(variables["certificate_candidate"], initial)
+        inputs = {name: variables[name] for name in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")}
+
+        def marked(candidate_value):
+            document = plan(initial_change(), root_change(["update"], live, applied, before_manifest=root_document(), after_manifest=patched), {
+                "address": "terraform_data.certificate_activation[0]", "type": "terraform_data", "change": {
+                    "actions": ["update"], "after_unknown": {}, "after": {"input": {
+                        "candidate": candidate_value, "generation": inputs["certificate_generation"], "ready": True}}}})
+            document["variables"] = {name: {"value": value} for name, value in inputs.items()}
+            return document
+        with self.assertRaisesRegex(operator.Stop, "activation marker differs"):
+            operator.safe_plan(marked(initial), "cluster", revision=self.environment.revision, live_root=live, certificate_inputs=inputs)
+        operator.safe_plan(marked(variables["certificate_candidate"]), "cluster", revision=self.environment.revision, live_root=live,
+                           certificate_inputs=inputs)
+
+        # The renewal keeps the recorded candidate.
+        version = self.c.certificate_version = "e" * 32
+        self.c.certificate_history = {CERT_VERSION: ["AWSPREVIOUS"]}
+        with patch.object(self.setup, "verified_leaf", return_value="d" * 64):
+            self.record_renewal(re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1])
+        self.reload()
+        self.assertEqual(self.environment.revision, "b" * 40)
+        self.assertEqual(self.environment.activation_record["candidate_sha256"], operator.sha(path.read_bytes()))
+        self.assertEqual(self.environment.activation_record["certificate"]["version"], version)
+        self.setup.candidate_matches(self.c.root)
+
+    def test_only_the_recording_of_a_deployment_takes_a_candidate(self):
+        descriptor, path = str(self.descriptor), str(self.root / "candidate.json")
+        for arguments in (["record-deployment"], ["record-deployment", "cluster", "--candidate", path],
+                          ["record-renewal", "--candidate", path], ["plan", "cluster", "--candidate", path]):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                operator.main([descriptor, *arguments])
+            self.assertEqual(stopped.exception.code, 2)
+        with patch.object(operator, "Commands", return_value=self.c), patch.object(operator.Setup, "source"), \
+                patch.object(operator.Setup, "initialize"), patch.object(operator.Setup, "record_deployment") as record:
+            operator.main([descriptor, "record-deployment", "--candidate", path, "--approve", "a" * 64, "--operator-session"])
+        record.assert_called_once_with(Path(path), "a" * 64)
+
+    def test_a_deployment_that_does_not_run_is_not_recorded(self):
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", CERT_VERSION)
+        path = self.deployed()
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_deployment(path))[1]
+        before = self.files()
+
+        def refused(reason, candidate_path=path, approval=approval):
+            with self.assertRaisesRegex(operator.Stop, reason):
+                self.setup.record_deployment(candidate_path, approval)
+            self.assertEqual(self.files(), before)
+            self.assertFalse(list(self.root.glob(".environment.json.*")))
+        refused("does not match this change", approval="0" * 64)
+        source, sync = self.c.root["spec"]["source"], self.c.root["status"]["sync"]
+        annotations = source["kustomize"]["commonAnnotations"]
+        self.assertEqual(len(annotations), 6)
+        for name in annotations:
+            with self.subTest(name=name), patch.dict(annotations, {name: "sha256:" + "9" * 64}):
+                refused("does not select the reviewed immutable candidate")
+        with patch.dict(source, targetRevision=REVISION):
+            refused("does not select the reviewed immutable candidate")
+        for changed in ({"revision": REVISION}, {"status": "OutOfSync"}):
+            with self.subTest(changed=changed), patch.dict(sync, changed):
+                refused("has not synchronized")
+        with patch.dict(self.c.root, operation={}):
+            self.setup.record_deployment(path)
+        with patch.dict(self.c.root, operation={"sync": {}}):
+            refused("has not synchronized")
+        with patch.object(self.c, "root", None):
+            refused("does not select the reviewed immutable candidate")
+        document = json.loads(path.read_bytes())
+        for changed in ({"tag": "sha-other"}, {"validatorIdentity": "sha256:" + "9" * 64}):
+            other = self.root / "other.json"
+            other.write_bytes(operator.encode(document | changed))
+            before = self.files()
+            with self.subTest(changed=changed):
+                refused("publication run identity|validator identity differs", other)
+            other.unlink()
+        before = self.files()
+        reset = self.environment.work / "reset-one"
+        reset.mkdir()
+        (reset / "procedure.json").write_text("{}")
+        refused("reset-one")
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        with patch.object(self.environment, "activation_record", None):
+            refused("only after the activation")
+        # An interruption between both files leaves the earlier descriptor valid.
+        replace = operator.replace_file
+        with patch.object(operator, "replace_file", side_effect=lambda target, content: replace(target, content)
+                          if target != self.descriptor.resolve() else (_ for _ in ()).throw(KeyboardInterrupt())), \
+                self.assertRaises(KeyboardInterrupt):
+            self.setup.record_deployment(path, approval)
+        operator.Environment(self.descriptor)
+        self.setup.record_deployment(path, approval)
+        self.assertEqual(operator.Environment(self.descriptor).revision, "b" * 40)
+
     def test_outputs_require_exact_certificate_store_arn(self):
         for arn in (None, CERT_ARN.removesuffix("ABC123") + "XYZ456"):
             with self.subTest(arn=arn):

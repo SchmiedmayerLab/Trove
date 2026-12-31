@@ -158,7 +158,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         cls.write(root / "environment.json", {
             "name": "staging", "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
             "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"id": 1}}]}]})
-        cls.write(root / "policies.json", [{"name": "*.*.*", "type": "tag"}])
+        cls.write(root / "policies.json", [{"name": "0.*.*", "type": "tag"}, {"name": "1.*.*-*", "type": "tag"}])
 
     @staticmethod
     def write(path: Path, value: object) -> None:
@@ -462,10 +462,13 @@ class ReleaseEvidenceTests(unittest.TestCase):
             with self.subTest(approvals=approvals):
                 self.refuses("no approval of the candidate's publication")
         shutil.copytree(self.template / "inputs", self.inputs, dirs_exist_ok=True)
-        for policies in ([{"name": "2.*.*", "type": "tag"}, {"name": "0.*.*", "type": "tag"}], [{"name": "timescaledb-*", "type": "tag"}]):
-            self.write(self.root / "policies.json", policies)
-            with self.subTest(policies=policies):
-                self.refuses("does not admit the tag")
+        self.write(self.root / "policies.json", [{"name": "0.*.*", "type": "tag"}])
+        self.refuses("does not admit the tag")
+        # A policy that admits the tag does not make up for one outside the documented set.
+        for name in ("timescaledb-*", "1.*.*", "*.*.*", "2.*.*"):
+            self.write(self.root / "policies.json", [{"name": "1.*.*-*", "type": "tag"}, {"name": name, "type": "tag"}])
+            with self.subTest(policy=name):
+                self.refuses("its documented tag policies are")
         self.write(self.root / "policies.json", [{"name": "main", "type": "branch"}, {"name": "1.*.*-*", "type": "tag"}])
         self.refuses("must admit only tags")
         self.write(self.root / "policies.json", [{"name": "*", "type": "tag"}])

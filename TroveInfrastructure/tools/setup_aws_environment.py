@@ -2027,6 +2027,58 @@ class Setup:
         Environment(e.path)
         print("The descriptor names the renewed certificate.")
 
+    def record_deployment(self, candidate, approval=None):
+        """Name the candidate that a deployment brought to the site in the descriptor and its activation record. Only local files change."""
+        e, old = self.e, self.e.certificate
+        unfinished = [path.parent.name for path in e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
+        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". The reset records its candidate itself.")
+        require(e.activation_record is not None, "The descriptor has no activation evidence. A deployment is recorded only after the activation.")
+        candidate = candidate.resolve()
+        digest = sha(candidate.read_bytes())
+        if digest == e.data["candidate_sha256"]:
+            print("The descriptor names this candidate. Nothing to record.")
+            return
+        data = e.data | {"candidate": os.path.relpath(candidate, e.path.parent), "candidate_sha256": digest}
+        if old["source"] == "first-use":
+            # The evidence of the first publication belongs to the candidate that ran it. The certificate stays registered.
+            data["certificate"] = {key: old[key] for key in ("store_arn", "generation", "trust_roots", "current_version", "leaf_sha256")} | {
+                "source": "retained"}
+        # The complete validation of a descriptor, without the activation record, which is written only after the approval.
+        trial = e.path.with_name(f".{e.path.name}.{uuid.uuid4().hex}")
+        try:
+            exclusive_file(trial, encode({key: value for key, value in data.items() if key != "activation_evidence"}))
+            running = Setup(Environment(trial), self.c)
+        finally:
+            trial.unlink(missing_ok=True)
+        running.source()
+        root = self.live_root(self.kubeconfig(self.outputs()))
+        running.candidate_matches(root)
+        sync = root.get("status", {}).get("sync", {})
+        require(not root.get("operation") and sync.get("status") == "Synced" and sync.get("revision") == running.e.revision,
+                "Argo CD has not synchronized root-aws with this candidate. Repeat the command after the deployment has finished.")
+        activation = encode(e.activation_record | {"candidate_sha256": digest})
+        # The earlier record stays, so that an interrupted command leaves the descriptor valid.
+        path = e.evidence("activation")[0].with_name(f"activation-{sha(activation)}.json")
+        data["activation_evidence"] = {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}
+        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+        print(f"Revision of the candidate: {e.revision} -> {running.e.revision}")
+        for name in ("candidate", "candidate_sha256"):
+            print(f"{name}: {e.data[name]} -> {data[name]}")
+        for name in ("path", "sha256"):
+            print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
+        if data["certificate"] != old:
+            print("certificate.source: first-use -> retained, without " + ", ".join(sorted(old.keys() - data["certificate"].keys())))
+            print(f"The completed Job {old['first_use_job']} runs the earlier candidate. Delete it before the next stage.")
+        expected = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
+        if approval is None:
+            print(f"Nothing was written. To write this change, repeat the command with\n  --approve {expected}")
+            return
+        require(approval == expected, "The approval does not match this change. Repeat the command without --approve to review it.")
+        replace_file(path, activation)
+        replace_file(e.path, descriptor)
+        Environment(e.path)
+        print("The descriptor names the running candidate.")
+
     def serving_uid(self, kubeconfig):
         uid = self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "secret", "trove-main-tls-secret",
                          "-n", "trove", "-o", "jsonpath={.metadata.uid}", "--ignore-not-found").decode().strip()
@@ -3191,10 +3243,11 @@ def interactive_run(environment, from_stage=None, resume_intent=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("descriptor", type=Path)
-    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc", "record-renewal"))
+    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc", "record-renewal", "record-deployment"))
     parser.add_argument("stage", nargs="?", choices=STAGES)
     parser.add_argument("--record", type=Path)
     parser.add_argument("--approve")
+    parser.add_argument("--candidate", type=Path, help="Published candidate.json of the deployment to record.")
     parser.add_argument("--ready-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--from-stage", choices=STAGES, help="Resume interactive setup at this stage.")
     parser.add_argument("--resume-intent", help="Exact pending certificate bootstrap intent after independent lock reconciliation.")
@@ -3206,6 +3259,8 @@ def main(argv=None):
         if args.action not in ("plan", "apply", "run"):
             parser.error("--resume-intent is only for certificate bootstrap plan, apply or run --from-stage")
         validate_resume_intent(args.from_stage if args.action == "run" else args.stage, args.resume_intent)
+    if (args.candidate is None) == (args.action == "record-deployment"):
+        parser.error("record-deployment requires --candidate, and no other action takes it")
     if args.action == "apply":
         if not (args.stage and args.record and matches(args.approve, r"[0-9a-f]{64}")) or args.ready_file:
             parser.error("apply requires a stage, --record and the exact --approve hash")
@@ -3213,8 +3268,8 @@ def main(argv=None):
     elif args.action == "plan":
         if not args.stage or args.approve or args.ready_file:
             parser.error("plan requires a stage and may specify a new record")
-    elif args.stage or args.record or (args.approve and args.action != "record-renewal") or (args.ready_file and args.action != "connect"):
-        parser.error("connect, run and record-renewal take no stage, and only record-renewal takes an approval")
+    elif args.stage or args.record or (args.approve and args.action not in ("record-renewal", "record-deployment")) or (args.ready_file and args.action != "connect"):
+        parser.error("connect, run, record-renewal and record-deployment take no stage, and only the last two take an approval")
     os.umask(0o077)
     environment = Environment(args.descriptor)
     if args.action == "oidc":
@@ -3241,10 +3296,12 @@ def main(argv=None):
     with lock_file(ledger / "operator.lock"), lock_file(checkout_lock):
         setup.source()
         setup.preflight()
-        if args.action in ("connect", "record-renewal"):
+        if args.action in ("connect", "record-renewal", "record-deployment"):
             setup.initialize()
             if args.action == "record-renewal":
                 setup.record_renewal(args.approve)
+            elif args.action == "record-deployment":
+                setup.record_deployment(args.candidate, args.approve)
         else:
             if args.action == "apply":
                 record = args.record.resolve()

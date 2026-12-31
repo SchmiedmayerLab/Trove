@@ -14,7 +14,8 @@ four images in the shape of a published candidate's candidate.json:
      "validatorIdentity": "sha256:<64 hex>"}
 
 With "confirmOnly": true the function writes nothing: it refuses unless these
-digests are the root's source and its last sync and every child are healthy.
+digests are the root's source and its last sync and every child are healthy,
+as Unfinished while only the sync or the health is missing.
 Any other field, repository or format is refused. For each digest the function
 reads the image index from GitHub Container Registry anonymously, checks the
 digest of every document it reads, and requires the label
@@ -68,6 +69,10 @@ WAIT_SECONDS = 150
 
 class Refused(Exception):
     """The request is not deployed; the message says why."""
+
+
+class Unfinished(Refused):
+    """The root has these digests, but their sync has not completed. deploy_candidate.py asks again."""
 
 
 def request_values(event: object) -> tuple[str, dict[str, str], dict[str, str], str]:
@@ -299,12 +304,15 @@ def confirm(application: dict, deployment: dict) -> None:
                       "Revision and Image Digests in TroveInfrastructure/AWS.md, verify the environment and run the deployment again.")
     set_aws_revision.require_not_held(application)
     status = application.get("status") or {}
+    compared = ((status.get("sync") or {}).get("comparedTo") or {}).get("source")
     # The root's health includes its children, by the Application health rule in bootstrap/helm-values/base.yaml.
+    # Like that rule, this accepts a status only for the source it describes.
     if (application.get("operation") or not set_aws_revision.uses_spec(application)
+            or set_aws_revision.without_empty(compared) != set_aws_revision.without_empty(source)
             or [(status.get(field) or {}).get(key) for field, key in (("operationState", "phase"), ("sync", "status"), ("health", "status"))]
             != ["Succeeded", "Synced", "Healthy"]):
-        raise Refused("The environment has not completed the sync of these image digests. Run the deployment again once "
-                      "root-aws and its children are synced and healthy.")
+        raise Unfinished("The environment has not completed the sync of these image digests. Run the deployment again once "
+                         "root-aws and its children are synced and healthy.")
 
 
 def deploy(event: object, registry: Registry, kubernetes_for) -> dict:

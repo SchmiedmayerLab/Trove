@@ -622,8 +622,6 @@ for root in aws aws-cluster; do
 done
 ```
 
-For a checkout whose roots are initialized in their own `.terraform` directories instead, unset `TF_DATA_DIR` and leave out every option `--infrastructure-data-dir` and `--cluster-data-dir`.
-
 ### TLS Registration and Runtime Fencing
 
 Infrastructure and refresh both use the
@@ -912,6 +910,23 @@ python3 tools/setup_aws_environment.py "$SITE" record-renewal --approve "$APPROV
 ```
 
 The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash. Like every command that reads the cluster, it initializes the OpenTofu backend and writes the scoped kubeconfig; the descriptor and the activation evidence stay unchanged. The second repeats the verification, creates a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. An existing record with another content is never replaced. The command stops if a publication is outstanding, if the registration names another cluster or serving Secret than the activation record, or if the previous version in the store is not the pinned one, for example after two renewals. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
+### Recording a Deployment
+
+The descriptor and its activation record name the candidate that the setup stages compare with the live root. The Deploy workflow and the operator command under [Revision and Image Digests](#revision-and-image-digests) change only the root. Before the next setup stage, record the candidate that runs. A reset records its candidate itself.
+
+Save the `candidate.json` of the deployment under a new name next to the descriptor, for example `candidate-REVISION.json`, and keep the earlier file:
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" record-deployment --candidate "$CANDIDATE"
+python3 tools/setup_aws_environment.py "$SITE" record-deployment --candidate "$CANDIDATE" --approve "$APPROVAL"
+```
+
+The first command validates the candidate and requires that the live root selects exactly its revision, its four image digests and its validator identity, and that Argo CD has synchronized this revision. It prints the change and its approval hash and writes nothing. The second repeats these checks, writes a new activation record next to the earlier one and changes `candidate`, `candidate_sha256` and `activation_evidence` in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+
+The first recorded deployment of a site with first-use issuance also changes the certificate's `source` to `retained` and removes the evidence of the first publication, which belongs to the earlier candidate. The command then names the completed first-use Job. Delete that Job before the next stage, because it refers to the earlier image.
+
+The OpenTofu state keeps the candidate of the last `cluster` stage. The next `cluster` stage accepts that candidate, compares the live root and the running images with the recorded one, and updates the state. Run it before a GitHub or `deployment` stage, which require the recorded candidate in the state.
 
 ### Stored Certificate
 
@@ -1753,6 +1768,7 @@ Its request carries exactly the commit, the four images and the validator identi
 ```
 
 With the further field `"confirmOnly": true` it writes nothing. It refuses unless the root has exactly this commit, these digests and this validator identity, its last sync succeeded, and it and its children are synced and healthy.
+The Argo CD values report a child as healthy only when its status describes its current source, so an earlier healthy status does not count.
 It refuses other fields, other repositories, malformed values and the all-zero placeholder digest and identity.
 The validator identity is not part of the image, so it is checked only for its format; the publication approval covers it.
 For each digest it reads the image index from GitHub Container Registry anonymously, checks the digest of every document it reads, requires a `linux/amd64` image, and requires the `org.opencontainers.image.revision` label of every platform image to name the commit.
@@ -1780,10 +1796,11 @@ A deployment runs these steps:
 
 1. Read `candidate.json` from the evidence that the run uploaded, by its artifact ID, and require its commit to be the run's commit. A release run uploads the unchanged evidence of the candidate that it promotes.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
-3. If the instance serves the commit, skip to the smoke check. A release first lets the function confirm the images, because the instance reports only its commit and another candidate of that commit can have other digests. It stops when the environment runs other digests or has not completed their sync: replace them with the [operator command](#revision-and-image-digests), verify the environment and run the failed deployment job again. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset). Stop also if a file differs that only an apply of the cluster configuration delivers, as described under [Changed Cluster Configuration](#changed-cluster-configuration).
+3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run or a release stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset). Stop also if a file differs that only an apply of the cluster configuration delivers, as described under [Changed Cluster Configuration](#changed-cluster-configuration).
 4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once. A release first checks that its tag still names the verified object.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
+7. A release then asks the function to confirm the images, because the instance reports only its commit and another candidate of that commit can have other digests. The step asks again for up to 15 minutes while the sync of these digests has not completed or a child is not synced and healthy. If it still fails then, run the failed deployment job again once `root-aws` is synced and healthy. A failed sync starts again with the [operator command](#revision-and-image-digests). The step stops at once when the environment has other digests: replace them with the [operator command](#revision-and-image-digests), verify the environment and run the failed deployment job again.
 
 One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, and scheduled and manual runs in groups of their own, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
 GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.
@@ -1810,10 +1827,10 @@ The next deployment from `main` replaces a feature-branch commit.
 A deployment changes only the revision and the six annotations of `root-aws`. The Argo CD release with its values, the `trove` project and the site patches of the root come from [`terraform/aws-cluster`](terraform/aws-cluster) and change only when that configuration is applied. The Deploy workflow therefore stops when [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl), another source of the root or the Argo CD chart version differs between the deployed commit and the requested one, and names the changed files. The operator then deploys that commit:
 
 1. Read the release notes of the new commit and review its infrastructure plan. Follow [Runtime Rebuild](#runtime-rebuild) instead when the notes require it or when the plan replaces or removes a runtime resource.
-2. Check out the new commit in the dedicated checkout and set `configuration_revision` in the descriptor to it. Keep `candidate` and `candidate_sha256` of the running candidate, because the `cluster` stage compares them with the live root.
+2. Check out the new commit in the dedicated checkout and set `configuration_revision` in the descriptor to it. If a deployment ran since the descriptor's `candidate` was recorded, [record it](#recording-a-deployment). If the certificate was renewed, [record the renewal](#recording-a-renewal). The descriptor names the running candidate until step 5, because the `cluster` stage compares it with the live root.
 3. If `terraform/aws` has changes, plan and apply them with `infra` in the [operator shell](#operator-shell), with the variable file `AWS_VARS` from [Rebuild Preparation](#rebuild-preparation).
 4. From `TroveInfrastructure`, run `python3 tools/setup_aws_environment.py "$SITE" plan cluster`, review the changed patches and apply the record. The plan verifier renders the present root from the template of the commit that it runs, and the new one from the checkout. It refuses a root with any other patches.
-5. Put the new candidate at the descriptor's `candidate` path and update `candidate_sha256`. Deploy it with the operator command under [Revision and Image Digests](#revision-and-image-digests), or with the [reset](#development-database-reset) when the database schema changed as well.
+5. Deploy the new candidate with the operator command under [Revision and Image Digests](#revision-and-image-digests) and [record it](#recording-a-deployment). When the database schema changed as well, use the [reset](#development-database-reset) instead.
 
 Between steps 4 and 5 the new patches apply to the manifests of the running commit, so run step 5 directly afterwards. When Argo CD cannot render this combination, the running resources stay as they are and the stage reports the error. Step 5 ends this state.
 

@@ -521,6 +521,15 @@ def observed_application(app):
             status.get("sync"), status.get("health", {}).get("status"), setup.given_up_sync(app))
 
 
+def activated_candidate(value):
+    """Whether the activation marker names a complete candidate."""
+    digest = r"sha256:[a-f0-9]{64}"
+    patterns = {"revision": r"[a-f0-9]{40}"} | {name: digest for name in (
+        "server_digest", "web_digest", "fhir_validator_digest", "document_extractor_digest", "fhir_validator_identity")}
+    return isinstance(value, dict) and value.keys() == patterns.keys() and all(
+        matches(value[name], pattern) for name, pattern in patterns.items())
+
+
 def applications(operator, path, state, apps, stage, phase):
     """Compare the applied root with live Applications, including deployment-owned inputs."""
     e = operator.e
@@ -546,9 +555,13 @@ def applications(operator, path, state, apps, stage, phase):
     applied = marker["input"]
     ready = applied["ready"]
     issuing = applied["generation"] is not None
+    candidate = e.certificate_candidate() if issuing else None
+    # An automatic deployment changes only the live root, which require_applied_root compares with the descriptor's candidate.
+    # The marker names the candidate of the last cluster stage until this stage applies the present one.
+    if (stage, phase) == ("cluster", "prepare") and ready and e.activation_record is not None and activated_candidate(applied["candidate"]):
+        candidate = applied["candidate"]
     require(type(ready) is bool and (not ready or issuing) and applied == {
-        "generation": e.certificate["generation"] if issuing else None,
-        "candidate": e.certificate_candidate() if issuing else None, "ready": ready},
+        "generation": e.certificate["generation"] if issuing else None, "candidate": candidate, "ready": ready},
         "Applied certificate activation differs from this candidate.")
     require((not ready or stage in ACTIVATION) and (ready or stage != "deployment"
             and (stage != "cluster" or phase == "prepare")), "Unexpected applied consumer gate.")
@@ -566,9 +579,11 @@ def applications(operator, path, state, apps, stage, phase):
         require_no_failed_sync(operator, path, apps)
     settled(not root.get("operation"), "The Application root-aws has not reconciled: operation running.")
     overlay = e.data["site"]["overlay"]
+    # As in terraform/aws-cluster/site.tf. The apps have no disposable overlay.
+    infrastructure = overlay + ("-disposable" if e.data["recovery_policy"]["mode"] == "disposable" else "")
     if staged:
         settled({"infrastructure", "apps", "traefik"} <= apps.keys(), "Missing candidate Applications.")
-    for name, suffix in (("root-aws", "argocd-apps/aws"), ("infrastructure", "infrastructure/" + overlay),
+    for name, suffix in (("root-aws", "argocd-apps/aws"), ("infrastructure", "infrastructure/" + infrastructure),
                          ("apps", "apps/" + (overlay if ready else "closed"))):
         if name not in apps:
             continue

@@ -51,6 +51,8 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 IDENTIFIER = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = re.compile(rf"({NUMBER})\.{NUMBER}\.{NUMBER}(-{IDENTIFIER}(?:\.{IDENTIFIER})*)?")
 WORKFLOW = "build-and-test.yml"
+# The tag policies of each release environment, as TroveInfrastructure/AWS.md documents them.
+TAG_POLICIES = {"staging": {"0.*.*", "1.*.*-*"}, "production": {"1.*.*"}}
 # The artifacts of a candidate's run and the directory that each is written to.
 CANDIDATE, IMAGE_SCANS, DEPENDENCY_SCAN = "Trove-Published-Candidate", "Trove-Publication-Scans", "Trove-Dependency-Verification"
 INPUTS = {CANDIDATE: "candidate", IMAGE_SCANS: "image-scans", DEPENDENCY_SCAN: "dependency-scan"}
@@ -133,7 +135,10 @@ def approval_boundary(path: Path, policies: Path | None, environment: str, versi
     if environment != "dev":
         admitted = json.loads(policies.read_text()) if policies else []
         require(all(entry["type"] == "tag" for entry in admitted), f"The GitHub environment {environment} admits branches; it must admit only tags.")
-        require(any( fnmatch.fnmatchcase(version, entry["name"]) for entry in admitted),
+        undocumented = sorted({entry["name"] for entry in admitted} - TAG_POLICIES[environment])
+        require(not undocumented, f"The GitHub environment {environment} admits the tags {', '.join(undocumented)}; "
+                                  f"its documented tag policies are {', '.join(sorted(TAG_POLICIES[environment]))}.")
+        require(any(fnmatch.fnmatchcase(version, entry["name"]) for entry in admitted),
                 f"The GitHub environment {environment} does not admit the tag {version}.")
 
 

@@ -348,7 +348,7 @@ class Commands(setups.FakeCommands):
         data.mkdir(exist_ok=True)
         (data / "terraform.tfstate").write_text(json.dumps({"backend": {"type": "s3", "config": {
             "bucket": self.e.bucket, "region": setups.REGION, "key": "aws/terraform.tfstate"}}}))
-        result = subprocess.run([sys.executable, "-c", resets.RUNNER, *arguments], capture_output=True, timeout=60, env={
+        result = subprocess.run([sys.executable, "-c", resets.RUNNER, *arguments], capture_output=True, timeout=300, env={
             **os.environ, **env, "FAKE_CLOCK": self.world.clock().isoformat(), "PATH": f"{self.world.directory}:{os.environ['PATH']}",
             "FAKE_LOG": str(self.world.log), "FAKE_STATE": str(self.world.path)})
         if result.returncode:

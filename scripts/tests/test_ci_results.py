@@ -233,8 +233,6 @@ class CIResultTests(unittest.TestCase):
         plan = next(step for step in steps if step.get("id") == "plan")
         self.assertEqual(plan["env"]["SKIP_EARLIER"], "${{ inputs.skip-earlier }}")
         self.assertIn("options+=(--skip-earlier)", plan["run"])
-        self.assertEqual(plan["env"]["RELEASE"], "${{ inputs.tag-object != '' }}")
-        self.assertIn('if [[ "$RELEASE" == true ]]; then options+=(--confirm); fi', plan["run"])
         self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
         # Nothing runs between the comparison of the release tag and the deployment.
         invoke = next(step for step in steps if "deploy_candidate.py invoke" in step.get("run", ""))
@@ -246,7 +244,12 @@ class CIResultTests(unittest.TestCase):
         self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
         role_check = steps[steps.index(credentials) - 1]
-        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''")
+        # Every release ends with the confirmation of its images, also when the instance already served the commit.
+        self.assertEqual(invoke["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertIn("deploy_candidate.py verify", steps[-2]["run"])
+        self.assertIn("deploy_candidate.py confirm", steps[-1]["run"])
+        self.assertEqual(steps[-1]["if"], "inputs.tag-object != ''")
         self.assertEqual(role_check["if"], credentials["if"])
         self.assertEqual(role_check["env"], {
             "AWS_DEPLOY_ROLE_ARN": credentials["with"]["role-to-assume"],
@@ -329,9 +332,13 @@ class CIResultTests(unittest.TestCase):
         for pattern, log in logs.items():
             with self.subTest(tests=pattern):
                 run = next(step["run"] for step in steps if f"-p {pattern} -v" in step.get("run", ""))
-                self.assertIn(f'tee "$RUNNER_TEMP/{log}.log"', run)
-                self.assertIn(f"""grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/{log}.log\"""", run)
-                self.assertIn(f"""if grep -q 'skipped' "$RUNNER_TEMP/{log}.log"; then exit 1; fi""", run)
+                # Complete lines, so a comment or an added "|| true" is found.
+                lines = [line.strip() for line in run.splitlines()]
+                self.assertEqual(lines[0], "set -euo pipefail")
+                self.assertTrue(lines[-4].endswith(f'-p {pattern} -v 2>&1 | tee "$RUNNER_TEMP/{log}.log"'), lines[-4])
+                self.assertTrue(lines[-3].startswith("#"), lines[-3])
+                self.assertEqual(lines[-2:], [f"""grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/{log}.log\"""",
+                                              f"""if grep -q 'skipped' "$RUNNER_TEMP/{log}.log"; then exit 1; fi"""])
         self.assertEqual(commands.count("unittest discover"), len(logs))
         build = "\n".join(step.get("run", "") for step in workflow["jobs"]["real-store-build"]["steps"])
         self.assertIn("--product trove", build)
