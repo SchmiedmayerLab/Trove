@@ -329,7 +329,10 @@ platform :ios do
     unless processing == "VALID" && %w[READY_FOR_BETA_TESTING IN_BETA_TESTING].include?(testing)
       UI.user_error!("The build is not available for internal testing.")
     end
-    unless group.has_access_to_all_builds || group.fetch_builds.any? { |assigned| assigned.id == uploaded.id }
+    # Read the group again, because its settings can change while the build is processed.
+    current = app.get_beta_groups.find { |candidate| candidate.id == group.id }
+    UI.user_error!("#{group_name} is no longer an internal TestFlight group of the app.") unless current&.is_internal_group
+    unless current.has_access_to_all_builds || current.fetch_builds.any? { |assigned| assigned.id == uploaded.id }
       UI.user_error!("The build is not assigned to #{group_name}.")
     end
   end

@@ -13,18 +13,16 @@ import TroveAPITypes
 
 enum Config {
     #if DEBUG
-    private static let environment = Environment.development
+    static let isRelease = false
     #else
-    private static let environment = Environment.production(deployment)
+    static let isRelease = true
     #endif
 
-    /// The deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
-    private static var deployment: URL {
-        guard let url = deploymentURL(hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String) else {
-            preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
-        }
-        return url
-    }
+    /// The same line selects the environment in every build configuration, so the unit tests cover it.
+    static let environment = selectEnvironment(
+        release: isRelease,
+        hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String
+    )
 
     static var apiBaseURL: URL {
         #if DEBUG
@@ -58,9 +56,22 @@ enum Config {
         return url
     }
 
+    /// A Release build uses the deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
+    static func selectEnvironment(release: Bool, hostname: String?) -> Environment {
+        guard release else {
+            return .development
+        }
+        guard let url = deploymentURL(hostname: hostname) else {
+            preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
+        }
+        return .production(url)
+    }
+
     /// Accepts a bare hostname only, so a build setting cannot select another scheme, port or path.
+    /// DNS labels have up to 63 characters without a hyphen at either end, and a name has at most 253 characters.
     static func deploymentURL(hostname: String?) -> URL? {
-        guard let hostname, hostname.wholeMatch(of: #/[a-z0-9-]+(\.[a-z0-9-]+)+/#) != nil else {
+        guard let hostname, hostname.count <= 253,
+              hostname.wholeMatch(of: #/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+/#) != nil else {
             return nil
         }
         return URL(string: "https://\(hostname)")
