@@ -11,6 +11,8 @@ import re
 
 GENERATION_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 ROLE_ID_PATTERN = r"AROA[A-Z0-9]{17}"
+# activeDeadlineSeconds of a publisher Job: ten minutes for reads that do not agree yet and two for its start and its work.
+JOB_DEADLINE = 720
 ACTIONS = [
     "secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds",
     "secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue",

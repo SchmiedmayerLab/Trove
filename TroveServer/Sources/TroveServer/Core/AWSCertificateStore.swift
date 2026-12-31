@@ -112,9 +112,9 @@ struct AWSCertificateStore: CertificatePublicationStore {
         }
     }
 
-    /// What this process changed. Every Secrets Manager read is eventually consistent, so a listing and a description that
-    /// agree can both be older than an acknowledged write. Such a history is out of date and never returned.
-    private final class AcknowledgedWrites: Sendable {
+    /// What this process changed or may have changed. Every Secrets Manager read is eventually consistent, so a listing and a
+    /// description that agree can both be older than a write. A history without the effect of every write is never returned.
+    private final class SubmittedWrites: Sendable {
         private let effects = Mutex<[@Sendable (CertificateHistory) -> Bool]>([])
 
         func record(_ effect: @escaping @Sendable (CertificateHistory) -> Bool) {
@@ -131,7 +131,7 @@ struct AWSCertificateStore: CertificatePublicationStore {
     private let expectedRegistration: CertificateServingRegistration
     private let settling: CertificateSettlingBudget
     private let fence = RegistrationFence()
-    private let writes = AcknowledgedWrites()
+    private let writes = SubmittedWrites()
 
     var site: CertificatePublicationSite { identity.site }
     var binding: CertificateServingBinding { expectedRegistration.binding }
@@ -222,6 +222,29 @@ struct AWSCertificateStore: CertificatePublicationStore {
         }
     }
 
+    /// Submit one write and expect its effect in every later history. Without a definite answer the write may have been applied,
+    /// so the result is nil and the next history waits for the effect. A refusal by AWS or by this process changes nothing.
+    private func submit<Response>(
+        expecting effect: @escaping @Sendable (CertificateHistory) -> Bool, _ request: () async throws -> Response
+    ) async throws -> Response? {
+        do {
+            let response = try await request()
+            writes.record(effect)
+            return response
+        } catch let error as CancellationError {
+            throw error
+        } catch let failure as Failure where failure != .unconfirmed {
+            throw failure
+        } catch let error as any AWSErrorType where (400...499).contains(error.context?.responseCode.code ?? 0) {
+            throw error
+        } catch {
+            // Includes `unconfirmed` of the transport, which can end an exchange after AWS received the request.
+            try Task.checkCancellation()
+            writes.record(effect)
+            return nil
+        }
+    }
+
     func stage(_ pair: PublishedCertificate, candidate: CertificateCandidate) async throws {
         let version = candidate.version
         let label = candidate.label
@@ -229,16 +252,19 @@ struct AWSCertificateStore: CertificatePublicationStore {
         let registered = try await registration()
         guard candidate.predecessor != nil || registered.bootstrap == .empty else { throw Failure.conflict }
         try fence.requireActive()
-        let result = try await service.putSecretValue(.init(
+        let request = SecretsManager.PutSecretValueRequest(
             clientRequestToken: version, secretId: site.arn, secretString: encoded, versionStages: [label]
-        ))
+        )
+        let response = try await submit(expecting: { $0.versions.contains(version) }) { try await service.putSecretValue(request) }
+        guard let result = response else {
+            return
+        }
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
         guard result.versionId == version, let labels = result.versionStages,
               labels.contains(label) || (candidate.predecessor == nil && labels.contains(CertificateHistory.currentLabel)) else {
             throw Failure.unconfirmed
         }
-        writes.record { $0.versions.contains(version) }
     }
 
     func promote(version: String, replacing predecessor: String) async throws {
@@ -247,24 +273,32 @@ struct AWSCertificateStore: CertificatePublicationStore {
         // Readback is required even when AWS acknowledges the request or already has the requested label.
         _ = try await registration()
         try fence.requireActive()
-        let result = try await service.updateSecretVersionStage(.init(
+        let request = SecretsManager.UpdateSecretVersionStageRequest(
             moveToVersionId: version, removeFromVersionId: predecessor, secretId: site.arn, versionStage: CertificateHistory.currentLabel
-        ))
+        )
+        let response = try await submit(expecting: { $0.current != predecessor }) { try await service.updateSecretVersionStage(request) }
+        guard let result = response else {
+            return
+        }
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
-        writes.record { $0.current != predecessor }
     }
 
     func clearCandidate(_ candidate: CertificateCandidate) async throws {
         // This removes only the candidate label and conditions removal on its exact immutable version.
         _ = try await registration()
         try fence.requireActive()
-        let result = try await service.updateSecretVersionStage(.init(
+        let request = SecretsManager.UpdateSecretVersionStageRequest(
             removeFromVersionId: candidate.version, secretId: site.arn, versionStage: candidate.label
-        ))
+        )
+        let response = try await submit(expecting: { !$0.candidates.contains(candidate) }) {
+            try await service.updateSecretVersionStage(request)
+        }
+        guard let result = response else {
+            return
+        }
         try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
-        writes.record { !$0.candidates.contains(candidate) }
     }
 }
 

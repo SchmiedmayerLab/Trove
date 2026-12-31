@@ -156,6 +156,7 @@ class FakeCommands:
         self.root = None
         self.initial_revision = REVISION
         self.certificate_version = None
+        self.certificate_history = {}  # the versions beside the current one
         self.certificate_tags = {"Environment": environment.name, "Hostname": HOST, "managed-by": "external-secrets"}
         self.verified_calls = []
         self.cluster_created_at = "2026-01-01T00:00:00Z"
@@ -219,7 +220,7 @@ class FakeCommands:
             identifier = args[args.index("--secret-id") + 1]
             name = identifier.split(":secret:")[-1].removesuffix("-ABC123") if identifier.startswith("arn:") else identifier
             if name == operator.write_aws_secrets.CERTIFICATE:
-                history = {self.certificate_version: ["AWSCURRENT"]} if self.certificate_version else {}
+                history = {self.certificate_version: ["AWSCURRENT"]} | self.certificate_history if self.certificate_version else {}
                 if operation == "list-secret-version-ids":
                     return {"Versions": [{"VersionId": key, "VersionStages": value} for key, value in history.items()]}
                 return {"ARN": CERT_ARN, "Name": name, "Tags": [{"Key": key, "Value": value}
@@ -1617,6 +1618,7 @@ class SetupTests(unittest.TestCase):
         """The state after a renewal: another current version, which the verifier confirms as the serving one."""
         self.ready_activation()
         self.certificate_registration_fixture("ready", version)
+        self.c.certificate_history = {CERT_VERSION: ["AWSPREVIOUS"]} if version != CERT_VERSION else {}
         run = self.c.run
 
         def verifier(*args, **options):
@@ -1645,6 +1647,7 @@ class SetupTests(unittest.TestCase):
         for change in (f"certificate.current_version: {CERT_VERSION} -> {version}", f"certificate.leaf_sha256: {CERT_FINGERPRINT} -> {leaf}",
                        f"activation_evidence.path: activation.json -> activation-{version}.json"):
             self.assertIn(change, review)
+        self.assertIn("The descriptor and the activation evidence are unchanged.", review)
         self.assertEqual(self.files(), before)
         self.record_renewal(re.search("--approve ([0-9a-f]{64})", review)[1])
         after = self.files()
@@ -1700,12 +1703,79 @@ class SetupTests(unittest.TestCase):
             refused("no current version")
         with patch.object(self.setup, "certificate_state", side_effect=[self.setup.certificate_state(), {}]):
             refused("changed during the verification")
+        for history, reason in (
+                ({}, "previous version of the store is missing"),
+                ({CERT_VERSION: []}, "previous version of the store is missing"),
+                ({"e" * 32: ["AWSPREVIOUS"], CERT_VERSION: []}, "directly follows the pinned version"),
+                ({CERT_VERSION: ["AWSPREVIOUS"], "e" * 32: ["TROVECANDIDATE"]}, "outstanding publication"),
+                ({CERT_VERSION: ["AWSPREVIOUS", "TROVECANDIDATE"]}, "outstanding publication")):
+            with self.subTest(history=history), patch.object(self.c, "certificate_history", history):
+                refused(reason)
         reset.mkdir()
         (reset / "procedure.json").write_text("{}")
         refused("reset-one")
         (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
         self.setup.record_renewal(approval)
         self.assertNotEqual(self.files(), before)
+
+    def test_an_unchanged_version_is_no_renewal(self):
+        self.renewed(CERT_VERSION, CERT_FINGERPRINT)
+        before = self.files()
+        self.assertIn("Nothing to record", self.record_renewal())
+        for tag in ("ClusterUID", "ServingSecretUID"):
+            with self.subTest(tag=tag), patch.dict(self.c.certificate_tags, {tag: "9" * 8 + "-9999-9999-9999-" + "9" * 12}), \
+                    self.assertRaisesRegex(operator.Stop, "another cluster or serving Secret"):
+                self.record_renewal()
+        with patch.object(self.setup, "verified_leaf", return_value="d" * 64), \
+                self.assertRaisesRegex(operator.Stop, "another fingerprint"):
+            self.record_renewal()
+        self.assertEqual(self.files(), before)
+
+    def test_an_existing_activation_record_is_never_replaced(self):
+        version, _ = self.renewed()
+        path = self.root / f"activation-{version}.json"
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1]
+        path.write_bytes(b"{}")
+        before = self.files()
+        for given in (None, approval):
+            with self.subTest(approval=given), self.assertRaisesRegex(operator.Stop, "exists with another content"):
+                self.record_renewal(given)
+        self.assertEqual(self.files(), before)
+        path.unlink()
+        # Another writer creates the record after the first look at it.
+        create = operator.exclusive_file
+
+        def raced(target, data):
+            if target.name == path.name:
+                path.write_bytes(b"{}")
+            create(target, data)
+        with patch.object(operator, "exclusive_file", side_effect=raced), \
+                self.assertRaisesRegex(operator.Stop, "exists with another content"):
+            self.record_renewal(approval)
+        self.assertEqual(self.files(), before)
+        path.unlink()
+        # A command that ended between the two files is completed by its repetition. The scoped kubeconfig is still written.
+        replace = operator.replace_file
+
+        def interrupted(target, data):
+            if target.name == self.descriptor.name:
+                raise OSError("interrupted")
+            replace(target, data)
+        with patch.object(operator, "replace_file", side_effect=interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+            self.record_renewal(approval)
+        record = path.read_bytes()
+        # A link is no record, even to identical content.
+        moved = path.with_name("moved.json")
+        path.rename(moved)
+        path.symlink_to(moved)
+        with self.assertRaisesRegex(operator.Stop, "exists with another content"):
+            self.record_renewal(approval)
+        path.unlink()
+        moved.rename(path)
+        self.record_renewal(approval)
+        self.assertEqual(path.read_bytes(), record)
+        self.assertEqual(json.loads(self.descriptor.read_bytes())["activation_evidence"],
+                         {"path": path.name, "sha256": operator.sha(record)})
 
     def deployed(self, revision="b" * 40, digest="sha256:" + "4" * 64, name="candidate-next.json"):
         """The state after a deployment: another candidate in the live root, which Argo CD has synchronized."""
@@ -1793,6 +1863,7 @@ class SetupTests(unittest.TestCase):
 
         # The renewal keeps the recorded candidate.
         version = self.c.certificate_version = "e" * 32
+        self.c.certificate_history = {CERT_VERSION: ["AWSPREVIOUS"]}
         with patch.object(self.setup, "verified_leaf", return_value="d" * 64):
             self.record_renewal(re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1])
         self.reload()
@@ -2424,7 +2495,7 @@ class SetupTests(unittest.TestCase):
     def first_use_fixture(self):
         name = self.environment.certificate["first_use_job"]
         manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": "trove"},
-                    "spec": {"backoffLimit": 0, "template": {"spec": {
+                    "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 720, "template": {"spec": {
             "serviceAccountName": "trove-certificate-publisher", "restartPolicy": "Never", "containers": [{
                 "image": f"{operator.set_aws_revision.CANDIDATE['server'][1]}@{self.environment.digests['server']}",
                 "name": "publish-certificate", "imagePullPolicy": "Always",
