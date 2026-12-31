@@ -617,7 +617,9 @@ def applications(operator, path, state, apps, stage, phase):
                     f"Argo CD has not compared the current source of the Application {name}.")
             settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
                     f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
-                    f"{'operation running' if app.get('operation') else 'no operation'}.")
+                    f"{'operation running' if app.get('operation') else 'no operation'}."
+                    # The health rules put the cause there, such as failed archiving of a database.
+                    + (f" {redacted(str(status['health']['message']))}" if status.get("health", {}).get("message") else ""))
             require(src["targetRevision"] == sync["revision"] == e.revision,
                     f"The Application {name} synchronized another revision.")
         if name == "infrastructure":

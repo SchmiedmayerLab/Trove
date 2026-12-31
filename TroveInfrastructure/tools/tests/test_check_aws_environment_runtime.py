@@ -596,6 +596,13 @@ class RuntimeTests(unittest.TestCase):
                 ([backup(f"{name}-earlier", name, 3 * hours), backup(f"{name}-new", name, hours, "failed")],
                  setup.Stop, f"base backup of the database {name}, {name}-new, failed"),
                 ([backup(f"{name}-new", name, hours, "walArchivingFailing")], setup.Stop, f"{name}-new, failed"),
+                # Every phase that is neither unfinished nor completed counts as a failure.
+                ([backup(f"{name}-earlier", name, 3 * hours), backup(f"{name}-new", name, hours, "invalid backup definition")],
+                 setup.Stop, f"{name}-new, failed"),
+                # A backup that cannot report its end, as while the database pod has no Kubernetes API, does not wait forever.
+                ([backup(f"{name}-stuck", name, 50 * hours, "running")], setup.Stop, f"{name}-stuck, has not ended in 26 hours"),
+                # A completed backup without an end time does not count.
+                ([backup(f"{name}-done", name, hours) | {"status": {"phase": "completed"}}], setup.Stop, "no base backup"),
                 # A new cluster waits for its first backup.
                 ([backup(f"{name}-first", name, hours, "running")], setup.Settling, f"running base backup of the database {name}"),
             ]

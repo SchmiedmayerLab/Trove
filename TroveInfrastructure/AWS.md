@@ -1265,11 +1265,12 @@ kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
 A database pod that cannot reach the Kubernetes API cannot update the condition, so `pg_stat_archiver` in the database is the reliable source.
 Argo CD reports a Cluster as Degraded while its `ContinuousArchiving` condition is false or its `LastBackupSucceeded` condition names a failed backup, which makes `infrastructure` and `root-aws` Degraded.
+A sync of `infrastructure` then stops after the wave of the Cluster, so `root-aws` does not reach `apps`, and a deployment does not confirm. Working archiving and a completed base backup end the state. Without a manual `Backup`, the condition of a failed backup stays until the next scheduled backup succeeds.
 
 The cluster and deployment checks of the [runtime observer](tools/check_aws_environment_runtime.py) refuse, for each database:
 
 - a `ContinuousArchiving` condition that is not true, or a failure in `pg_stat_archiver` that is newer than the last success. The age of the last archived WAL is not checked, because a database without writes archives none;
-- a newest `Backup` that failed, or no base backup that completed in the last 26 hours. While the first backup of a new cluster runs, they wait for it;
+- a newest `Backup` that failed, or no base backup that completed in the last 26 hours. When the newest backup started within that time and still runs, they wait for it;
 - a data volume that is 80 percent full or more, as `df` reports it in the primary. The volume also holds the WAL.
 
 Check both clusters after every change to them:
@@ -1300,8 +1301,7 @@ When archiving fails for long enough, the WAL fills the data volume and PostgreS
    kubectl get pvc -n trove keycloak-db-1 -o jsonpath='{.status.capacity.storage}{"\n"}'
    ```
 
-   Set the same size or more for the cluster in the infrastructure overlay, such as [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), and deploy it. A volume does not shrink, and an instance that is created again gets the configured size.
-3. Once the capacity shows the new size, PostgreSQL starts again. Wait until the cluster is healthy and the archiver has caught up: `last_failed_time` is empty or older than `last_archived_time`, and the check commands above show `True`.
+3. Once the capacity shows the new size, PostgreSQL starts again. Wait until the cluster is healthy and the archiver has caught up: `last_failed_time` is empty or older than `last_archived_time`, and the check commands above show `True` for archiving.
 
    ```bash
    kubectl exec -n trove keycloak-db-1 -c postgres -- psql -U postgres -d keycloak -At \
@@ -1309,6 +1309,7 @@ When archiving fails for long enough, the WAL fills the data volume and PostgreS
    ```
 
 4. Take a base backup with a `Backup` as above and wait until `kubectl get backup -n trove` shows it `completed`. Until then a restore depends on the WAL since the last base backup.
+5. Set the same size or more for the cluster in the infrastructure overlay, such as [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), and deploy it. A volume does not shrink, and an instance that is created again gets the configured size.
 
 ### Source Identity Keyring
 

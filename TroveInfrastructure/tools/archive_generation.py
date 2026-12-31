@@ -115,26 +115,41 @@ def require_volume_space(cluster, answer):
 
 # The daily base backup with two hours for it to finish.
 BACKUP_AGE_LIMIT = datetime.timedelta(hours=26)
-FAILED_BACKUP_PHASES = ("failed", "walArchivingFailing")
+# The phases of a Backup that has not ended yet. Every phase but these and `completed` counts as a failure.
+UNFINISHED_BACKUP_PHASES = (None, "pending", "started", "running", "finalizing")
 
 
 def backup_state(cluster, backups, now):
     """`current` when the cluster has a base backup that ended within BACKUP_AGE_LIMIT and its newest backup did not fail,
-    `running` when it has no recent one but one runs. Raises when the newest backup failed or none is recent or running."""
-    name, created = cluster["metadata"]["name"], cluster["metadata"]["creationTimestamp"]
+    `running` when it has no recent one but a backup started within BACKUP_AGE_LIMIT runs. Raises otherwise."""
+    def time(value):
+        if type(value) is not str:
+            raise ValueError(f"The database {name} has a backup without a valid time.")
+        return datetime.datetime.fromisoformat(value)
+
+    name = cluster["metadata"]["name"]
+    created = time(cluster["metadata"].get("creationTimestamp"))
+    limit = f"{BACKUP_AGE_LIMIT.total_seconds() / 3600:.0f} hours"
     # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count.
-    own = sorted((backup for backup in backups if backup.get("spec", {}).get("cluster", {}).get("name") == name and
-                  backup["metadata"]["creationTimestamp"] >= created),
-                 key=lambda backup: backup["metadata"]["creationTimestamp"])
-    if own and own[-1].get("status", {}).get("phase") in FAILED_BACKUP_PHASES:
-        raise ValueError(f"The last base backup of the database {name}, {own[-1]['metadata']['name']}, failed.")
-    ended = [datetime.datetime.fromisoformat(backup["status"]["stoppedAt"]) for backup in own
+    own = sorted(((time(backup["metadata"].get("creationTimestamp")), backup) for backup in backups
+                  if backup.get("spec", {}).get("cluster", {}).get("name") == name),
+                 key=lambda entry: entry[0])
+    own = [(started, backup) for started, backup in own if started >= created]
+    if own:
+        started, newest = own[-1]
+        phase = newest.get("status", {}).get("phase")
+        if phase != "completed" and phase not in UNFINISHED_BACKUP_PHASES:
+            raise ValueError(f"The last base backup of the database {name}, {newest['metadata']['name']}, failed.")
+    ended = [time(backup["status"]["stoppedAt"]) for _, backup in own
              if backup.get("status", {}).get("phase") == "completed" and backup["status"].get("stoppedAt")]
     if ended and now - max(ended) <= BACKUP_AGE_LIMIT:
         return "current"
-    if own and own[-1].get("status", {}).get("phase") != "completed":
-        return "running"
-    raise ValueError(f"The database {name} has no base backup from the last 26 hours.")
+    if own and phase in UNFINISHED_BACKUP_PHASES:
+        if now - started <= BACKUP_AGE_LIMIT:
+            return "running"
+        raise ValueError(f"The last base backup of the database {name}, {newest['metadata']['name']}, "
+                         f"has not ended in {limit}.")
+    raise ValueError(f"The database {name} has no base backup from the last {limit}. Start one as AWS.md describes under Backups.")
 
 
 SITE = ("account", "environment", "region", "hostname")
