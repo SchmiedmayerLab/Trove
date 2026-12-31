@@ -23,7 +23,7 @@ import verify_aws_runtime_plan
 from setup_aws_environment import Publishing, Settling, Stop, matches, read_object, require, set_aws_revision, write_aws_secrets
 
 UID = setup.UID
-VERSION = r"[a-zA-Z0-9-]{32,64}"
+VERSION = setup.CERTIFICATE_VERSION
 SITE = ("account", "environment", "region", "hostname")
 PUBLISHER = "trove-certificate-publisher"
 INACTIVE_IMAGE = set_aws_revision.CANDIDATE["server"][1] + "@sha256:" + "0" * 64
@@ -121,10 +121,7 @@ def certificate_store(operator, stage, phase):
     state = operator.certificate_state()
     cert = operator.e.certificate
     tags = state["tags"]
-    labels = [label for stages in state["versions"].values() for label in stages]
-    require(len(set(labels)) == len(labels) and set(labels) <= {"AWSCURRENT", "AWSPREVIOUS"} and
-            all(matches(version, VERSION) and len(stages) <= 1 for version, stages in state["versions"].items()),
-            "Reconcile ambiguous certificate history or an outstanding publication.")
+    setup.settled_history(state["versions"])
     resume = operator.resume_intent
     if resume is not None:
         setup.validate_resume_intent(stage, resume)
@@ -1011,13 +1008,14 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
     require(cron, "Missing candidate publisher.")
     generation = e.certificate["generation"] if issuing else "disabled"
     template = cron["spec"]["jobTemplate"]["spec"]
+    require(template.get("activeDeadlineSeconds") == setup.publisher.JOB_DEADLINE, "The deadline of the publisher differs.")
     if not staged:
         require(closed_root and not issuing and not ready and not cron.get("status", {}).get("lastScheduleTime")
                 and not cron.get("status", {}).get("lastSuccessfulTime") and cron["spec"].get("concurrencyPolicy") == "Forbid"
                 and cron["spec"].get("schedule") == "*/2 * * * *" and cron["spec"].get("timeZone") == "Etc/UTC"
                 and cron["spec"].get("startingDeadlineSeconds") == 60
                 and type(template.get("backoffLimit")) is int and template["backoffLimit"] == 0
-                and template.get("activeDeadlineSeconds") == 720 and not template.get("suspend")
+                and not template.get("suspend")
                 and all(type(template.get(key, 1)) is int and template.get(key, 1) == 1 for key in ("parallelism", "completions")),
                 "Unexpected inactive publisher or prior publication.")
     publisher(e, template["template"]["spec"], generation, staged=staged)
@@ -1041,6 +1039,7 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
     require(job and matches(pinned_uid, UID) and job["metadata"]["uid"] == pinned_uid
             and not job["metadata"].get("ownerReferences") and not job.get("status", {}).get("failed")
             and not job["spec"].get("suspend"), "Missing or failed authorized first-use Job.")
+    require(job["spec"].get("activeDeadlineSeconds") == setup.publisher.JOB_DEADLINE, "The deadline of the first-use Job differs.")
     for spec in (template, job["spec"]):
         require(all(type(spec.get(key, default)) is int and spec.get(key, default) == default
                     for key, default in (("parallelism", 1), ("completions", 1))) and

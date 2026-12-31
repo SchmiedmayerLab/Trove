@@ -527,8 +527,11 @@ class ResetTests(unittest.TestCase):
     def test_terminal_backup_history_does_not_block_disposable_reset(self):
         fake = self.disposable_state()
         fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [{"status": {"phase": "completed"}}]
-        fake["backup_lists"]["jobs.batch"]["items"] = [{"metadata": {"name": "trove-artifact-backup-old"},
-                                                       "status": {"conditions": [{"type": "Complete", "status": "True"}]}}]
+        complete = {"conditions": [{"type": "Complete", "status": "True"}], "succeeded": 1}
+        fake["backup_lists"]["jobs.batch"]["items"] = [
+            {"metadata": {"name": "trove-artifact-backup-old"}, "status": complete},
+            {"metadata": {"name": "artifact-backup-manual", "ownerReferences": [
+                {"kind": "CronJob", "name": "trove-artifact-backup", "controller": True}]}, "status": complete}]
         result, _, _ = self.run_reset("--yes", "--no-backups", fake=fake,
                                       buckets=("trove-dev-artifacts-example", None))
         self.assertEqual(result.returncode, 0, result.stderr)

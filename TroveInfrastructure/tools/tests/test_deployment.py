@@ -1286,6 +1286,7 @@ class DeploymentContractTests(unittest.TestCase):
                     ROOT.parent / "TroveServer/Sources/TroveServer/Core/CertificateSettlingBudget.swift").read_text()).group(1))
                 deadline = cron["jobTemplate"]["spec"]["activeDeadlineSeconds"]
                 self.assertEqual((cron["jobTemplate"]["spec"]["backoffLimit"], deadline), (0, settling + 120))
+                self.assertEqual(setup_aws_environment.publisher.JOB_DEADLINE, deadline)
                 self.assertGreater(setup_aws_environment.PUBLISHER_LIMIT, deadline)
                 self.assertGreater(setup_aws_environment.SETTLE_LIMIT, deadline)
                 # The first run after a site opens starts at the next even minute.

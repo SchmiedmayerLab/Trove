@@ -84,7 +84,7 @@ This detaches the stop policy and unblocks the deploy function; the operator the
 Until then both stay blocked, also in the following month.
 A budget notifies once per threshold: after `--resume` with an unchanged budget, stage 1 does not repeat in that month, and stage 2 still applies at 90 percent.
 
-Scheduled work that came due while no node ran can be missing. Once the nodes run again:
+Scheduled work that came due while no node ran can be missing. Steps 1 and 2 apply to bounded recovery; a disposable environment schedules no backups. Once the nodes run again:
 
 1. Compare the last scheduled and the last successful time of the artifact backup:
 
@@ -93,7 +93,7 @@ Scheduled work that came due while no node ran can be missing. Once the nodes ru
      -o jsonpath='{.status.lastScheduleTime}{"\n"}{.status.lastSuccessfulTime}{"\n"}'
    ```
 
-   If the scheduled time is newer and no Job of it is running, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups). Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
+   If the scheduled time is newer and no Job of it is running, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups) and delete it after its success. Its success updates the last successful time. Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
 2. Check with `kubectl get backup -n trove` that `trove-db` and `keycloak-db` each have a completed backup since their last scheduled time, 03:00 and 03:15 UTC. If one is missing and none is running, create a `Backup` for that cluster as under [Backups](#backups).
 3. Delete the failed Jobs of `trove-certificate-publisher` whose pods never started. They [stop a reset](#development-database-reset), and the next run every two minutes replaces them.
 4. Wait until all Applications are Healthy. The hourly artifact cleanup makes up for missed runs with its next one.
@@ -911,7 +911,7 @@ python3 tools/setup_aws_environment.py "$SITE" record-renewal
 python3 tools/setup_aws_environment.py "$SITE" record-renewal --approve "$APPROVAL"
 ```
 
-The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash and writes nothing. The second repeats the verification, writes a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
+The first command verifies the stored version with [`verify_aws_certificate.py`](tools/verify_aws_certificate.py): its chain, hostname and validity, the registration and the serving Secret with its annotations. It prints the change and its approval hash. Like every command that reads the cluster, it initializes the OpenTofu backend and writes the scoped kubeconfig; the descriptor and the activation evidence stay unchanged. The second repeats the verification, creates a new activation record next to the earlier one and changes only `current_version`, `leaf_sha256` and the `activation_evidence` reference in the descriptor. An existing record with another content is never replaced. The command stops if a publication is outstanding, if the registration names another cluster or serving Secret than the activation record, or if the previous version in the store is not the pinned one, for example after two renewals. Neither writes to AWS or the cluster. With the private API setting, both need an open [`connect` session](#planning-and-applying).
 
 ### Stored Certificate
 
@@ -955,7 +955,7 @@ The candidate object maps `revision` to `sourceRevision`, `server_digest` to `im
 
 The publisher mounts the issuance Secret read-only at `/var/run/trove/tls-issued/`, with an optional volume so recovery of an already promoted durable version can proceed without issuance files. New issuance still requires a valid pair. The command is `./TroveServer publish-certificate`. The site sets `TROVE_ENVIRONMENT`, `TROVE_TLS_HOSTNAME`, `TROVE_TLS_SECRET_ARN`, `TROVE_TLS_ACTIVE_GENERATION` and `AWS_REGION`; IRSA supplies `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. The Kubernetes service account may get `kube-system` and get/patch the named serving Secret.
 
-The CronJob starts a run every two minutes, and only one at a time. Secrets Manager reads are eventually consistent, so for some minutes after a write the version list and the description of the store can disagree or show the state before it. The run then reads both again every five seconds, with the registration check each time and without repeating a write. All waits of a run together take at most ten minutes, and the Job ends after twelve. A run that is still waiting then fails with `unsettledHistory`; `uncertainHistory` means that both reads agree on a history that the publisher does not accept.
+The CronJob starts a run every two minutes, and only one at a time. Secrets Manager reads are eventually consistent, so for some minutes after a write the version list and the description of the store can disagree or show the state before it. The run then reads both again every five seconds, with the registration check each time. It waits in the same way when a write received no answer or a server error, and it stops at once when Secrets Manager refuses a write. A run sends each write once. A later run whose reads still show the earlier state can send the same write again. Its version identifier is derived from the certificate, and each move of a label names the version that must hold it, so the repetition neither adds a version nor replaces a newer one. All waits of a run together take at most ten minutes, and the Job ends after twelve. A run that is still waiting then fails with `unsettledHistory`; `uncertainHistory` means that both reads agree on a history that the publisher does not accept.
 
 A failed check stops setup. Reconcile the live registration, outstanding Jobs and consumed approvals before [resuming](#tls-registration-and-runtime-fencing). Never promote an older stored version to retry setup.
 
@@ -1246,6 +1246,16 @@ spec:
 EOF
 kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup-manual
 ```
+
+Read the log of the copy, and delete its job once `kubectl get job` reports it as complete. Another job of that name can only be created afterwards:
+
+```bash
+kubectl get job -n trove artifact-backup-manual
+kubectl logs -n trove job/artifact-backup-manual
+kubectl delete job -n trove artifact-backup-manual
+```
+
+A [reset](#development-database-reset) stops while a backup job runs and accepts a finished one.
 
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
 The cluster and deployment checks require this condition and, in `pg_stat_archiver`, no failure that is newer than the last success. The age of the last archived WAL is not checked, because a database without writes archives none.

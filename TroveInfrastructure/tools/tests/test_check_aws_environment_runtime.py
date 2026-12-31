@@ -814,6 +814,8 @@ class RuntimeTests(unittest.TestCase):
             "Deployment": named(item("trove-server"), item("traefik")), "StatefulSet": {}, "DaemonSet": {},
             "CronJob": named(cron, item("trove-artifact-backup"), item("trove-artifact-cleanup")),
             "Job": named(*self.objects["jobs"], hook, restore, owned("trove-artifact-backup-1", "CronJob", "trove-artifact-backup"),
+                         # `kubectl create job --from=cronjob/...` makes the schedule the controller of a manual copy.
+                         owned("artifact-backup-manual", "CronJob", "trove-artifact-backup"),
                          owned("trove-artifact-cleanup-1", "CronJob", "trove-artifact-cleanup")),
             "ReplicaSet": named(owned("trove-server-5d", "Deployment", "trove-server")), "Ingress": {},
             "IngressRoute": named(item("auth-ingress")),
@@ -1058,10 +1060,20 @@ class RuntimeTests(unittest.TestCase):
         spec = deepcopy(self.publisher)
         spec["containers"][0]["args"] = ["--first-use"]
         name = self.e.certificate["first_use_job"]
-        job = item(name, spec={"template": {"spec": spec}, "backoffLimit": 0})
+        job = item(name, spec={"template": {"spec": spec}, "backoffLimit": 0, "activeDeadlineSeconds": 720})
         job["metadata"]["uid"] = JOB_UID
         self.objects["jobs"] = [job]
         return job
+
+    def test_the_publisher_and_the_first_use_job_have_the_reviewed_deadline(self):
+        job = self.first_use()
+        self.observe("certificate-first-use", "verify", JOB_UID)
+        for spec, reason in ((self.objects["cronjobs"][0]["spec"]["jobTemplate"]["spec"], "deadline of the publisher"),
+                             (job["spec"], "deadline of the first-use Job")):
+            for deadline in (None, 300, 721):
+                with self.subTest(reason=reason, deadline=deadline), patch.dict(spec, activeDeadlineSeconds=deadline), \
+                        self.assertRaisesRegex(setup.Stop, reason):
+                    self.observe("certificate-first-use", "verify", JOB_UID)
 
     def test_submission_receipt_is_required_and_replacement_is_rejected(self):
         job = self.first_use()

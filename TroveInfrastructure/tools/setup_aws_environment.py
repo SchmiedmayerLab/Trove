@@ -51,8 +51,8 @@ SETTLE_INTERVAL = 15
 # site takes about 75 commands and 32 registry requests, and a command took up to 2 s against the development environment.
 OBSERVATION_LIMIT = 420
 REQUEST_TIMEOUT = 30
-# A publisher Job ends after 720 seconds at the latest (activeDeadlineSeconds). It takes that long only after a renewal.
-PUBLISHER_LIMIT = 780
+# A publisher Job takes until its deadline only after a renewal.
+PUBLISHER_LIMIT = publisher.JOB_DEADLINE + 60
 # Seconds that the controllers have to stop before the registration of the certificate, and to run again after it.
 PAUSE_LIMIT = 300
 RUNTIME_PLAN = TOOLS / "verify_aws_runtime_plan.py"
@@ -65,6 +65,7 @@ CLOSED_STAGES = ("cluster-closed", "candidate-staging", "certificate-registratio
 RESUMABLE = ("certificate-registration", "certificate-issuance", "cluster")
 CLUSTER_STAGES = ("argocd", *CLOSED_STAGES, "cluster", "deployment")
 CERTIFICATE_BOOTSTRAP_STAGES = ("certificate-registration", "certificate-ready")
+CERTIFICATE_VERSION = r"[a-zA-Z0-9-]{32,64}"
 UID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 STAGES = ("infrastructure", "refresh", "credentials", "external-credentials", *CLUSTER_STAGES, *GITHUB_STAGES)
 ROOTS = {"infrastructure": "aws", "refresh": "aws", "argocd": "aws-cluster", "cluster-closed": "aws-cluster",
@@ -287,6 +288,14 @@ def private_directory(path):
     require(path.is_dir() and path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o077 == 0,
             "The operator directory must be private to its owner.")
     return path
+
+
+def settled_history(versions):
+    """Require that the certificate store has at most one current and one previous version and no outstanding publication."""
+    labels = [label for stages in versions.values() for label in stages]
+    require(len(set(labels)) == len(labels) and set(labels) <= {"AWSCURRENT", "AWSPREVIOUS"} and
+            all(matches(version, CERTIFICATE_VERSION) and len(stages) <= 1 for version, stages in versions.items()),
+            "Reconcile ambiguous certificate history or an outstanding publication.")
 
 
 def activation_certificate(certificate, registration):
@@ -1961,7 +1970,7 @@ class Setup:
                     "Legacy migration target changed during verification.")
 
     def record_renewal(self, approval=None):
-        """Name the renewed certificate in the descriptor and its activation record. Only these local files change."""
+        """Name the renewed certificate in the descriptor and its activation record. AWS and the cluster stay unchanged."""
         e, old = self.e, self.e.certificate
         unfinished = [path.parent.name for path in e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
         require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". AWS.md, Renewal During a Reset, describes how to continue.")
@@ -1969,6 +1978,10 @@ class Setup:
         state = self.certificate_state()
         require(state["current"], "The certificate store holds no current version.")
         require(state["tags"].get("ActiveGeneration") == old["generation"], "The registration names another generation than the descriptor.")
+        former = e.activation_record["certificate"] if e.activation_record is not None else None
+        require(former is None or all(activation_certificate(old, state)[key] == former[key] for key in ("cluster_uid", "serving_secret_uid")),
+                "The registration names another cluster or serving Secret than the activation record, so this is not a renewal.")
+        settled_history(state["versions"])
         # The verifier compares the registration, both live UIDs, the serving Secret and its annotations with this version.
         leaf = self.verified_leaf(state["current"], kubeconfig)
         require(self.certificate_state() == state, "The certificate store changed during the verification. Repeat the command.")
@@ -1976,14 +1989,23 @@ class Setup:
         if certificate == old:
             print("The descriptor names the current certificate. Nothing to record.")
             return
+        require(state["current"] != old.get("current_version"),
+                "The current version is the pinned one, but its certificate has another fingerprint. A stored version never changes, "
+                "so the descriptor or the store is wrong.")
+        previous = next((version for version, labels in state["versions"].items() if "AWSPREVIOUS" in labels), None)
+        require(previous is not None and previous == old.get("current_version"),
+                f"The previous version of the store is {previous or 'missing'}, but the descriptor names {old.get('current_version')}. "
+                "Only the renewal that directly follows the pinned version can be recorded.")
         data, activation, path = e.data | {"certificate": certificate}, None, None
         if e.activation_record is not None:
-            pin, former = activation_certificate(certificate, state), e.activation_record["certificate"]
-            require(all(pin[key] == former[key] for key in ("cluster_uid", "serving_secret_uid")),
-                    "The registration names another cluster or serving Secret than the activation record, so this is not a renewal.")
-            activation = encode(e.activation_record | {"certificate": pin})
+            activation = encode(e.activation_record | {"certificate": activation_certificate(certificate, state)})
             # The earlier record stays, so that an interrupted command leaves the descriptor valid.
             path = e.evidence("activation")[0].with_name(f"activation-{state['current']}.json")
+            # An interrupted command can have left exactly this record.
+            different = f"{path} exists with another content. Inspect it, and move it away before you repeat the command."
+            def identical():
+                return not path.is_symlink() and path.is_file() and path.read_bytes() == activation
+            require(not os.path.lexists(path) or identical(), different)
             data["activation_evidence"] = {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}
         descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
         for name in ("current_version", "leaf_sha256"):
@@ -1993,11 +2015,14 @@ class Setup:
                 print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
         digest = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
         if approval is None:
-            print(f"Nothing was written. To write this change, repeat the command with\n  --approve {digest}")
+            print(f"The descriptor and the activation evidence are unchanged. To write this change, repeat the command with\n  --approve {digest}")
             return
         require(approval == digest, "The approval does not match this change. Repeat the command without --approve to review it.")
         if activation:
-            replace_file(path, activation)
+            try:
+                exclusive_file(path, activation)
+            except FileExistsError:
+                require(identical(), different)
         replace_file(e.path, descriptor)
         Environment(e.path)
         print("The descriptor names the renewed certificate.")
