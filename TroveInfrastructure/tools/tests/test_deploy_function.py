@@ -261,7 +261,8 @@ class DeployFunctionTests(unittest.TestCase):
         def deployed(**changes):
             kubernetes = FakeKubernetes()
             merge(kubernetes.app["spec"]["source"], copy.deepcopy(set_aws_revision.patch(REVISION, digests, IDENTITY)["spec"]["source"]))
-            kubernetes.app["status"] = {"sync": {"status": "Synced"}, "health": {"status": "Healthy"}, "operationState": {
+            source = kubernetes.app["spec"]["source"]
+            kubernetes.app["status"] = {"sync": {"status": "Synced", "comparedTo": {"source": copy.deepcopy(source)}}, "health": {"status": "Healthy"}, "operationState": {
                 "phase": "Succeeded", "operation": {"sync": {"source": copy.deepcopy(kubernetes.app["spec"]["source"])}}}}
             merge(kubernetes.app, changes)
             return kubernetes
@@ -280,20 +281,47 @@ class DeployFunctionTests(unittest.TestCase):
             ({"status": {"operationState": {"phase": "Failed"}}}, "has not completed the sync"),
             ({"status": {"operationState": {"operation": {"sync": {"source": {"targetRevision": OTHER}}}}}}, "has not completed the sync"),
             ({"status": {"sync": {"status": "OutOfSync"}}}, "has not completed the sync"),
+            ({"status": {"sync": {"comparedTo": {"source": {"targetRevision": OTHER}}}}}, "has not completed the sync"),
             ({"status": {"health": {"status": "Progressing"}}}, "has not completed the sync"),
             ({"status": {"health": None}}, "has not completed the sync"),
             ({"operation": {"sync": {}}}, "has not completed the sync"),
         ):
             kubernetes = deployed(**changes)
             before = copy.deepcopy(kubernetes.app)
-            with self.subTest(changes=changes), self.assertRaisesRegex(deploy_function.Refused, message):
+            with self.subTest(changes=changes), self.assertRaisesRegex(deploy_function.Refused, message) as refusal:
                 self.run_function(request, registry, kubernetes)
+            # Only an unfinished sync is worth another question.
+            self.assertEqual(isinstance(refusal.exception, deploy_function.Unfinished), "has not completed" in message)
             self.assertEqual(kubernetes.app, before)
         with self.assertRaises(set_aws_revision.Held):
             self.run_function(request, registry, deployed(spec={"syncPolicy": {"automated": {"enabled": False}}}))
         for value in (False, None, "true", 1):
             with self.subTest(value=value), self.assertRaisesRegex(deploy_function.Refused, "confirmOnly only as true"):
                 self.run_function({**request, "confirmOnly": value}, registry, deployed())
+
+    def test_a_release_over_the_unfinished_rollout_of_another_candidate_of_its_commit(self):
+        first, second = FakeRegistry(), FakeRegistry(platforms=("amd64",))
+        kubernetes = FakeKubernetes()
+        self.run_function(event(first), first, kubernetes)
+        # The deployment job of the first candidate has timed out, and its sync still runs.
+        kubernetes.app["status"]["operationState"] = {"phase": "Running", "operation": copy.deepcopy(kubernetes.app["operation"])}
+        self.run_function(event(second), second, kubernetes)
+        status = kubernetes.app["status"]
+        def confirm(registry):
+            return self.run_function({**event(registry), "confirmOnly": True}, registry, kubernetes)
+        # A pod of the first candidate can already serve the commit.
+        with self.assertRaises(deploy_function.Unfinished):
+            confirm(second)
+        operation = kubernetes.app.pop("operation")
+        source = copy.deepcopy(kubernetes.app["spec"]["source"])
+        status.update({"operationState": {"phase": "Failed", "operation": operation}, "health": {"status": "Degraded"},
+                       "sync": {"status": "Synced", "comparedTo": {"source": source}}})
+        with self.assertRaises(deploy_function.Unfinished):
+            confirm(second)
+        status["operationState"]["phase"], status["health"]["status"] = "Succeeded", "Healthy"
+        self.assertEqual(confirm(second)[0]["revision"], REVISION)
+        with self.assertRaisesRegex(deploy_function.Refused, "with other image digests"):
+            confirm(first)
 
     def test_rejects_malformed_requests_before_any_call(self):
         registry = FakeRegistry()

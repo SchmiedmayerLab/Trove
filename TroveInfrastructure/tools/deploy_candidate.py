@@ -65,6 +65,10 @@ class Stop(Exception):
     """The deployment stops; the message names what to do."""
 
 
+class Unfinished(Stop):
+    """The function found these digests, but their sync has not completed."""
+
+
 def get(url: str) -> bytes:
     """The body of a 200 answer, over TLS with a certificate valid for the host for an https URL."""
     try:
@@ -127,20 +131,15 @@ def changed_files(deployed: str, revision: str, paths: tuple[str, ...], *options
 
 
 def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15,
-         skip_earlier: bool = False, confirm: bool = False) -> tuple[str, dict]:
+         skip_earlier: bool = False) -> tuple[str, dict]:
     """Return ("deploy", request), ("verify", request) or ("skip", request), or raise Stop.
 
     With skip_earlier, set for pushes, an ancestor of the deployed commit is
     skipped: a later push deployed first, so the newer commit already runs.
-    With confirm, set for releases, the function only confirms the digests of
-    the deployed commit, because another candidate can share the commit.
     """
     request = function_request(candidate_path, revision)
     deployed = deployed_revision(base_url, attempts, interval)
     print(f"The instance serves {deployed}.")
-    if deployed == revision and confirm:
-        print(f"{revision} is deployed; confirming that its images are those of this candidate.")
-        return "deploy", {**request, "confirmOnly": True}
     if deployed == revision:
         print(f"{revision} is deployed; only verifying it.")
         return "verify", request
@@ -188,7 +187,8 @@ def invoke(function: str, request: dict) -> dict:
         answer = json.loads(output.read_text() or "null")
     if status.get("FunctionError"):
         message = answer.get("errorMessage") if isinstance(answer, dict) else answer
-        raise Stop(f"The deployment function refused or failed: {message}")
+        unfinished = isinstance(answer, dict) and answer.get("errorType") == "Unfinished"
+        raise (Unfinished if unfinished else Stop)(f"The deployment function refused or failed: {message}")
     if not isinstance(answer, dict) or answer.get("revision") != request["revision"]:
         raise Stop(f"The deployment function returned an unexpected result: {answer}")
     if request.get("confirmOnly"):
@@ -196,6 +196,22 @@ def invoke(function: str, request: dict) -> dict:
         return answer
     print(f"The deployment function set {answer['revision']} (previously {answer.get('previousRevision')}).")
     return answer
+
+
+def confirm(function: str, request: dict, timeout: float, interval: float = 30) -> None:
+    """Wait until the function confirms that the environment has completed the sync of these digests.
+
+    The instance reports only its commit, which another candidate with other digests can share.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            invoke(function, {**request, "confirmOnly": True})
+            return
+        except Unfinished:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(interval)
 
 
 def verify(revision: str, base_url: str, timeout: float, interval: float = 15) -> None:
@@ -238,12 +254,12 @@ def main() -> None:
                                           help="file that receives action=deploy, action=verify or action=skip")
     commands.choices["plan"].add_argument("--skip-earlier", action="store_true",
                                           help="skip, instead of refusing, a commit that is an ancestor of the deployed one")
-    commands.choices["plan"].add_argument("--confirm", action="store_true",
-                                          help="let the function confirm the digests of a commit that is already deployed")
     commands.choices["verify"].add_argument("--timeout", type=float, default=1800)
-    invoke_command = commands.add_parser("invoke")
-    invoke_command.add_argument("--function", required=True)
-    invoke_command.add_argument("--request", required=True)
+    for name in ("invoke", "confirm"):
+        command = commands.add_parser(name)
+        command.add_argument("--function", required=True)
+        command.add_argument("--request", required=True)
+    commands.choices["confirm"].add_argument("--timeout", type=float, default=900)
     arguments = parser.parse_args()
     base_url = f"https://{arguments.hostname}" if "hostname" in arguments else None
     if base_url is not None and re.fullmatch(r"[a-z0-9.-]+", arguments.hostname) is None:
@@ -251,12 +267,14 @@ def main() -> None:
     try:
         if arguments.command == "plan":
             action, request = plan(arguments.candidate, arguments.revision, base_url,
-                                   skip_earlier=arguments.skip_earlier, confirm=arguments.confirm)
+                                   skip_earlier=arguments.skip_earlier)
             Path(arguments.request).write_text(json.dumps(request))
             with open(arguments.output, "a") as output:
                 output.write(f"action={action}\n")
         elif arguments.command == "invoke":
             invoke(arguments.function, json.loads(Path(arguments.request).read_text()))
+        elif arguments.command == "confirm":
+            confirm(arguments.function, json.loads(Path(arguments.request).read_text()), arguments.timeout)
         else:
             verify(arguments.revision, base_url, arguments.timeout)
     except Stop as error:
