@@ -28,9 +28,11 @@ extension TroveUITests {
 
         study.tap()
         XCTAssertTrue(app.navigationBars["Daily Activity Study"].waitForExistence(timeout: 30))
-        // On a tall display the button is visible and replaces a progress indicator.
+        // On a tall display the button is visible and replaces a progress indicator. A short display has both off screen.
         let enroll = app.buttons["Enroll"]
         _ = enroll.waitForExistence(timeout: 10)
+        let loading = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Loading Enrollment")).firstMatch
+        XCTAssertTrue(loading.waitForNonExistence(timeout: 60), "The enrollment state is still loading.")
         try capture("02-Study", in: directory)
 
         reveal(enroll, in: app)

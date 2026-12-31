@@ -372,8 +372,7 @@ platform :ios do
           sh("xcrun", "simctl", "status_bar", device, "override", "--dataNetwork", "wifi",
              "--wifiMode", "active", "--wifiBars", "3", "--cellularBars", "4", "--operatorName", "",
              "--batteryState", "discharging", "--batteryLevel", "100")
-          # Set last and alone: any other override gives the date of the iPad status bar a wrong weekday.
-          sh("xcrun", "simctl", "status_bar", device, "override", "--time", Time.now.strftime("%Y-%m-%dT09:41:00.000%:z"))
+          # The clock stays real, because the consent and enrollment screens show the date and time of the capture.
           displays.each do |display, size|
             duo = model == "iPhone Duo"
             set_duo_display(device, display) if duo
