@@ -1969,11 +1969,43 @@ class Setup:
             require(uid == self.cluster_uid(kubeconfig) and certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
                     "Legacy migration target changed during verification.")
 
+    def require_no_unfinished_reset(self, advice):
+        unfinished = [path.parent.name for path in self.e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
+        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". " + advice)
+
+    def record(self, data, path, activation, approval, done):
+        """Review a descriptor change with its new activation record, or write both after the approval of exactly this change.
+
+        The earlier record stays, so that an interrupted command leaves the descriptor valid. An existing record is never replaced;
+        one with exactly these bytes is what an interrupted command left."""
+        e = self.e
+        if activation is not None:
+            def identical():
+                return not path.is_symlink() and path.is_file() and path.read_bytes() == activation
+            different = f"{path} exists with another content. Inspect it, and move it away before you repeat the command."
+            require(not os.path.lexists(path) or identical(), different)
+            data = data | {"activation_evidence": {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}}
+            for name in ("path", "sha256"):
+                print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
+        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+        digest = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
+        if approval is None:
+            print(f"The descriptor and the activation evidence are unchanged. To write this change, repeat the command with\n  --approve {digest}")
+            return
+        require(approval == digest, "The approval does not match this change. Repeat the command without --approve to review it.")
+        if activation is not None:
+            try:
+                exclusive_file(path, activation)
+            except FileExistsError:
+                require(identical(), different)
+        replace_file(e.path, descriptor)
+        Environment(e.path)
+        print(done)
+
     def record_renewal(self, approval=None):
         """Name the renewed certificate in the descriptor and its activation record. AWS and the cluster stay unchanged."""
         e, old = self.e, self.e.certificate
-        unfinished = [path.parent.name for path in e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
-        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". AWS.md, Renewal During a Reset, describes how to continue.")
+        self.require_no_unfinished_reset("AWS.md, Renewal During a Reset, describes how to continue.")
         kubeconfig = self.kubeconfig(self.outputs())
         state = self.certificate_state()
         require(state["current"], "The certificate store holds no current version.")
@@ -1996,42 +2028,18 @@ class Setup:
         require(previous is not None and previous == old.get("current_version"),
                 f"The previous version of the store is {previous or 'missing'}, but the descriptor names {old.get('current_version')}. "
                 "Only the renewal that directly follows the pinned version can be recorded.")
-        data, activation, path = e.data | {"certificate": certificate}, None, None
-        if e.activation_record is not None:
-            activation = encode(e.activation_record | {"certificate": activation_certificate(certificate, state)})
-            # The earlier record stays, so that an interrupted command leaves the descriptor valid.
-            path = e.evidence("activation")[0].with_name(f"activation-{state['current']}.json")
-            # An interrupted command can have left exactly this record.
-            different = f"{path} exists with another content. Inspect it, and move it away before you repeat the command."
-            def identical():
-                return not path.is_symlink() and path.is_file() and path.read_bytes() == activation
-            require(not os.path.lexists(path) or identical(), different)
-            data["activation_evidence"] = {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}
-        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
         for name in ("current_version", "leaf_sha256"):
             print(f"certificate.{name}: {old.get(name)} -> {certificate[name]}")
-        if activation:
-            for name in ("path", "sha256"):
-                print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
-        digest = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
-        if approval is None:
-            print(f"The descriptor and the activation evidence are unchanged. To write this change, repeat the command with\n  --approve {digest}")
-            return
-        require(approval == digest, "The approval does not match this change. Repeat the command without --approve to review it.")
-        if activation:
-            try:
-                exclusive_file(path, activation)
-            except FileExistsError:
-                require(identical(), different)
-        replace_file(e.path, descriptor)
-        Environment(e.path)
-        print("The descriptor names the renewed certificate.")
+        activation, path = None, None
+        if e.activation_record is not None:
+            activation = encode(e.activation_record | {"certificate": activation_certificate(certificate, state)})
+            path = e.evidence("activation")[0].with_name(f"activation-{state['current']}.json")
+        self.record(e.data | {"certificate": certificate}, path, activation, approval, "The descriptor names the renewed certificate.")
 
     def record_deployment(self, candidate, approval=None):
-        """Name the candidate that a deployment brought to the site in the descriptor and its activation record. Only local files change."""
+        """Name the candidate that a deployment brought to the site in the descriptor and its activation record. AWS and the cluster stay unchanged."""
         e, old = self.e, self.e.certificate
-        unfinished = [path.parent.name for path in e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
-        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". The reset records its candidate itself.")
+        self.require_no_unfinished_reset("The reset records its candidate itself.")
         require(e.activation_record is not None, "The descriptor has no activation evidence. A deployment is recorded only after the activation.")
         candidate = candidate.resolve()
         digest = sha(candidate.read_bytes())
@@ -2057,27 +2065,14 @@ class Setup:
         require(not root.get("operation") and sync.get("status") == "Synced" and sync.get("revision") == running.e.revision,
                 "Argo CD has not synchronized root-aws with this candidate. Repeat the command after the deployment has finished.")
         activation = encode(e.activation_record | {"candidate_sha256": digest})
-        # The earlier record stays, so that an interrupted command leaves the descriptor valid.
-        path = e.evidence("activation")[0].with_name(f"activation-{sha(activation)}.json")
-        data["activation_evidence"] = {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}
-        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
         print(f"Revision of the candidate: {e.revision} -> {running.e.revision}")
         for name in ("candidate", "candidate_sha256"):
             print(f"{name}: {e.data[name]} -> {data[name]}")
-        for name in ("path", "sha256"):
-            print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
         if data["certificate"] != old:
             print("certificate.source: first-use -> retained, without " + ", ".join(sorted(old.keys() - data["certificate"].keys())))
             print(f"The completed Job {old['first_use_job']} runs the earlier candidate. Delete it before the next stage.")
-        expected = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
-        if approval is None:
-            print(f"Nothing was written. To write this change, repeat the command with\n  --approve {expected}")
-            return
-        require(approval == expected, "The approval does not match this change. Repeat the command without --approve to review it.")
-        replace_file(path, activation)
-        replace_file(e.path, descriptor)
-        Environment(e.path)
-        print("The descriptor names the running candidate.")
+        path = e.evidence("activation")[0].with_name(f"activation-{sha(activation)}.json")
+        self.record(data, path, activation, approval, "The descriptor names the running candidate.")
 
     def serving_uid(self, kubeconfig):
         uid = self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "secret", "trove-main-tls-secret",
