@@ -526,6 +526,15 @@ def require_no_failed_sync(operator, path, apps):
                                       *failed_sync(operator, path, app))))
 
 
+def degraded_resources(status):
+    """The first Degraded resources of an Application with the message of their health rule, such as failed archiving of a
+    database."""
+    entries = [item for item in status.get("resources") or [] if isinstance(item, dict) and
+               isinstance(item.get("health"), dict) and item["health"].get("status") == "Degraded"]
+    return "".join(f" Degraded {item.get('kind')} {item.get('name')}: {redacted(str(item['health'].get('message') or ''))}"
+                   for item in entries[:3])
+
+
 def observed_application(app):
     """What this check reads of an Application. Argo CD raises the resource version every few minutes without a change."""
     metadata, status = app["metadata"], app.get("status", {})
@@ -618,8 +627,7 @@ def applications(operator, path, state, apps, stage, phase):
             settled(not app.get("operation") and sync.get("status") == "Synced" and (not ready or health == "Healthy"),
                     f"The Application {name} has not reconciled: {sync.get('status')}, {health}, "
                     f"{'operation running' if app.get('operation') else 'no operation'}."
-                    # The health rules put the cause there, such as failed archiving of a database.
-                    + (f" {redacted(str(status['health']['message']))}" if status.get("health", {}).get("message") else ""))
+                    + degraded_resources(status))
             require(src["targetRevision"] == sync["revision"] == e.revision,
                     f"The Application {name} synchronized another revision.")
         if name == "infrastructure":

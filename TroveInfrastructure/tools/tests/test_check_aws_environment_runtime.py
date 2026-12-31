@@ -629,6 +629,14 @@ class RuntimeTests(unittest.TestCase):
             with patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (7900000, 2100000)}):
                 observe()
 
+    def test_an_unreconciled_application_names_its_degraded_resources(self):
+        cluster = {"kind": "Cluster", "name": "keycloak-db", "health": {"status": "Degraded", "message": "Backup failed"}}
+        healthy = {"kind": "Deployment", "name": "keycloak", "health": {"status": "Healthy", "message": "ready"}}
+        self.assertEqual(runtime.degraded_resources({"resources": [healthy, cluster]}), " Degraded Cluster keycloak-db: Backup failed")
+        self.assertEqual(runtime.degraded_resources({"resources": [cluster] * 5}).count("Degraded Cluster"), 3)
+        for status in ({}, {"resources": None}, {"resources": [healthy, {"kind": "Secret"}, "text"]}):
+            self.assertEqual(runtime.degraded_resources(status), "")
+
     def test_barman_requires_fresh_exact_protected_configuration(self):
         store, plugin, clusters, accounts = self.barman_fixture()
         state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},

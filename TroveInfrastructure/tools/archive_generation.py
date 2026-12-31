@@ -122,16 +122,19 @@ UNFINISHED_BACKUP_PHASES = (None, "pending", "started", "running", "finalizing")
 def backup_state(cluster, backups, now):
     """`current` when the cluster has a base backup that ended within BACKUP_AGE_LIMIT and its newest backup did not fail,
     `running` when it has no recent one but a backup started within BACKUP_AGE_LIMIT runs. Raises otherwise."""
-    def time(value):
+    def instant(value):
         if type(value) is not str:
             raise ValueError(f"The database {name} has a backup without a valid time.")
-        return datetime.datetime.fromisoformat(value)
+        parsed = datetime.datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError(f"The database {name} has a backup without a valid time.")
+        return parsed
 
     name = cluster["metadata"]["name"]
-    created = time(cluster["metadata"].get("creationTimestamp"))
+    created = instant(cluster["metadata"].get("creationTimestamp"))
     limit = f"{BACKUP_AGE_LIMIT.total_seconds() / 3600:.0f} hours"
     # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count.
-    own = sorted(((time(backup["metadata"].get("creationTimestamp")), backup) for backup in backups
+    own = sorted(((instant(backup["metadata"].get("creationTimestamp")), backup) for backup in backups
                   if backup.get("spec", {}).get("cluster", {}).get("name") == name),
                  key=lambda entry: entry[0])
     own = [(started, backup) for started, backup in own if started >= created]
@@ -140,7 +143,7 @@ def backup_state(cluster, backups, now):
         phase = newest.get("status", {}).get("phase")
         if phase != "completed" and phase not in UNFINISHED_BACKUP_PHASES:
             raise ValueError(f"The last base backup of the database {name}, {newest['metadata']['name']}, failed.")
-    ended = [time(backup["status"]["stoppedAt"]) for _, backup in own
+    ended = [instant(backup["status"]["stoppedAt"]) for _, backup in own
              if backup.get("status", {}).get("phase") == "completed" and backup["status"].get("stoppedAt")]
     if ended and now - max(ended) <= BACKUP_AGE_LIMIT:
         return "current"

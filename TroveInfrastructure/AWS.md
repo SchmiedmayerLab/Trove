@@ -1265,7 +1265,7 @@ kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
 A database pod that cannot reach the Kubernetes API cannot update the condition, so `pg_stat_archiver` in the database is the reliable source.
 Argo CD reports a Cluster as Degraded while its `ContinuousArchiving` condition is false or its `LastBackupSucceeded` condition names a failed backup, which makes `infrastructure` and `root-aws` Degraded.
-A sync of `infrastructure` then stops after the wave of the Cluster, so `root-aws` does not reach `apps`, and a deployment does not confirm. Working archiving and a completed base backup end the state. Without a manual `Backup`, the condition of a failed backup stays until the next scheduled backup succeeds.
+A sync of `infrastructure` then stops after the wave of the Cluster, so `root-aws` does not reach `apps`, and the deployment check refuses. Working archiving and a completed base backup end the state. Without a manual `Backup`, the condition of a failed backup stays until the next scheduled backup succeeds.
 
 The cluster and deployment checks of the [runtime observer](tools/check_aws_environment_runtime.py) refuse, for each database:
 
