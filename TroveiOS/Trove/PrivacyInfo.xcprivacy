@@ -44,7 +44,7 @@
 			<key>NSPrivacyCollectedDataTypePurposes</key>
 			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeOther</string></array>
 		</dict>
-		<!-- Sign-in account. -->
+		<!-- Sign-in account, and the participant identifier in health records, clinical documents and study exports. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeUserID</string>
@@ -53,7 +53,7 @@
 			<key>NSPrivacyCollectedDataTypeTracking</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypePurposes</key>
-			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeOther</string></array>
 		</dict>
 		<!-- Participant profile: gender identity, date of birth, region and language. Clinical documents: date of birth
 		     and gender. Health records: system version and
