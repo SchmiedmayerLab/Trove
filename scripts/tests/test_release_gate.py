@@ -280,7 +280,8 @@ class DistributionWorkflowTests(unittest.TestCase):
             "rehearsal": ("needs.plan.outputs.release == 'rehearsal'", "testflight", signing, f"archive {build}"),
             "testflight": ("needs.plan.outputs.release == 'testflight'", "testflight", signing | upload,
                            f'deploy {build} group:"${{{{ needs.gate.outputs.group }}}}"'),
-            "listing": ("startsWith(needs.plan.outputs.release, 'upload-')", "app-store-listing", upload,
+            "listing": ("(needs.plan.outputs.release == 'upload-metadata' || needs.plan.outputs.release == 'upload-screenshots')",
+                        "app-store-listing", upload,
                         "${{ needs.plan.outputs.release == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}"),
         }
         # Any other job must not name a secret, inherit the secrets or select an environment.

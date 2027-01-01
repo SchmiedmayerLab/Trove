@@ -258,7 +258,9 @@ jobs:
   listing:
     name: App Store Listing
     needs: [plan, gate]
-    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && startsWith(needs.plan.outputs.release, 'upload-')
+    if: >-
+      github.run_attempt == 1 && needs.gate.outputs.ready == 'true'
+      && (needs.plan.outputs.release == 'upload-metadata' || needs.plan.outputs.release == 'upload-screenshots')
     uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
     permissions:
       contents: read
