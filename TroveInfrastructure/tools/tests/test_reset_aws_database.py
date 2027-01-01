@@ -815,6 +815,15 @@ class ResetTests(unittest.TestCase):
             result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([item["spec"]["cluster"]["name"] for item in final["created"]], ["trove-db", "keycloak-db", "trove-db"])
+            # A completed backup with another method or plugin parameters does not reach the archive, so another one starts.
+            for index, change in ((1, {"method": "volumeSnapshot"}),
+                                  (3, {"pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io", "parameters": {"a": "b"}}})):
+                final["backup_lists"]["backups.postgresql.cnpg.io"]["items"][index]["spec"].update(change)
+                final["backup_lists"]["backups.postgresql.cnpg.io"]["items"][index]["status"] = {"phase": "completed"}
+                result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(final["created"][-1]["spec"]["cluster"]["name"], "keycloak-db")
+            self.assertEqual(len(final["created"]), 5)
 
     def test_an_active_certificate_closes_the_site_before_the_cluster_stage(self):
         for active in (True, False):

@@ -8,6 +8,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext, redirect_stdout
 import base64
+import datetime
 import fcntl
 import hashlib
 import ipaddress
@@ -2949,15 +2950,28 @@ class Setup:
         print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
     def require_reviewed_databases(self, kubeconfig):
-        """The live databases are those of the activation record."""
+        """The live databases are those of the activation record, and with bounded recovery they have a recent base backup."""
         proof, _ = self.e.evidence("data_authority_proof")
-        found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
-                                       "/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters"))["items"]
+
+        def items(kind):
+            found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
+                                           f"/apis/postgresql.cnpg.io/v1/namespaces/trove/{kind.lower()}s"))
+            meta = found.get("metadata") or {}
+            require(found.get("kind") == f"{kind}List" and not meta.get("continue") and not meta.get("remainingItemCount"),
+                    f"Expected a complete {kind}List.")
+            return found["items"]
+
+        found, generation = items("Cluster"), self.e.data["site"].get("archive_generation")
         try:
             archive_generation.require_data_authority(
                 read_object(proof.read_bytes()), {key: self.e.data[key] for key in archive_generation.SITE},
-                self.e.data["site"].get("archive_generation"), self.e.activation_record["data_authority"]["mode"],
+                generation, self.e.activation_record["data_authority"]["mode"],
                 {cluster["metadata"]["name"]: cluster for cluster in found})
+            if self.e.data["recovery_policy"]["mode"] == "bounded":
+                backups, now = items("Backup"), datetime.datetime.now(datetime.timezone.utc)
+                for cluster in (cluster for cluster in found if cluster["metadata"]["name"] in archive_generation.DATABASES):
+                    if archive_generation.required_backup_state(self.e.activation_record, cluster, backups, generation, now) != "current":
+                        raise Running(f"The base backup of the database {cluster['metadata']['name']} runs. Repeat the command once it has ended.")
         except ValueError as error:
             raise Stop(str(error)) from None
 

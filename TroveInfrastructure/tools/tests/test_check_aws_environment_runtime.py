@@ -31,6 +31,10 @@ POD_UID = "12345678-1234-1234-1234-123456789bbb"
 VOLUME = b"Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme1n1 10218772 %d %d 3%% /var/lib/postgresql/data\n"
 
 
+# The primary of keycloak-db is its second instance. Its first instance answers with a full volume and failed archiving.
+PRIMARIES = {"trove-db": "trove-db-1", "keycloak-db": "keycloak-db-2"}
+
+
 def timestamp(age):
     return (datetime.datetime.now(datetime.timezone.utc) - age).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -509,6 +513,7 @@ class RuntimeTests(unittest.TestCase):
                 self.observe(stage, phase)
 
     def barman_fixture(self):
+        self.volumes["pod/keycloak-db-1"], self.archiving["pod/keycloak-db-1"] = VOLUME % (9000000, 1000000), b"f\n"
         bucket = f"trove-{self.e.name}-backups-example"
         self.fake.values.update(backup_bucket=bucket, artifact_bucket="artifacts")
         self.infrastructure_resources = [resource("aws_s3_bucket", "backups", {
@@ -529,7 +534,7 @@ class RuntimeTests(unittest.TestCase):
         for index, (cluster, uid) in enumerate(zip(clusters, (JOB_UID, POD_UID))):
             name = cluster["metadata"]["name"]
             cluster.update(kind="Cluster", apiVersion="postgresql.cnpg.io/v1", status={
-                "currentPrimary": f"{name}-1", "systemID": f"{index + 7}" * 19,
+                "currentPrimary": PRIMARIES[name], "systemID": f"{index + 7}" * 19,
                 "conditions": [{"type": "ContinuousArchiving", "status": "True"}]})
             cluster["metadata"]["uid"] = uid
             role = f"arn:aws:iam::{self.e.account}:role/trove-{self.e.name}-{name}-backup"
@@ -567,14 +572,14 @@ class RuntimeTests(unittest.TestCase):
         state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
                  "resources": self.infrastructure_resources}
         runtime.barman_evidence(self.operator, self.config, state)
-        self.assertEqual(set(self.archiving_queries), {("pod/trove-db-1", "trove"), ("pod/keycloak-db-1", "keycloak")})
+        self.assertEqual(set(self.archiving_queries), {("pod/trove-db-1", "trove"), ("pod/keycloak-db-2", "keycloak")})
         for cluster in clusters:
             name = cluster["metadata"]["name"]
             for change in ({"conditions": []}, {"conditions": [{"type": "ContinuousArchiving", "status": "False"}]}):
                 with patch.dict(cluster["status"], change), self.assertRaisesRegex(setup.Stop, f"{name} does not archive"):
                     runtime.barman_evidence(self.operator, self.config, state)
             for answer in (b"f\n", b"\n"):
-                with patch.dict(self.archiving, {f"pod/{name}-1": answer}), self.assertRaisesRegex(setup.Stop, f"{name} does not archive"):
+                with patch.dict(self.archiving, {f"pod/{PRIMARIES[name]}": answer}), self.assertRaisesRegex(setup.Stop, f"{name} does not archive"):
                     runtime.barman_evidence(self.operator, self.config, state)
             with patch.dict(cluster["status"], currentPrimary=None), self.assertRaisesRegex(setup.Stop, "no known primary"):
                 runtime.barman_evidence(self.operator, self.config, state)
@@ -587,7 +592,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(self.e.activation_record)
         with patch.dict(self.objects, backups=[]):
             runtime.barman_evidence(self.operator, self.config, state)
-            self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-1", "pod/trove-db-1"])
+            self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-2", "pod/trove-db-1"])
             with patch.object(self.e, "activation_record", {"data_authority": {"mode": "fresh-empty"}}), \
                     self.assertRaisesRegex(setup.Stop, "no base backup from the last 26 hours"):
                 runtime.barman_evidence(self.operator, self.config, state)
@@ -607,7 +612,7 @@ class RuntimeTests(unittest.TestCase):
             return value
 
         observe()
-        self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-1", "pod/trove-db-1"])
+        self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-2", "pod/trove-db-1"])
         hours = datetime.timedelta(hours=1)
         minutes = datetime.timedelta(minutes=1)
         for name in ("trove-db", "keycloak-db"):
@@ -617,10 +622,16 @@ class RuntimeTests(unittest.TestCase):
             future["status"]["stoppedAt"] = timestamp(-hours)
             reversed_times = backup(f"{name}-reversed", name, hours)
             reversed_times["status"]["stoppedAt"] = timestamp(2 * hours)
+            tied_failed, tied_done = backup(f"{name}-tied-failed", name, hours, "failed"), backup(f"{name}-tied-done", name, hours)
+            tied_done["metadata"]["creationTimestamp"] = tied_failed["metadata"]["creationTimestamp"]
             cases = [
+                # Backups created at the same time have no order, so a failure among them counts in either list order.
+                ([tied_done, tied_failed], setup.Stop, f"{name}-tied-failed, failed"),
+                ([tied_failed, tied_done], setup.Stop, f"{name}-tied-failed, failed"),
                 # A recent backup with another method or plugin, or of another generation, does not count.
-                ([stale, backup(f"{name}-snapshot", name, hours, method="volumeSnapshot", pluginConfiguration=None)],
+                ([stale, backup(f"{name}-snapshot", name, hours, method="volumeSnapshot")],
                  setup.Stop, f"{name} has no base backup from the last 26 hours"),
+                ([stale, backup(f"{name}-unnamed", name, hours, pluginConfiguration=None)], setup.Stop, f"{name} has no base backup"),
                 ([stale, backup(f"{name}-other", name, hours, pluginConfiguration={"name": "other.example.org"})],
                  setup.Stop, f"{name} has no base backup"),
                 ([stale, backup(f"{name}-options", name, hours, pluginConfiguration={
@@ -669,18 +680,31 @@ class RuntimeTests(unittest.TestCase):
                                                              labelled(backup(f"{name}-reset", name, 3 * hours)),
                                                              backup(f"{name}-daily", name, 2 * hours)]):
                 observe()
+            # A database of a reset or restore needs the base backup that was started under the generation. One with another
+            # method does not mark where the generation begins.
+            with patch.dict(self.e.activation_record["data_authority"], mode="retained-restored"):
+                others = [labelled(deepcopy(value)) for value in backups]
+                snapshot = labelled(backup(f"{name}-reset", name, 3 * hours, method="volumeSnapshot"))
+                for own in ([backup(f"{name}-daily", name, 2 * hours)], [snapshot, backup(f"{name}-daily", name, 2 * hours)]):
+                    with self.subTest(database=name, retained=[value["metadata"]["name"] for value in own]), \
+                            patch.dict(self.objects, backups=others + own), \
+                            self.assertRaisesRegex(setup.Stop, f"{name} has no base backup that the reset or restore started"):
+                        observe()
+                with patch.dict(self.objects, backups=others + [labelled(backup(f"{name}-reset", name, 3 * hours)),
+                                                                 backup(f"{name}-daily", name, 2 * hours)]):
+                    observe()
             slightly_ahead = backup(f"{name}-ahead", name, minutes)
             slightly_ahead["status"]["stoppedAt"] = timestamp(-2 * minutes)
             with patch.dict(self.objects, backups=backups + [slightly_ahead]):
                 observe()
             for used, available in ((8000000, 2000000), (10000000, 0)):
-                with self.subTest(database=name, used=used), patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (used, available)}), \
+                with self.subTest(database=name, used=used), patch.dict(self.volumes, {f"pod/{PRIMARIES[name]}": VOLUME % (used, available)}), \
                         self.assertRaisesRegex(setup.Stop, f"volume of the database {name} is (80|100) percent full"):
                     observe()
             for answer in (b"", b"df: /var/lib/postgresql/data: No such file or directory\n", VOLUME % (0, 0)):
-                with patch.dict(self.volumes, {f"pod/{name}-1": answer}), self.assertRaisesRegex(setup.Stop, "reports no usage"):
+                with patch.dict(self.volumes, {f"pod/{PRIMARIES[name]}": answer}), self.assertRaisesRegex(setup.Stop, "reports no usage"):
                     observe()
-            with patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (7900000, 2100000)}):
+            with patch.dict(self.volumes, {f"pod/{PRIMARIES[name]}": VOLUME % (7900000, 2100000)}):
                 observe()
 
     def test_an_unreconciled_application_names_its_degraded_resources(self):
@@ -1644,6 +1668,9 @@ class RuntimeTests(unittest.TestCase):
         self.e.evidence_files["activation"] = self.e.evidence_files["custody_proof"]
         self.authorize("retained-restored")
         self.site["archive_generation"] = generation
+        # The restore started these base backups under the generation.
+        for value in self.objects["backups"]:
+            value["metadata"]["labels"] = {"troveplatform.org/archive-generation": generation}
         evidence = self.observe("deployment", "verify")["evidence"]
         self.assertEqual(evidence["consumer_gate"], "ready")
         self.assertRegex(evidence["barman_sha256"], "^[a-f0-9]{64}$")
@@ -2757,6 +2784,16 @@ class CompletionTests(unittest.TestCase):
                 self.assertRegex(self.repeat(record)[1], "changed since the approval; plan again")
         with patch.dict(self.fixture.objects["clusters"][0]["status"], systemID="9" * 19):
             self.assertRegex(self.repeat(record)[1], "is not the database")
+        # The public stage opens only with recent base backups, also when it finishes an interrupted apply.
+        hours = datetime.timedelta(hours=1)
+        others = [value for value in self.fixture.objects["backups"] if value["spec"]["cluster"]["name"] != "trove-db"]
+        for own, message in (([backup("trove-db-earlier", "trove-db", 3 * hours), backup("trove-db-now", "trove-db", hours, "failed")],
+                              "trove-db, trove-db-now, failed"),
+                             ([backup("trove-db-old", "trove-db", 50 * hours)], "trove-db has no base backup from the last 26 hours"),
+                             ([backup("trove-db-old", "trove-db", 50 * hours), backup("trove-db-now", "trove-db", hours, "running")],
+                              "base backup of the database trove-db runs")):
+            with self.subTest(backups=[value["metadata"]["name"] for value in own]), patch.dict(self.fixture.objects, backups=others + own):
+                self.assertRegex(self.repeat(record)[1], message)
         for extra in (fixtures.change(["update"], "helm_release.argocd"), {"address": "terraform_data.site_values", "change": {
                 "actions": ["no-op"], "before": {"input": {"public_access": "false"}}, "after": {"input": {"public_access": "true"}}}}):
             self.fake.current_plan["resource_changes"].append(extra)

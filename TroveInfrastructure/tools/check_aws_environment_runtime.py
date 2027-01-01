@@ -287,16 +287,6 @@ def archive_generation_binding(e, outputs):
     return generation
 
 
-def base_backup(e, cluster, backups, generation, now):
-    """The state of the base backups of a database of an activated site, as archive_generation.backup_state returns it.
-
-    A first setup, a reset or a rebuild reaches the internal state before the first base backup of the generation can have
-    ended, and `recover_aws_environment.py verify` waits for it after a reset or restore. The closed and internal states
-    therefore return None.
-    """
-    return None if e.activation_record is None else setup.archive_generation.backup_state(cluster, backups, generation, now)
-
-
 def barman_evidence(operator, path, infrastructure):
     """Observe the protected archive through the scoped, typed Kubernetes reader."""
     e = operator.e
@@ -349,7 +339,7 @@ def barman_evidence(operator, path, infrastructure):
                 setup.archive_generation.require_volume_space(cluster, operator.c.run(
                     "kubectl", "--kubeconfig", str(path), *setup.archive_generation.exec_arguments(
                         cluster, *setup.archive_generation.VOLUME_COMMAND)).decode())
-                backup = base_backup(e, cluster, backups.values(), generation, now)
+                backup = setup.archive_generation.required_backup_state(e.activation_record, cluster, backups.values(), generation, now)
             except ValueError as error:
                 raise setup.Stop(str(error)) from None
             if backup == "running":
