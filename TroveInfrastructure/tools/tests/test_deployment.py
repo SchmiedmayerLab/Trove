@@ -1072,6 +1072,23 @@ class DeploymentContractTests(unittest.TestCase):
         # Each Job starts one copy, as Kubernetes defaults both fields.
         self.assertTrue(all(type(value) is int and value == 1 for value in (
             job["jobTemplate"]["spec"].get("parallelism", 1), job["jobTemplate"]["spec"].get("completions", 1))))
+        # Kubernetes' own Job controller runs the Jobs. Trove installs no other, so a Job that names one would never start.
+        self.assertEqual(job["jobTemplate"]["spec"].get("managedBy", "kubernetes.io/job-controller"), "kubernetes.io/job-controller")
+
+    def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
+        infrastructure = self.rendered["infrastructure", "aws"]
+        self.assertNotIn("managedBy", named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"])
+        for change, accepted in (({"managedBy": "kubernetes.io/job-controller"}, True),
+                                 ({"managedBy": "example.org/uninstalled-controller"}, False),
+                                 ({"parallelism": 0}, False), ({"completions": 0}, False)):
+            with self.subTest(change=change):
+                documents = copy.deepcopy(infrastructure)
+                named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"].update(change)
+                if accepted:
+                    self.assert_backup_schedules(documents)
+                else:
+                    with self.assertRaises(AssertionError):
+                        self.assert_backup_schedules(documents)
 
     def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
         """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
