@@ -60,6 +60,9 @@ extension TroveUITests {
         // The saved settings load separately from the setup state. The example account has none on this device.
         XCTAssertTrue(app.staticTexts["No saved collection settings on this device."].waitForExistence(timeout: 60))
         try capture("04-Health-Data", in: directory)
+        // The example stack offers no wearable service, so the section appears only after a failed refresh.
+        // Once shown it stays, so checking after the capture covers the captured image.
+        XCTAssertFalse(app.staticTexts["Wearable Services"].exists, "The wearable connections could not be loaded.")
     }
 
     /// A form creates its rows while scrolling, so a short display does not have all of them at first.
