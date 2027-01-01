@@ -65,7 +65,7 @@ jobs:
           fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
-  # Uses no secret and no environment.
+  # Uses no secret and no environment. It is a separate signal: the signing jobs do not wait for it and archive on their own.
   dry-run:
     name: Dry Run
     if: github.event_name == 'push' || inputs.operation == 'dry-run'

@@ -209,6 +209,15 @@ class DistributionWorkflowTests(unittest.TestCase):
         lane = re.search(r"^  lane :dry_run do \|options\|\n.*?^  end\n", fastfile, re.MULTILINE | re.DOTALL)
         assert lane is not None
         self.assertEqual(lane.group(0), expected)
+        # Every lane runs the shared hook first, so it is reviewed here too, and no other hook may exist.
+        hook = re.search(r"^  before_all do\n.*?^  end\n", fastfile, re.MULTILINE | re.DOTALL)
+        assert hook is not None
+        self.assertEqual(hook.group(0), """  before_all do
+    ENV["FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT"] = "120"
+    ENV["FASTLANE_XCODEBUILD_SETTINGS_RETRIES"] = "4"
+  end
+""")
+        self.assertEqual(re.findall(r"^\s*(before_all|after_all|before_each|after_each|error)\b", fastfile, re.MULTILINE), ["before_all"])
 
     def gate_step(self) -> dict:
         return next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "checks")
@@ -344,7 +353,9 @@ class DistributionWorkflowTests(unittest.TestCase):
                                  input="".join(f"{hostname}\n" for hostname, _ in cases), check=True).stdout.splitlines()
         self.assertEqual(results, [f'returned "{hostname}"' if valid else "refused" for hostname, valid in cases])
         # The approved values reach the signed jobs only through the step output, which must repeat them unchanged.
-        groups = (("Internal Testers", True), ("Internal;Testers", False), ("", False))
+        self.assertEqual(step["env"], {"HOSTNAME_VALUE": "${{ vars.TROVE_APP_HOSTNAME }}", "GROUP_VALUE": "${{ vars.TESTFLIGHT_GROUP }}",
+                                       "OPERATION": "${{ needs.plan.outputs.release }}"})
+        groups = (("Internal Testers", True), ("Beta-Group 2", True), ("QA", True), ("Internal;Testers", False), ("-Beta", False), ("", False))
         for (hostname, valid_hostname), (group, valid_group) in [*((case, groups[0]) for case in cases), *((cases[0], group) for group in groups[1:])]:
             with self.subTest(hostname=hostname, group=group), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "output"
