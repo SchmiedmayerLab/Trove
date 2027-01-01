@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 import urllib.parse
 
@@ -1716,88 +1715,6 @@ class DeploymentContractTests(unittest.TestCase):
                          SITE_VALUES["load_balancer_allocations"])
         controller = named(applications, "Application", "aws-load-balancer-controller")["spec"]["source"]["helm"]
         self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
-
-    def test_aws_retirement_stops_at_the_first_failure_and_deletes_only_its_inventory(self):
-        """Run the two documented retirement blocks against stand-ins for kubectl, aws and output."""
-        section = (ROOT / "AWS.md").read_text().split("\n### Approved Environment Retirement\n", 1)[1].split("\n### ", 1)[0]
-        inventory, deletion = re.findall(r"(?ms)^```bash\n(.*?)^```", section)[:2]
-        self.assertTrue(inventory.startswith('RETIRE="$OPERATOR_DIR/retirement"\n'))
-        self.assertTrue(deletion.startswith("( set -euo pipefail\n"))
-        stand_ins = textwrap.dedent("""\
-            kubectl() {
-              echo "kubectl $*" >> "$LOG"
-              if [ -n "$FAIL" ] && [[ "kubectl $*" == *"$FAIL"* ]]; then return 1; fi
-              case "$*" in
-                "get cluster.postgresql.cnpg.io"*) printf '%s\\n' $CLUSTERS ;;
-                "get persistentvolumeclaim"*) printf '%s\\n' "trove-db-1 pv-1" "keycloak-db-1 pv-2" $CLAIMS ;;
-                "get persistentvolume pv-1"*) echo "pv-1 trove-db-1 vol-1 $POLICY" ;;
-                "get persistentvolume pv-2"*) echo "pv-2 keycloak-db-1 vol-2 Retain" ;;
-                "get deployment,cronjob,job"*) printf '%s\\n' deployment.apps/trove-server cronjob.batch/trove-artifact-backup ;;
-              esac
-            }
-            aws() {
-              echo "aws $*" >> "$LOG"
-              if [ -n "$FAIL" ] && [[ "aws $*" == *"$FAIL"* ]]; then return 1; fi
-              case "$*" in *describe-volumes*vol-2*) echo "$STATE" ;; *describe-volumes*) echo available ;; esac
-            }
-            output() { case "$2" in region) echo us-west-2 ;; artifact_bucket) echo trove-dev-artifacts ;; esac; }
-            """)
-        both = "cluster.postgresql.cnpg.io/keycloak-db cluster.postgresql.cnpg.io/trove-db"
-
-        def run(block, **changes):
-            with tempfile.TemporaryDirectory() as directory:
-                log = Path(directory) / "log"
-                log.touch()
-                environment = {"PATH": os.environ["PATH"], "LOG": str(log), "OPERATOR_DIR": directory, "RETIRE": f"{directory}/retirement",
-                               "CERTIFICATE_NAME": "trove-main-tls-cert", "FAIL": "", "CLUSTERS": both, "CLAIMS": "",
-                               "POLICY": "Retain", "STATE": "available"} | changes
-                if block is deletion:
-                    subprocess.run(["bash", "-c", stand_ins + inventory], env=environment | {"FAIL": "", "CLAIMS": "", "CLUSTERS": both},
-                                   check=True, capture_output=True)
-                    log.write_text("")
-                result = subprocess.run(["bash", "-c", stand_ins + block], env=environment, capture_output=True, text=True)
-                return result, log.read_text().splitlines()
-
-        result, calls = run(inventory)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse([call for call in calls if " delete" in call or call.startswith("aws")])
-        for change, message in (({"CLUSTERS": both + " cluster.postgresql.cnpg.io/restore-check"}, "other databases"),
-                                ({"POLICY": "Delete"}, "pv-1 of trove-db-1 is not retained"),
-                                ({"FAIL": "get deployment"}, "")):
-            with self.subTest(change=change):
-                result, _ = run(inventory, **change)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-
-        result, calls = run(deletion)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        deletions = [call for call in calls if " delete" in call or " rm " in call]
-        self.assertEqual(deletions, [
-            "kubectl delete certificate -n trove trove-main-tls-cert --ignore-not-found --timeout 5m",
-            "kubectl delete service -n trove traefik --ignore-not-found --timeout 5m",
-            "kubectl delete -n trove cronjob.batch/trove-artifact-backup --ignore-not-found --timeout 5m",
-            "kubectl delete -n trove deployment.apps/trove-server --ignore-not-found --timeout 5m",
-            "kubectl delete cluster.postgresql.cnpg.io -n trove trove-db keycloak-db --ignore-not-found --timeout 10m",
-            "kubectl delete pod -n trove -l cnpg.io/cluster in (trove-db,keycloak-db) --ignore-not-found --timeout 10m",
-            "kubectl delete persistentvolumeclaim -n trove keycloak-db-1 --ignore-not-found --timeout 2m",
-            "kubectl delete persistentvolumeclaim -n trove trove-db-1 --ignore-not-found --timeout 2m",
-            "aws ec2 delete-volume --region us-west-2 --volume-id vol-2",
-            "aws ec2 delete-volume --region us-west-2 --volume-id vol-1",
-            "aws s3 rm s3://trove-dev-artifacts --recursive"])
-        # Every failure ends the block before the next deletion, and nothing is deleted outside the inventory.
-        for index, call in enumerate(deletions):
-            with self.subTest(failing=call):
-                result, calls = run(deletion, FAIL=call)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual([item for item in calls if " delete" in item or " rm " in item], deletions[:index + 1])
-        for change, message in (({"CLUSTERS": both + " cluster.postgresql.cnpg.io/restore-check"}, "restore-check"),
-                                ({"CLAIMS": "restore-check-1 pv-9"}, "restore-check-1"),
-                                ({"STATE": "in-use"}, "vol-2 of keycloak-db-1 is in-use")):
-            with self.subTest(change=change):
-                result, calls = run(deletion, **change)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertFalse([item for item in calls if "delete-volume" in item or " rm " in item])
 
     def test_aws_recovery_modes_keep_the_same_sizing_and_nonbackup_resources(self):
         backup_resources = {
