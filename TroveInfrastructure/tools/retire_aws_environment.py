@@ -5,7 +5,8 @@
 """Delete the data of a retired AWS environment that lives in its cluster, after approval of its inventory.
 
 AWS.md describes the procedure under Approved Environment Retirement. It is
-only for permanent retirement. Run it after the approved cluster teardown has
+only for permanent retirement and for the dev removal after a database was
+replaced during a reset or restore. Run it after the approved cluster teardown has
 removed Argo CD and the applied infrastructure fences the runtime access, with
 the provisioning role from aws/account:
 
@@ -243,6 +244,10 @@ def inventory(environment: str) -> dict:
             raise RuntimeError(f"The volume {name} is bound to another incarnation of the claim {volume['claim']}.")
         volume_state(volume)
     for name, claim in record["claims"].items():
+        # A claim that no volume names or claims, such as one of a database that never started, holds no data. It is deleted by
+        # its UID, and a binding after the inventory changes it, which stops the deletion.
+        if claim["volume"] is None and not any(volume["claim_uid"] == claim["uid"] for volume in record["volumes"].values()):
+            continue
         if (record["volumes"].get(claim["volume"]) or {}).get("claim_uid") != claim["uid"]:
             raise RuntimeError(f"The claim {name} is not bound to a volume.")
     return record

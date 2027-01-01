@@ -302,6 +302,29 @@ class RetirementTests(unittest.TestCase):
                 self.assertIn(message, errors)
                 self.assertFalse((self.directory / change.__name__).exists())
 
+    def test_a_claim_without_a_volume_is_deleted_by_its_uid(self):
+        # A replacement trove-db that never started left a pending claim and no volume.
+        self.fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", "cluster-trove", None)
+        del self.fake.objects["persistentvolumes"]["pv-trove"], self.fake.ebs["vol-0a1"]
+        state = copy.deepcopy((self.fake.objects, self.fake.ebs))
+        record = self.inventory()
+        self.assertEqual(json.loads(record.read_text())["claims"]["trove-db-1"], {"uid": "claim-pending", "owner": "cluster-trove", "volume": None})
+
+        # A volume that binds the claim after the inventory stops the deletion before anything is deleted.
+        def bound(fake):
+            fake.objects["persistentvolumeclaims"]["trove-db-1"]["spec"]["volumeName"] = "pv-new"
+            fake.objects["persistentvolumes"]["pv-new"] = volume("pv-new", "pv-9", "trove-db-1", "claim-pending", "vol-0c3")
+
+        bound(self.fake)
+        code, _, errors = self.delete(record)
+        self.assertEqual(code, 1)
+        self.assertIn("claim trove-db-1", errors)
+        self.assertEqual(self.fake.deletions(), [])
+        self.fake.objects, self.fake.ebs = copy.deepcopy(state)
+        code, _, errors = self.delete(record)
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.fake.deletions(), [entry for entry in FULL if entry != "ec2 delete-volume --volume-id vol-0a1"])
+
     def test_every_failed_lookup_stops_the_inventory(self):
         for lookup in ("get deployments.apps", "get persistentvolumeclaims", "get persistentvolumes", "get clusters",
                        "get certificates", "get services", "describe-volumes --volume-ids vol-0b2"):
