@@ -11,6 +11,10 @@ import re
 # The PostgreSQL database that each Cluster holds.
 DATABASES = {"trove-db": "trove", "keycloak-db": "keycloak"}
 GENERATION_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# The plugin that archives the WAL and takes the base backups, and the label of the base backups that the reset and the
+# restore start under a new generation.
+PLUGIN = "barman-cloud.cloudnative-pg.io"
+GENERATION_LABEL = "troveplatform.org/archive-generation"
 TRANSITION_REQUIRED = "Apply the descriptor's archive generation to the infrastructure before the cluster configuration."
 
 
@@ -27,7 +31,7 @@ def plugins(generation, database):
     parameters = {"barmanObjectName": "trove-backup"}
     if generation is not None:
         parameters["serverName"] = name
-    return [{"name": "barman-cloud.cloudnative-pg.io", "enabled": True, "isWALArchiver": True, "parameters": parameters}]
+    return [{"name": PLUGIN, "enabled": True, "isWALArchiver": True, "parameters": parameters}]
 
 
 def validate(generation, policy):
@@ -115,36 +119,49 @@ def require_volume_space(cluster, answer):
 
 # The daily base backup with two hours for it to finish.
 BACKUP_AGE_LIMIT = datetime.timedelta(hours=26)
+# How far the clocks of the operator and of the cluster may differ.
+CLOCK_SKEW = datetime.timedelta(minutes=5)
 # The phases of a Backup that has not ended yet. Every phase but these and `completed` counts as a failure.
 UNFINISHED_BACKUP_PHASES = (None, "pending", "started", "running", "finalizing")
 
 
-def backup_state(cluster, backups, now):
+def backup_state(cluster, backups, generation, now):
     """`current` when the cluster has a base backup that ended within BACKUP_AGE_LIMIT and its newest backup did not fail,
-    `running` when it has no recent one but a backup started within BACKUP_AGE_LIMIT runs. Raises otherwise."""
-    def instant(value):
-        if type(value) is not str:
-            raise ValueError(f"The database {name} has a backup without a valid time.")
-        parsed = datetime.datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            raise ValueError(f"The database {name} has a backup without a valid time.")
+    `running` when it has no recent one but a backup started within BACKUP_AGE_LIMIT runs. Raises otherwise.
+
+    Only Barman plugin backups of this cluster and archive generation count: those created after the cluster and, once the
+    reset or the restore started one under the generation, after it. A backup with another method does not reach the archive.
+    """
+    def instant(value, backup=None):
+        parsed = datetime.datetime.fromisoformat(value) if type(value) is str else None
+        if parsed is None or parsed.tzinfo is None or parsed > now + CLOCK_SKEW:
+            what = f"base backup {backup['metadata']['name']} of the database {name}" if backup else f"database {name}"
+            raise ValueError(f"The {what} reports no valid time or one in the future.")
         return parsed
 
     name = cluster["metadata"]["name"]
     created = instant(cluster["metadata"].get("creationTimestamp"))
     limit = f"{BACKUP_AGE_LIMIT.total_seconds() / 3600:.0f} hours"
-    # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count.
-    own = sorted(((instant(backup["metadata"].get("creationTimestamp")), backup) for backup in backups
-                  if backup.get("spec", {}).get("cluster", {}).get("name") == name),
+    own = sorted(((instant(backup["metadata"].get("creationTimestamp"), backup), backup) for backup in backups
+                  if backup.get("spec", {}).get("cluster", {}).get("name") == name and
+                  backup["spec"].get("method") == "plugin" and backup["spec"].get("pluginConfiguration") == {"name": PLUGIN} and
+                  (backup["metadata"].get("labels") or {}).get(GENERATION_LABEL) in (None, generation)),
                  key=lambda entry: entry[0])
-    own = [(started, backup) for started, backup in own if started >= created]
+    # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count. A kept cluster
+    # wrote the earlier ones to the archive of its earlier generation.
+    labelled = [started for started, backup in own if (backup["metadata"].get("labels") or {}).get(GENERATION_LABEL)]
+    own = [(started, backup) for started, backup in own if started >= max([created, *labelled[:1]])]
     if own:
         started, newest = own[-1]
         phase = newest.get("status", {}).get("phase")
         if phase != "completed" and phase not in UNFINISHED_BACKUP_PHASES:
             raise ValueError(f"The last base backup of the database {name}, {newest['metadata']['name']}, failed.")
-    ended = [instant(backup["status"]["stoppedAt"]) for _, backup in own
-             if backup.get("status", {}).get("phase") == "completed" and backup["status"].get("stoppedAt")]
+    ended = []
+    for started_at, backup in own:
+        if backup.get("status", {}).get("phase") == "completed" and backup["status"].get("stoppedAt"):
+            ended.append(instant(backup["status"]["stoppedAt"], backup))
+            if ended[-1] < started_at - CLOCK_SKEW:
+                raise ValueError(f"The base backup {backup['metadata']['name']} of the database {name} ended before it was created.")
     if ended and now - max(ended) <= BACKUP_AGE_LIMIT:
         return "current"
     if own and phase in UNFINISHED_BACKUP_PHASES:

@@ -35,9 +35,10 @@ def timestamp(age):
     return (datetime.datetime.now(datetime.timezone.utc) - age).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def backup(name, cluster, age, phase="completed"):
+def backup(name, cluster, age, phase="completed", **spec):
     status = {"phase": phase} | ({"stoppedAt": timestamp(age - datetime.timedelta(minutes=5))} if phase == "completed" else {})
-    value = item(name, kind="Backup", apiVersion="postgresql.cnpg.io/v1", spec={"cluster": {"name": cluster}}, status=status)
+    spec = {"cluster": {"name": cluster}, "method": "plugin", "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"}} | spec
+    value = item(name, kind="Backup", apiVersion="postgresql.cnpg.io/v1", spec=spec, status=status)
     digest = hashlib.sha256(name.encode()).hexdigest()
     value["metadata"].update(uid=f"{digest[:8]}-{digest[8:12]}-4{digest[13:16]}-8{digest[17:20]}-{digest[20:32]}",
                              creationTimestamp=timestamp(age))
@@ -99,7 +100,7 @@ class RuntimeTests(unittest.TestCase):
     directory = Path("/runtime-fixture")
 
     def setUp(self):
-        self.files, self.archiving, self.archiving_queries, self.volumes = {}, {}, [], {}
+        self.files, self.archiving, self.archiving_queries, self.volumes, self.volume_commands = {}, {}, [], {}, []
         self.logs, self.patches = {}, []
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
@@ -228,9 +229,10 @@ class RuntimeTests(unittest.TestCase):
             return setup.encode(result)
         if args[0] == "kubectl" and args[3] == "exec":
             self.assertEqual(args[1:3], ("--kubeconfig", str(self.config)))
-            command = setup.archive_generation.VOLUME_COMMAND
-            if args[-len(command):] == command:
-                self.assertEqual(args[3:], ("exec", "--namespace", "trove", args[6], "-c", "postgres", "--", *command))
+            # CloudNativePG mounts the data volume, which holds PGDATA and the WAL, here in the postgres container.
+            if args[-4:] == ("df", "-P", "-k", "/var/lib/postgresql/data"):
+                self.assertEqual(args[3:10], ("exec", "--namespace", "trove", args[6], "-c", "postgres", "--"))
+                self.volume_commands.append(args[6])
                 return self.volumes.get(args[6], VOLUME % (300000, 9700000))
             self.assertEqual(args[-1], setup.archive_generation.ARCHIVING_QUERY)
             self.archiving_queries.append((args[6], args[-3]))
@@ -577,19 +579,61 @@ class RuntimeTests(unittest.TestCase):
             with patch.dict(cluster["status"], currentPrimary=None), self.assertRaisesRegex(setup.Stop, "no known primary"):
                 runtime.barman_evidence(self.operator, self.config, state)
 
+    def test_barman_requires_a_recent_base_backup_only_of_an_activated_site(self):
+        self.barman_fixture()
+        state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
+                 "resources": self.infrastructure_resources}
+        # The internal state of a first setup, a reset or a rebuild, before the first base backup of the new databases.
+        self.assertIsNone(self.e.activation_record)
+        with patch.dict(self.objects, backups=[]):
+            runtime.barman_evidence(self.operator, self.config, state)
+            self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-1", "pod/trove-db-1"])
+            with patch.object(self.e, "activation_record", {"data_authority": {"mode": "fresh-empty"}}), \
+                    self.assertRaisesRegex(setup.Stop, "no base backup from the last 26 hours"):
+                runtime.barman_evidence(self.operator, self.config, state)
+
     def test_barman_requires_a_recent_base_backup_and_free_volume_space(self):
         self.barman_fixture()
         state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
                  "resources": self.infrastructure_resources}
+        self.e.activation_record = {"data_authority": {"mode": "fresh-empty"}}
+        generation = self.e.data["site"]["archive_generation"]
 
         def observe():
             return runtime.barman_evidence(self.operator, self.config, state)
 
+        def labelled(value, generation=generation):
+            value["metadata"]["labels"] = {"troveplatform.org/archive-generation": generation}
+            return value
+
         observe()
+        self.assertEqual(sorted(set(self.volume_commands)), ["pod/keycloak-db-1", "pod/trove-db-1"])
         hours = datetime.timedelta(hours=1)
+        minutes = datetime.timedelta(minutes=1)
         for name in ("trove-db", "keycloak-db"):
             backups = [value for value in self.objects["backups"] if value["spec"]["cluster"]["name"] != name]
+            stale = backup(f"{name}-old", name, 50 * hours)
+            future = backup(f"{name}-future", name, hours)
+            future["status"]["stoppedAt"] = timestamp(-hours)
+            reversed_times = backup(f"{name}-reversed", name, hours)
+            reversed_times["status"]["stoppedAt"] = timestamp(2 * hours)
             cases = [
+                # A recent backup with another method or plugin, or of another generation, does not count.
+                ([stale, backup(f"{name}-snapshot", name, hours, method="volumeSnapshot", pluginConfiguration=None)],
+                 setup.Stop, f"{name} has no base backup from the last 26 hours"),
+                ([stale, backup(f"{name}-other", name, hours, pluginConfiguration={"name": "other.example.org"})],
+                 setup.Stop, f"{name} has no base backup"),
+                ([stale, backup(f"{name}-options", name, hours, pluginConfiguration={
+                    "name": "barman-cloud.cloudnative-pg.io", "parameters": {"barmanObjectName": "other"}})], setup.Stop, "no base backup"),
+                ([stale, labelled(backup(f"{name}-earlier", name, hours), "30000000-0000-4000-8000-000000000003")],
+                 setup.Stop, f"{name} has no base backup"),
+                # A kept database wrote its backups before the first one of the reset or restore to the earlier archive.
+                ([backup(f"{name}-kept", name, 2 * hours), labelled(backup(f"{name}-reset", name, hours, "running"))],
+                 setup.Running, f"running base backup of the database {name}"),
+                # A time in the future or an end before the creation is refused.
+                ([stale, future], setup.Stop, f"base backup {name}-future of the database {name} reports no valid time"),
+                ([stale, labelled(backup(f"{name}-ahead", name, -10 * minutes, "running"))], setup.Stop, "no valid time"),
+                ([stale, reversed_times], setup.Stop, f"{name}-reversed of the database {name} ended before it was created"),
                 # The scheduled backups stopped two days ago.
                 ([backup(f"{name}-old", name, 50 * hours)], setup.Stop, f"{name} has no base backup from the last 26 hours"),
                 # The newest scheduled backup failed, also when an earlier one is recent.
@@ -604,7 +648,7 @@ class RuntimeTests(unittest.TestCase):
                 # A completed backup without an end time does not count.
                 ([backup(f"{name}-done", name, hours) | {"status": {"phase": "completed"}}], setup.Stop, "no base backup"),
                 # A new cluster waits for its first backup.
-                ([backup(f"{name}-first", name, hours, "running")], setup.Settling, f"running base backup of the database {name}"),
+                ([backup(f"{name}-first", name, hours, "running")], setup.Running, f"running base backup of the database {name}"),
             ]
             for own, error, message in cases:
                 with self.subTest(database=name, backups=[value["metadata"]["name"] for value in own]), \
@@ -618,6 +662,16 @@ class RuntimeTests(unittest.TestCase):
             # The day's backup is still running, and yesterday's is recent.
             with patch.dict(self.objects, backups=backups + [backup(f"{name}-done", name, 25 * hours),
                                                              backup(f"{name}-now", name, hours, "running")]):
+                observe()
+            # The completed first backup of the reset or restore, and a later scheduled one, count. A time within the
+            # clock difference is accepted.
+            with patch.dict(self.objects, backups=backups + [backup(f"{name}-kept", name, 30 * hours),
+                                                             labelled(backup(f"{name}-reset", name, 3 * hours)),
+                                                             backup(f"{name}-daily", name, 2 * hours)]):
+                observe()
+            slightly_ahead = backup(f"{name}-ahead", name, minutes)
+            slightly_ahead["status"]["stoppedAt"] = timestamp(-2 * minutes)
+            with patch.dict(self.objects, backups=backups + [slightly_ahead]):
                 observe()
             for used, available in ((8000000, 2000000), (10000000, 0)):
                 with self.subTest(database=name, used=used), patch.dict(self.volumes, {f"pod/{name}-1": VOLUME % (used, available)}), \
@@ -667,9 +721,15 @@ class RuntimeTests(unittest.TestCase):
             if args[-1].endswith("/serviceaccounts/trove-db"):
                 accounts["trove-db"]["metadata"]["uid"] = ISSUED_UID
             return result
-        with patch.object(self.commands.run, "side_effect", replaced), self.assertRaisesRegex(setup.Stop, "changed"):
-            observe()
+        # patch.object cannot restore the side effect of a Mock, which is no attribute of its own.
+        self.commands.run.side_effect = replaced
+        try:
+            with self.assertRaisesRegex(setup.Stop, "changed"):
+                observe()
+        finally:
+            self.commands.run.side_effect = original
         accounts["trove-db"]["metadata"]["uid"] = "00000000-0000-0000-0000-000000000000"
+        self.assertRegex(observe(), "^[a-f0-9]{64}$")
         for target, change in (
                 (store, {"kind": "Other"}), (store["metadata"], {"namespace": "other"}),
                 (store["metadata"], {"deletionTimestamp": "now"}), (store["metadata"], {"resourceVersion": ""}),
@@ -686,8 +746,10 @@ class RuntimeTests(unittest.TestCase):
         changed = deepcopy(store)
         changed["metadata"]["uid"] = ISSUED_UID
         observed = {c["metadata"]["name"]: c for c in clusters}
-        with patch.object(runtime, "inventory", side_effect=[{"trove-backup": store}, observed,
-                                                             {"trove-backup": changed}, observed]), self.assertRaises(setup.Stop):
+        backups = {value["metadata"]["name"]: value for value in self.objects["backups"]}
+        with patch.object(runtime, "inventory", side_effect=[{"trove-backup": store}, observed, backups,
+                                                             {"trove-backup": changed}, observed, backups]), \
+                self.assertRaisesRegex(setup.Stop, "Archive identity or configuration changed"):
             observe()
 
     def test_wrong_cluster_config_rejected_before_kubectl(self):
@@ -1939,6 +2001,22 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(clock.waits, [])
             finish()
 
+    def test_a_running_base_backup_is_awaited_before_and_after_an_apply(self):
+        self.ready_runtime()
+        hours = datetime.timedelta(hours=1)
+        for phase, limit in (("prepare", setup.PUBLISHER_LIMIT), ("verify", setup.SETTLE_LIMIT)):
+            running = backup("trove-db-now", "trove-db", hours, "running")
+            self.objects["backups"] = [value for value in self.objects["backups"] if value["spec"]["cluster"]["name"] != "trove-db"]
+            self.objects["backups"] += [backup("trove-db-earlier", "trove-db", 30 * hours), running]
+            clock, output, refusal = self.wait("cluster", lambda: running.update(status={
+                "phase": "completed", "stoppedAt": timestamp(datetime.timedelta())}), phase=phase)
+            self.assertEqual((refusal, len(clock.waits)), (None, 1))
+            self.assertIn("running base backup of the database trove-db", output)
+            running["status"] = {"phase": "running"}
+            clock, _, refusal = self.wait("cluster", phase=phase)
+            self.assertEqual(clock.now, limit)
+            self.assertIn("running base backup of the database trove-db", refusal)
+
     def test_a_refresh_of_the_root_is_no_change(self):
         self.staged()
         root = self.fake.root
@@ -2380,7 +2458,7 @@ class RuntimeTests(unittest.TestCase):
                  self.assertRaises(setup.Stop) as refusal:
                 self.operator.runtime_observation("cluster", self.config, phase="verify", first_use_job_uid=None)
             self.assertEqual(str(refusal.exception), shown or "python3 observer failed.")
-            self.assertIs(type(refusal.exception), {75: setup.Settling, 76: setup.Publishing}.get(code, setup.Stop))
+            self.assertIs(type(refusal.exception), {75: setup.Settling, 76: setup.Running}.get(code, setup.Stop))
         for tool, kind in (("kubectl", setup.Settling), ("python3", setup.CommandFailed), ("aws", setup.CommandFailed)):
             with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, b"", b"secret marker")), \
                  self.assertRaises(setup.Stop) as refusal:

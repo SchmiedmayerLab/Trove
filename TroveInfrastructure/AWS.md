@@ -1280,8 +1280,11 @@ A sync of `infrastructure` then stops after the wave of the Cluster, so `root-aw
 The cluster and deployment checks of the [runtime observer](tools/check_aws_environment_runtime.py) refuse, for each database:
 
 - a `ContinuousArchiving` condition that is not true, or a failure in `pg_stat_archiver` that is newer than the last success. The age of the last archived WAL is not checked, because a database without writes archives none;
-- a newest `Backup` that failed, or no base backup that completed in the last 26 hours. When the newest backup started within that time and still runs, they wait for it;
-- a data volume that is 80 percent full or more, as `df` reports it in the primary. The volume also holds the WAL.
+- a data volume that is 80 percent full or more, as `df` reports it in the primary. The volume also holds the WAL;
+- once the descriptor has `activation_evidence`, a newest `Backup` that failed, or no base backup that completed in the last 26 hours. When the newest backup started within that time and still runs, they wait for it, before an apply as well as after it.
+
+Only a `Backup` counts that names the Cluster and the Barman Cloud plugin without further parameters and was created after the Cluster. Once a reset or a restore started the first base backup of the current archive generation, only that backup and later ones count, because a kept Cluster wrote the earlier ones to the archive of its earlier generation. A time in the future, or an end before the creation, stops the check.
+The closed and internal states of a first setup, a reset and a rebuild come before the first base backup of the new databases has ended, so the base backups are checked only in the `cluster` stage with activation evidence and in the `deployment` stage. After a reset or a restore, `recover_aws_environment.py verify` waits for the first one.
 
 Check both clusters after every change to them:
 

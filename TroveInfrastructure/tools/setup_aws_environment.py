@@ -51,7 +51,7 @@ SETTLE_INTERVAL = 15
 # site takes about 75 commands and 32 registry requests, and a command took up to 2 s against the development environment.
 OBSERVATION_LIMIT = 420
 REQUEST_TIMEOUT = 30
-# A publisher Job takes until its deadline only after a renewal.
+# A publisher Job takes until its deadline only after a renewal. A running base backup has the same time to end.
 PUBLISHER_LIMIT = publisher.JOB_DEADLINE + 60
 # Seconds that the controllers have to stop before the registration of the certificate, and to run again after it.
 PAUSE_LIMIT = 300
@@ -129,9 +129,13 @@ class Conflict(Settling):
     """The API server refused a change, because the object changed after it was read."""
 
 
-class Publishing(Settling):
-    """The scheduled certificate publisher runs. This refusal is also observed again before an apply."""
+class Running(Settling):
+    """A job that ends by itself runs. This refusal is also observed again before an apply."""
     code = 76
+
+
+class Publishing(Running):
+    """The scheduled certificate publisher runs."""
 
 
 class CommandFailed(Stop):
@@ -1820,8 +1824,8 @@ class Setup:
     def observe_runtime(self, stage, kubeconfig, *, phase, first_use_job_uid):
         """Observe until the check passes, a refusal is final or the limit is reached.
 
-        After an apply every state that can still settle is observed again. Before one, only a running publisher is."""
-        waits, limit = (Settling, SETTLE_LIMIT) if phase == "verify" else (Publishing, PUBLISHER_LIMIT)
+        After an apply every state that can still settle is observed again. Before one, only a running publisher or base backup is."""
+        waits, limit = (Settling, SETTLE_LIMIT) if phase == "verify" else (Running, PUBLISHER_LIMIT)
         start, shown = self.clock.monotonic(), None
         while True:
             try:
@@ -1861,7 +1865,7 @@ class Setup:
         try:
             answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
         except CommandFailed as error:
-            kind = {kind.code: kind for kind in (Stop, Settling, Publishing)}.get(error.returncode, Stop)
+            kind = {kind.code: kind for kind in (Stop, Settling, Running)}.get(error.returncode, Stop)
             raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
         expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
                     "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
