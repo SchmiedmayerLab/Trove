@@ -240,9 +240,12 @@ def require_no_backup_workloads(schedules: bool = True, database_exists: bool = 
     if schedules and backup_items("scheduledbackups.postgresql.cnpg.io"):
         raise RuntimeError("--no-backups conflicts with deployed backup schedules")
     for backup in backup_items("backups.postgresql.cnpg.io"):
-        orphan = not database_exists and backup.get("spec", {}).get("cluster", {}).get("name") == CLUSTER
-        if (backup.get("status") or {}).get("phase") not in archive_generation.ENDED_BACKUP_PHASES and not orphan:
-            raise RuntimeError("Reset is blocked by an outstanding database backup.")
+        database = (backup.get("spec") or {}).get("cluster", {}).get("name")
+        phase = (backup.get("status") or {}).get("phase")
+        if phase not in archive_generation.ENDED_BACKUP_PHASES and (database_exists or database != CLUSTER):
+            raise RuntimeError(f"Reset is blocked by an outstanding database backup: {backup.get('metadata', {}).get('name')} of "
+                               f"{database} in phase {phase or 'none'}. AWS.md, Backups, describes how to end a Backup that "
+                               "stays in this phase.")
     for job in backup_items("jobs.batch"):
         metadata = job.get("metadata", {})
         template = job.get("spec", {}).get("template", {})
@@ -679,7 +682,8 @@ def start_backup(cluster: dict, generation: str) -> str:
         raise RuntimeError(str(error)) from None
     if len(own) < len(labelled):
         raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started. "
-                           "Start a new reset or restore with another archive generation.")
+                           "Continue under another archive generation: a reset with run_aws_procedure.py --restart, as AWS.md, Restarting a Reset, "
+                           "describes; a restore as AWS.md, Repeating a Refused Recovery, describes.")
     for item in own:
         if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]
