@@ -96,6 +96,9 @@ BACKUP_PLUGIN = archive_generation.PLUGIN
 OBJECT_STORE = "trove-backup"
 ARTIFACT_BACKUP = "trove-artifact-backup"
 GENERATION_LABEL = archive_generation.GENERATION_LABEL
+# The way forward when a database was replaced during a reset or a restore.
+REBUILD = ("Remove the runtime and build it again as AWS.md, Runtime Rebuild, describes, after a restore with the same source "
+           "generation.")
 # The root's policy in argocd-apps/aws/root-app.yaml, restored when an
 # interrupted reset already turned it off.
 ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
@@ -681,9 +684,8 @@ def start_backup(cluster: dict, generation: str) -> str:
     except ValueError as error:
         raise RuntimeError(str(error)) from None
     if len(own) < len(labelled):
-        raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started. "
-                           "Continue under another archive generation: a reset with run_aws_procedure.py --restart, as AWS.md, Restarting a Reset, "
-                           "describes; a restore as AWS.md, Repeating a Refused Recovery, describes.")
+        raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started, "
+                           f"so the generation cannot be completed. {REBUILD}")
     for item in own:
         if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]

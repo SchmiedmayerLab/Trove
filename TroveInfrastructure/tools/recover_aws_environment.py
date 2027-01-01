@@ -393,8 +393,10 @@ def repeated(context: Context, clusters: dict, selected: list[str], arguments) -
                 f"The new archive of {name} is not empty. Record another new generation and close again.")
     for name, entry in entries.items():
         live = clusters[name]
-        require(live["metadata"]["uid"] == entry["uid"] and archive_server(live) == names[name] and
-                origin(live) == entry["source"], f"The live {name} is not the database that the earlier generation restored.")
+        require(live["metadata"]["uid"] == entry["uid"], f"Another {name} replaced the one that the earlier generation restored. "
+                f"It cannot be recovered again in place. {reset.REBUILD}")
+        require(archive_server(live) == names[name] and origin(live) == entry["source"],
+                f"The live {name} is not the database that the earlier generation restored.")
         require_base_backup(context, entry["source"])
         targets.append({"database": name, "action": "repeat", "uid": entry["uid"], "archive_kept_but_not_used": names[name], "source": entry["source"]})
         # An interrupted reset starts Keycloak without leaving a record.
@@ -765,7 +767,7 @@ def restore(context: Context, arguments) -> None:
         entry = entries.get(name, {})
         if entry.get("phase") == "restored":
             require(live[name] is not None and live[name]["metadata"]["uid"] == entry["uid"],
-                    f"Another {name} replaced the restored one. Record another new generation and close again.")
+                    f"Another {name} replaced the restored one. It cannot be recovered again in place. {reset.REBUILD}")
             continue
         pending.append(name)
         if restored(live[name], name, context) and origin(live[name]) == sources[name] and not any(

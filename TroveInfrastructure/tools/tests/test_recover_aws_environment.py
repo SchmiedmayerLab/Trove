@@ -632,7 +632,7 @@ class RecoverTests(unittest.TestCase):
     def test_restore_does_not_replace_a_database_that_replaced_the_restored_one(self):
         self.restored()
         self.world.clusters["trove-db"]["metadata"]["uid"] = "another"
-        self.unchanged("restore", fails="Another trove-db replaced")
+        self.unchanged("restore", fails="Another trove-db replaced the restored one. It cannot be recovered again in place. Remove")
 
     def test_an_unobserved_recovery_time_is_reported(self):
         self.world.recovery_log = ""
@@ -1385,7 +1385,8 @@ class RecoverTests(unittest.TestCase):
         self.unchanged("close", "--cluster", "keycloak-db", "--repeat", str(earlier), fails="covers every database of the earlier generation: trove-db")
         plugin, external = live["spec"]["plugins"][0]["parameters"], live["spec"]["externalClusters"][0]["plugin"]["parameters"]
         for values, change, message in (
-                (live["metadata"], {"uid": "another"}, "is not the database"),
+                (live["metadata"], {"uid": "another"}, "replaced the one that the earlier generation restored. It cannot be recovered "
+                 "again in place. Remove the runtime"),
                 (plugin, {"serverName": f"trove-db-{SOURCE}"}, "is not the database"),
                 (plugin, {"serverName": f"trove-db-{OTHER}"}, "restores both databases"),
                 (external, {"serverName": f"trove-db-{TARGET}"}, "is not the database"),
@@ -1821,6 +1822,23 @@ class RecoverTests(unittest.TestCase):
         with patch.object(recover, "rendered_cluster_values", slow), patch.object(recover.time, "sleep", sleep):
             self.step("verify", "--wait-seconds", "20")
         self.assertTrue((self.records / "data-authority.json").exists())
+
+    def test_a_slow_first_read_of_the_backups_uses_the_whole_limit(self):
+        self.reconciled()
+        world, read, reads, sleeps = self.world, recover.get, [], []
+        world.backup_phases = {"keycloak-db": "running"}
+
+        def get(*arguments, **options):
+            result = read(*arguments, **options)
+            if arguments[0] == "backups.postgresql.cnpg.io":
+                reads.append(arguments)
+                self.clock += 20
+            return result
+
+        with patch.object(recover, "get", get), patch.object(recover.time, "sleep", sleeps.append):
+            self.unchanged("verify", "--wait-seconds", "20", fails="in time: keycloak-db: keycloak-db-backup running. Repeat verify")
+        self.assertEqual((len(reads), sleeps), (1, []))
+        self.assertFalse((self.records / "data-authority.json").exists())
 
     def test_open_checks_both_databases_after_the_token_wait(self):
         self.reconciled("keycloak-db")
