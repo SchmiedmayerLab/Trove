@@ -216,24 +216,32 @@ class DistributionWorkflowTests(unittest.TestCase):
     def test_the_gate_accepts_only_main_and_passes_on_its_own_result(self) -> None:
         gate = self.jobs["gate"]
         self.assertEqual((gate["needs"], gate["if"]), ("plan", "needs.plan.outputs.release != 'none'"))
-        self.assertEqual(gate["outputs"]["ready"], "${{ steps.checks.outputs.ready }}")
+        self.assertEqual(gate["outputs"], {"ready": "${{ steps.checks.outputs.ready }}", "hostname": "${{ steps.configuration.outputs.hostname }}",
+                                           "group": "${{ steps.configuration.outputs.group }}"})
+        # The shell compares the branch, because expressions compare strings without case.
         guard = gate["steps"][0]
-        self.assertEqual(guard["if"], "github.ref != 'refs/heads/main'")
-        self.assertEqual(subprocess.run(["bash", "-e", "-c", guard["run"]], capture_output=True).returncode, 1)
+        self.assertNotIn("if", guard)
+        for ref, expected in (("refs/heads/main", 0), ("refs/heads/Main", 1), ("refs/heads/feature", 1), ("refs/tags/main", 1),
+                              ("refs/tags/v1.0.0", 1), ("refs/heads/main2", 1), ("", 1)):
+            with self.subTest(ref=ref):
+                result = subprocess.run(["bash", "-e", "-c", guard["run"]], capture_output=True, env={"PATH": os.environ["PATH"], "GITHUB_REF": ref})
+                self.assertEqual(result.returncode, expected)
         self.assertEqual(self.gate_step()["env"]["ENVIRONMENT"],
                          "${{ startsWith(needs.plan.outputs.release, 'upload-') && 'app-store-listing' || 'testflight' }}")
         # A step that continues after a failure would let the job succeed.
         self.assertNotIn("continue-on-error", json.dumps(gate))
 
-    def run_gate(self, *stages: dict[str, object], event: str = "workflow_dispatch", main: str | None = None) -> tuple[int, str, str, str]:
+    def run_gate(self, *stages: dict[str, object], event: str = "workflow_dispatch", main: str | None = None,
+                 environment: str = "testflight") -> tuple[int, str, str, str]:
         """Runs the polling step. Check A is pending at first; after each wait the next stage replaces inputs, and A has passed.
 
-        `main` is the answer to the request for the newest commit on main, None a failed request.
+        `main` is the answer to the request for the newest commit on main, None a failed request. The fake API answers only
+        for `environment`, so a request for another environment fails.
         """
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            current = {"rules": required("A"), "policies": ReleaseGateTests.policies, "environment": ReleaseGateTests.environment,
-                       "checks": [page(1, run("A", conclusion=None))]}
+            current = {"rules": required("A"), "policies": ReleaseGateTests.policies,
+                       "environment": {**ReleaseGateTests.environment, "name": environment}, "checks": [page(1, run("A", conclusion=None))]}
             for name, value in current.items():
                 (root / name).write_text(json.dumps(value))
             for number, stage in enumerate(stages, 1):
@@ -245,8 +253,8 @@ class DistributionWorkflowTests(unittest.TestCase):
             for name, script in (("gh", f"""case "$*" in
                 "api --paginate --slurp repos/owner/repository/commits/{COMMIT}/check-runs?per_page=100") cat "$ROOT/checks" ;;
                 "api repos/owner/repository/rules/branches/main") cat "$ROOT/rules" ;;
-                "api repos/owner/repository/environments/testflight") cat "$ROOT/environment" ;;
-                "api repos/owner/repository/environments/testflight/deployment-branch-policies?per_page=100") cat "$ROOT/policies" ;;
+                "api repos/owner/repository/environments/{environment}") cat "$ROOT/environment" ;;
+                "api repos/owner/repository/environments/{environment}/deployment-branch-policies?per_page=100") cat "$ROOT/policies" ;;
                 "api repos/owner/repository/commits/main --jq .sha") cat "$ROOT/main" ;;
                 *) echo "unexpected request: $*" >&2; exit 1 ;; esac"""),
                                  ("sleep", """waits=$(( $(cat "$ROOT/waits" 2> /dev/null || echo 0) + 1 ))
@@ -259,7 +267,7 @@ class DistributionWorkflowTests(unittest.TestCase):
             result = subprocess.run(["bash", "-e", "-c", self.gate_step()["run"]], cwd=ROOT, capture_output=True, text=True, timeout=60, env={
                 "PATH": f"{directory}:{Path(sys.executable).parent}:{os.environ['PATH']}", "ROOT": directory, "RUNNER_TEMP": directory,
                 "GITHUB_REPOSITORY": "owner/repository", "GITHUB_SHA": COMMIT, "GITHUB_EVENT_NAME": event,
-                "ENVIRONMENT": "testflight", "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
+                "ENVIRONMENT": environment, "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
             waits = int((root / "waits").read_text()) if (root / "waits").exists() else 0
             self.assertEqual(waits, len(stages), result.stderr)
             return result.returncode, (root / "output").read_text(), result.stderr, (root / "summary").read_text()
@@ -274,6 +282,17 @@ class DistributionWorkflowTests(unittest.TestCase):
                 status, output, error, _ = self.run_gate(later)
                 self.assertEqual((status, output), (1, ""), error)
                 self.assertNotIn("unexpected request", error)
+
+    def test_the_gate_checks_the_environment_of_the_operation(self) -> None:
+        for environment in ("testflight", "app-store-listing"):
+            with self.subTest(environment=environment):
+                self.assertEqual(self.run_gate({}, environment=environment)[:2], (0, "ready=true\n"))
+                unprotected = {"environment": {**ReleaseGateTests.environment, "name": environment, "protection_rules": []}}
+                status, output, error, _ = self.run_gate(unprotected, environment=environment)
+                self.assertEqual((status, output), (1, ""), error)
+                # The environment's own branch policies decide.
+                policies = {"policies": {"total_count": 1, "branch_policies": [{"type": "branch", "name": "*"}]}}
+                self.assertEqual(self.run_gate(policies, environment=environment)[:2], (1, ""))
 
     def test_the_gate_waits_for_a_check_that_becomes_required_during_the_wait(self) -> None:
         both = required("A", "B")
@@ -324,13 +343,18 @@ class DistributionWorkflowTests(unittest.TestCase):
         results = subprocess.run(["ruby", "-e", validator, str(ROOT / "TroveiOS/fastlane/Fastfile")], capture_output=True, text=True,
                                  input="".join(f"{hostname}\n" for hostname, _ in cases), check=True).stdout.splitlines()
         self.assertEqual(results, [f'returned "{hostname}"' if valid else "refused" for hostname, valid in cases])
-        for hostname, valid in cases:
-            with self.subTest(hostname=hostname), tempfile.TemporaryDirectory() as directory:
+        # The approved values reach the signed jobs only through the step output, which must repeat them unchanged.
+        groups = (("Internal Testers", True), ("Internal;Testers", False), ("", False))
+        for (hostname, valid_hostname), (group, valid_group) in [*((case, groups[0]) for case in cases), *((cases[0], group) for group in groups[1:])]:
+            with self.subTest(hostname=hostname, group=group), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
                 result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, env={
-                    "PATH": os.environ["PATH"], "HOSTNAME_VALUE": hostname, "GROUP_VALUE": "Internal", "OPERATION": "testflight",
-                    "GITHUB_SHA": COMMIT, "GITHUB_RUN_NUMBER": "1", "GITHUB_OUTPUT": f"{directory}/output",
+                    "PATH": os.environ["PATH"], "HOSTNAME_VALUE": hostname, "GROUP_VALUE": group, "OPERATION": "testflight",
+                    "GITHUB_SHA": COMMIT, "GITHUB_RUN_NUMBER": "1", "GITHUB_OUTPUT": str(output),
                     "GITHUB_STEP_SUMMARY": f"{directory}/summary"})
+                valid = valid_hostname and valid_group
                 self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+                self.assertEqual(output.read_text() if output.exists() else "", f"hostname={hostname}\ngroup={group}\n" if valid else "")
 
     def test_each_release_job_has_its_operation_lane_environment_and_secrets(self) -> None:
         signing = {"BUILD_CERTIFICATE_BASE64", "BUILD_PROVISION_PROFILE_BASE64", "P12_PASSWORD"}

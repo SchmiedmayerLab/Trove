@@ -99,11 +99,13 @@ jobs:
       hostname: ${{ steps.configuration.outputs.hostname }}
       group: ${{ steps.configuration.outputs.group }}
     steps:
+      # Expressions compare strings without case, so the shell compares the branch exactly.
       - name: Require the main branch
-        if: github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Releases are built from main only."
-          exit 1
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are built from main only."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
