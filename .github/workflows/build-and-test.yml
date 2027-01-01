@@ -264,6 +264,7 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -destination "platform=iOS Simulator,id=$TROVE_UI_SIMULATOR" \
             -only-testing:TroveUITests/TroveUITests/testParticipantCanSignInEnrollAndWithdraw \
+            -testLanguage en -testRegion US \
             -parallel-testing-enabled NO \
             -enableCodeCoverage YES \
             -derivedDataPath .derivedData \
