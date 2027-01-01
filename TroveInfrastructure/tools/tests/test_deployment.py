@@ -184,6 +184,9 @@ SITE_VALUES = {
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 # The Pod spec fields of the artifact copy. Others, such as a scheduler, node, topology, runtime class or priority, need review.
 COPY_POD_FIELDS = {"serviceAccountName", "restartPolicy", "enableServiceLinks", "securityContext", "volumes", "containers"}
+# The fields of the copy container. Others, such as environment sources, probes or ports, need review.
+COPY_CONTAINER_FIELDS = {"name", "image", "command", "env", "securityContext", "resources", "volumeMounts"}
+COPY_SECURITY = {"readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
 COPY_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
@@ -1082,6 +1085,11 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertLessEqual(set(pod), COPY_POD_FIELDS)
         # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
         self.assertEqual([container.get("resources") for container in pod["containers"]], [COPY_RESOURCES])
+        # Literal environment values only: a Secret or ConfigMap that does not exist would keep the container from starting.
+        for container in pod["containers"]:
+            self.assertEqual(set(container), COPY_CONTAINER_FIELDS)
+            self.assertTrue(all(set(entry) == {"name", "value"} for entry in container["env"]), container["env"])
+            self.assertEqual(container["securityContext"], COPY_SECURITY)
         # Its only volume is a bounded scratch directory on the node. A claim or another source can name nothing that exists.
         self.assertEqual(pod["volumes"], [{"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}])
         self.assertEqual([container.get("volumeMounts") for container in pod["containers"]], [[{"name": "tmp", "mountPath": "/tmp"}]])
@@ -1108,6 +1116,10 @@ class DeploymentContractTests(unittest.TestCase):
                                  ({"template": {"runtimeClassName": "example-uninstalled-runtime"}}, False),
                                  ({"template": {"priorityClassName": "example-missing-priority"}}, False),
                                  ({"resources": {"example.org/backup-device": "1"}}, False),
+                                 ({"container": {"envFrom": [{"secretRef": {"name": "nonexistent-backup-configuration"}}]}}, False),
+                                 ({"container": {"env": [{"name": "TOKEN", "valueFrom": {"secretKeyRef": {
+                                     "name": "nonexistent-backup-configuration", "key": "token"}}}]}}, False),
+                                 ({"container": {"securityContext": {"runAsUser": 0}}}, False),
                                  ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
                                      "claimName": "nonexistent-backup-storage"}}]}}, False)):
             with self.subTest(change=change):
@@ -1115,6 +1127,10 @@ class DeploymentContractTests(unittest.TestCase):
                 spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
                 if "template" in change:
                     spec["template"]["spec"].update(change["template"])
+                elif "container" in change:
+                    container = spec["template"]["spec"]["containers"][0]
+                    for field, value in change["container"].items():
+                        container[field] = container.get(field, []) + value if isinstance(value, list) else container.get(field, {}) | value
                 elif "resources" in change:
                     # Added to the requests and limits of the copy container.
                     for section in ("requests", "limits"):
