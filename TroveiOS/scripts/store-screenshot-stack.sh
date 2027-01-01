@@ -13,16 +13,17 @@
 
 set -euo pipefail
 
-# The stack runs with a small fixed environment, so no setting of the caller reaches it: no deployment URL,
-# provider configuration, Keycloak or Java option, or process identifier. The caller may choose Xcode, Java
-# and a prebuilt server.
-if [ -z "${TROVE_SCREENSHOT_STACK:-}" ]; then
-    keep=(TROVE_SCREENSHOT_STACK=1 "PATH=$PATH" "HOME=$HOME" "TMPDIR=${TMPDIR:-/tmp}")
+# Every call restarts the script with a small fixed environment, so no setting of the caller reaches the stack:
+# no deployment URL, provider configuration, Keycloak or Java option, or process identifier. The caller may
+# choose Xcode, Java and a prebuilt server. Only this restart passes the first argument below.
+if [ "${1:-}" != --fixed-environment ]; then
+    keep=("PATH=$PATH" "HOME=$HOME" "TMPDIR=${TMPDIR:-/tmp}")
     for name in USER LANG DEVELOPER_DIR JAVA_HOME TROVE_UI_TEST_SERVER_BINARY; do
         [ -z "${!name:-}" ] || keep+=("$name=${!name}")
     done
-    exec env -i "${keep[@]}" "$BASH" "$0" "$@"
+    exec env -i "${keep[@]}" "$BASH" "$0" --fixed-environment "$@"
 fi
+shift
 
 command="${1:-}"
 work="${2:-}"
@@ -91,9 +92,9 @@ STUDIES
 
 stop() {
     [ -f "$work/environment" ] || return 0
-    # Only the processes that this stack recorded are stopped.
+    # Only the processes that this stack recorded are stopped, also when it recorded only one of them.
     # shellcheck disable=SC1091  # written by start-ui-test-stack.sh
-    (set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
+    (unset TROVE_SERVER_PID TROVE_KEYCLOAK_PID; set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
     rm -f "$work/environment"
 }
 

@@ -69,9 +69,11 @@ class StoreScreenshotStackTests(unittest.TestCase):
     inherited = {"PROVIDER_CONFIGURATION_FILE": "/providers.json", "PROVIDER_SECRETS_FILE": "/secrets.json", "SERVER_URL": "https://api.example.org",
                  "KEYCLOAK_URL": "https://id.example.org", "KEYCLOAK_ISSUER": "https://id.example.org/realms/trove", "KEYCLOAK_CLIENT_SECRET": "secret",
                  "TROVE_UI_TEST_SERVER_CLIENT_SECRET": "secret", "KC_DB_URL": "jdbc:h2:file:/tmp/developer/keycloakdb", "KC_HOSTNAME": "id.example.org",
-                 "JAVA_TOOL_OPTIONS": "-Dkc.db-url=jdbc:h2:file:/tmp/developer/keycloakdb", "JAVA_OPTS_APPEND": "-Dkc.db=postgres"}
+                 "JAVA_TOOL_OPTIONS": "-Dkc.db-url=jdbc:h2:file:/tmp/developer/keycloakdb", "JAVA_OPTS_APPEND": "-Dkc.db=postgres",
+                 # The variable that earlier versions used to skip the restart, and a value that the restart argument could take.
+                 "TROVE_SCREENSHOT_STACK": "1", "TROVE_SCREENSHOT_STACK_ENVIRONMENT": "--fixed-environment"}
 
-    def test_start_passes_on_no_setting_of_the_caller(self) -> None:
+    def test_start_passes_on_no_deployment_provider_keycloak_or_java_setting(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "keycloak").mkdir()
@@ -87,10 +89,24 @@ class StoreScreenshotStackTests(unittest.TestCase):
                          ["run TroveiOS/scripts/start-ui-test-stack.sh", *["run TroveiOS/scripts/seed-ui-test.sh"] * 4])
         self.assertEqual({line.removeprefix("variable ") for line in lines if line.startswith("variable ")} & set(self.inherited), set())
 
+    def test_cleanup_ignores_inherited_process_identifiers(self) -> None:
+        # Runs the restarted form directly, as if inherited identifiers had survived the restart.
+        for owned, expected in (("TROVE_KEYCLOAK_PID=4242\n", ["TROVE_KEYCLOAK_PID=4242"]), ("TROVE_SERVER_PID=4243\n", ["TROVE_SERVER_PID=4243"]),
+                                ("", [])):
+            with self.subTest(owned=owned), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "environment").write_text(owned)
+                fakes = root / "bin"
+                fakes.mkdir()
+                executable(fakes / "bash", f'{{ echo "run $1"; env | grep -E "^TROVE_(SERVER|KEYCLOAK)_PID=" | sort || true; }} >> {root / "log"}')
+                subprocess.run([*self.launcher, "--fixed-environment", "stop", directory], check=True, capture_output=True,
+                               env={"PATH": f"{fakes}:{os.environ['PATH']}", "TROVE_SERVER_PID": "1", "TROVE_KEYCLOAK_PID": "2"})
+                self.assertEqual((root / "log").read_text().splitlines(), ["run TroveiOS/scripts/stop-ui-test-stack.sh", *expected])
+
     def prepare_fixture(self, root: Path, checksum_matches: bool) -> tuple[Path, dict[str, str], str]:
         """Fakes for the Keycloak download, its checksum, the server build, Keycloak, the server and the network.
 
-        Keycloak and the server record where they run, then wait under a name that only this test uses.
+        Keycloak and the server record where they run and their own process identifier, then wait under a name that only this test uses.
         """
         workflow = (ROOT / ".github/workflows/build-and-test.yml").read_text()
         version, checksum = (re.search(rf"^ *{key}: (.+)$", workflow, re.MULTILINE).group(1) for key in ("KEYCLOAK_VERSION", "KEYCLOAK_SHA256"))
@@ -98,9 +114,9 @@ class StoreScreenshotStackTests(unittest.TestCase):
         for folder in (work, fakes, release / f"keycloak-{version}/bin", developer / "bin", developer / "conf"):
             folder.mkdir(parents=True)
         marker = f"trove-stack-test-{root.name}"
-        executable(release / f"keycloak-{version}/bin/kc.sh", f'echo "$(cd "$(dirname "$0")/.." && pwd -P) $*" > {root}/keycloak.log; '
+        executable(release / f"keycloak-{version}/bin/kc.sh", f'echo $$ >> {root}/keycloak.pid; echo "$(cd "$(dirname "$0")/.." && pwd -P) $*" > {root}/keycloak.log; '
                    f'env | grep -E "^(KC_|JAVA_)" | grep -v -E "^(KC_BOOTSTRAP_|JAVA_HOME=)" | sort >> {root}/keycloak.log; exec -a {marker} sleep 60')
-        executable(root / "server", f'{{ pwd -P; ls -A; }} > {root}/server.log; exec -a {marker} sleep 60')
+        executable(root / "server", f'echo $$ >> {root}/server.pid; {{ pwd -P; ls -A; }} >> {root}/server.log; exec -a {marker} sleep 60')
         executable(developer / "bin/kc.sh", f"echo developer > {root}/keycloak.log; exec -a {marker} sleep 60")
         (developer / "conf/keycloak.conf").write_text("db-url=jdbc:h2:file:/tmp/developer/keycloakdb\n")
         subprocess.run(["tar", "--create", "--gzip", "--file", str(root / "release.tar.gz"), "--directory", str(release), "."], check=True)
@@ -134,34 +150,49 @@ class StoreScreenshotStackTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(sorted(path.name for path in work.iterdir()), ["keycloak.tar.gz"])
 
-    def test_a_walk_starts_the_pinned_keycloak_and_the_built_server_and_stops_both(self) -> None:
+    def test_two_walks_start_the_pinned_keycloak_and_the_built_server_and_stop_both(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             work, environment, marker = self.prepare_fixture(root, checksum_matches=True)
             sentinel = subprocess.Popen(["sleep", "60"])
             environment["TROVE_SERVER_PID"] = str(sentinel.pid)
+
+            def launch(command: str) -> None:
+                result = subprocess.run([*self.launcher, command, str(work)], capture_output=True, text=True, timeout=120, env=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+            def alive(pid: int) -> bool:
+                return subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
+
             try:
-                for command in ("prepare", "start"):
-                    result = subprocess.run([*self.launcher, command, str(work)], capture_output=True, text=True, timeout=60, env=environment)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                for _ in range(50):
-                    if (root / "server.log").exists() and (root / "keycloak.log").exists():
-                        break
-                    time.sleep(0.1)
-                keycloak = (root / "keycloak.log").read_text().splitlines()
-                self.assertEqual(keycloak[0].split(" ")[0], str((work / next(work.glob("keycloak-*/")).name).resolve()))
-                self.assertIn("--db=dev-file", keycloak[0].split())
-                self.assertEqual(keycloak[1:], [])
-                # Vapor reads .env files from the working directory, so the server starts in a new empty one.
-                server = (root / "server.log").read_text().splitlines()
-                self.assertEqual(len(server), 1)
-                self.assertRegex(server[0], rf"^{re.escape(str((work / 'trove-ui-test-stack').resolve()))}/server\.\w+$")
-                owned = [int(line.split("=", 1)[1]) for line in (work / "environment").read_text().splitlines()]
-                self.assertEqual(len(owned), 2)
-                result = subprocess.run([*self.launcher, "stop", str(work)], capture_output=True, text=True, timeout=120, env=environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                for pid in owned:
-                    self.assertEqual(subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode, 1)
+                launch("prepare")
+                directories = []
+                for walk in (1, 2):
+                    launch("start")
+                    for _ in range(50):
+                        files = [root / name for name in ("keycloak.pid", "server.pid", "server.log")]
+                        if all(path.exists() and len(path.read_text().splitlines()) >= walk for path in files):
+                            break
+                        time.sleep(0.1)
+                    keycloak = (root / "keycloak.log").read_text().splitlines()
+                    self.assertEqual(keycloak[0].split(" ")[0], str((work / next(work.glob("keycloak-*/")).name).resolve()))
+                    self.assertIn("--db=dev-file", keycloak[0].split())
+                    self.assertEqual(keycloak[1:], [])
+                    # Each fake recorded its own identifier, so the stack's file must name both running processes.
+                    pids = {name: int((root / f"{name}.pid").read_text().splitlines()[walk - 1]) for name in ("keycloak", "server")}
+                    self.assertNotEqual(pids["keycloak"], pids["server"])
+                    self.assertTrue(all(alive(pid) for pid in pids.values()))
+                    self.assertEqual(sorted((work / "environment").read_text().splitlines()),
+                                     [f"TROVE_KEYCLOAK_PID={pids['keycloak']}", f"TROVE_SERVER_PID={pids['server']}"])
+                    # Vapor reads .env files from the working directory, so every walk starts the server in a new empty one.
+                    server = (root / "server.log").read_text().splitlines()
+                    self.assertEqual(len(server), walk)
+                    self.assertRegex(server[-1], rf"^{re.escape(str((work / 'trove-ui-test-stack').resolve()))}/server\.\w+$")
+                    directories.append(server[-1])
+                    Path(server[-1], "left-by-walk").touch()
+                    launch("stop")
+                    self.assertFalse(any(alive(pid) for pid in pids.values()))
+                self.assertNotEqual(directories[0], directories[1])
                 self.assertIsNone(sentinel.poll())
             finally:
                 sentinel.kill()
