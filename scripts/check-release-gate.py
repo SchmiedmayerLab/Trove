@@ -22,11 +22,11 @@ def required_checks(rules: object) -> set[str]:
     """The check names that the rules of the default branch require."""
     if not isinstance(rules, list):
         raise ValueError("Branch rules must be a list")
-    names = {
-        check["context"]
-        for rule in rules if rule["type"] == "required_status_checks"
-        for check in rule["parameters"]["required_status_checks"]
-    }
+    checks = [check for rule in rules if rule["type"] == "required_status_checks" for check in rule["parameters"]["required_status_checks"]]
+    # The gate accepts GitHub Actions runs by name, so a check bound to another integration cannot be verified here.
+    if any(check.get("integration_id") is not None for check in checks):
+        raise ValueError("A required check is bound to an integration, which the release gate does not verify")
+    names = {check["context"] for check in checks}
     if not names:
         raise ValueError("The branch rules require no checks")
     return names

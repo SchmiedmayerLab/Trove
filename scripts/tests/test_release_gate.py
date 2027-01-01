@@ -56,6 +56,10 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_required_checks_come_from_the_branch_rules(self) -> None:
         self.assertEqual(GATE.required_checks(required("A", "B")), {"A", "B"})
+        bound = required("A")
+        bound[1]["parameters"]["required_status_checks"].append({"context": "B", "integration_id": 15368})
+        with self.assertRaisesRegex(ValueError, "integration"):
+            GATE.required_checks(bound)
         for invalid in ([], [{"type": "deletion"}], {"message": "Not Found"}):
             with self.assertRaises(ValueError):
                 GATE.required_checks(invalid)
