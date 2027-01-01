@@ -195,7 +195,8 @@ an empty privacy policy URL, its background task identifier and the background m
   answers, an age rating, review contact details, a demo account, a build selected for
   the version, and its submission to App Review in App Store Connect. The listing text
   and the screenshots come from the upload operations. The privacy answers must match
-  `TroveiOS/Trove/PrivacyInfo.xcprivacy`, which includes the contents of clinical documents
+  `TroveiOS/Trove/PrivacyInfo.xcprivacy`, which includes the contents of clinical documents,
+  free-text metadata of HealthKit samples, such as notes, which study exports keep unfiltered,
   and the record of opened consent reviews. The publisher confirms them before distribution.
 
 ## Local Development and Deployment
