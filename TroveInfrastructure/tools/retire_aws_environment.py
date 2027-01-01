@@ -18,30 +18,34 @@ inventory changes nothing. It writes a new record of the cluster and the
 environment's artifact bucket and the UIDs of the Certificate, the Traefik
 Service, the database Clusters, the workloads and the claims in the trove
 namespace, the owner of each claim, and each volume's claim binding, reclaim
-policy and EBS volume. Workloads that an inventoried object controls, such as
-the Jobs of a CronJob, go with their owner and are not listed. It refuses
-databases other than trove-db and keycloak-db, a volume that Kubernetes does
-not retain, a claim that is not bound to its volume and an EBS volume that was
-created for another claim. It prints the record and its SHA-256.
+policy, CSI driver and EBS volume. Workloads that an inventoried object
+controls, such as the Jobs of a CronJob, go with their owner and are not
+listed. It refuses databases other than trove-db and keycloak-db, a volume
+that Kubernetes does not retain or that is not an EBS volume of DRIVER, a claim
+that is not bound to its volume and an EBS volume that was created for another
+claim. It prints the record and its SHA-256.
 
 Both steps refuse an applied state without the access fence. delete takes the
-approved record, a regular file, and its SHA-256 and deletes, in this order,
-the Certificate, the Traefik Service, the workloads, the Clusters and the
-claims, each by its recorded UID, then the EBS volumes and the objects in the
-artifact bucket. Before each Kubernetes deletion it compares the live objects
-with the record: an object may be gone, but none may differ or be new, apart
-from workloads that a recorded object controls. This includes a recorded volume
-that is bound elsewhere now and another volume with a recorded EBS volume. Kubernetes deletes a workload's
-Pods before the workload, and a claim goes only when no Pod uses it. Each EBS
-volume must be available or reported gone, first for all volumes and again
-right before its deletion; a description without a state stops the command. Every failed lookup, deletion or check stops the command.
+approved record and its SHA-256 and deletes, in this order, the Certificate,
+the Traefik Service, the workloads, the Clusters and the claims, each by its
+recorded UID, then the EBS volumes and the objects in the artifact bucket.
+Before each of these deletions it compares the live objects with the record:
+an object may be gone, but none may differ or be new, apart from workloads that
+a recorded object controls. This includes a recorded volume that is bound
+elsewhere now and another volume with a recorded EBS volume. Kubernetes deletes
+a workload's Pods before the workload, and a claim goes only when no Pod uses
+it. Each EBS volume must be available or reported gone, first for all volumes
+and again right before its deletion; a description without a state stops the
+command. Every failed lookup, deletion or check stops the command.
 
 Every request has a time limit of REQUEST_SECONDS, the verification of the
 cluster and the applied state together three times that, and the whole command
 that of --timeout-seconds, a positive finite number; the removal of the bucket's
-objects may use what remains of it. The provisioning role's session ends after
-an hour. Run delete again with the same record and new credentials after an
-interruption; it accepts what is already gone.
+objects may use what remains of it. Reading or writing the record, a regular
+file of at most RECORD_BYTES in a local directory, may take REQUEST_SECONDS.
+The provisioning role's session ends after an hour. Run delete again with the
+same record and new credentials after an interruption; it accepts what is
+already gone.
 """
 
 import argparse
@@ -72,6 +76,9 @@ API = {"deployments.apps": "/apis/apps/v1", "statefulsets.apps": "/apis/apps/v1"
        "clusters.postgresql.cnpg.io": "/apis/postgresql.cnpg.io/v1", "certificates.cert-manager.io": "/apis/cert-manager.io/v1",
        "services": "/api/v1", "persistentvolumeclaims": "/api/v1"}
 REQUEST_SECONDS = 60
+# The EBS CSI driver that provisions the Trove volumes, and the largest record that delete reads.
+DRIVER = "ebs.csi.aws.com"
+RECORD_BYTES = 1 << 20
 POLL_SECONDS = 2
 deadline = None
 
@@ -101,10 +108,10 @@ def run(command: list[str], document: dict | None = None, limit: float | None = 
 
 
 @contextlib.contextmanager
-def time_limit(seconds: float):
+def time_limit(seconds: float, what: str):
     """End the enclosed calls, and the commands they run, after the time a request may take."""
     def expired(signum, frame):
-        raise RuntimeError("The verification of the cluster and the applied state did not finish in time.")
+        raise RuntimeError(f"{what} did not finish in time.")
 
     previous = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, remaining(seconds))
@@ -162,10 +169,13 @@ def live(environment: str) -> dict:
     # Every volume, also one bound elsewhere, so that delete sees a recorded one that was bound again.
     for item in listing("persistentvolumes", namespaced=False):
         claim = item["spec"].get("claimRef") or {}
+        csi, in_tree = item["spec"].get("csi"), item["spec"].get("awsElasticBlockStore")
+        # An in-tree EBS volume names its volume as aws://ZONE/VOLUME or as the volume ID alone.
+        driver, handle = ((csi.get("driver"), csi.get("volumeHandle")) if csi else
+                          ("kubernetes.io/aws-ebs", (in_tree.get("volumeID") or "").rpartition("/")[2]) if in_tree else (None, None))
         volumes[item["metadata"]["name"]] = {
             "uid": uid(item), "namespace": claim.get("namespace"), "claim": claim.get("name"), "claim_uid": claim.get("uid"),
-            "policy": item["spec"].get("persistentVolumeReclaimPolicy"),
-            "handle": (item["spec"].get("csi") or {}).get("volumeHandle")}
+            "policy": item["spec"].get("persistentVolumeReclaimPolicy"), "driver": driver, "handle": handle}
     name = certificate(environment)
     return {"certificate": {"name": name, "uid": uid(get("certificates.cert-manager.io", name))},
             "service": uid(get("services", SERVICE)),
@@ -176,7 +186,7 @@ def live(environment: str) -> dict:
 def identity(environment: str) -> dict:
     """The verified cluster and the artifact bucket of the environment's applied infrastructure state."""
     # Their kubectl, aws and tofu calls share one limit.
-    with time_limit(3 * REQUEST_SECONDS):
+    with time_limit(3 * REQUEST_SECONDS, "The verification of the cluster and the applied state"):
         account, endpoint, _ = reset.require_cluster(environment)
         outputs, evidence = reset.applied_state(account, environment)
     if (outputs.get("cluster_name"), outputs.get("cluster_endpoint")) != (f"trove-{environment}", endpoint):
@@ -221,8 +231,8 @@ def inventory(environment: str) -> dict:
     for name, volume in record["volumes"].items():
         if volume["policy"] != "Retain":
             raise RuntimeError(f"The volume {name} of {volume['claim']} is not retained.")
-        if re.fullmatch(r"vol-[0-9a-f]+", volume["handle"] or "") is None:
-            raise RuntimeError(f"The volume {name} is not an EBS volume.")
+        if volume["driver"] != DRIVER or re.fullmatch(r"vol-[0-9a-f]+", volume["handle"] or "") is None:
+            raise RuntimeError(f"The volume {name} is not an EBS volume of {DRIVER}.")
         claim = record["claims"].get(volume["claim"])
         if not volume["claim_uid"] or claim is not None and claim["uid"] != volume["claim_uid"]:
             raise RuntimeError(f"The volume {name} is bound to another incarnation of the claim {volume['claim']}.")
@@ -304,9 +314,12 @@ def delete(record: dict, environment: str) -> None:
     for volume in volumes:
         require_detached(volume)
     for volume in volumes:
+        # Kubernetes and EC2 cannot check and delete together, so the bindings are checked right before each volume.
+        validate(record, environment)
         if require_detached(volume) == "available":
             aws("ec2", "delete-volume", "--volume-id", volume["handle"])
             print(f"Deleted the EBS volume {volume['handle']} of {volume['claim']}.")
+    validate(record, environment)
     aws("s3", "rm", f"s3://{record['artifact_bucket']}", "--recursive", "--only-show-errors", limit=None)
     print(f"Deleted the objects in the artifact bucket {record['artifact_bucket']}.")
 
@@ -319,15 +332,19 @@ def seconds(value: str) -> float:
 
 
 def read_record(path: Path) -> bytes:
-    """The bytes of a regular file. Opening does not wait for the writer of a pipe."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise RuntimeError(f"The record {path} is not a regular file.")
-        with os.fdopen(descriptor, "rb", closefd=False) as file:
-            return file.read()
-    finally:
-        os.close(descriptor)
+    """The bytes of a regular file of at most RECORD_BYTES. Opening does not wait for the writer of a pipe."""
+    with time_limit(REQUEST_SECONDS, f"Reading the record {path}"):
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise RuntimeError(f"The record {path} is not a regular file.")
+            with os.fdopen(descriptor, "rb", closefd=False) as file:
+                content = file.read(RECORD_BYTES + 1)
+        finally:
+            os.close(descriptor)
+    if len(content) > RECORD_BYTES:
+        raise RuntimeError(f"The record {path} is larger than {RECORD_BYTES} bytes.")
+    return content
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -347,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if arguments.step == "inventory":
             content = (json.dumps(inventory(arguments.environment), indent=2, sort_keys=True) + "\n").encode()
-            with arguments.record.open("xb") as file:
+            with time_limit(REQUEST_SECONDS, f"Writing the record {arguments.record}"), arguments.record.open("xb") as file:
                 file.write(content)
             print(content.decode(), end="")
             print(f"Review and approve the record {arguments.record}, SHA-256 {hashlib.sha256(content).hexdigest()}.")

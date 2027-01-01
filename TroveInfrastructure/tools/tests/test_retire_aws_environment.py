@@ -11,9 +11,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest.mock import patch
@@ -165,6 +167,8 @@ class FakeCommands:
             # Without --recursive, or with --dryrun, the command removes no object of these keys.
             self.removed.append(" ".join(arguments[:3]))
             options = arguments[3:-6]
+            if set(options) - {"--recursive", "--only-show-errors", "--dryrun"}:
+                raise AssertionError(f"Unexpected removal options: {options}")
             if "--recursive" in options and "--dryrun" not in options:
                 self.buckets[arguments[2].removeprefix("s3://")].clear()
             return ""
@@ -212,12 +216,12 @@ class RetirementTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(record.read_bytes()).hexdigest(), output)
         return record
 
-    def delete(self, record, **changes):
+    def delete(self, record, *options, **changes):
         """Run delete with the approved record after the inventory, with the fake prepared by changes."""
         self.fake.calls.clear()
         for name, value in changes.items():
             setattr(self.fake, name, value)
-        return self.run_tool("delete", "--record", str(record), "--sha256", hashlib.sha256(record.read_bytes()).hexdigest())
+        return self.run_tool(*options, "delete", "--record", str(record), "--sha256", hashlib.sha256(record.read_bytes()).hexdigest())
 
     def test_inventory_records_identities_and_changes_nothing(self):
         record = json.loads(self.inventory().read_text())
@@ -229,10 +233,10 @@ class RetirementTests(unittest.TestCase):
             "workloads": {"cronjobs.batch/trove-artifact-backup": "cronjob-1", "deployments.apps/trove-server": "deployment-1"},
             "claims": {"keycloak-db-1": {"uid": "claim-keycloak", "owner": "cluster-keycloak", "volume": "pv-keycloak"},
                        "trove-db-1": {"uid": "claim-trove", "owner": "cluster-trove", "volume": "pv-trove"}},
-            "volumes": {"pv-keycloak": {"uid": "pv-2", "namespace": "trove", "claim": "keycloak-db-1",
-                                        "claim_uid": "claim-keycloak", "policy": "Retain", "handle": "vol-0b2"},
-                        "pv-trove": {"uid": "pv-1", "namespace": "trove", "claim": "trove-db-1",
-                                     "claim_uid": "claim-trove", "policy": "Retain", "handle": "vol-0a1"}}})
+            "volumes": {"pv-keycloak": {"uid": "pv-2", "namespace": "trove", "claim": "keycloak-db-1", "claim_uid": "claim-keycloak",
+                                        "policy": "Retain", "driver": "ebs.csi.aws.com", "handle": "vol-0b2"},
+                        "pv-trove": {"uid": "pv-1", "namespace": "trove", "claim": "trove-db-1", "claim_uid": "claim-trove",
+                                     "policy": "Retain", "driver": "ebs.csi.aws.com", "handle": "vol-0a1"}}})
         # An existing record is never overwritten.
         path = self.directory / "record-0.json"
         self.assertEqual(self.run_tool("inventory", "--record", str(path))[0], 1)
@@ -253,11 +257,20 @@ class RetirementTests(unittest.TestCase):
         def other_claims_volume(fake):
             fake.ebs["vol-0a1"]["claim"] = "keycloak-db-1"
 
+        def other_driver(fake):
+            fake.objects["persistentvolumes"]["pv-trove"]["spec"]["csi"]["driver"] = "efs.csi.aws.com"
+
+        def in_tree(fake):
+            spec = fake.objects["persistentvolumes"]["pv-trove"]["spec"]
+            spec["awsElasticBlockStore"] = {"volumeID": "aws://us-west-2a/" + spec.pop("csi")["volumeHandle"]}
+
         for change, message in ((other_database, "other databases than trove-db and keycloak-db: restore-check"),
                                 (deleted_by_kubernetes, "pv-trove of trove-db-1 is not retained"),
                                 (unbound, "trove-db-1 is not bound"),
                                 (earlier_claim, "another incarnation of the claim trove-db-1"),
-                                (other_claims_volume, "vol-0a1 was not created for the claim trove/trove-db-1")):
+                                (other_claims_volume, "vol-0a1 was not created for the claim trove/trove-db-1"),
+                                (other_driver, "pv-trove is not an EBS volume of ebs.csi.aws.com"),
+                                (in_tree, "pv-trove is not an EBS volume of ebs.csi.aws.com")):
             with self.subTest(change=change.__name__):
                 self.fake = FakeCommands()
                 change(self.fake)
@@ -297,7 +310,8 @@ class RetirementTests(unittest.TestCase):
             self.assertIsNotNone(timeout, command)
             self.assertLessEqual(timeout, 3600 if command[1:3] == ["s3", "rm"] else retire.REQUEST_SECONDS, command)
         removal, = [(command, timeout) for command, timeout in self.fake.calls if command[1:3] == ["s3", "rm"]]
-        self.assertEqual(removal[0][:6], ["aws", "s3", "rm", "s3://trove-staging-artifacts-abc123", "--recursive", "--only-show-errors"])
+        self.assertEqual(removal[0], ["aws", "s3", "rm", "s3://trove-staging-artifacts-abc123", "--recursive", "--only-show-errors",
+                                      "--cli-connect-timeout", "10", "--cli-read-timeout", "60", "--output", "json"])
         self.assertGreater(removal[1], retire.REQUEST_SECONDS)
         # The approved bucket is empty, and the backup bucket keeps its objects.
         self.assertEqual(self.fake.buckets, {IDENTITY["artifact_bucket"]: set(),
@@ -390,6 +404,33 @@ class RetirementTests(unittest.TestCase):
         self.assertIn("vol-0b2 of keycloak-db-1 is detaching", errors)
         self.assertEqual(self.fake.deletions(), FULL[:8])
 
+    def test_a_volume_bound_again_during_the_volume_deletions_is_kept(self):
+        record = self.inventory()
+        self.delete(record, fail="describe-volumes")
+        state = copy.deepcopy((self.fake.objects, self.fake.ebs))
+
+        def bound_elsewhere(fake):
+            fake.objects["persistentvolumes"]["pv-keycloak"]["spec"]["claimRef"] = {"namespace": "other", "name": "data", "uid": "c"}
+
+        def handle_reused(fake):
+            fake.objects["persistentvolumes"]["pv-new"] = item("PersistentVolume", "pv-new", "pv-9", spec={
+                "claimRef": {"namespace": "other", "name": "data", "uid": "c"},
+                "awsElasticBlockStore": {"volumeID": "aws://us-west-2a/vol-0b2"}})
+
+        def new_claim(fake):
+            fake.objects["persistentvolumeclaims"]["restore-check-1"] = claim("restore-check-1", "claim-9", None, "pv-9")
+
+        for after, change, message, deleted in (
+                ("vol-0a1", bound_elsewhere, "volume pv-keycloak", 9), ("vol-0a1", handle_reused, "volume pv-new", 9),
+                ("vol-0b2", new_claim, "claim restore-check-1", 10)):
+            with self.subTest(change=change.__name__):
+                self.fake.objects, self.fake.ebs = copy.deepcopy(state)
+                code, _, errors = self.delete(record, fail=None, after={f"delete-volume --volume-id {after}": change})
+                self.assertEqual(code, 1)
+                self.assertIn(message, errors)
+                self.assertEqual(self.fake.deletions(), FULL[:deleted])
+                self.assertEqual(len(self.fake.buckets[IDENTITY["artifact_bucket"]]), 2)
+
     def test_a_volume_description_without_a_state_stops_before_the_next_deletion(self):
         record = self.inventory()
         self.delete(record, fail="describe-volumes")
@@ -473,12 +514,17 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("did not finish in time", errors)
         self.assertEqual(self.fake.deletions(), FULL[:3])
-        # A stalled removal of the objects ends unsuccessfully at the command's time limit.
-        code, _, errors = self.delete(record, hang="s3 rm")
-        self.assertEqual(code, 1)
-        self.assertIn("aws s3 rm did not finish in time", errors)
-        self.assertEqual(self.fake.deletions(), FULL)
-        self.assertNotIn("Deleted the objects", errors)
+        # The removal of the objects has what remains of a short time limit, and a stalled one ends unsuccessfully.
+        for hang in (None, "s3 rm"):
+            with self.subTest(hang=hang):
+                code, _, errors = self.delete(record, "--timeout-seconds", "30", hang=hang)
+                self.assertEqual(code, 1 if hang else 0, errors)
+                if hang:
+                    self.assertIn("aws s3 rm did not finish in time", errors)
+                timeout, = [timeout for command, timeout in self.fake.calls if command[1:3] == ["s3", "rm"]]
+                self.assertTrue(20 < timeout <= 30, timeout)
+                # The first run deleted the volumes, so the second one removes the objects after the Kubernetes objects.
+                self.assertEqual(self.fake.deletions(), FULL if hang is None else FULL[:8] + FULL[-1:])
 
     def test_time_limits_and_records_must_be_bounded(self):
         for value in ("nan", "inf", "-inf", "0", "-1"):
@@ -492,6 +538,24 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("not a regular file", errors)
         self.assertEqual(self.fake.calls, [])
+        large = self.directory / "large.json"
+        large.write_bytes(b" " * 11)
+        with patch.object(retire, "RECORD_BYTES", 10):
+            code, _, errors = self.run_tool("delete", "--record", str(large), "--sha256", hashlib.sha256(large.read_bytes()).hexdigest())
+        self.assertEqual(code, 1)
+        self.assertIn("larger than 10 bytes", errors)
+        # Reading and writing the record end at their time limit.
+        slow = lambda *arguments, **options: time.sleep(5)  # noqa: E731
+        with patch.object(retire, "REQUEST_SECONDS", 0.05):
+            with patch.object(retire.os, "open", slow):
+                code, _, errors = self.run_tool("delete", "--record", str(large), "--sha256", "0" * 64)
+            self.assertEqual(code, 1)
+            self.assertIn("Reading the record", errors)
+            with patch.object(Path, "open", slow):
+                code, _, errors = self.run_tool("inventory", "--record", str(self.directory / "slow.json"))
+            self.assertEqual(code, 1)
+            self.assertIn("Writing the record", errors)
+        self.assertEqual(self.fake.deletions(), [])
 
     def test_deletion_requires_the_approved_record_of_this_environment(self):
         record = self.inventory()
@@ -511,14 +575,30 @@ class RetirementTests(unittest.TestCase):
 
 class GuideTests(unittest.TestCase):
     def test_a_runtime_rebuild_deletes_only_the_certificate_and_the_service(self):
-        """Step 3 of a rebuild keeps the databases, volumes and artifacts, so it does not run the retirement."""
+        """Step 3 of a rebuild keeps the databases, volumes and artifacts, so it runs exactly these commands."""
         steps = (ROOT / "AWS.md").read_text().split("\n#### Rebuild Steps\n", 1)[1].split("\n#### ", 1)[0]
         step = steps.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
-        commands = [line.strip() for line in step.splitlines() if line.strip().startswith("kubectl delete")]
-        self.assertEqual(commands, [
-            "kubectl delete certificate -n trove trove-main-tls-cert --ignore-not-found --request-timeout 60s --timeout 5m",
-            "kubectl delete service -n trove traefik --ignore-not-found --request-timeout 60s --timeout 5m"])
-        self.assertFalse([line for line in step.splitlines() if line.strip().startswith("retire")])
+        blocks = [textwrap.dedent(block) for block in re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", step)]
+        self.assertEqual([line for block in blocks for line in block.splitlines()], [
+            "kubectl get persistentvolume -o custom-columns=CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle,"
+            "POLICY:.spec.persistentVolumeReclaimPolicy | tee \"$WORK/volumes.txt\"",
+            'cluster_mode --cluster-teardown plan -destroy -var-file="$CLUSTER_VARS" -out="$WORK/cluster-off.tfplan"',
+            'cluster_mode --cluster-teardown apply "$WORK/cluster-off.tfplan"',
+            'certificate=trove-main-tls-cert; [ "$TROVE_ENVIRONMENT" != tlsrehearsal ] || certificate=trove-rehearsal-tls-cert',
+            'kubectl delete certificate -n trove "$certificate" --ignore-not-found --request-timeout 60s --timeout 5m',
+            "kubectl delete service -n trove traefik --ignore-not-found --request-timeout 60s --timeout 5m",
+            "kubectl get service,certificate,challenge --all-namespaces",
+            "aws elbv2 describe-load-balancers --region \"$REGION\" --query 'LoadBalancers[].LoadBalancerArn'"])
+        # The deletion block selects the environment's Certificate.
+        stand_ins = 'kubectl() { echo "kubectl $*"; }\naws() { echo "aws $*"; }\n'
+        for environment, name in (("dev", "trove-main-tls-cert"), ("production", "trove-main-tls-cert"),
+                                  ("tlsrehearsal", "trove-rehearsal-tls-cert")):
+            with self.subTest(environment=environment):
+                result = subprocess.run(["bash", "-euc", stand_ins + blocks[2]], capture_output=True, text=True, check=True,
+                                        env={"PATH": os.environ["PATH"], "TROVE_ENVIRONMENT": environment, "REGION": "us-west-2"})
+                self.assertEqual(result.stdout.splitlines()[:2], [
+                    f"kubectl delete certificate -n trove {name} --ignore-not-found --request-timeout 60s --timeout 5m",
+                    "kubectl delete service -n trove traefik --ignore-not-found --request-timeout 60s --timeout 5m"])
 
 
 class FenceTests(unittest.TestCase):
@@ -543,9 +623,11 @@ class FenceTests(unittest.TestCase):
         record = directory / "record.json"
         self.assertEqual(run("inventory", "--record", str(record))[0], 0)
         digest = hashlib.sha256(record.read_bytes()).hexdigest()
-        for fenced in (False, None):
+        missing = {key: value for key, value in outputs.items() if key != "runtime_access_fenced"}
+        for fenced in (False, None, "missing"):
             with self.subTest(fenced=fenced):
-                state.return_value = ({**outputs, "runtime_access_fenced": fenced}, {"region": "us-west-2"})
+                state.return_value = (missing if fenced == "missing" else {**outputs, "runtime_access_fenced": fenced},
+                                      {"region": "us-west-2"})
                 fake.calls.clear()
                 code, errors = run("delete", "--record", str(record), "--sha256", digest)
                 self.assertEqual(code, 1)
@@ -555,6 +637,18 @@ class FenceTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("does not fence the runtime access", errors)
                 self.assertFalse((directory / "unfenced.json").exists())
+        self.assertEqual(fake.calls, [])
+        # A failed verification of the cluster or the applied state stops both steps as well.
+        state.return_value = (outputs, {"region": "us-west-2"})
+        for lookup in ("require_cluster", "applied_state"):
+            with self.subTest(lookup=lookup), patch.object(retire.reset, lookup, side_effect=RuntimeError(f"{lookup} failed")):
+                code, errors = run("delete", "--record", str(record), "--sha256", digest)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{lookup} failed", errors)
+                code, errors = run("inventory", "--record", str(directory / "unverified.json"))
+                self.assertEqual(code, 1)
+                self.assertIn(f"{lookup} failed", errors)
+                self.assertFalse((directory / "unverified.json").exists())
         self.assertEqual(fake.calls, [])
 
 
