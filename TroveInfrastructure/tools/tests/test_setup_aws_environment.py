@@ -1913,12 +1913,17 @@ class SetupTests(unittest.TestCase):
                 refused("has not synchronized")
         # Another candidate of the same commit whose digests Argo CD has not compared or synchronized yet: the status is the
         # earlier candidate's.
+        # Both revisions stay; each of the four digests and the validator identity differs in turn.
         state = self.c.root["status"]
-        earlier = copy.deepcopy(source)
-        earlier["kustomize"]["commonAnnotations"] = annotations | {next(iter(annotations)): "sha256:" + "9" * 64}
-        for where in (sync["comparedTo"], state["operationState"]["operation"]["sync"]):
-            with self.subTest(stale=where), patch.dict(where, source=earlier):
-                refused("has not synchronized")
+        identities = [name for name in annotations if name != "troveplatform.org/revision"]
+        self.assertEqual(len(identities), 5)
+        for name in identities:
+            earlier = copy.deepcopy(source)
+            earlier["kustomize"]["commonAnnotations"][name] = "sha256:" + "9" * 64
+            self.assertEqual(earlier["targetRevision"], "b" * 40)
+            for stale, where in (("compared", sync["comparedTo"]), ("operated", state["operationState"]["operation"]["sync"])):
+                with self.subTest(stale=stale, name=name), patch.dict(where, source=earlier):
+                    refused("has not synchronized")
         for field, changed in (("operationState", {"phase": "Running"}), ("operationState", {"phase": "Failed"}),
                                ("health", {"status": "Degraded"}), ("health", {"status": "Progressing"})):
             with self.subTest(field=field, changed=changed), patch.dict(state[field], changed):
