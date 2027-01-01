@@ -4,7 +4,7 @@
 
 """Reset the development environment to a new candidate, from the preflight to the open site.
 
-    python3 tools/run_aws_procedure.py SITE_JSON reset [--approve SHA256]
+    python3 tools/run_aws_procedure.py SITE_JSON reset [--restart] [--approve SHA256]
 
 The published candidate lies at the descriptor's `candidate` path. Every other
 value is derived, and the command writes the descriptor. It runs
@@ -18,7 +18,8 @@ the stage makes.
 Repeat the command after a failure or an interruption. The private directory
 reset-GENERATION next to the setup records holds what is approved and finished.
 A step that was interrupted finds its own progress in the tools' records and
-the live state.
+the live state. After the deletion, --restart continues the reset under
+another archive generation from a new inventory, with approvals of its own.
 """
 
 import argparse
@@ -161,7 +162,11 @@ class Procedure:
         self.work = self.site.parent / f"trove-{self.environment}-operator"
         self.next = self.site.with_name(self.site.name + ".next")
         self.directory, self.state = None, None
-        found = [path.parent for path in self.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
+        states = {path.parent: read_object(path.read_bytes()) for path in self.work.glob("reset-*/procedure.json")}
+        # A restart continues a reset under another generation in a directory of its own, which ends the earlier one.
+        restarted = {state.get("restarted_from") for state in states.values()}
+        found = [directory for directory, state in states.items()
+                 if not state.get("finished") and state["archive_generation"] not in restarted]
         require(len(found) <= 1, "More than one reset is unfinished: " + ", ".join(map(str, found)))
         if found:
             self.directory, self.state = found[0], read_object((found[0] / "procedure.json").read_bytes())
@@ -194,6 +199,23 @@ class Procedure:
         generation = str(uuid.uuid4())
         self.directory = setup.private_directory(setup.private_directory(self.work) / f"reset-{generation}")
         self.state = {"archive_generation": generation, "approvals": {}, "completed": [], "records": {}}
+        self.save()
+
+    def restart(self, generation):
+        """Continue the reset under another archive generation, from its inventory. The earlier records stay."""
+        state = self.state
+        self.directory = setup.private_directory(setup.private_directory(self.work) / f"reset-{generation}")
+        if (self.work / f"reset-{state['archive_generation']}/previous-site.json").exists():
+            shutil.copyfile(self.work / f"reset-{state['archive_generation']}/previous-site.json", self.directory / "previous-site.json")
+        site = read_object(self.site.read_bytes())
+        site["site"]["archive_generation"] = generation
+        # The activation record names the earlier generation.
+        site.pop("activation_evidence", None)
+        reset_aws_database.replace_record(self.site, site)
+        # The new state comes last, so an interrupted restart repeats from the earlier one.
+        self.state = {"archive_generation": generation, "restarted_from": state["archive_generation"],
+                      "approvals": {"restart": state["approvals"]["restart"]}, "completed": [], "records": {},
+                      **{key: state[key] for key in ("certificate_requests", "renewal", "descriptor_sha256")}}
         self.save()
 
     def reference(self, path):
@@ -428,7 +450,9 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
     def require_unchanged_facts(self):
         """Repeat before the deletion what the preflight found, because the approvals can take any time."""
         # An earlier run can have taken the site offline without deleting anything.
-        offline = (self.s.live_root(self.kubeconfig)["spec"].get("syncPolicy") or {}).get("automated") is None
+        # A restarted reset comes after a deletion, so its site is offline.
+        offline = ((self.s.live_root(self.kubeconfig)["spec"].get("syncPolicy") or {}).get("automated") is None or
+                   "restarted_from" in self.p.state)
         self.certificate()
         self.credentials()
         if not offline:
@@ -583,8 +607,8 @@ OUTDATED = re.compile(rb"^(?:error: (?:stat |error loading config file |no confi
 class Reset:
     """Run the steps in order, each once, with the approvals between them."""
 
-    def __init__(self, site, approval=None):
-        self.p, self.given = Procedure(site), approval
+    def __init__(self, site, approval=None, restart=False):
+        self.p, self.given, self.restarting = Procedure(site), approval, restart
 
     # Commands. Each starts its own provisioning session.
 
@@ -646,7 +670,26 @@ class Reset:
 
     # Order
 
+    def restart(self):
+        """After the deletion, a trove-db that replaced the new one cannot archive into the generation. Another one starts."""
+        state = self.p.state
+        require(state is not None and "deletion" in state["completed"] and "public" not in state["completed"],
+                "Only a reset whose deletion completed and whose public access was not applied can restart.")
+        if "restart_generation" not in state:
+            state["restart_generation"] = str(uuid.uuid4())
+            self.p.save()
+        generation, review = state["restart_generation"], self.p.directory / "restart.txt"
+        review.write_text(f"""Restart of the reset under the archive generation {state['archive_generation']} with the new generation {generation}
+The Trove database of the inventory is deleted. The records of the earlier generation stay in {self.p.directory}, its archives in the backup bucket.
+The command applies the new generation to the infrastructure, takes a new inventory and asks for the approval of its deletion:
+the Trove database that exists then, its volumes and the platform credentials that it created. It then continues as a reset does.
+""")
+        self.approve("restart", review, sha(review.read_bytes()))
+        self.p.restart(generation)
+
     def run(self):
+        if self.restarting or (self.p.state or {}).get("restart_generation"):
+            self.restart()
         if self.p.state is None or not self.p.state["approvals"]:
             if self.given is None or self.p.state is None or not (self.p.directory / "start.txt").exists():
                 require(self.given is None, "No review waits for an approval. Run the command without --approve.")
@@ -765,18 +808,19 @@ def main(argv=None):
     parser.add_argument("site", type=Path, help="the descriptor of the environment, site.json")
     parser.add_argument("procedure", choices=("reset",))
     parser.add_argument("--approve", metavar="SHA256", help="the approved hash that the last run printed")
+    parser.add_argument("--restart", action="store_true", help="continue the reset under another archive generation")
     parser.add_argument("--operator-session", choices=("preflight", "connect", *STEPS), help=argparse.SUPPRESS)
     arguments = parser.parse_args(argv)
     os.umask(0o077)
     if arguments.operator_session:
         Session(Procedure(arguments.site)).run(arguments.operator_session)
         return 0
-    reset = Reset(arguments.site, arguments.approve)
+    reset = Reset(arguments.site, arguments.approve, arguments.restart)
     setup.private_directory(reset.p.work)
     with setup.lock_file(reset.p.work / "procedure.lock"):
         try:
             # Read again under the lock.
-            reset = Reset(arguments.site, arguments.approve)
+            reset = Reset(arguments.site, arguments.approve, arguments.restart)
             reset.run()
         except ApprovalNeeded as needed:
             print(needed)

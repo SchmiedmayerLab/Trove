@@ -1277,7 +1277,12 @@ kubectl logs -n trove job/artifact-backup-manual
 kubectl delete job -n trove artifact-backup-manual
 ```
 
-A [reset](#development-database-reset) stops while a backup job runs and accepts a finished one. Of the database backups, it accepts only those in `completed` or `failed`, because a backup in any other phase, also one that counts as failed below, can still write.
+A [reset](#development-database-reset) stops while a backup job runs and accepts a finished one. Of the database backups, it accepts only those in `completed` or `failed`, because a backup in any other phase, also one that counts as failed below, can still write. Its refusal names the Backup, its database and its phase. A Backup can stay in another phase, for example one of a `trove-db` that a reset deleted, or one with a phase such as `invalid backup definition`. It then blocks every later reset until it is deleted. Inspect it, and delete it, after approval, only when it can no longer write: its Cluster no longer exists, or the log of the operator shows that the backup ended. Deleting a `Backup` object removes nothing from the archive:
+
+```bash
+kubectl describe backups.postgresql.cnpg.io -n trove NAME
+kubectl delete backups.postgresql.cnpg.io -n trove NAME
+```
 
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
 A database pod that cannot reach the Kubernetes API cannot update the condition, so `pg_stat_archiver` in the database is the reliable source.
@@ -1302,8 +1307,8 @@ The tools apply these rules as follows:
 
 - The observer checks the base backups in the `cluster` stage with activation evidence and in the `deployment` stage. The closed and internal states of a first setup, a reset and a rebuild come before the first base backup of the new databases has ended. When no backup completed in the last 26 hours and the newest one started within that time and still runs, the observer waits for it, before an apply as well as after it.
 - When the `cluster` stage with activation evidence finishes an interrupted apply, setup runs the observer's archive inspection of both databases again right before the remaining apply: archiving, volume usage and base backups. The archive identity must match the approval. While a base backup runs without a recent completed one, the command stops without waiting. Repeat it once the backup has ended.
-- The reset starts the labelled base backups of the new generation and keeps one of the live Cluster that has not failed. It does not check their age. When a labelled backup belongs to an earlier Cluster with the same name, the database was replaced after its base backup started. The replacement cannot archive into the generation, so the reset stops and asks for a new reset or restore with another archive generation.
-- After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups in each round and reads the list every 15 seconds, or at the limit if that comes sooner. It stops without another round once the limit has passed. The Kubernetes requests of a round have no limit of their own, so a round that starts before the limit can end after it. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
+- The reset starts the labelled base backups of the new generation and keeps one of the live Cluster that has not failed. It does not check their age. When a labelled backup belongs to an earlier Cluster with the same name, the database was replaced after its base backup started. The replacement cannot archive into the generation, so the reset stops. [Restarting a Reset](#restarting-a-reset) continues it under another generation. After a restore, [repeat it](#repeating-a-refused-recovery).
+- After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups in each round. The limit counts from the first round, after the other checks of verify. While a backup runs, the next round starts 15 seconds later; when the limit comes first, verify stops at the limit without another round. The Kubernetes requests of a round have no limit of their own, so a round can end after the limit. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
 - `recover open` checks again, without waiting, that both databases are the ones that verify recorded and that their backups pass these rules. It does so right before it starts the consumers, after the wait for earlier access tokens, and when it continues an interrupted release.
 
 Check both clusters after every change to them:
@@ -1946,13 +1951,14 @@ The command derives the generation, the digests, the certificate values and the 
 
 Between the approvals a stage continues only when its plan holds exactly the changes of that stage. Except for the candidate and the paused sync, a change of the live root Application stops the command. Correct the root first. The site keeps its registered certificate. When cert-manager requests a certificate for it, the command stops.
 
-After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Five causes need more than that:
+After a failure or an interruption, correct the reported cause and run the same command again. It continues where it stopped. Six causes need more than that:
 
 - A failed run of the certificate publisher stops the preflight, the deletion, the internal stage and the public stage. Read its log, then delete that Job. After `unsettledHistory`, wait for a completed run first.
 - A changed tool needs its new commit as `configuration_revision` in the descriptor. An OpenTofu apply that ended early is finished with the unchanged tool first.
 - A state lock that an interrupted OpenTofu run left is removed by hand, as [Planning and Applying](#planning-and-applying) describes.
 - A request for the site's certificate stops every run until the request no longer exists.
 - A renewal that became due stops every stage that can create the Certificate, as [Renewal During a Reset](#renewal-during-a-reset) describes.
+- A `trove-db` that replaced the new database after its base backup started needs another generation, as [Restarting a Reset](#restarting-a-reset) describes.
 
 When the inventory or the plan of the public stage changed, the command asks for that approval again.
 The daily backups run between 02:45 and 04:30 UTC. The command refuses the start and the deletion when this window or another scheduled backup falls into the next 90 minutes, the expected outage, and while a backup runs. The clock is checked again before the server stops and before the first deletion. After such a refusal, the database is intact, and a site that is already stopped can be brought back as under [Abandoning a Reset](#abandoning-a-reset). As long as the reviewed database is intact, a repeated command makes every check of the first one. Once the database is being deleted, the command continues inside the window with a warning, because the data is already incomplete and waiting only prolongs the outage. It still stops while a backup of `keycloak-db` or of the artifacts runs, and continues when it is repeated afterwards.
@@ -1999,9 +2005,19 @@ When the command had already asked for public access, only the steps 2 and 4 app
 
 Finish an interrupted opening of public access before the certificate is renewed, by repeating the command until eight hours before the renewal time. If the renewal came between, the command can neither complete nor plan the public stage, and the way out is to remove the runtime and build it again as under [Runtime Rebuild](#runtime-rebuild).
 
+### Restarting a Reset
+
+A reset whose deletion completed can continue under another archive generation until public access is applied. This is the way forward when the new `trove-db` was replaced after its base backup started, because the replacement cannot archive into that generation:
+
+```sh
+python3 tools/run_aws_procedure.py "$SITE" reset --restart
+```
+
+The command names the new generation and asks for its approval. It writes the generation into the descriptor and keeps the records of the earlier generation in their directory and its archives in the backup bucket. It then continues as a reset does from the inventory: it applies the new generation to the infrastructure, takes a new inventory and asks for the approval of its deletion, which covers the Trove database that exists then, its volumes and the platform credentials that it created. The checks of a first deletion apply, except that the site is already offline. Public access needs another approval.
+
 ### Abandoning a Reset
 
-A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete the reset. To give it up, plan and apply `terraform/aws` with the earlier archive generation again in the [operator shell](#operator-shell), because the setup command refuses the infrastructure stage of a public site. The reset keeps the variables of the applied state:
+A stopped reset can be given up only while the `trove-db` Cluster of the inventory exists and is not being deleted, which means that it has no `metadata.deletionTimestamp`. Otherwise complete or restart the reset. To give it up, plan and apply `terraform/aws` with the earlier archive generation again in the [operator shell](#operator-shell), because the setup command refuses the infrastructure stage of a public site. The reset keeps the variables of the applied state:
 
 ```bash
 PLAN="$OPERATOR_DIR/abandon.tfplan"

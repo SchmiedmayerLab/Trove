@@ -182,6 +182,8 @@ SITE_VALUES = {
     "directory_port": "636",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
+# The Pod spec fields of the artifact copy. Others, such as a scheduler, node, topology, runtime class or priority, need review.
+COPY_POD_FIELDS = {"serviceAccountName", "restartPolicy", "enableServiceLinks", "securityContext", "volumes", "containers"}
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
@@ -1073,37 +1075,32 @@ class DeploymentContractTests(unittest.TestCase):
             job["jobTemplate"]["spec"].get("parallelism", 1), job["jobTemplate"]["spec"].get("completions", 1))))
         # Kubernetes' own Job controller runs the Jobs. Trove installs no other, so a Job that names one would never start.
         self.assertEqual(job["jobTemplate"]["spec"].get("managedBy", "kubernetes.io/job-controller"), "kubernetes.io/job-controller")
-        # The default scheduler places the Pod, and no scheduling gate holds it back, because Trove installs nothing that
-        # would remove one.
+        # The Pod sets no field that chooses its scheduler, node, topology, runtime class or priority. Any such field can
+        # name something that no node or installed controller provides, and the Pod would never start.
         pod = job["jobTemplate"]["spec"]["template"]["spec"]
-        self.assertEqual(pod.get("schedulerName", "default-scheduler"), "default-scheduler")
-        self.assertEqual(pod.get("schedulingGates") or [], [])
-        # The Pod may run on any node. A node name, a node selector or a required node affinity can name none that exists.
-        self.assertNotIn("nodeName", pod)
-        self.assertEqual(pod.get("nodeSelector") or {}, {})
-        self.assertNotIn("requiredDuringSchedulingIgnoredDuringExecution", (pod.get("affinity") or {}).get("nodeAffinity") or {})
+        self.assertLessEqual(set(pod), COPY_POD_FIELDS)
 
     def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
         infrastructure = self.rendered["infrastructure", "aws"]
         rendered = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
         self.assertNotIn("managedBy", rendered)
-        self.assertFalse({"schedulerName", "schedulingGates", "nodeName", "nodeSelector", "affinity"} & set(rendered["template"]["spec"]))
+        self.assertEqual(set(rendered["template"]["spec"]), COPY_POD_FIELDS)
         for change, accepted in (({"managedBy": "kubernetes.io/job-controller"}, True),
                                  ({"managedBy": "example.org/uninstalled-controller"}, False),
                                  ({"parallelism": 0}, False), ({"completions": 0}, False),
-                                 ({"template": {"schedulerName": "default-scheduler"}}, True),
-                                 ({"template": {"schedulingGates": []}}, True),
                                  ({"template": {"schedulerName": "example.org/uninstalled-scheduler"}}, False),
                                  ({"template": {"schedulingGates": [{"name": "example.org/approval"}]}}, False),
-                                 ({"template": {"nodeSelector": {}}}, True),
-                                 ({"template": {"affinity": {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [
-                                     {"weight": 1, "preference": {"matchExpressions": [
-                                         {"key": "kubernetes.io/arch", "operator": "In", "values": ["arm64"]}]}}]}}}}, True),
                                  ({"template": {"nodeName": "nonexistent-backup-node"}}, False),
                                  ({"template": {"nodeSelector": {"example.org/backup": "true"}}}, False),
                                  ({"template": {"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
                                      "nodeSelectorTerms": [{"matchExpressions": [
-                                         {"key": "example.org/backup", "operator": "Exists"}]}]}}}}}, False)):
+                                         {"key": "example.org/backup", "operator": "Exists"}]}]}}}}}, False),
+                                 ({"template": {"topologySpreadConstraints": [{
+                                     "maxSkew": 1, "topologyKey": "example.org/nonexistent-backup-zone",
+                                     "whenUnsatisfiable": "DoNotSchedule",
+                                     "labelSelector": {"matchLabels": {"app": "trove-artifact-backup"}}}]}}, False),
+                                 ({"template": {"runtimeClassName": "example-uninstalled-runtime"}}, False),
+                                 ({"template": {"priorityClassName": "example-missing-priority"}}, False)):
             with self.subTest(change=change):
                 documents = copy.deepcopy(infrastructure)
                 spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]

@@ -1093,13 +1093,14 @@ def database_identity(name: str) -> dict:
     return identity
 
 
-def require_base_backups(context: Context, step: str, deadline: float | None = None) -> None:
+def require_base_backups(context: Context, step: str, wait_seconds: float | None = None) -> None:
     """Each database has a completed base backup that the reset or restore started under the generation, and its base
     backups pass archive_generation.backup_state: one ended within the age limit, and none of the newest failed.
 
-    Both databases are judged by one inventory of the Backups. Waits until the deadline while a backup runs; without one,
-    refuses at once. A failed backup is not repeated here.
+    Both databases are judged by one inventory of the Backups. While a backup runs, reads them again every 15 seconds for
+    up to `wait_seconds`; without it, refuses at once. A failed backup is not repeated here.
     """
+    deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
     while True:
         backups = (get("backups.postgresql.cnpg.io") or {}).get("items", [])
         now = datetime.fromtimestamp(time.time(), timezone.utc)
@@ -1194,7 +1195,6 @@ def verify(context: Context, arguments) -> None:
     if "keycloak-db" in restored_databases:
         require(reset_record is not None and not any(sessions(realm) for realm in REALMS),
                 "A realm has sessions after the restore; repeat sign-in-reset.")
-    deadline = time.monotonic() + arguments.wait_seconds
     identities = {name: database_identity(name) for name in DATABASES}
     for name in DATABASES:
         live = cluster(name)
@@ -1210,7 +1210,7 @@ def verify(context: Context, arguments) -> None:
         require(context.names[name] in values and (source is None or component and source in values),
                 "The root does not render the restored databases. Apply the cluster stage with this archive generation and "
                 "recovery bootstrap while sync is held.")
-    require_base_backups(context, "verify", deadline)
+    require_base_backups(context, "verify", arguments.wait_seconds)
     recovered = require_recovery_end(context, restored_databases, arguments.confirm)
     context.records.write("verify", recovered_to=recovered, cutoff=(reset_record or {}).get("cutoff"))
     write_data_authority(context, "retained-restored", identities, {
