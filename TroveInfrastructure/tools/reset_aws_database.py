@@ -97,8 +97,8 @@ OBJECT_STORE = "trove-backup"
 ARTIFACT_BACKUP = "trove-artifact-backup"
 GENERATION_LABEL = archive_generation.GENERATION_LABEL
 # The way forward when a database was replaced during a reset or a restore.
-REBUILD = ("Remove the runtime and build it again as AWS.md, Runtime Rebuild, describes, after a restore with the same source "
-           "generation.")
+REBUILD = ("On dev, remove the data and set the environment up again as AWS.md, Replaced Database During a Reset or Restore, "
+           "describes. This discards Keycloak and all data. For an environment whose data must be kept, stop and report it.")
 # The root's policy in argocd-apps/aws/root-app.yaml, restored when an
 # interrupted reset already turned it off.
 ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
@@ -878,6 +878,8 @@ def main() -> None:
         policy_evidence = new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket)
         require_no_backup_workloads(schedules=False)
     phase, record = generation_phase(arguments, found, candidate_sha256) if arguments.new_generation and arguments.yes else (None, None)
+    if phase == "delete" and arguments.root_sha256:
+        raise RuntimeError("--root-sha256 finishes a reset, but the inventory record shows no completed deletion. Nothing was changed.")
     # The finish run deletes nothing, and the new database may already have created its own credentials.
     credentials = [] if phase == "finish" else platform_credentials()
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")

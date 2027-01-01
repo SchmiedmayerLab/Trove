@@ -371,9 +371,14 @@ class ResetTests(unittest.TestCase):
     def run_reset(self, *extra, environment="dev", fake=None,
                   buckets=("trove-dev-artifacts-example", "trove-dev-backups-example"), clock=NOON, root=None):
         fake = fake or state()
-        if "--inventory" in extra:
-            # The approved root of the second run.
-            extra = (*extra, "--root-sha256", reset_aws_database.root_sha256(root or fake["apps"]["root-aws"]))
+        if "--inventory" in extra and "--root-sha256" not in extra:
+            try:
+                deleted = json.loads(Path(extra[extra.index("--inventory") + 1]).read_text()).get("deleted")
+            except (OSError, ValueError, AttributeError):
+                deleted = None
+            if deleted:
+                # The approved root of the second run, which only finishes.
+                extra = (*extra, "--root-sha256", reset_aws_database.root_sha256(root or fake["apps"]["root-aws"]))
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             for name, source in (("kubectl", FAKE_KUBECTL), ("aws", FAKE_AWS), ("tofu", FAKE_TOFU)):
@@ -855,7 +860,7 @@ class ResetTests(unittest.TestCase):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=replaced)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("trove-db was replaced after its base backup under the archive generation", result.stderr)
-                    self.assertIn("cannot be completed. Remove the runtime and build it again as AWS.md, Runtime Rebuild", result.stderr)
+                    self.assertIn("cannot be completed. On dev, remove the data and set the environment up again as AWS.md, Replaced Database During a Reset or Restore", result.stderr)
                     self.assertEqual(len(after["created"]), 6)
                     self.assertFalse([call for call in calls if call[1] == "create"])
 
@@ -1002,7 +1007,7 @@ class ResetTests(unittest.TestCase):
 
         # Only a completed or failed backup has ended. A failure that the operator can still leave, or a phase that the
         # reset does not know, can still write.
-        phases = (("running", True), (None, True), ("finalizing", True), ("walArchivingFailing", True), ("future phase", True),
+        phases = (("running", True), (None, True), ("pending", True), ("started", True), ("finalizing", True), ("walArchivingFailing", True), ("future phase", True),
                   ("invalid backup definition", True), ("completed", False), ("failed", False))
         fake = generation_state(applied=False)
         for phase, blocked in phases:
@@ -1035,6 +1040,7 @@ class ResetTests(unittest.TestCase):
                 fake["database_backup_after_pause"] = running(database) | {"status": {"phase": phase}}
                 with self.subTest(database=database, phase=phase, after="pause"):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f"outstanding database backup: daily of {database} in phase {phase or 'none'}", result.stderr)
                     self.assertEqual(after["secrets"][FIRST], secrets[FIRST])
                     self.assertTrue([call for call in calls if call[1] == "patch"])
@@ -1042,6 +1048,17 @@ class ResetTests(unittest.TestCase):
                         str(item).startswith("delete") for item in call)], calls)
                     self.assertEqual([after[key] for key in ("cluster", "claims", "volumes", "secrets")],
                                      [fake[key] for key in ("cluster", "claims", "volumes", "secrets")])
+
+    def test_the_finishing_root_is_refused_before_the_deletion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state()
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), "--root-sha256",
+                                                  reset_aws_database.root_sha256(fake["apps"]["root-aws"]), fake=fake)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--root-sha256 finishes a reset, but the inventory record shows no completed deletion", result.stderr)
+            self.assertFalse([call for call in calls if call[1] in ("patch", "delete", "create") or "rm" in call])
+            self.assertEqual(after, fake)
 
     def test_a_scheduled_credential_is_accepted_only_after_its_own_deletion_was_attempted(self):
         reviewed = OTHER_SECRETS | secret(FIRST)

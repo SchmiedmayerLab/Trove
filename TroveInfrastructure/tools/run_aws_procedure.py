@@ -517,6 +517,11 @@ Estimate: USD {cost['daily_usd']}/day, {cost['monthly_usd']}/month, unchanged by
         self.p.save()
 
     def finish(self):
+        # Only the step `deletion` deletes, after its approval of exactly this inventory.
+        reviewed = read_object((self.p.directory / "reset.json").read_bytes())
+        require("deletion" in self.p.state["completed"] and reviewed.get("deleted") and
+                self.p.deletion() == self.p.state["approvals"].get("deletion"),
+                "The finish needs the approved and completed deletion of this inventory. Nothing was changed.")
         # The tool compares this root again before each change.
         root = self.s.live_root(self.kubeconfig)
         require(self.s.require_applied_root(root), "The root Application does not select the candidate.")
