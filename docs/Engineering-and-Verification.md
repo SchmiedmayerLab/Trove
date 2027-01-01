@@ -96,10 +96,12 @@ signing, export and upload.
 Every job that signs or uploads is skipped unless the variable `TESTFLIGHT_ENABLED` is
 exactly `true`. GitHub resolves it like any Actions variable, so an organization variable
 of that name applies when the repository has none. The run summary names a skipped release.
-With the variable set, a push also continues to the TestFlight upload. Each run reads the
-variable once, at its start, and only the first attempt of a run signs or uploads; a
-repeated job or run skips them. To switch distribution off, set the repository variable to
-`false` and cancel the runs that wait for checks or approval. The variable does not affect
+With the variable set, a push also continues to the TestFlight upload. The plan job reads
+the variable. A repeated run can read it again or reuse the result of its first attempt, so
+the signing and upload jobs also require the first attempt of a run; a repeated job or run
+skips them. To switch distribution off, set the repository variable to `false`, cancel every
+unfinished run of the workflow, including approved jobs that are queued or running, and
+check App Store Connect for an upload that had already started. The variable does not affect
 lanes started outside this workflow. A manual start on `main` runs one operation:
 
 | Operation | Result |
