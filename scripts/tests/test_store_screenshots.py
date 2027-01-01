@@ -11,7 +11,7 @@
 import io
 import os
 from pathlib import Path
-import signal
+import re
 import subprocess
 import tempfile
 import time
@@ -69,7 +69,7 @@ class StoreScreenshotStackTests(unittest.TestCase):
                 (root / "environment").write_text(owned)
             fakes = root / "bin"
             fakes.mkdir()
-            for name, script in (("bash", '{ echo "run $1"; env | grep -E "^(PROVIDER_|KC_DB|TROVE_(SERVER|KEYCLOAK)_PID=)" | sort || true; } >> "$LOG"'),
+            for name, script in (("bash", '{ echo "run $1"; env | grep -E "^(PROVIDER_|KC_|TROVE_(SERVER|KEYCLOAK)_PID=)" | sort || true; } >> "$LOG"'),
                                  ("python3", "exit 0")):
                 (fakes / name).write_text(f"#!/bin/bash\n{script}\n")
                 (fakes / name).chmod(0o755)
@@ -79,7 +79,7 @@ class StoreScreenshotStackTests(unittest.TestCase):
 
     def test_the_stack_ignores_the_provider_and_database_settings_of_the_caller(self) -> None:
         calls = self.run_stack("start", {"PROVIDER_CONFIGURATION_FILE": "/providers.json", "PROVIDER_SECRETS_FILE": "/secrets.json",
-                                         "KC_DB": "postgres", "KC_DB_URL": "jdbc:postgresql://localhost/keycloak", "KC_DB_PASSWORD": "secret"})
+                                         "KC_DB": "postgres", "KC_DB_URL": "jdbc:postgresql://localhost/keycloak", "KC_HOSTNAME": "id.example.org"})
         self.assertEqual(calls, ["run TroveiOS/scripts/start-ui-test-stack.sh", *["run TroveiOS/scripts/seed-ui-test.sh"] * 4])
 
     def test_cleanup_stops_only_the_processes_of_this_stack(self) -> None:
@@ -90,38 +90,56 @@ class StoreScreenshotStackTests(unittest.TestCase):
             with self.subTest(owned=owned):
                 self.assertEqual(self.run_stack("stop", inherited, owned=owned), [stop, *expected])
 
-    def test_a_prepared_server_starts_without_deployment_files(self) -> None:
-        """Runs the stack script with fakes for Keycloak, the server and the network, and records how both start."""
+    def test_a_walk_starts_a_clean_keycloak_and_the_prepared_server_in_an_empty_directory(self) -> None:
+        """Runs prepare, start and stop of the launcher and the real stack scripts, with fakes for Keycloak, the server and the network."""
+        version = re.search(r"^ *KEYCLOAK_VERSION: (.+)$", (ROOT / ".github/workflows/build-and-test.yml").read_text(), re.MULTILINE)
+        assert version is not None
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            fakes, keycloak = root / "bin", root / "keycloak"
-            (keycloak / "bin").mkdir(parents=True)
-            fakes.mkdir()
-            for path, script in ((keycloak / "bin/kc.sh", 'echo "$@" > "$LOG.keycloak"; exec sleep 60'),
-                                 (root / "server", '{ pwd -P; ls -A; } > "$LOG.server"; exec sleep 60'),
+            work, fakes, release, developer = root / "work", root / "bin", root / "release", root / "developer"
+            for folder in (work, fakes, release / f"keycloak-{version.group(1)}/bin", developer / "bin", developer / "conf", root / "products"):
+                folder.mkdir(parents=True)
+            # Keycloak records where it runs, its arguments and its settings. The server records its directory and contents.
+            keycloak = 'echo "$(cd "$(dirname "$0")/.." && pwd -P) $*" > "$LOG.keycloak"; env | grep "^KC_" | sort >> "$LOG.keycloak"; exec sleep 60'
+            for path, script in ((release / f"keycloak-{version.group(1)}/bin/kc.sh", keycloak),
+                                 (developer / "bin/kc.sh", 'echo developer > "$LOG.keycloak"; exec sleep 60'),
+                                 (root / "products/TroveServer", '{ pwd -P; ls -A; } > "$LOG.server"; exec sleep 60'),
+                                 # prepare builds the server and hands its path to start; `swift run` would start it in TroveServer.
+                                 (fakes / "swift", f'case "$*" in *--show-bin-path*) echo {root / "products"} ;; run*) echo swift > "$LOG.server"; exit 1 ;; esac'),
                                  (fakes / "python3", "exit 0"),
-                                 (fakes / "curl", 'for argument; do [ "${previous:-}" != --output ] || echo \'id="username"\' > "$argument"; previous=$argument; done')):
+                                 (fakes / "bash", 'case "$1" in *seed-ui-test.sh) exit 0 ;; esac; exec /bin/bash "$@"'),
+                                 (fakes / "shasum", 'case "$*" in *--check*) exit 0 ;; esac; exec /usr/bin/shasum "$@"'),
+                                 (fakes / "curl", """for argument; do
+                                      case "${previous:-}" in --output) output=$argument ;; esac; previous=$argument
+                                  done
+                                  case "$*" in
+                                      *keycloak/releases/download*) cp "$RELEASE" "$output" ;;
+                                      *--output*) echo 'id="username"' > "$output" ;;
+                                  esac""")):
                 path.write_text(f"#!/bin/bash\n{script}\n")
                 path.chmod(0o755)
-            environment = root / "environment"
-            result = subprocess.run(["bash", str(ROOT / "TroveiOS/scripts/start-ui-test-stack.sh")], cwd=ROOT, capture_output=True, text=True,
-                                    timeout=60, env={"PATH": f"{fakes}:{os.environ['PATH']}", "LOG": str(root / "log"), "GITHUB_ENV": str(environment),
-                                                     "KEYCLOAK_HOME": str(keycloak), "RUNNER_TEMP": directory, "TROVE_UI_TEST_SERVER_BINARY": str(root / "server")})
+            (developer / "conf/keycloak.conf").write_text("db-url=jdbc:h2:file:/tmp/developer/keycloakdb\n")
+            subprocess.run(["tar", "--create", "--gzip", "--file", str(root / "release.tar.gz"), "--directory", str(release), "."], check=True)
+            environment = {"PATH": f"{fakes}:{os.environ['PATH']}", "LOG": str(root / "log"), "RELEASE": str(root / "release.tar.gz"),
+                           "KEYCLOAK_HOME": str(developer), "KC_DB_URL": "jdbc:h2:file:/tmp/developer/keycloakdb", "JAVA_HOME": "/java"}
+            launcher = ["/bin/bash", str(ROOT / "TroveiOS/scripts/store-screenshot-stack.sh")]
             try:
-                self.assertEqual(result.returncode, 0, result.stderr)
+                for command in ("prepare", "start"):
+                    result = subprocess.run([*launcher, command, str(work)], capture_output=True, text=True, timeout=60, env=environment)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 for _ in range(50):
                     if (root / "log.server").exists() and (root / "log.keycloak").exists():
                         break
                     time.sleep(0.1)
+                installation = (work / f"keycloak-{version.group(1)}").resolve()
+                self.assertEqual((root / "log.keycloak").read_text().splitlines()[0].split(" ")[0], str(installation))
                 self.assertIn("--db=dev-file", (root / "log.keycloak").read_text().split())
+                self.assertEqual([line for line in (root / "log.keycloak").read_text().splitlines()[1:] if not line.startswith("KC_BOOTSTRAP_")], [])
                 # Vapor reads .env files from the working directory, so the server starts in an empty one.
-                self.assertEqual((root / "log.server").read_text().splitlines(), [str((root / "trove-ui-test-stack/server").resolve())])
+                self.assertEqual((root / "log.server").read_text().splitlines(), [str((work / "trove-ui-test-stack/server").resolve())])
             finally:
-                for line in environment.read_text().splitlines() if environment.exists() else []:
-                    try:
-                        os.kill(int(line.split("=", 1)[1]), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                # The stack stops the processes that it recorded, which are the fakes above.
+                subprocess.run([*launcher, "stop", str(work)], capture_output=True, timeout=120, env=environment)
 
 
 if __name__ == "__main__":

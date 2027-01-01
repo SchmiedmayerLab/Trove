@@ -23,25 +23,20 @@ cd "$(dirname "$0")/../.."
 # The seed must reach the stack below, never a deployment from the caller's environment. The server must not
 # load the caller's provider deployment either, so the synthetic data offers no wearable service.
 unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT PROVIDER_CONFIGURATION_FILE PROVIDER_SECRETS_FILE
-# Keycloak uses its own database in the work directory, never one that the caller configured.
-while read -r name; do unset "$name"; done < <(compgen -e | grep '^KC_DB' || true)
+# Keycloak takes no settings from the caller, so its database stays in the work directory.
+while read -r name; do unset "$name"; done < <(compgen -e | grep '^KC_' || true)
 
 prepare() {
-    if [ -z "${KEYCLOAK_HOME:-}" ]; then
-        # Build and Test owns the pinned Keycloak release.
-        workflow=.github/workflows/build-and-test.yml
-        version="$(sed -n 's/^ *KEYCLOAK_VERSION: //p' "$workflow")"
-        checksum="$(sed -n 's/^ *KEYCLOAK_SHA256: //p' "$workflow")"
-        curl --fail --location --silent --show-error --retry 3 --output "$work/keycloak.tar.gz" \
-            "https://github.com/keycloak/keycloak/releases/download/$version/keycloak-$version.tar.gz"
-        echo "$checksum  $work/keycloak.tar.gz" | shasum --algorithm 256 --check
-        tar --extract --gzip --file "$work/keycloak.tar.gz" --directory "$work"
-        KEYCLOAK_HOME="$work/keycloak-$version"
-    else
-        # The stack writes its realm and database into the installation, so it uses a copy without symbolic links.
-        cp -R -L "$KEYCLOAK_HOME/" "$work/keycloak"
-        KEYCLOAK_HOME="$work/keycloak"
-    fi
+    # A clean copy of the release that Build and Test pins. An installation of the caller could carry a
+    # configuration with a database outside the work directory.
+    workflow=.github/workflows/build-and-test.yml
+    version="$(sed -n 's/^ *KEYCLOAK_VERSION: //p' "$workflow")"
+    checksum="$(sed -n 's/^ *KEYCLOAK_SHA256: //p' "$workflow")"
+    curl --fail --location --silent --show-error --retry 3 --output "$work/keycloak.tar.gz" \
+        "https://github.com/keycloak/keycloak/releases/download/$version/keycloak-$version.tar.gz"
+    echo "$checksum  $work/keycloak.tar.gz" | shasum --algorithm 256 --check
+    tar --extract --gzip --file "$work/keycloak.tar.gz" --directory "$work"
+    KEYCLOAK_HOME="$work/keycloak-$version"
     if [ -z "${JAVA_HOME:-}" ]; then
         if ! brew list --versions openjdk@21 > /dev/null; then
             echo "Keycloak needs Java 21. Set JAVA_HOME or run: brew install openjdk@21" >&2
