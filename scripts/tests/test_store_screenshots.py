@@ -6,16 +6,20 @@
 # SPDX-License-Identifier: MIT
 #
 
-"""Require the complete set of App Store screenshots in the sizes that Apple accepts."""
+"""Require the complete set of App Store screenshots in the sizes that Apple accepts, and a stack that only shows synthetic data."""
 
 import io
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 from PIL import Image
 
 
-SCREENSHOTS = Path(__file__).resolve().parents[2] / "TroveiOS/fastlane/screenshots"
+ROOT = Path(__file__).resolve().parents[2]
+SCREENSHOTS = ROOT / "TroveiOS/fastlane/screenshots"
 NAMES = ("01-Studies", "02-Study", "03-Consent", "04-Health-Data")
 SIZES = {
     "iPhone 18 Pro Max": (1320, 2868),
@@ -50,6 +54,34 @@ class StoreScreenshotTests(unittest.TestCase):
         for length in (header, len(buffer.getvalue()) // 2):
             with self.subTest(length=length), self.assertRaises(OSError):
                 decode(io.BytesIO(buffer.getvalue()[:length]))
+
+
+class StoreScreenshotStackTests(unittest.TestCase):
+    def run_stack(self, command: str, environment: dict[str, str], owned: str | None = None) -> list[str]:
+        """Runs the launcher with the scripts it starts replaced, and returns what each of them received."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "keycloak").mkdir()
+            (root / "tools").write_text(f"export KEYCLOAK_HOME={root / 'keycloak'}\n")
+            if owned is not None:
+                (root / "environment").write_text(owned)
+            fakes = root / "bin"
+            fakes.mkdir()
+            for name, script in (("bash", '{ echo "run $1"; env | grep -E "^(PROVIDER_|TROVE_(SERVER|KEYCLOAK)_PID=)" | sort || true; } >> "$LOG"'),
+                                 ("python3", "exit 0")):
+                (fakes / name).write_text(f"#!/bin/bash\n{script}\n")
+                (fakes / name).chmod(0o755)
+            subprocess.run(["/bin/bash", str(ROOT / "TroveiOS/scripts/store-screenshot-stack.sh"), command, directory], check=True,
+                           capture_output=True, env={"PATH": f"{fakes}:{os.environ['PATH']}", "LOG": str(root / "log"), **environment})
+            return (root / "log").read_text().splitlines()
+
+    def test_the_stack_ignores_the_provider_deployment_of_the_caller(self) -> None:
+        calls = self.run_stack("start", {"PROVIDER_CONFIGURATION_FILE": "/providers.json", "PROVIDER_SECRETS_FILE": "/secrets.json"})
+        self.assertEqual(calls, ["run TroveiOS/scripts/start-ui-test-stack.sh", *["run TroveiOS/scripts/seed-ui-test.sh"] * 4])
+
+    def test_cleanup_stops_only_the_processes_of_this_stack(self) -> None:
+        calls = self.run_stack("stop", {"TROVE_SERVER_PID": "1", "TROVE_KEYCLOAK_PID": "2"}, owned="TROVE_KEYCLOAK_PID=4242\n")
+        self.assertEqual(calls, ["run TroveiOS/scripts/stop-ui-test-stack.sh", "TROVE_KEYCLOAK_PID=4242"])
 
 
 if __name__ == "__main__":

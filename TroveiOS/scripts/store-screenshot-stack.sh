@@ -20,8 +20,9 @@ if [[ ! "$command" =~ ^(prepare|start|stop)$ ]] || [ ! -d "$work" ]; then
     exit 2
 fi
 cd "$(dirname "$0")/../.."
-# The seed must reach the stack below, never a deployment from the caller's environment.
-unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT
+# The seed must reach the stack below, never a deployment from the caller's environment. The server must not
+# load the caller's provider deployment either, so the synthetic data offers no wearable service.
+unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT PROVIDER_CONFIGURATION_FILE PROVIDER_SECRETS_FILE
 
 prepare() {
     if [ -z "${KEYCLOAK_HOME:-}" ]; then
@@ -87,8 +88,9 @@ STUDIES
 
 stop() {
     [ -f "$work/environment" ] || return 0
+    # Only processes that this stack started are stopped, never one named by an inherited variable.
     # shellcheck disable=SC1091  # written by start-ui-test-stack.sh
-    (set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
+    (unset TROVE_SERVER_PID TROVE_KEYCLOAK_PID; set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
     rm -f "$work/environment"
 }
 
