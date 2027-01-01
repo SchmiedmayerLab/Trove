@@ -723,7 +723,9 @@ class RuntimeTests(unittest.TestCase):
                              (container, {"image": runtime.image(self.e)}), (container, {"args": ["--first-use"]}),
                              (container["env"][3], {"value": self.e.certificate["generation"]}),
                              (self.objects, {"jobs": [item("attempt", spec={"template": {"spec": self.publisher}})]}),
-                             (self.objects, {"pods": [item("attempt", spec=self.publisher)]})):
+                             (self.objects, {"pods": [item("attempt", spec=self.publisher)]}),
+                             (cron["spec"]["jobTemplate"]["spec"], {"activeDeadlineSeconds": 300}),
+                             (self.publisher, {"activeDeadlineSeconds": 300})):
             with self.subTest(fields=list(changes)), patch.dict(obj, changes), self.assertRaises(setup.Stop):
                 self.observe("candidate-staging")
         with self.assertRaisesRegex(setup.Stop, "immutable candidate"):
@@ -1159,6 +1161,11 @@ class RuntimeTests(unittest.TestCase):
                 with self.subTest(reason=reason, deadline=deadline), patch.dict(spec, activeDeadlineSeconds=deadline), \
                         self.assertRaisesRegex(setup.Stop, reason):
                     self.observe("certificate-first-use", "verify", JOB_UID)
+        # A Pod deadline in the template or in the first-use Job ends the publisher before the Job's.
+        for pod in (self.objects["cronjobs"][0]["spec"]["jobTemplate"]["spec"]["template"]["spec"], job["spec"]["template"]["spec"]):
+            with self.subTest(pod=pod is self.publisher), patch.dict(pod, activeDeadlineSeconds=300), \
+                    self.assertRaisesRegex(setup.Stop, "deadline of its own"):
+                self.observe("certificate-first-use", "verify", JOB_UID)
 
     def test_submission_receipt_is_required_and_replacement_is_rejected(self):
         job = self.first_use()

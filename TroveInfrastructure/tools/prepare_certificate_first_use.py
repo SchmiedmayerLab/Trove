@@ -72,6 +72,8 @@ def first_use_job(cronjob: dict, server_digest: str, generation: str, name: str,
     if spec.get("activeDeadlineSeconds") != JOB_DEADLINE:
         raise ValueError(f"The first-use Job must end after {JOB_DEADLINE} seconds.")
     pod = spec["template"]["spec"]
+    if "activeDeadlineSeconds" in pod:
+        raise ValueError(f"The publisher Pod must have no deadline of its own, so only the Job's {JOB_DEADLINE} seconds end it.")
     containers = pod.get("containers", [])
     if (pod.get("serviceAccountName") != "trove-certificate-publisher" or pod.get("restartPolicy") != "Never" or
             pod.get("initContainers") or len(containers) != 1 or

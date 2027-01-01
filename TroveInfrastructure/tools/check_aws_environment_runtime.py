@@ -944,6 +944,8 @@ def publisher(e, spec, generation, first_use=False, live=False, *, staged=True, 
     require(spec["serviceAccountName"] == PUBLISHER and spec["restartPolicy"] == "Never" and
             not spec.get("initContainers") and not spec.get("ephemeralContainers") and len(containers) == 1,
             "Unexpected publisher Pod.")
+    # The Job's deadline, setup.publisher.JOB_DEADLINE, covers the longest wait of the publisher. A Pod deadline could end it earlier.
+    require("activeDeadlineSeconds" not in spec, "The publisher Pod has a deadline of its own. Only the deadline of its Job may end it.")
     container = containers[0]
     if not staged:
         require(generation == "disabled" and not first_use and not live

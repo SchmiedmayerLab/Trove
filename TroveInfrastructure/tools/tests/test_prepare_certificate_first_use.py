@@ -146,6 +146,14 @@ class PrepareCertificateFirstUseTests(unittest.TestCase):
                 result = self.prepare(cronjob)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
+        # A Pod deadline ends the publisher before the Job's.
+        for deadline in (300, 720):
+            with self.subTest(pod_deadline=deadline):
+                cronjob = publisher()
+                cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["activeDeadlineSeconds"] = deadline
+                result = self.prepare(cronjob)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
 
     def test_refuses_previous_publication_attempts_and_incomplete_inventory(self):
         template = publisher()["spec"]["jobTemplate"]["spec"]["template"]

@@ -1363,6 +1363,8 @@ class DeploymentContractTests(unittest.TestCase):
                 deadline = cron["jobTemplate"]["spec"]["activeDeadlineSeconds"]
                 self.assertEqual((cron["jobTemplate"]["spec"]["backoffLimit"], deadline), (0, settling + 120))
                 self.assertEqual(setup_aws_environment.publisher.JOB_DEADLINE, deadline)
+                # Only the Job's deadline ends a run.
+                self.assertNotIn("activeDeadlineSeconds", cron["jobTemplate"]["spec"]["template"]["spec"])
                 self.assertGreater(setup_aws_environment.PUBLISHER_LIMIT, deadline)
                 self.assertGreater(setup_aws_environment.SETTLE_LIMIT, deadline)
                 # The first run after a site opens starts at the next even minute.
