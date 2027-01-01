@@ -30,6 +30,12 @@ SPEC.loader.exec_module(GATE)
 COMMIT = "a" * 40
 
 
+def required(*contexts: str) -> list[dict]:
+    """Branch rules that require the named checks, in one rule as on GitHub."""
+    return [{"type": "deletion"}, {"type": "required_status_checks",
+                                   "parameters": {"required_status_checks": [{"context": context} for context in contexts]}}]
+
+
 def run(name: str, identifier: int = 1, conclusion: str | None = "success", app: str = "github-actions", commit: str = COMMIT) -> dict:
     return {"id": identifier, "name": name, "conclusion": conclusion, "app": {"slug": app}, "head_sha": commit}
 
@@ -49,8 +55,7 @@ class ReleaseGateTests(unittest.TestCase):
     policies = {"total_count": 1, "branch_policies": [main]}
 
     def test_required_checks_come_from_the_branch_rules(self) -> None:
-        rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "A"}]}}]
-        self.assertEqual(GATE.required_checks(rules), {"A"})
+        self.assertEqual(GATE.required_checks(required("A", "B")), {"A", "B"})
         for invalid in ([], [{"type": "deletion"}], {"message": "Not Found"}):
             with self.assertRaises(ValueError):
                 GATE.required_checks(invalid)
@@ -97,13 +102,15 @@ class ReleaseGateTests(unittest.TestCase):
                 GATE.verify_environment(self.environment, {"total_count": total, "branch_policies": branches}, "testflight")
 
     def test_command_waits_for_checks_only_behind_a_protected_environment(self) -> None:
-        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "A"}]}}]
+        # A succeeds in every case, so the result depends on the second required check.
         unprotected = {**self.environment, "protection_rules": []}
-        for environment, conclusion, expected in ((self.environment, "success", 0), (self.environment, None, 3),
-                                                  (self.environment, "failure", 1), (unprotected, None, 1)):
-            with self.subTest(conclusion=conclusion, expected=expected), tempfile.TemporaryDirectory() as directory:
+        for environment, second, expected in ((self.environment, [run("B", 2)], 0), (self.environment, [], 3),
+                                              (self.environment, [run("B", 2, None)], 3), (self.environment, [run("B", 2, "failure")], 1),
+                                              (unprotected, [run("B", 2, None)], 1)):
+            runs = [run("A"), *second]
+            with self.subTest(second=second, expected=expected), tempfile.TemporaryDirectory() as directory:
                 arguments = ["--commit", COMMIT, "--environment-name", "testflight"]
-                for name, value in (("rules", rules), ("checks", [page(1, run("A", conclusion=conclusion))]),
+                for name, value in (("rules", required("A", "B")), ("checks", [page(len(runs), *runs)]),
                                     ("environment", environment), ("branch-policies", self.policies)):
                     path = Path(directory) / name
                     path.write_text(json.dumps(value))
@@ -218,34 +225,44 @@ class DistributionWorkflowTests(unittest.TestCase):
         # A step that continues after a failure would let the job succeed.
         self.assertNotIn("continue-on-error", json.dumps(gate))
 
-    def run_gate(self, later: dict[str, object]) -> tuple[int, str, str]:
-        """Runs the polling step: the checks pass after one wait, and `later` replaces protection inputs at that moment."""
-        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "A"}]}}]
+    def run_gate(self, *stages: dict[str, object], event: str = "workflow_dispatch", main: str | None = None) -> tuple[int, str, str, str]:
+        """Runs the polling step. Check A is pending at first; after each wait the next stage replaces inputs, and A has passed.
+
+        `main` is the answer to the request for the newest commit on main, None a failed request.
+        """
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            current = {"rules": rules, "policies": ReleaseGateTests.policies, "environment": ReleaseGateTests.environment,
+            current = {"rules": required("A"), "policies": ReleaseGateTests.policies, "environment": ReleaseGateTests.environment,
                        "checks": [page(1, run("A", conclusion=None))]}
-            changed = {**current, **later, "checks": [page(1, run("A"))]}
             for name, value in current.items():
                 (root / name).write_text(json.dumps(value))
-                (root / f"later-{name}").write_text(json.dumps(changed[name]))
+            for number, stage in enumerate(stages, 1):
+                for name, value in {"checks": [page(1, run("A"))], **stage}.items():
+                    (root / f"stage{number}-{name}").write_text(json.dumps(value))
+            if main is not None:
+                (root / "main").write_text(main + "\n")
             # Each request must name the commit, the branch and the environment of the run. Anything else fails.
             for name, script in (("gh", f"""case "$*" in
                 "api --paginate --slurp repos/owner/repository/commits/{COMMIT}/check-runs?per_page=100") cat "$ROOT/checks" ;;
                 "api repos/owner/repository/rules/branches/main") cat "$ROOT/rules" ;;
                 "api repos/owner/repository/environments/testflight") cat "$ROOT/environment" ;;
                 "api repos/owner/repository/environments/testflight/deployment-branch-policies?per_page=100") cat "$ROOT/policies" ;;
+                "api repos/owner/repository/commits/main --jq .sha") cat "$ROOT/main" ;;
                 *) echo "unexpected request: $*" >&2; exit 1 ;; esac"""),
-                                 ("sleep", 'for name in checks rules policies environment; do mv "$ROOT/later-$name" "$ROOT/$name"; done')):
+                                 ("sleep", """waits=$(( $(cat "$ROOT/waits" 2> /dev/null || echo 0) + 1 ))
+                echo "$waits" > "$ROOT/waits"
+                for file in "$ROOT/stage$waits-"*; do mv "$file" "$ROOT/${file##*/stage$waits-}"; done""")):
                 (root / name).write_text(f"#!/bin/bash\nset -e\n{script}\n")
                 (root / name).chmod(0o755)
             (root / "output").touch()
+            (root / "summary").touch()
             result = subprocess.run(["bash", "-e", "-c", self.gate_step()["run"]], cwd=ROOT, capture_output=True, text=True, timeout=60, env={
                 "PATH": f"{directory}:{Path(sys.executable).parent}:{os.environ['PATH']}", "ROOT": directory, "RUNNER_TEMP": directory,
-                "GITHUB_REPOSITORY": "owner/repository", "GITHUB_SHA": COMMIT, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REPOSITORY": "owner/repository", "GITHUB_SHA": COMMIT, "GITHUB_EVENT_NAME": event,
                 "ENVIRONMENT": "testflight", "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
-            self.assertFalse((root / "later-checks").exists(), result.stderr)
-            return result.returncode, (root / "output").read_text(), result.stderr
+            waits = int((root / "waits").read_text()) if (root / "waits").exists() else 0
+            self.assertEqual(waits, len(stages), result.stderr)
+            return result.returncode, (root / "output").read_text(), result.stderr, (root / "summary").read_text()
 
     def test_the_gate_reads_the_protection_again_when_the_checks_have_passed(self) -> None:
         self.assertEqual(self.run_gate({})[:2], (0, "ready=true\n"))
@@ -254,8 +271,30 @@ class DistributionWorkflowTests(unittest.TestCase):
                       {"rules": [{"type": "deletion"}]},
                       {"policies": {"total_count": 1, "branch_policies": [{"type": "branch", "name": "*"}]}}):
             with self.subTest(later=later):
-                status, output, error = self.run_gate(later)
+                status, output, error, _ = self.run_gate(later)
                 self.assertEqual((status, output), (1, ""), error)
+                self.assertNotIn("unexpected request", error)
+
+    def test_the_gate_waits_for_a_check_that_becomes_required_during_the_wait(self) -> None:
+        both = required("A", "B")
+        self.assertEqual(self.run_gate({"rules": both, "checks": [page(2, run("A"), run("B", 2, None))]},
+                                       {"checks": [page(2, run("A"), run("B", 2))]})[:2], (0, "ready=true\n"))
+        for stages in (({"rules": both, "checks": [page(2, run("A"), run("B", 2, "failure"))]},),
+                       ({"rules": both}, {"checks": [page(2, run("A"), run("B", 2, "failure"))]})):
+            with self.subTest(stages=stages):
+                status, output, error, _ = self.run_gate(*stages)
+                self.assertEqual((status, output), (1, ""), error)
+
+    def test_a_push_ends_without_an_upload_when_its_checks_fail(self) -> None:
+        # Passing checks never ask for the newest commit, which would fail here.
+        self.assertEqual(self.run_gate({}, event="push")[:2], (0, "ready=true\n"))
+        failed = {"checks": [page(1, run("A", conclusion="failure"))]}
+        replaced = "A newer commit on main replaced this one"
+        for main, expected in ((COMMIT, 1), ("b" * 40, 0), (None, 1), ("", 1), ("null", 1)):
+            with self.subTest(main=main):
+                status, output, error, summary = self.run_gate(failed, event="push", main=main)
+                self.assertEqual((status, output), (expected, ""), error)
+                self.assertEqual(replaced in summary, expected == 0)
                 self.assertNotIn("unexpected request", error)
 
     def test_the_hostname_is_a_dns_name_in_the_workflow_and_the_archive_lane(self) -> None:

@@ -132,10 +132,13 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # A newer push cancels the checks of this commit.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
-            echo "A newer commit on main replaced this one before its checks passed. Nothing is uploaded for this commit." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          # A newer push cancels the checks of this commit. A failed request ends the step here.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            current="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [[ "$current" =~ ^[0-9a-f]{40}$ ]] && [ "$current" != "$GITHUB_SHA" ]; then
+              echo "A newer commit on main replaced this one before its checks passed. Nothing is uploaded for this commit." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           exit 1
       - name: Validate and show what the reviewer approves
