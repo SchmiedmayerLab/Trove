@@ -134,7 +134,7 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # A newer push cancels the checks of this commit. A failed request ends the step here.
+          # A newer push to main can cancel the required checks of this commit. A failed request ends the step here.
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             current="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
             if [[ "$current" =~ ^[0-9a-f]{40}$ ]] && [ "$current" != "$GITHUB_SHA" ]; then

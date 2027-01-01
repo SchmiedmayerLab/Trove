@@ -30,6 +30,11 @@ SPEC.loader.exec_module(GATE)
 COMMIT = "a" * 40
 
 
+def hooks(fastfile: str) -> list[str]:
+    """Fastlane hook declarations, with or without the explicit receiver `self`. A commented one counts too, which fails closed."""
+    return re.findall(r"(?:^|[\s;]|\bself\.)(before_all|after_all|before_each|after_each|error)\s*(?:do\b|\{)", fastfile, re.MULTILINE)
+
+
 def required(*contexts: str) -> list[dict]:
     """Branch rules that require the named checks, in one rule as on GitHub."""
     return [{"type": "deletion"}, {"type": "required_status_checks",
@@ -221,7 +226,16 @@ class DistributionWorkflowTests(unittest.TestCase):
     ENV["FASTLANE_XCODEBUILD_SETTINGS_RETRIES"] = "4"
   end
 """)
-        self.assertEqual(re.findall(r"^\s*(before_all|after_all|before_each|after_each|error)\b", fastfile, re.MULTILINE), ["before_all"])
+        self.assertEqual(hooks(fastfile), ["before_all"])
+
+    def test_hook_declarations_are_found_in_every_form(self) -> None:
+        for declaration in ("after_all do |lane|", "  self.after_all do |lane|", "before_each { |lane| }", "x = 1; error do |lane, exception|",
+                            "  self.before_each{ |lane| }"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(len(hooks(declaration)), 1)
+        for other in ('UI.user_error!("Pass a valid name.")', 'result["error"]', "error_count = 0"):
+            with self.subTest(other=other):
+                self.assertEqual(hooks(other), [])
 
     def gate_step(self) -> dict:
         return next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "checks")
