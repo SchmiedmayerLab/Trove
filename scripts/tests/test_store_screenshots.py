@@ -106,7 +106,8 @@ class StoreScreenshotStackTests(unittest.TestCase):
     def prepare_fixture(self, root: Path, checksum_matches: bool) -> tuple[Path, dict[str, str], str]:
         """Fakes for the Keycloak download, its checksum, the server build, Keycloak, the server and the network.
 
-        Keycloak and the server record where they run and their own process identifier, then wait under a name that only this test uses.
+        Keycloak and the server each append one record per start, with their own process identifier and where they run, then wait
+        under a name that only this test uses.
         """
         workflow = (ROOT / ".github/workflows/build-and-test.yml").read_text()
         version, checksum = (re.search(rf"^ *{key}: (.+)$", workflow, re.MULTILINE).group(1) for key in ("KEYCLOAK_VERSION", "KEYCLOAK_SHA256"))
@@ -114,9 +115,10 @@ class StoreScreenshotStackTests(unittest.TestCase):
         for folder in (work, fakes, release / f"keycloak-{version}/bin", developer / "bin", developer / "conf"):
             folder.mkdir(parents=True)
         marker = f"trove-stack-test-{root.name}"
-        executable(release / f"keycloak-{version}/bin/kc.sh", f'echo $$ >> {root}/keycloak.pid; echo "$(cd "$(dirname "$0")/.." && pwd -P) $*" > {root}/keycloak.log; '
-                   f'env | grep -E "^(KC_|JAVA_)" | grep -v -E "^(KC_BOOTSTRAP_|JAVA_HOME=)" | sort >> {root}/keycloak.log; exec -a {marker} sleep 60')
-        executable(root / "server", f'echo $$ >> {root}/server.pid; {{ pwd -P; ls -A; }} >> {root}/server.log; exec -a {marker} sleep 60')
+        settings = 'env | grep -E "^(KC_|JAVA_)" | grep -v -E "^(KC_BOOTSTRAP_|JAVA_HOME=)" | cut -d= -f1 | sort | paste -s -d, -'
+        executable(release / f"keycloak-{version}/bin/kc.sh",
+                   f'echo "$$|$(cd "$(dirname "$0")/.." && pwd -P)|$({settings})|$*" >> {root}/keycloak.log; exec -a {marker} sleep 60')
+        executable(root / "server", f'echo "$$|$(pwd -P)|$(ls -A | paste -s -d, -)" >> {root}/server.log; exec -a {marker} sleep 60')
         executable(developer / "bin/kc.sh", f"echo developer > {root}/keycloak.log; exec -a {marker} sleep 60")
         (developer / "conf/keycloak.conf").write_text("db-url=jdbc:h2:file:/tmp/developer/keycloakdb\n")
         subprocess.run(["tar", "--create", "--gzip", "--file", str(root / "release.tar.gz"), "--directory", str(release), "."], check=True)
@@ -134,7 +136,8 @@ class StoreScreenshotStackTests(unittest.TestCase):
             exec /usr/bin/shasum "$@\"""")
         # prepare must build the server; `swift run` would start it from TroveServer and its .env file.
         executable(fakes / "swift", f"""case "$*" in
-                "build --package-path TroveServer --force-resolved-versions --product TroveServer") mkdir -p {root}/products; cp {root}/server {root}/products/TroveServer ;;
+                "build --package-path TroveServer --force-resolved-versions --product TroveServer")
+                    echo build >> {root}/builds; mkdir -p {root}/products; cp {root}/server {root}/products/TroveServer ;;
                 "build --package-path TroveServer --show-bin-path") echo {root}/products ;;
                 *) exit 1 ;;
             esac""")
@@ -166,32 +169,35 @@ class StoreScreenshotStackTests(unittest.TestCase):
 
             try:
                 launch("prepare")
+                self.assertTrue(os.access(root / "products/TroveServer", os.X_OK))
                 directories = []
                 for walk in (1, 2):
                     launch("start")
+                    # Each start appends one complete record per process.
                     for _ in range(50):
-                        files = [root / name for name in ("keycloak.pid", "server.pid", "server.log")]
-                        if all(path.exists() and len(path.read_text().splitlines()) >= walk for path in files):
+                        if all(path.exists() and len(path.read_text().splitlines()) >= walk for path in (root / "keycloak.log", root / "server.log")):
                             break
                         time.sleep(0.1)
-                    keycloak = (root / "keycloak.log").read_text().splitlines()
-                    self.assertEqual(keycloak[0].split(" ")[0], str((work / next(work.glob("keycloak-*/")).name).resolve()))
-                    self.assertIn("--db=dev-file", keycloak[0].split())
-                    self.assertEqual(keycloak[1:], [])
+                    keycloak_pid, installation, settings, arguments = (root / "keycloak.log").read_text().splitlines()[walk - 1].split("|")
+                    server_pid, server_directory, entries = (root / "server.log").read_text().splitlines()[walk - 1].split("|")
+                    self.assertEqual(installation, str((work / next(work.glob("keycloak-*/")).name).resolve()))
+                    self.assertIn("--db=dev-file", arguments.split())
+                    self.assertEqual(settings, "")
                     # Each fake recorded its own identifier, so the stack's file must name both running processes.
-                    pids = {name: int((root / f"{name}.pid").read_text().splitlines()[walk - 1]) for name in ("keycloak", "server")}
+                    pids = {"keycloak": int(keycloak_pid), "server": int(server_pid)}
                     self.assertNotEqual(pids["keycloak"], pids["server"])
                     self.assertTrue(all(alive(pid) for pid in pids.values()))
                     self.assertEqual(sorted((work / "environment").read_text().splitlines()),
                                      [f"TROVE_KEYCLOAK_PID={pids['keycloak']}", f"TROVE_SERVER_PID={pids['server']}"])
                     # Vapor reads .env files from the working directory, so every walk starts the server in a new empty one.
-                    server = (root / "server.log").read_text().splitlines()
-                    self.assertEqual(len(server), walk)
-                    self.assertRegex(server[-1], rf"^{re.escape(str((work / 'trove-ui-test-stack').resolve()))}/server\.\w+$")
-                    directories.append(server[-1])
-                    Path(server[-1], "left-by-walk").touch()
+                    self.assertRegex(server_directory, rf"^{re.escape(str((work / 'trove-ui-test-stack').resolve()))}/server\.\w+$")
+                    self.assertEqual(entries, "")
+                    directories.append(server_directory)
+                    Path(server_directory, "left-by-walk").touch()
                     launch("stop")
                     self.assertFalse(any(alive(pid) for pid in pids.values()))
+                # prepare builds the server once for all walks.
+                self.assertEqual((root / "builds").read_text().splitlines(), ["build"])
                 self.assertNotEqual(directories[0], directories[1])
                 self.assertIsNone(sentinel.poll())
             finally:
