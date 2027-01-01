@@ -45,7 +45,7 @@ NOON = "2026-01-05T12:00:00+00:00"
 # Both stand-ins log to one file, so the tests see the order of all calls.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
-    import copy, json, os, sys, time
+    import calendar, copy, json, os, sys, time
     arguments = sys.argv[1:]
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(json.dumps(["kubectl", *arguments]) + "\\n")
@@ -126,7 +126,13 @@ FAKE_KUBECTL = textwrap.dedent("""\
     elif command == "create":
         document = json.loads(sys.stdin.read())
         document["metadata"]["name"] = document["metadata"].pop("generateName") + str(len(state.setdefault("created", [])))
-        document["metadata"]["creationTimestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        # The current time, but at least one second after the backup created before, so that a retry is always newer than
+        # the failure it replaces.
+        created = int(time.time())
+        if state["created"]:
+            created = max(created, calendar.timegm(time.strptime(state["created"][-1]["metadata"]["creationTimestamp"],
+                                                                "%Y-%m-%dT%H:%M:%SZ")) + 1)
+        document["metadata"]["creationTimestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created))
         state["created"].append(document)
         state["backup_lists"]["backups.postgresql.cnpg.io"]["items"].append(document)
         show(document)
