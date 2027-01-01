@@ -1277,7 +1277,7 @@ kubectl logs -n trove job/artifact-backup-manual
 kubectl delete job -n trove artifact-backup-manual
 ```
 
-A [reset](#development-database-reset) stops while a backup job runs and accepts a finished one.
+A [reset](#development-database-reset) stops while a backup job runs and accepts a finished one. Of the database backups, it accepts only those in `completed` or `failed`, because a backup in any other phase, also one that counts as failed below, can still write.
 
 A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
 A database pod that cannot reach the Kubernetes API cannot update the condition, so `pg_stat_archiver` in the database is the reliable source.
@@ -1294,7 +1294,7 @@ A `Backup` counts only when it names the Cluster, uses the `plugin` method and n
 
 A `Backup` with the label `troveplatform.org/archive-generation` counts only for that generation. A reset or a restore starts the first base backup of a new generation with that label. Once it exists, only that backup and later ones count, because a kept Cluster wrote the earlier ones to the archive of its earlier generation. The activation record of a reset or restore has the data authority mode `retained-restored`, and its databases need that labelled backup.
 
-A backup without a phase, or in `pending`, `started`, `running` or `finalizing`, still runs. Every phase but these and `completed` is a failure, also `walArchivingFailing`, which the operator can still leave. The observer, the reset and recovery classify the phases this way.
+A backup without a phase, or in `pending`, `started`, `running` or `finalizing`, still runs. Every phase but these and `completed` is a failure, also `walArchivingFailing`, which the operator can still leave. The observer, the reset and recovery judge the health of backups by these phases.
 
 Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check. The five minutes allow for the difference between the operator's clock and the cluster's.
 
@@ -1302,8 +1302,8 @@ The tools apply these rules as follows:
 
 - The observer checks the base backups in the `cluster` stage with activation evidence and in the `deployment` stage. The closed and internal states of a first setup, a reset and a rebuild come before the first base backup of the new databases has ended. When no backup completed in the last 26 hours and the newest one started within that time and still runs, the observer waits for it, before an apply as well as after it.
 - When the `cluster` stage with activation evidence finishes an interrupted apply, setup runs the observer's archive inspection of both databases again right before the remaining apply: archiving, volume usage and base backups. The archive identity must match the approval. While a base backup runs without a recent completed one, the command stops without waiting. Repeat it once the backup has ended.
-- The reset starts the labelled base backups of the new generation and keeps one that has not failed. It does not check their age.
-- After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
+- The reset starts the labelled base backups of the new generation and keeps one of the live Cluster that has not failed. It does not check their age. When a labelled backup belongs to an earlier Cluster with the same name, the database was replaced after its base backup started. The replacement cannot archive into the generation, so the reset stops and asks for a new reset or restore with another archive generation.
+- After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups in each round and reads the list every 15 seconds, or at the limit if that comes sooner. It stops without another round once the limit has passed. The Kubernetes requests of a round have no limit of their own, so a round that starts before the limit can end after it. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
 - `recover open` checks again, without waiting, that both databases are the ones that verify recorded and that their backups pass these rules. It does so right before it starts the consumers, after the wait for earlier access tokens, and when it continues an interrupted release.
 
 Check both clusters after every change to them:

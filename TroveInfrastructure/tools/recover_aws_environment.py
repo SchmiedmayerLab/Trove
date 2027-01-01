@@ -1123,10 +1123,12 @@ def require_base_backups(context: Context, step: str, deadline: float | None = N
                 raise Refusal(str(error)) from None
         if not waiting:
             return
-        require(deadline is not None and time.monotonic() < deadline,
-                f"No base backup has completed in the new generation in time: {'; '.join(waiting)}. Repeat {step}.")
+        late = f"No base backup has completed in the new generation in time: {'; '.join(waiting)}. Repeat {step}."
+        require(deadline is not None and time.monotonic() < deadline, late)
         print(f"Waiting for the base backups: {'; '.join(waiting)}.", flush=True)
-        time.sleep(15)
+        time.sleep(max(0, min(15, deadline - time.monotonic())))
+        # The requests of a round have no limit of their own, so only a round that starts before the deadline counts.
+        require(time.monotonic() < deadline, late)
 
 
 def require_verified_databases(context: Context) -> None:
