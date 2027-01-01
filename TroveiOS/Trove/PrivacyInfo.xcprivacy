@@ -44,7 +44,8 @@
 			<key>NSPrivacyCollectedDataTypePurposes</key>
 			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeOther</string></array>
 		</dict>
-		<!-- Sign-in account, and the participant identifier in health records, clinical documents and study exports. -->
+		<!-- Sign-in account and the participant identifier in health records and clinical documents. Study exports
+		     use a study-specific enrollment identifier as the subject instead. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeUserID</string>
