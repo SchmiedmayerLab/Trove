@@ -38,14 +38,28 @@ def runners(job: dict) -> set[str]:
     return found or {value}
 
 
+def strings(value: object):
+    """Every decoded string of a YAML document, keys included."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from strings(key)
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
 def credentials(job: dict, permissions: object) -> list[str]:
     """What a job could leak or misuse: an environment, a repository secret or a token that can write."""
     found = [f"{scope}: write" for scope, access in permissions.items() if access == "write"] if isinstance(permissions, dict) else ["permissions"]
     found += ["environment"] if "environment" in job else []
     # Any use of the secrets context counts, however it is written. Only the token of the run is
     # allowed, which is read-only unless the permissions above say otherwise.
-    # A quoted string can contain the closing braces.
-    expressions = " ".join(re.findall(r"\$\{\{(?:'[^']*'|[^'])*?\}\}", json.dumps(job)))
+    # A quoted string can contain the closing braces. Each decoded string is searched, so whitespace such as a tab or a line break
+    # stays whitespace.
+    expressions = " ".join(expression for text in strings(job) for expression in re.findall(r"\$\{\{(?:'[^']*'|[^'])*?\}\}", text))
     expressions = re.sub(r"\bsecrets\.GITHUB_TOKEN\b(?!-)", "", expressions)
     return found + (["secrets"] if "secrets" in job or re.search(r"\bsecrets\b", expressions, re.IGNORECASE) else [])
 
@@ -84,9 +98,13 @@ class RunnerIsolationTests(unittest.TestCase):
         for value in ("${{ secrets.EXAMPLE_TOKEN }}", "${{ secrets['EXAMPLE_TOKEN'] }}", '${{ secrets["EXAMPLE_TOKEN"] }}',
                       "${{ secrets[inputs.name] }}", "${{ toJSON(secrets) }}", "${{ SECRETS.EXAMPLE_TOKEN }}", "${{ secrets.GITHUB_TOKEN_2 }}",
                       "${{ secrets.GITHUB_TOKEN || secrets['EXAMPLE_TOKEN'] }}", "${{ '}}' && secrets['EXAMPLE_TOKEN'] }}",
-                      "${{ 'it''s }}' && secrets.EXAMPLE_TOKEN }}"):
+                      "${{ 'it''s }}' && secrets.EXAMPLE_TOKEN }}",
+                      # Whitespace as the workflow file writes it: an escaped tab, and a line break in a block scalar.
+                      yaml.safe_load('TOKEN: "${{ \\tsecrets.EXAMPLE_TOKEN }}"')["TOKEN"],
+                      yaml.safe_load("TOKEN: |\n  ${{\n  secrets.EXAMPLE_TOKEN }}\n")["TOKEN"]):
             with self.subTest(value=value):
                 self.assertEqual(found({"steps": [{"env": {"TOKEN": value}}]}), ["secrets"])
+                self.assertEqual(found({"env": {"TOKEN": value}}), ["secrets"])
                 self.assertEqual(found({}, env={"TOKEN": value}), ["secrets"])
         self.assertEqual(found({"secrets": "inherit"}), ["secrets"])
         self.assertEqual(found({"environment": "dev"}), ["environment"])
