@@ -2717,7 +2717,7 @@ Remove them while the cluster still runs, in this order:
 1. Use the commands in [Runtime Rebuild](#runtime-rebuild), steps 2 and 3, to plan and apply the approved cluster teardown. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Stop the workloads in `trove` and delete both database Clusters while the CloudNativePG operator still runs, so that no pod keeps a volume attached. Then delete the approved claims that are left and, once each approved volume is detached, the approved volumes. Empty only the approved live artifact bucket. Keep backup history until separately retired.
+4. Inventory the database Clusters, their claims and volumes and the workloads in `trove`, and get the inventory approved as part of the deletion scope. Then stop those workloads and delete both database Clusters while the CloudNativePG operator still runs, so that no pod keeps a volume attached. Delete the approved claims that are left and, once each approved volume is detached, the approved volumes. Empty only the approved live artifact bucket. Keep backup history until separately retired.
 5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
 6. Apply the separately reviewed retirement plan in `terraform/aws`.
 
@@ -2725,26 +2725,65 @@ Runtime rebuild keeps the [stored certificate](#stored-certificate) outside Open
 It costs 0.40 USD per month while it exists. Delete it only in a separately approved retirement after verifying the exact ARN, the last version, recovery requirements and the absence of consumers and publication attempts.
 
 Set `CERTIFICATE_NAME` to `trove-main-tls-cert` in development, staging and production. Only `tlsrehearsal` uses `trove-rehearsal-tls-cert`.
-Run steps 2 to 5 in the [operator shell](#operator-shell).
+Run steps 2 to 5 in the [operator shell](#operator-shell). Each of the two blocks below runs in a subshell with `set -euo pipefail`, so the first command that fails or times out ends the block, and nothing after it runs. Every deletion has a timeout.
+
+The first block writes the inventory to `$RETIRE` and changes nothing. It refuses a database other than `trove-db` and `keycloak-db`, such as a restore check, and a volume whose reclaim policy is not `Retain`. Remove or account for these under the approved scope first.
 
 ```bash
-kubectl delete certificate -n trove "${CERTIFICATE_NAME:?set the environment certificate name}"   # cert-manager removes the TXT record
-kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
-kubectl get persistentvolumeclaim -n trove -o custom-columns=CLAIM:.metadata.name,VOLUME:.spec.volumeName
-kubectl delete deployment,cronjob,job -n trove --all --timeout 5m
-kubectl delete cluster.postgresql.cnpg.io -n trove trove-db keycloak-db --ignore-not-found --timeout 10m
-kubectl delete pod -n trove -l cnpg.io/cluster --timeout 10m   # waits until the database pods are gone
-kubectl get persistentvolumeclaim -n trove
-kubectl delete persistentvolumeclaim -n trove CLAIM --timeout 2m   # for each approved claim that is left; trove-ebs retains the volumes
-aws ec2 describe-volumes --region "$(output -raw region)" \
-  --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$TROVE_ENVIRONMENT" \
-  --query 'Volumes[].[VolumeId,State]' --output text
-aws ec2 delete-volume --region "$(output -raw region)" --volume-id VOLUME_ID   # for each approved volume that is available
-aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
+RETIRE="$OPERATOR_DIR/retirement"
+( set -euo pipefail
+  mkdir -p "$RETIRE"
+  kubectl get cluster.postgresql.cnpg.io -n trove -o name | sort > "$RETIRE/clusters.txt"
+  printf '%s\n' cluster.postgresql.cnpg.io/keycloak-db cluster.postgresql.cnpg.io/trove-db | cmp -s - "$RETIRE/clusters.txt" ||
+    { echo "The namespace holds other databases than trove-db and keycloak-db." >&2; exit 1; }
+  kubectl get persistentvolumeclaim -n trove -o custom-columns=CLAIM:.metadata.name,VOLUME:.spec.volumeName --no-headers |
+    sort > "$RETIRE/claims.txt"
+  while read -r claim volume <&3; do
+    kubectl get persistentvolume "$volume" \
+      -o jsonpath='{.metadata.name} {.spec.claimRef.name} {.spec.csi.volumeHandle} {.spec.persistentVolumeReclaimPolicy}{"\n"}'
+  done 3< "$RETIRE/claims.txt" > "$RETIRE/volumes.txt"
+  awk '$4 != "Retain" { print "The volume " $1 " of " $2 " is not retained." > "/dev/stderr"; failed = 1 } END { exit failed }' \
+    "$RETIRE/volumes.txt"
+  kubectl get deployment,cronjob,job -n trove -o name | sort > "$RETIRE/workloads.txt"
+  echo "Review the inventory in $RETIRE."
+)
 ```
 
-Argo CD is gone after step 1, so nothing starts the workloads or the Clusters again. Each Cluster owns its claims, which Kubernetes deletes with it. A claim stays while a pod uses it, and EBS deletes only a volume in the state `available`.
-When a command ends with a timeout, nothing later in the list has run. Look for what is left with `kubectl get cluster,pod,persistentvolumeclaim -n trove` and `kubectl describe`, for example a pod on a node that no longer answers or a CloudNativePG operator that no longer runs, and repeat the command once the cause is removed. Do not remove a finalizer by hand.
+After approval of the inventory, the second block deletes what it lists. It refuses a database or claim that the inventory does not list, and a volume that is still attached, before it deletes any volume or artifact. Each Cluster owns its claims, which Kubernetes deletes with it, so the approval of the Clusters covers their claims. A volume can take a minute to detach after its pod has ended.
+
+```bash
+( set -euo pipefail
+  unlisted() { extra="$(comm -13 "$1" -)"; [ -z "$extra" ] || { echo "Not in the approved inventory: $extra" >&2; return 1; }; }
+  kubectl get cluster.postgresql.cnpg.io -n trove -o name | sort | unlisted "$RETIRE/clusters.txt"
+  kubectl get persistentvolumeclaim -n trove -o custom-columns=CLAIM:.metadata.name,VOLUME:.spec.volumeName --no-headers |
+    sort | unlisted "$RETIRE/claims.txt"
+  kubectl delete certificate -n trove "${CERTIFICATE_NAME:?set the environment certificate name}" --ignore-not-found --timeout 5m
+  kubectl delete service -n trove traefik --ignore-not-found --timeout 5m   # the controller deletes the NLB and its security groups
+  while read -r workload <&3; do
+    kubectl delete -n trove "$workload" --ignore-not-found --timeout 5m
+  done 3< "$RETIRE/workloads.txt"
+  kubectl delete cluster.postgresql.cnpg.io -n trove trove-db keycloak-db --ignore-not-found --timeout 10m
+  kubectl delete pod -n trove -l 'cnpg.io/cluster in (trove-db,keycloak-db)' --ignore-not-found --timeout 10m
+  while read -r claim volume <&3; do
+    kubectl delete persistentvolumeclaim -n trove "$claim" --ignore-not-found --timeout 2m
+  done 3< "$RETIRE/claims.txt"
+  region="$(output -raw region)" bucket="$(output -raw artifact_bucket)"
+  state() { aws ec2 describe-volumes --region "$region" --filters "Name=volume-id,Values=$1" --query 'Volumes[0].State' --output text; }
+  while read -r volume claim handle policy <&3; do
+    found="$(state "$handle")"
+    [ "$found" = available ] || [ "$found" = None ] || { echo "The volume $handle of $claim is $found. Repeat once it is available." >&2; exit 1; }
+  done 3< "$RETIRE/volumes.txt"
+  while read -r volume claim handle policy <&3; do
+    found="$(state "$handle")"
+    if [ "$found" = available ]; then aws ec2 delete-volume --region "$region" --volume-id "$handle"; fi
+  done 3< "$RETIRE/volumes.txt"
+  aws s3 rm "s3://$bucket" --recursive
+  echo "Removed the approved resources."
+)
+```
+
+Argo CD is gone after step 1, so nothing starts the workloads or the Clusters again. A claim stays while a pod uses it, and EBS deletes only a volume in the state `available`.
+When the second block ends early, look for what is left with `kubectl get cluster,pod,persistentvolumeclaim -n trove` and `kubectl describe`, for example a pod on a node that no longer answers or a CloudNativePG operator that no longer runs. Repeat the block once the cause is removed; it skips what is already deleted. Do not remove a finalizer by hand.
 
 Backup retirement requires a complete [inventory](tools/recovery_inventory.py) of versions, delete markers and their dependencies. Do not bulk-delete versions or markers. Stop retirement while any dependency or ownership is unresolved.
 
