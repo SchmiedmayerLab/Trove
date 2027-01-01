@@ -117,10 +117,11 @@ class ReleaseGateTests(unittest.TestCase):
     def test_an_incomplete_list_of_checks_is_refused(self) -> None:
         success = run("A", 10)
         # The second page repeats the first run, which hides a second run, so the gate asks again.
+        changed = [page(4, run("A", 10), run("B", 20), run("C", 30, None)), page(4, run("C", 30))]
         for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))], [page(2, success), page(2, success)],
-                      [page(2, success, success)]):
+                      [page(2, success, success)], changed):
             with self.subTest(pages=pages), self.assertRaisesRegex(GATE.PendingChecks, "incomplete"):
-                GATE.verify_checks({"A"}, pages, COMMIT)
+                GATE.verify_checks({"A", "B"} if pages is changed else {"A"}, pages, COMMIT)
 
     def test_environment_needs_reviewers_without_a_bypass(self) -> None:
         GATE.verify_environment(self.environment, self.policies, "testflight")
@@ -334,7 +335,7 @@ class DistributionWorkflowTests(unittest.TestCase):
                 "ENVIRONMENT": environment, "GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")})
             waits = int((root / "waits").read_text()) if (root / "waits").exists() else 0
             self.assertEqual(waits, len(stages), result.stderr)
-            return result.returncode, (root / "output").read_text(), result.stderr, (root / "summary").read_text()
+            return result.returncode, (root / "output").read_text(), result.stdout + result.stderr, (root / "summary").read_text()
 
     def test_the_gate_reads_the_protection_again_when_the_checks_have_passed(self) -> None:
         self.assertEqual(self.run_gate({})[:2], (0, "ready=true\n"))
@@ -367,6 +368,14 @@ class DistributionWorkflowTests(unittest.TestCase):
             with self.subTest(stages=stages):
                 status, output, error, _ = self.run_gate(*stages)
                 self.assertEqual((status, output), (1, ""), error)
+
+    def test_the_gate_asks_again_when_a_page_repeats_a_run(self) -> None:
+        # B becomes required and both required checks appear successful, but the second page repeats run 30 with another
+        # conclusion, so a run is missing. Only the next complete answer may be accepted.
+        repeated = [page(4, run("A", 10), run("B", 20), run("C", 30, None)), page(4, run("C", 30))]
+        status, output, log, _ = self.run_gate({"rules": required("A", "B"), "checks": repeated}, {"checks": [page(2, run("A", 11), run("B", 21))]})
+        self.assertEqual((status, output), (0, "ready=true\n"), log)
+        self.assertIn("Release gate waits: The list of check runs is incomplete", log)
 
     def test_a_push_ends_without_an_upload_when_its_checks_fail(self) -> None:
         # Passing checks never ask for the newest commit, which would fail here.
@@ -436,8 +445,11 @@ class DistributionWorkflowTests(unittest.TestCase):
         }
         # Any other job must not name a secret, inherit the secrets or select an environment.
         self.assertEqual(set(self.jobs), {"plan", "dry-run", "gate", *expected})
+        # Every job would inherit a workflow-level environment, and this workflow needs none.
+        self.assertNotIn("env", self.workflow)
+        self.assertNotRegex(json.dumps({key: value for key, value in self.workflow.items() if key != "jobs"}), re.compile(r"\bsecrets\b", re.IGNORECASE))
         for name in ("plan", "dry-run", "gate"):
-            self.assertNotRegex(json.dumps(self.jobs[name]), r"\bsecrets\b")
+            self.assertNotRegex(json.dumps(self.jobs[name]), re.compile(r"\bsecrets\b", re.IGNORECASE))
             self.assertNotIn("environment", {*self.jobs[name], *self.jobs[name].get("with", {})})
         for name, (condition, environment, secrets, lane) in expected.items():
             with self.subTest(job=name):
