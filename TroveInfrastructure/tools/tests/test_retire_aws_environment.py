@@ -348,6 +348,21 @@ class RetirementTests(unittest.TestCase):
         self.assertIn(path, self.fake.removed)
         self.assertNotIn("trove-db-1", self.fake.objects["persistentvolumeclaims"])
 
+    def test_a_released_volume_of_an_earlier_claim_is_disposed_of_first(self):
+        # An interrupted restore left the retained volume of the earlier trove-db-1, and its replacement a pending claim.
+        self.fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", None, None)
+        self.fake.objects["persistentvolumes"]["pv-trove"]["spec"]["claimRef"]["uid"] = "claim-earlier"
+        code, _, errors = self.run_tool("inventory", "--record", str(self.directory / "refused"))
+        self.assertEqual(code, 1)
+        self.assertIn("another incarnation of the claim trove-db-1", errors)
+        # AWS.md, Replaced Database During a Reset or Restore: after approval, the released volume goes by its UID, then its
+        # EBS volume.
+        del self.fake.objects["persistentvolumes"]["pv-trove"], self.fake.ebs["vol-0a1"]
+        record = self.inventory()
+        code, _, errors = self.delete(record)
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(self.fake.deletions(), [entry for entry in FULL if entry != "ec2 delete-volume --volume-id vol-0a1"])
+
     def test_every_failed_lookup_stops_the_inventory(self):
         for lookup in ("get deployments.apps", "get persistentvolumeclaims", "get persistentvolumes", "get clusters",
                        "get certificates", "get services", "describe-volumes --volume-ids vol-0b2"):
