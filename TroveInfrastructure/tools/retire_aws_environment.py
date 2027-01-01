@@ -4,9 +4,10 @@
 
 """Delete the data of a retired AWS environment that lives in its cluster, after approval of its inventory.
 
-AWS.md describes the procedure under Approved Environment Retirement. Run it
-after the approved cluster teardown has removed Argo CD, with the provisioning
-role from aws/account:
+AWS.md describes the procedure under Approved Environment Retirement. It is
+only for permanent retirement. Run it after the approved cluster teardown has
+removed Argo CD and the applied infrastructure fences the runtime access, with
+the provisioning role from aws/account:
 
     ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/retire_aws_environment.py \\
       --environment ENVIRONMENT inventory --record RECORD
@@ -23,30 +24,36 @@ databases other than trove-db and keycloak-db, a volume that Kubernetes does
 not retain, a claim that is not bound to its volume and an EBS volume that was
 created for another claim. It prints the record and its SHA-256.
 
-delete takes the approved record and its SHA-256 and deletes, in this order,
+Both steps refuse an applied state without the access fence. delete takes the
+approved record, a regular file, and its SHA-256 and deletes, in this order,
 the Certificate, the Traefik Service, the workloads, the Clusters and the
 claims, each by its recorded UID, then the EBS volumes and the objects in the
 artifact bucket. Before each Kubernetes deletion it compares the live objects
 with the record: an object may be gone, but none may differ or be new, apart
-from workloads that a recorded object controls. Kubernetes deletes a workload's
+from workloads that a recorded object controls. This includes a recorded volume
+that is bound elsewhere now and another volume with a recorded EBS volume. Kubernetes deletes a workload's
 Pods before the workload, and a claim goes only when no Pod uses it. Each EBS
-volume must be available or gone, first for all volumes and again right before
-its deletion. Every failed lookup, deletion or check stops the command.
+volume must be available or reported gone, first for all volumes and again
+right before its deletion; a description without a state stops the command. Every failed lookup, deletion or check stops the command.
 
 Every request has a time limit of REQUEST_SECONDS, the verification of the
 cluster and the applied state together three times that, and the whole command
-that of --timeout-seconds; the removal of the bucket's objects may use what
-remains of it. Run delete again with the same record after an interruption; it accepts
-what is already gone.
+that of --timeout-seconds, a positive finite number; the removal of the bucket's
+objects may use what remains of it. The provisioning role's session ends after
+an hour. Run delete again with the same record and new credentials after an
+interruption; it accepts what is already gone.
 """
 
 import argparse
 import contextlib
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -152,13 +159,13 @@ def live(environment: str) -> dict:
     claims = {item["metadata"]["name"]: {"uid": uid(item), "owner": controller(item), "volume": item["spec"].get("volumeName")}
               for item in listing("persistentvolumeclaims")}
     volumes = {}
+    # Every volume, also one bound elsewhere, so that delete sees a recorded one that was bound again.
     for item in listing("persistentvolumes", namespaced=False):
         claim = item["spec"].get("claimRef") or {}
-        if claim.get("namespace") == NAMESPACE:
-            volumes[item["metadata"]["name"]] = {
-                "uid": uid(item), "claim": claim.get("name"), "claim_uid": claim.get("uid"),
-                "policy": item["spec"].get("persistentVolumeReclaimPolicy"),
-                "handle": (item["spec"].get("csi") or {}).get("volumeHandle")}
+        volumes[item["metadata"]["name"]] = {
+            "uid": uid(item), "namespace": claim.get("namespace"), "claim": claim.get("name"), "claim_uid": claim.get("uid"),
+            "policy": item["spec"].get("persistentVolumeReclaimPolicy"),
+            "handle": (item["spec"].get("csi") or {}).get("volumeHandle")}
     name = certificate(environment)
     return {"certificate": {"name": name, "uid": uid(get("certificates.cert-manager.io", name))},
             "service": uid(get("services", SERVICE)),
@@ -174,6 +181,8 @@ def identity(environment: str) -> dict:
         outputs, evidence = reset.applied_state(account, environment)
     if (outputs.get("cluster_name"), outputs.get("cluster_endpoint")) != (f"trove-{environment}", endpoint):
         raise RuntimeError(f"The applied infrastructure state does not describe the cluster trove-{environment}.")
+    if outputs.get("runtime_access_fenced") is not True:
+        raise RuntimeError("The applied infrastructure state does not fence the runtime access. Apply the access fence first.")
     try:
         bucket = reset.bucket(outputs.get("artifact_bucket", ""), "artifacts", environment)
     except argparse.ArgumentTypeError as error:
@@ -183,7 +192,7 @@ def identity(environment: str) -> dict:
 
 
 def volume_state(volume: dict) -> str | None:
-    """The state of a recorded EBS volume, or None when it is gone. Refuse one that was created for another claim."""
+    """The state of a recorded EBS volume, or None when AWS reports it gone. Refuse one that was created for another claim."""
     try:
         found = json.loads(aws("ec2", "describe-volumes", "--volume-ids", volume["handle"]))["Volumes"]
     except RuntimeError as error:
@@ -196,11 +205,15 @@ def volume_state(volume: dict) -> str | None:
     if (tags.get("kubernetes.io/created-for/pvc/name"), tags.get("kubernetes.io/created-for/pvc/namespace")) != (
             volume["claim"], NAMESPACE):
         raise RuntimeError(f"The EBS volume {volume['handle']} was not created for the claim {NAMESPACE}/{volume['claim']}.")
-    return found[0].get("State")
+    state = found[0].get("State")
+    if not isinstance(state, str) or not state:
+        raise RuntimeError(f"AWS described the EBS volume {volume['handle']} without a state.")
+    return state
 
 
 def inventory(environment: str) -> dict:
     record = identity(environment) | live(environment)
+    record["volumes"] = {name: volume for name, volume in record["volumes"].items() if volume["namespace"] == NAMESPACE}
     if other := sorted(set(record["clusters"]) - set(DATABASES)):
         raise RuntimeError(f"The namespace holds other databases than trove-db and keycloak-db: {', '.join(other)}.")
     owners = set(record["clusters"].values()) | {item["uid"] for item in record["workloads"].values()}
@@ -229,10 +242,15 @@ def validate(record: dict, environment: str) -> None:
     if found["service"] not in (None, record["service"]):
         changed.append(f"Service {SERVICE}")
     approved = set(record["clusters"].values()) | set(record["workloads"].values())
+    handles = {volume["handle"] for volume in record["volumes"].values()}
     for kind in ("clusters", "workloads", "claims", "volumes"):
         for name, value in sorted(found[kind].items()):
             if kind == "workloads":
                 if record["workloads"].get(name) == value["uid"] or value["owner"] in approved:
+                    continue
+            elif kind == "volumes" and name not in record["volumes"]:
+                # Another volume may exist elsewhere, but not in trove and not with a recorded EBS volume.
+                if value["namespace"] != NAMESPACE and value["handle"] not in handles:
                     continue
             elif record[kind].get(name) == value:
                 continue
@@ -293,11 +311,30 @@ def delete(record: dict, environment: str) -> None:
     print(f"Deleted the objects in the artifact bucket {record['artifact_bucket']}.")
 
 
+def seconds(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive finite number of seconds")
+    return number
+
+
+def read_record(path: Path) -> bytes:
+    """The bytes of a regular file. Opening does not wait for the writer of a pipe."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise RuntimeError(f"The record {path} is not a regular file.")
+        with os.fdopen(descriptor, "rb", closefd=False) as file:
+            return file.read()
+    finally:
+        os.close(descriptor)
+
+
 def main(argv: list[str] | None = None) -> int:
     global deadline
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--environment", required=True)
-    parser.add_argument("--timeout-seconds", type=float, default=3600,
+    parser.add_argument("--timeout-seconds", type=seconds, default=3600,
                         help="how long the whole command may take (default 3600)")
     step = parser.add_subparsers(dest="step", required=True)
     step.add_parser("inventory", help="record what delete removes").add_argument("--record", type=Path, required=True,
@@ -315,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
             print(content.decode(), end="")
             print(f"Review and approve the record {arguments.record}, SHA-256 {hashlib.sha256(content).hexdigest()}.")
         else:
-            content = arguments.record.read_bytes()
+            content = read_record(arguments.record)
             if hashlib.sha256(content).hexdigest() != arguments.sha256:
                 raise RuntimeError("The record is not the approved one.")
             record = json.loads(content)
