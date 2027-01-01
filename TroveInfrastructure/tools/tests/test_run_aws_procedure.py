@@ -224,8 +224,9 @@ class World:
                 state = self.load()
                 for cluster in (state["cluster"], state["keycloak_cluster"]):
                     try:
-                        found = runtimes.runtime.base_backup(setup.e, cluster, state["backup_lists"]["backups.postgresql.cnpg.io"]["items"],
-                                                             state["outputs"]["archive_generation"], datetime.now(timezone.utc))
+                        found = operator.archive_generation.required_backup_state(
+                            setup.e.activation_record, cluster, state["backup_lists"]["backups.postgresql.cnpg.io"]["items"],
+                            state["outputs"]["archive_generation"], datetime.now(timezone.utc))
                     except ValueError as error:
                         raise operator.Stop(str(error)) from None
                     assert found == (None if setup.e.activation_record is None else "current")

@@ -657,10 +657,10 @@ def start_generation(generation: str, wait_seconds: float) -> list[str]:
 
 
 def base_backups(database: str, generation: str) -> list[dict]:
-    """The base backups that this tool or the restore tool started under the generation."""
+    """The Barman base backups of a database that this tool or the restore tool started under the generation."""
     items = (get("backups.postgresql.cnpg.io", "--namespace", NAMESPACE, "--selector", f"{GENERATION_LABEL}={generation}")
              or {}).get("items", [])
-    return [item for item in items if item["spec"]["cluster"]["name"] == database]
+    return [item for item in items if archive_generation.barman_backup(item, database, generation)]
 
 
 def start_backup(database: str, generation: str) -> str:
