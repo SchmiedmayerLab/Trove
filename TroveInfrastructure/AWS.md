@@ -2749,11 +2749,11 @@ The reset or restore holds automated sync, and a database can be missing or with
    jq -r '"\(.environment) \(.credential_mode)"' "$SITE"
    ```
 
-2. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence.
+2. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence. Keep the infrastructure variable file at this policy from here on.
 3. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
 4. Fence the runtime and apply the cluster teardown as in steps 2 and 3. The teardown removes Argo CD, so the held sync no longer matters.
 5. Record and delete the Certificate, the Traefik Service, the database Clusters, the workloads, the claims, the volumes and the artifacts with `retire inventory` and `retire delete` of [Approved Environment Retirement](#approved-environment-retirement), and remove the platform inference credentials with the removal script there. The inventory also records a claim that no volume is bound to, such as the pending claim of a replacement that never started. The backup bucket and its archives stay.
-6. Continue with step 4 of Runtime Rebuild, and from step 5 with the differences of [Disposable Fixtures](#disposable-fixtures).
+6. Continue with step 4 of Runtime Rebuild, and from step 5 with the differences of [Disposable Fixtures](#disposable-fixtures). In the descriptor, set `recovery_policy` to `{"mode": "disposable", "window_days": null}` in place of keeping it, and leave out `site.archive_generation`, `site.recovery_bootstrap` and `activation_evidence`.
 7. After a reset, move its directory `reset-GENERATION` to a name outside the pattern `reset-*` in the operator directory, for example `superseded-reset-GENERATION`, and keep it as evidence. Do not restore its `previous-site.json`. An unfinished `reset-*` directory stops the recording of deployments and renewals and the next reset.
 
 #### Manual Argo CD Bootstrap
