@@ -241,7 +241,7 @@ def require_no_backup_workloads(schedules: bool = True, database_exists: bool = 
         raise RuntimeError("--no-backups conflicts with deployed backup schedules")
     for backup in backup_items("backups.postgresql.cnpg.io"):
         orphan = not database_exists and backup.get("spec", {}).get("cluster", {}).get("name") == CLUSTER
-        if backup.get("status", {}).get("phase") not in ("completed", "failed") and not orphan:
+        if archive_generation.backup_phase(backup) == "running" and not orphan:
             raise RuntimeError("Reset is blocked by an outstanding database backup.")
     for job in backup_items("jobs.batch"):
         metadata = job.get("metadata", {})
@@ -666,7 +666,7 @@ def base_backups(database: str, generation: str) -> list[dict]:
 def start_backup(database: str, generation: str) -> str:
     """Start the generation's base backup of a database, which the schedule took under the earlier name; keep one that has not failed."""
     for item in base_backups(database, generation):
-        if item.get("status", {}).get("phase") != "failed":
+        if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]
     created = json.loads(kubectl_input(
         {"apiVersion": "postgresql.cnpg.io/v1", "kind": "Backup",

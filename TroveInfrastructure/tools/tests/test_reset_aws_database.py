@@ -830,6 +830,13 @@ class ResetTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(final["created"][-1]["spec"]["cluster"]["name"], "keycloak-db")
             self.assertEqual(len(final["created"]), 5)
+            # Every phase but the unfinished ones and completed is a failure, as for the observer, so another one starts.
+            items = final["backup_lists"]["backups.postgresql.cnpg.io"]["items"]
+            self.assertEqual(items[-1]["spec"]["cluster"]["name"], "keycloak-db")
+            items[-1]["status"] = {"phase": "invalid backup definition"}
+            result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((len(final["created"]), final["created"][-1]["spec"]["cluster"]["name"]), (6, "keycloak-db"))
 
     def test_an_active_certificate_closes_the_site_before_the_cluster_stage(self):
         for active in (True, False):
@@ -973,9 +980,10 @@ class ResetTests(unittest.TestCase):
             return {"metadata": {"name": "daily"}, "spec": {"cluster": {"name": database}}, "status": {"phase": "running"}}
 
         fake = generation_state(applied=False)
-        fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running()]
-        result, _, _ = self.run_reset(*NEW_GENERATION, fake=fake)
-        self.assertIn("outstanding database backup", result.stderr)
+        for phase, blocked in (("running", True), (None, True), ("finalizing", True), ("invalid backup definition", False)):
+            fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running() | {"status": {"phase": phase}}]
+            result, _, _ = self.run_reset(*NEW_GENERATION, fake=fake)
+            self.assertEqual("outstanding database backup" in result.stderr, blocked, (phase, result.stderr))
         with tempfile.TemporaryDirectory() as directory:
             record = self.inventory_record(directory)
             record.write_text(json.dumps(json.loads(record.read_text()) | {"started": "2026-12-25T00:00:00Z"}))
