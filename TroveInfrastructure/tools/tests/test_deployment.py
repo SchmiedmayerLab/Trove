@@ -1082,6 +1082,9 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertLessEqual(set(pod), COPY_POD_FIELDS)
         # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
         self.assertEqual([container.get("resources") for container in pod["containers"]], [COPY_RESOURCES])
+        # Its only volume is a bounded scratch directory on the node. A claim or another source can name nothing that exists.
+        self.assertEqual(pod["volumes"], [{"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}])
+        self.assertEqual([container.get("volumeMounts") for container in pod["containers"]], [[{"name": "tmp", "mountPath": "/tmp"}]])
 
     def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
         infrastructure = self.rendered["infrastructure", "aws"]
@@ -1104,7 +1107,9 @@ class DeploymentContractTests(unittest.TestCase):
                                      "labelSelector": {"matchLabels": {"app": "trove-artifact-backup"}}}]}}, False),
                                  ({"template": {"runtimeClassName": "example-uninstalled-runtime"}}, False),
                                  ({"template": {"priorityClassName": "example-missing-priority"}}, False),
-                                 ({"resources": {"example.org/backup-device": "1"}}, False)):
+                                 ({"resources": {"example.org/backup-device": "1"}}, False),
+                                 ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
+                                     "claimName": "nonexistent-backup-storage"}}]}}, False)):
             with self.subTest(change=change):
                 documents = copy.deepcopy(infrastructure)
                 spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
