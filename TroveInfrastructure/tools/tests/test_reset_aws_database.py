@@ -45,7 +45,7 @@ NOON = "2026-01-05T12:00:00+00:00"
 # Both stand-ins log to one file, so the tests see the order of all calls.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
-    import copy, json, os, sys
+    import copy, json, os, sys, time
     arguments = sys.argv[1:]
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(json.dumps(["kubectl", *arguments]) + "\\n")
@@ -126,6 +126,7 @@ FAKE_KUBECTL = textwrap.dedent("""\
     elif command == "create":
         document = json.loads(sys.stdin.read())
         document["metadata"]["name"] = document["metadata"].pop("generateName") + str(len(state.setdefault("created", [])))
+        document["metadata"]["creationTimestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         state["created"].append(document)
         state["backup_lists"]["backups.postgresql.cnpg.io"]["items"].append(document)
         show(document)
@@ -670,7 +671,8 @@ class ResetTests(unittest.TestCase):
         script = SCRIPT.read_text()
         self.assertIn(f'OBJECT_STORE = "{store["metadata"]["name"]}"', script)
         self.assertIn(f'ARTIFACT_BACKUP = "{job["metadata"]["name"]}"', script)
-        self.assertIn('BACKUP_PLUGIN = "barman-cloud.cloudnative-pg.io"', script)
+        self.assertIn("BACKUP_PLUGIN = archive_generation.PLUGIN", script)
+        self.assertEqual(reset_aws_database.archive_generation.PLUGIN, "barman-cloud.cloudnative-pg.io")
         patch = next(item["patch"] for item in yaml.safe_load(overlay)["patches"]
                      if "/spec/plugins" in item.get("patch", ""))
         plugins = next(operation["value"] for operation in yaml.safe_load(patch) if operation["path"] == "/spec/plugins")

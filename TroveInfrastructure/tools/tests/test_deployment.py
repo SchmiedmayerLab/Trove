@@ -18,12 +18,8 @@ import tempfile
 import unittest
 import urllib.parse
 
+from lupa import lua51
 import yaml
-
-try:
-    from lupa import lua51
-except ImportError:
-    lua51 = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_aws_certificate  # noqa: E402
@@ -998,10 +994,9 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(policy["policyTypes"], ["Egress"])
         self.assertEqual(policy["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
         backup_label = policy["podSelector"]["matchLabels"]
-        schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
+        self.assert_backup_schedules(infrastructure)
         roles = set()
-        # CloudNativePG schedules start with the seconds.
-        for cluster, schedule in (("trove-db", "0 0 3 * * *"), ("keycloak-db", "0 15 3 * * *")):
+        for cluster in ("trove-db", "keycloak-db"):
             with self.subTest(cluster=cluster):
                 spec = named(infrastructure, "Cluster", cluster)["spec"]
                 # The minimal images lack the Barman Cloud tools of the built-in object store backup.
@@ -1013,12 +1008,7 @@ class DeploymentContractTests(unittest.TestCase):
                 roles.add(spec["serviceAccountTemplate"]["metadata"]["annotations"]["eks.amazonaws.com/role-arn"])
                 # CloudNativePG names the service account after the cluster, which the role trusts.
                 self.assertIn(f'service_account = "trove:{cluster}"', identities)
-                self.assertEqual(schedules[cluster]["method"], "plugin")
-                self.assertEqual(schedules[cluster]["pluginConfiguration"], {"name": "barman-cloud.cloudnative-pg.io"})
-                self.assertEqual(schedules[cluster]["schedule"], schedule)
-                self.assertFalse(schedules[cluster].get("suspend", False))
         self.assertEqual(len(roles), 2)
-        self.assertEqual(set(schedules), {"trove-db", "keycloak-db"})
 
         # The plugin runs next to the operator, after cert-manager and before the clusters.
         plugin = named(applications, "Application", "barman-cloud-plugin")
@@ -1036,8 +1026,6 @@ class DeploymentContractTests(unittest.TestCase):
         # The artifact copy only adds objects, with its own role.
         job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
         self.assertEqual(job["concurrencyPolicy"], "Forbid")
-        self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
-        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
         pod = job["jobTemplate"]["spec"]["template"]
         account = named(infrastructure, "ServiceAccount", pod["spec"]["serviceAccountName"])
         self.assertIn(f'service_account = "trove:{account["metadata"]["name"]}"', identities)
@@ -1068,6 +1056,18 @@ class DeploymentContractTests(unittest.TestCase):
         for document in infrastructure + self.rendered["apps", "aws"]:
             if document["kind"] in ("Deployment", "StatefulSet", "Job"):
                 self.assertNotIn("troveplatform.org/backup", document["spec"]["template"]["metadata"].get("labels", {}))
+
+    def assert_backup_schedules(self, infrastructure):
+        """Both databases take a base backup when they are created and every day, and the artifacts are copied every day."""
+        schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
+        # CloudNativePG schedules start with the seconds.
+        self.assertEqual(schedules, {cluster: {
+            "schedule": schedule, "immediate": True, "backupOwnerReference": "self", "cluster": {"name": cluster},
+            "method": "plugin", "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"},
+        } for cluster, schedule in (("trove-db", "0 0 3 * * *"), ("keycloak-db", "0 15 3 * * *"))})
+        job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
+        self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
+        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
 
     def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
         """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
@@ -1126,7 +1126,6 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
 
-    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
     def test_a_database_is_degraded_while_archiving_or_its_last_backup_fails(self):
         values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
         rule = values["configs"]["cm"]["resource.customizations.health.postgresql.cnpg.io_Cluster"]
@@ -1146,7 +1145,6 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(health(archiving, succeeded, phase="Setting up primary"), "Progressing")
         self.assertEqual(health(archiving, succeeded, phase="Not enough disk space"), "Degraded")
 
-    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
     def test_a_child_is_healthy_only_for_its_current_source(self):
         values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
         rule = values["configs"]["cm"]["resource.customizations.health.argoproj.io_Application"]
@@ -1721,6 +1719,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assert_operator_verifies_the_database(bounded_children["apps"])
                 infrastructure = bounded_children["infrastructure"]
                 self.assertNotIn("retentionPolicy", named(infrastructure, "ObjectStore", "trove-backup")["spec"])
+                self.assert_backup_schedules(infrastructure)
                 expected = []
                 removed = set()
                 for document in infrastructure:

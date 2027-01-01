@@ -92,10 +92,10 @@ PLATFORM_CREDENTIALS = f"trove-{ENVIRONMENT}-inference-platform"
 APPLICATIONS = ("root-aws", "infrastructure", "apps")
 # infrastructure/aws/backup.yaml and kustomization.yaml: the Cluster archives
 # through this plugin to an ObjectStore, under destinationPath/SERVER_NAME/.
-BACKUP_PLUGIN = "barman-cloud.cloudnative-pg.io"
+BACKUP_PLUGIN = archive_generation.PLUGIN
 OBJECT_STORE = "trove-backup"
 ARTIFACT_BACKUP = "trove-artifact-backup"
-GENERATION_LABEL = "troveplatform.org/archive-generation"
+GENERATION_LABEL = archive_generation.GENERATION_LABEL
 # The root's policy in argocd-apps/aws/root-app.yaml, restored when an
 # interrupted reset already turned it off.
 ROOT_AUTOMATED = {"prune": True, "selfHeal": True}

@@ -43,8 +43,8 @@ class Interrupted(operator.Stop):
     """The run ends after a command has done its work."""
 
 
-def database(name, generation, uid):
-    return {"metadata": {"name": name, "uid": uid}, "status": copy.deepcopy(READY), "spec": {"plugins": [{
+def database(name, generation, uid, created="2026-01-01T00:00:00Z"):
+    return {"metadata": {"name": name, "uid": uid, "creationTimestamp": created}, "status": copy.deepcopy(READY), "spec": {"plugins": [{
         "name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
         "parameters": {"barmanObjectName": "trove-backup", "serverName": f"{name}-{generation}"}}]}}
 
@@ -148,7 +148,7 @@ class World:
         root["metadata"].update(name="root-aws", namespace="argocd", resourceVersion="5")
         root["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True}}
         state["apps"]["root-aws"] = root
-        self.attempts, self.unsettled, self.extra_change, self.lost_applies, self.observed = 0, set(), None, 0, []
+        self.attempts, self.unsettled, self.extra_change, self.lost_applies, self.observed, self.backup_checks = 0, set(), None, 0, [], []
         self.save(state)
         self.sync()
 
@@ -189,7 +189,7 @@ class World:
             if state["cluster"] is None:
                 # The stand-in for kubectl ignores the selector for the generation of a backup.
                 state["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = []
-                state["cluster"] = database("trove-db", generation, f"uid-{generation}")
+                state["cluster"] = database("trove-db", generation, f"uid-{generation}", f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}")
                 self.attempts += 1
                 handle = "vol-" + str(self.attempts % 10) * 17
                 state["claims"] = [{"metadata": {"name": "trove-db-1", "uid": "uid-trove-db-1"}}]
@@ -219,6 +219,17 @@ class World:
         jobs, pods = (copy.deepcopy([item[index] for item in self.load()["publications"]]) for index in (0, 1))
         if stage not in ("candidate-staging", "certificate-issuance"):
             runtimes.runtime.finished_publications(*({item["metadata"]["name"]: item for item in items} for items in (jobs, pods)))
+            if stage == "cluster":
+                # The real check of the base backups, which the internal stage comes before.
+                state = self.load()
+                for cluster in (state["cluster"], state["keycloak_cluster"]):
+                    try:
+                        found = runtimes.runtime.base_backup(setup.e, cluster, state["backup_lists"]["backups.postgresql.cnpg.io"]["items"],
+                                                             state["outputs"]["archive_generation"], datetime.now(timezone.utc))
+                    except ValueError as error:
+                        raise operator.Stop(str(error)) from None
+                    assert found == (None if setup.e.activation_record is None else "current")
+                self.backup_checks.append(found)
             return {"consumer_gate": self.gate()}
         assert self.gate() == "closed" and setup.live_root(kubeconfig)["spec"]["source"]["targetRevision"] == setup.e.revision
         issuing = self.load()["site"]["certificate_generation"] != "disabled"
@@ -393,7 +404,8 @@ class Commands(setups.FakeCommands):
                 return b""
             assert state["reconciled"] == generation
             for item in backups:
-                item.setdefault("status", {"phase": "failed" if state.pop("backup_fails", False) else "completed"})
+                item.setdefault("status", {"phase": "failed"} if state.pop("backup_fails", False) else {
+                    "phase": "completed", "stoppedAt": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"})
             complete = {item["spec"]["cluster"]["name"] for item in backups if item["status"]["phase"] == "completed"}
         if complete != {"trove-db", "keycloak-db"}:
             raise operator.CommandFailed("verify", 1, b"verify stopped: a base backup failed")
@@ -555,6 +567,9 @@ class ProcedureTests(unittest.TestCase):
             self.assertEqual({(stage, phase) for stage, phase, jobs in self.world.observed if jobs == 1}, {
                 ("candidate-staging", "verify"), ("certificate-issuance", "prepare"), ("certificate-issuance", "verify")})
             self.world.observed.clear()
+            # The internal stage comes before the base backups of the new generation, and the public stage after them.
+            self.assertEqual(set(self.world.backup_checks), {None, "current"})
+            self.world.backup_checks.clear()
         self.assertEqual(len(set(generations)), 3)
         # Every archive remains, and only the artifact bucket was emptied.
         self.assertEqual({name.rpartition("trove-db-")[2] for name in self.world.load()["occupied"] if "/trove-db-" in name}, set(generations))
