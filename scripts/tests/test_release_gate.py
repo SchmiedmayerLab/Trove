@@ -9,6 +9,7 @@
 """Exercise the release gate and the boundaries of the iOS distribution workflow."""
 
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,12 @@ def required(*contexts: str) -> list[dict]:
                                    "parameters": {"required_status_checks": [{"context": context} for context in contexts]}}]
 
 
-def run(name: str, identifier: int = 1, conclusion: str | None = "success", app: str = "github-actions", commit: str = COMMIT) -> dict:
+IDENTIFIERS = itertools.count(1000)
+
+
+def run(name: str, identifier: int | None = None, conclusion: str | None = "success", app: str = "github-actions", commit: str = COMMIT) -> dict:
+    """A check run, with a new identifier unless the test needs a particular one."""
+    identifier = next(IDENTIFIERS) if identifier is None else identifier
     return {"id": identifier, "name": name, "conclusion": conclusion, "app": {"slug": app}, "head_sha": commit}
 
 
@@ -92,9 +98,22 @@ class ReleaseGateTests(unittest.TestCase):
                 GATE.verify_checks({"A", "B"}, [page(len(runs), *runs)], COMMIT)
             self.assertEqual(isinstance(failure.exception, GATE.PendingChecks), pending)
 
+    def test_a_newer_unfinished_run_replaces_an_older_success(self) -> None:
+        older, newer = run("A", 1), run("A", 2, None)
+        for runs in ([older, newer], [newer, older]):
+            with self.subTest(order=[entry["id"] for entry in runs]), self.assertRaises(GATE.PendingChecks):
+                GATE.verify_checks({"A"}, [page(2, *runs)], COMMIT)
+        GATE.verify_checks({"A"}, [page(2, older, run("A", 2))], COMMIT)
+        with self.assertRaises(ValueError) as failure:
+            GATE.verify_checks({"A"}, [page(2, run("A", 2, "failure"), older)], COMMIT)
+        self.assertNotIsInstance(failure.exception, GATE.PendingChecks)
+
     def test_an_incomplete_list_of_checks_is_refused(self) -> None:
-        for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))]):
-            with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, "incomplete"):
+        success = run("A", 10)
+        # The second page repeats the first run, which hides a second run, so the gate asks again.
+        for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))], [page(2, success), page(2, success)],
+                      [page(2, success, success)]):
+            with self.subTest(pages=pages), self.assertRaisesRegex(GATE.PendingChecks, "incomplete"):
                 GATE.verify_checks({"A"}, pages, COMMIT)
 
     def test_environment_needs_reviewers_without_a_bypass(self) -> None:

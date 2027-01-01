@@ -36,10 +36,12 @@ def verify_checks(names: set[str], pages: object, commit: str) -> None:
     """A later run of the same check replaces an earlier one, as on GitHub."""
     if not isinstance(pages, list):
         raise ValueError("Check runs must be a list of pages")
-    if {page["total_count"] for page in pages} != {sum(len(page["check_runs"]) for page in pages)}:
+    runs = [run for page in pages for run in page["check_runs"]]
+    # A page can repeat a run when the list changes during pagination, and the repeat hides another run.
+    if {page["total_count"] for page in pages} != {len(runs)} or len({run["id"] for run in runs}) != len(runs):
         raise PendingChecks("The list of check runs is incomplete")
     latest: dict[str, dict[str, object]] = {}
-    for run in (run for page in pages for run in page["check_runs"]):
+    for run in runs:
         if run["head_sha"] != commit:
             raise ValueError("Check runs belong to another commit")
         if run["app"]["slug"] == "github-actions" and (run["name"] not in latest or run["id"] > latest[run["name"]]["id"]):
