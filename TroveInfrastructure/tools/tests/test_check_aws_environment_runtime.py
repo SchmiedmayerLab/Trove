@@ -1466,7 +1466,10 @@ class RuntimeTests(unittest.TestCase):
         for stage, phase in (("cluster", "verify"), ("deployment", "prepare"), ("deployment", "verify"), ("github", "prepare")):
             with self.subTest(stage=stage, phase=phase), self.assertRaisesRegex(setup.Stop, "activation differs"):
                 self.observe(stage, phase)
-        for change in ({"revision": "main"}, {"server_digest": "8" * 64}, {"web_digest": None}, {"other": "value"}):
+        # The placeholders that the candidate validation of aws-cluster refuses.
+        zeros = [{"revision": "0" * 40}] + [{name: "sha256:" + "0" * 64} for name in running if name != "revision"]
+        self.assertEqual(len(zeros), 6)
+        for change in ({"revision": "main"}, {"server_digest": "8" * 64}, {"web_digest": None}, {"other": "value"}, *zeros):
             with self.subTest(change=change), patch.dict(activated, change), self.assertRaisesRegex(setup.Stop, "activation differs"):
                 self.observe("cluster")
         for change in ({"candidate": None}, {"generation": "another"}, {"other": "value"}):

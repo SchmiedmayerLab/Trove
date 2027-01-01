@@ -540,12 +540,17 @@ def observed_application(app):
 
 
 def activated_candidate(value):
-    """Whether the activation marker names a complete candidate."""
-    digest = r"sha256:[a-f0-9]{64}"
-    patterns = {"revision": r"[a-f0-9]{40}"} | {name: digest for name in (
-        "server_digest", "web_digest", "fhir_validator_digest", "document_extractor_digest", "fhir_validator_identity")}
-    return isinstance(value, dict) and value.keys() == patterns.keys() and all(
-        matches(value[name], pattern) for name, pattern in patterns.items())
+    """Whether the activation marker names a candidate that the validation of certificate_candidate in aws-cluster accepts."""
+    checks = {"revision": set_aws_revision.commit, "fhir_validator_identity": set_aws_revision.identity} | {
+        name: set_aws_revision.digest for name in ("server_digest", "web_digest", "fhir_validator_digest", "document_extractor_digest")}
+    if not isinstance(value, dict) or value.keys() != checks.keys() or value["revision"] == "0" * 40:
+        return False
+    try:
+        for name, check in checks.items():
+            check(value[name])
+    except (TypeError, argparse.ArgumentTypeError):
+        return False
+    return True
 
 
 def applications(operator, path, state, apps, stage, phase):
