@@ -1804,6 +1804,24 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(sleeps, [1])
         self.assertFalse((self.records / "data-authority.json").exists())
 
+    def test_the_limit_of_verify_starts_with_the_backup_wait(self):
+        # The checks before the wait take longer than the limit. The wait still has its full limit.
+        self.reconciled()
+        world, rendered = self.world, recover.rendered_cluster_values
+        world.backup_phases = {"keycloak-db": "running"}
+
+        def slow(name):
+            self.clock += 15
+            return rendered(name)
+
+        def sleep(seconds):
+            self.clock += seconds
+            world.backup_phases = {}
+
+        with patch.object(recover, "rendered_cluster_values", slow), patch.object(recover.time, "sleep", sleep):
+            self.step("verify", "--wait-seconds", "20")
+        self.assertTrue((self.records / "data-authority.json").exists())
+
     def test_open_checks_both_databases_after_the_token_wait(self):
         self.reconciled("keycloak-db")
         self.step("verify")
