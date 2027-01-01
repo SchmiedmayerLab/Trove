@@ -18,12 +18,8 @@ import tempfile
 import unittest
 import urllib.parse
 
+from lupa import lua51
 import yaml
-
-try:
-    from lupa import lua51
-except ImportError:
-    lua51 = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap_aws_certificate  # noqa: E402
@@ -1126,7 +1122,6 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
 
-    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
     def test_a_database_is_degraded_while_archiving_or_its_last_backup_fails(self):
         values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
         rule = values["configs"]["cm"]["resource.customizations.health.postgresql.cnpg.io_Cluster"]
@@ -1146,7 +1141,6 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(health(archiving, succeeded, phase="Setting up primary"), "Progressing")
         self.assertEqual(health(archiving, succeeded, phase="Not enough disk space"), "Degraded")
 
-    @unittest.skipUnless(lua51, "the Python package lupa runs the health rule")
     def test_a_child_is_healthy_only_for_its_current_source(self):
         values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
         rule = values["configs"]["cm"]["resource.customizations.health.argoproj.io_Application"]

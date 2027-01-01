@@ -4,3 +4,5 @@
 
 PyYAML
 cryptography
+# Lua 5.1, as in Argo CD, runs the health rules in the tests.
+lupa
