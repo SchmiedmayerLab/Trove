@@ -35,8 +35,8 @@ prepare() {
         tar --extract --gzip --file "$work/keycloak.tar.gz" --directory "$work"
         KEYCLOAK_HOME="$work/keycloak-$version"
     else
-        # The stack writes its realm and database into the installation, so it uses a copy.
-        cp -R "$KEYCLOAK_HOME" "$work/keycloak"
+        # The stack writes its realm and database into the installation, so it uses a copy without symbolic links.
+        cp -R -L "$KEYCLOAK_HOME/" "$work/keycloak"
         KEYCLOAK_HOME="$work/keycloak"
     fi
     if [ -z "${JAVA_HOME:-}" ]; then
@@ -57,7 +57,15 @@ prepare() {
 start() {
     # shellcheck disable=SC1091  # written by prepare
     . "$work/tools"
-    # prepare placed this installation into the work directory.
+    # prepare placed this installation into the work directory. Anything else is never deleted.
+    case "$KEYCLOAK_HOME" in
+        "$work"/*) ;;
+        *) echo "Keycloak is not inside $work." >&2; exit 1 ;;
+    esac
+    if [ -L "$KEYCLOAK_HOME" ] || [ -L "$KEYCLOAK_HOME/data" ] || [ ! -d "$KEYCLOAK_HOME" ]; then
+        echo "$KEYCLOAK_HOME is not a plain directory." >&2
+        exit 1
+    fi
     rm -rf "$KEYCLOAK_HOME/data"
     for _ in {1..60}; do
         ! python3 TroveiOS/scripts/check-ui-test-ports.py 2> /dev/null || break
