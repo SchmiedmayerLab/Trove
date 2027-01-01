@@ -172,7 +172,7 @@ class DistributionWorkflowTests(unittest.TestCase):
             "ENABLED": "${{ vars.TESTFLIGHT_ENABLED }}",
             "OPERATION": "${{ github.event_name == 'push' && 'testflight' || inputs.operation }}"})
 
-    def test_the_dry_run_only_archives_without_signing(self) -> None:
+    def test_the_dry_run_job_calls_the_pinned_archive_workflow(self) -> None:
         job = self.jobs["dry-run"]
         self.assertEqual(set(job), {"name", "if", "concurrency", "uses", "permissions", "with"})
         self.assertEqual(job["if"], "github.event_name == 'push' || inputs.operation == 'dry-run'")
