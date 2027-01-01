@@ -172,29 +172,36 @@ class DistributionWorkflowTests(unittest.TestCase):
             "fastlanelane": "dry_run build_number:${{ github.run_number }}"})
 
     def test_the_dry_run_lane_archives_without_signing_or_credentials(self) -> None:
+        # The complete lane, so any added call, signing option or credential fails this test until it is reviewed here.
+        expected = """  lane :dry_run do |options|
+    build_number = required_option(options, :build_number, /\\A[1-9]\\d*\\z/)
+    # A reserved name shows that the build setting reaches the app. This build is never distributed.
+    hostname = "study.example.org"
+    sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
+    archive_path = File.join(BUILD_DIRECTORY, "Unsigned.xcarchive")
+    build_app(
+      project: PROJECT,
+      scheme: "Trove",
+      configuration: "Release",
+      destination: "generic/platform=iOS",
+      archive_path: archive_path,
+      derived_data_path: options[:derived_data] || ".derivedData",
+      skip_codesigning: true,
+      skip_package_ipa: true,
+      skip_profile_detection: true,
+      disable_package_automatic_updates: true,
+      xcargs: "-skipPackagePluginValidation -skipMacroValidation " \\
+              "CURRENT_PROJECT_VERSION=#{build_number} TROVE_HOSTNAME=#{hostname}"
+    )
+    facts = inspect_app(File.join(archive_path, "Products", "Applications", "Trove.app"))
+    record("Unsigned Release Archive", { "Commit" => sh("git", "rev-parse", "HEAD", log: false).strip, **facts })
+    require_values(facts, build_number, hostname)
+  end
+"""
         fastfile = (ROOT / "TroveiOS/fastlane/Fastfile").read_text()
-        lane = re.search(r"^  lane :dry_run do \|options\|\n(.*?)^  end\n", fastfile, re.MULTILINE | re.DOTALL)
+        lane = re.search(r"^  lane :dry_run do \|options\|\n.*?^  end\n", fastfile, re.MULTILINE | re.DOTALL)
         assert lane is not None
-        build = re.search(r"^    build_app\(\n(.*?)^    \)\n", lane.group(1), re.MULTILINE | re.DOTALL)
-        assert build is not None
-        options = dict(re.findall(r"^      (\w+): (.+?),?$", build.group(1), re.MULTILINE))
-        self.assertEqual({key: options.get(key) for key in ("configuration", "destination", "skip_codesigning", "skip_package_ipa")},
-                         {"configuration": '"Release"', "destination": '"generic/platform=iOS"', "skip_codesigning": "true",
-                          "skip_package_ipa": "true"})
-        self.assertNotIn("export_options", options)
-        # Every name in the lane, called with or without parentheses, is on this list, so it cannot sign, export or sign in to Apple.
-        # String literals count only with their interpolations, and hash keys and method calls on a receiver are left out.
-        code = re.sub(r"^\s*#.*$", "", lane.group(1), flags=re.MULTILINE)
-        code = re.sub(r"/\\A.*?\\z/", "", code)
-        code = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda literal: " ".join(re.findall(r"#\{([^}]*)\}", literal.group(1))), code)
-        names = set(re.findall(r"(?<![.:\w\\])([A-Za-z_]\w*[?!]?)(?![\w?!])(?!:[^:])", code))
-        self.assertEqual(names, {
-            "required_option", "sh", "build_app", "inspect_app", "record", "require_values",
-            "options", "build_number", "hostname", "archive_path", "facts", "true", "false", "File", "PROJECT", "BUILD_DIRECTORY", "__dir__"})
-        self.assertEqual(re.findall(r"(?<![.\w])sh\(((?:[^()]|\([^()]*\))*)\)", lane.group(1)), [
-            '"bash", File.expand_path("../../scripts/check-xcode.sh", __dir__)',
-            '"git", "rev-parse", "HEAD", log: false'])
-        self.assertNotRegex(lane.group(1), r"CODE_SIGN|APP_STORE_CONNECT|PROVISION")
+        self.assertEqual(lane.group(0), expected)
 
     def gate_step(self) -> dict:
         return next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "checks")
