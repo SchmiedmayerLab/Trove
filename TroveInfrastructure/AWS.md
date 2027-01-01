@@ -634,7 +634,7 @@ cannot make a lifecycle transition in ordinary setup.
 
 The runtime observer at
 `tools/check_aws_environment_runtime.py` accepts
-`--descriptor FILE --stage STAGE --phase prepare|verify`, plus `--kubeconfig FILE`
+`--descriptor FILE --stage STAGE --phase prepare|verify|archive`, plus `--kubeconfig FILE`
 for `argocd`, the closed cluster and certificate stages, `cluster` and `deployment`.
 Setup passes `--first-use-job-uid UID` only when verifying the submitted
 first-use Job. For an interrupted bootstrap it passes `--resume-intent INTENT`
@@ -654,9 +654,16 @@ For `credentials`, all closed cluster/certificate stages, `cluster` and
 `cluster` with activation evidence, also return `activation_evidence_sha256`. Every Kubernetes stage
 returns the live `cluster_uid` and `consumer_gate` (`closed`, `internal` or `ready`),
 and every Kubernetes stage after `argocd` returns `root_uid` (null only before
-initial closed-root creation). The setup command compares these concrete
+initial closed-root creation). With bounded recovery, `cluster` and `deployment` also
+return `barman_sha256`, the digest of the archive configuration and identity of both
+databases. The setup command compares these concrete
 observations with independent state, live UIDs and reviewed evidence. Prepare
 evidence is bound to the stage approval and rechecked immediately before apply.
+
+The `archive` phase exists only for the `cluster` stage with bounded recovery and
+requires `--kubeconfig FILE`. It runs only the inspection of both Barman archives
+that `cluster` and `deployment` include, and its `evidence` has the single field
+`barman_sha256`. Setup runs it before it finishes an interrupted activation apply.
 
 For ready consumers and completed first-use publication, the observer reads
 public GHCR artifacts anonymously by digest. Each repository requires the combined
@@ -1283,9 +1290,11 @@ The cluster and deployment checks of the [runtime observer](tools/check_aws_envi
 - a data volume that is 80 percent full or more, as `df` reports it in the primary. The volume also holds the WAL;
 - once the descriptor has `activation_evidence`, base backups that fail the rule below.
 
-A `Backup` counts only when it names the Cluster, uses the `plugin` method and names the Barman Cloud plugin without further parameters, because a backup with another method or other parameters does not reach the archive. It must also have been created after the Cluster.
+A `Backup` counts only when it names the Cluster, uses the `plugin` method and names the Barman Cloud plugin without further parameters, because a backup with another method or other parameters does not reach the archive. It must also have been created after the live Cluster. Backups outlive a deleted Cluster, so those of an earlier Cluster with the same name count for nothing, also not for the generation label below.
 
 A `Backup` with the label `troveplatform.org/archive-generation` counts only for that generation. A reset or a restore starts the first base backup of a new generation with that label. Once it exists, only that backup and later ones count, because a kept Cluster wrote the earlier ones to the archive of its earlier generation. The activation record of a reset or restore has the data authority mode `retained-restored`, and its databases need that labelled backup.
+
+A backup without a phase, or in `pending`, `started`, `running` or `finalizing`, still runs. Every phase but these and `completed` is a failure, also `walArchivingFailing`, which the operator can still leave. The observer, the reset and recovery classify the phases this way.
 
 Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check. The five minutes allow for the difference between the operator's clock and the cluster's.
 
@@ -1294,7 +1303,8 @@ The tools apply these rules as follows:
 - The observer checks the base backups in the `cluster` stage with activation evidence and in the `deployment` stage. The closed and internal states of a first setup, a reset and a rebuild come before the first base backup of the new databases has ended. When no backup completed in the last 26 hours and the newest one started within that time and still runs, the observer waits for it, before an apply as well as after it.
 - When the `cluster` stage with activation evidence finishes an interrupted apply, setup runs the observer's archive inspection of both databases again right before the remaining apply: archiving, volume usage and base backups. The archive identity must match the approval. While a base backup runs without a recent completed one, the command stops without waiting. Repeat it once the backup has ended.
 - The reset starts the labelled base backups of the new generation and keeps one that has not failed. It does not check their age.
-- `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. `recover open` checks both databases again right before it starts the consumers, without waiting. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another.
+- After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
+- `recover open` checks again, without waiting, that both databases are the ones that verify recorded and that their backups pass these rules. It does so right before it starts the consumers, after the wait for earlier access tokens, and when it continues an interrupted release.
 
 Check both clusters after every change to them:
 
@@ -1469,7 +1479,7 @@ A restore recovers a lost database to the end of its archive. When a volume is l
 5. After a restore of `keycloak-db`, run `recover sign-in-reset`. It starts Keycloak, signs in to it inside its pod over HTTPS with the public hostname and its certificate, ends every session and token of both realms, deletes the accounts that are absent from the record and disables the recorded disabled ones. An account that was created after the record, or whose creation time is unknown, stays and is listed in the step's record. A disabled account that the restored database lacks is listed in the step's record; a later sign-in through the identity provider would create it enabled. A record that was taken from an empty replacement of the lost database is refused; the step then requires `--without-sign-in-record`. Without a record the accounts need a review by hand.
 6. Run `recover reconcile`. It erases the open authoring jobs, settles the open inference reservations and writes the generation.
 7. Run `recover verify`. It checks the generation, the sessions of a restored Keycloak, WAL archiving, the [base backups](#backups) of both databases, the rendered root and the [end of each recovery](#end-of-a-recovery), and writes the data authority record. Repeat it while a base backup still runs.
-8. Run `recover open`. After a sign-in reset it waits until every earlier access token has expired. It checks the base backups of both databases again, starts the server and the artifact cleanup and releases automated sync.
+8. Run `recover open`. After a sign-in reset it waits until every earlier access token has expired. It checks again that both databases are the verified ones and that their base backups pass, starts the server and the artifact cleanup and releases automated sync.
 9. Record the lost interval, and update the [activation record](#reviewed-authority-records) with the new generation and data authority record before the next setup stage.
 
 A restored database that is lost later does not come back from its old recovery point. Argo CD creates its Cluster again with the same recovery bootstrap, and the restore hook of the Barman Cloud plugin refuses that recovery because the archive of the generation is no longer empty, so Keycloak and the server find no database until the next restore. The annotation `cnpg.io/skipEmptyWalArchiveCheck` would turn this check off, and `verify` refuses a Cluster that has it.
