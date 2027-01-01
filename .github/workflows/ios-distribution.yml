@@ -179,8 +179,10 @@ jobs:
               ;;
           esac
           # Both values become part of the deployment command, so only plain characters are accepted.
+          # A letter in the last label rules out IP addresses.
           label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-          if [[ ! "$HOSTNAME_VALUE" =~ ^$label(\.$label)+$ ]] || [ "${#HOSTNAME_VALUE}" -gt 253 ]; then
+          if [[ ! "$HOSTNAME_VALUE" =~ ^$label(\.$label)+$ ]] || [[ ! "${HOSTNAME_VALUE##*.}" =~ [a-z] ]] \
+            || [ "${#HOSTNAME_VALUE}" -gt 253 ]; then
             echo "::error::Set the repository variable TROVE_APP_HOSTNAME to a hostname."
             exit 1
           fi

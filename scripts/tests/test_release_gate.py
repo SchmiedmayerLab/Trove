@@ -253,7 +253,8 @@ class DistributionWorkflowTests(unittest.TestCase):
         for hostname, valid in (("study.example.org", True), ("a1.b-2.org", True), (".".join([label] * 3) + ".org", True),
                                 ("-study.example.org", False), ("study-.example.org", False), ("study.-example.org", False),
                                 ("a" * 64 + ".org", False), (".".join([label] * 4) + ".org", False), ("localhost", False),
-                                ("Study.example.org", False), ("study..org", False), ("study.example.org.", False)):
+                                ("Study.example.org", False), ("study..org", False), ("study.example.org.", False),
+                                ("127.0.0.1", False), ("10.0.0.8", False), ("study.example.123", False), ("study.a1", True)):
             with self.subTest(hostname=hostname), tempfile.TemporaryDirectory() as directory:
                 self.assertEqual(lane.fullmatch(hostname) is not None, valid)
                 result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, env={

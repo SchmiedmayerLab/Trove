@@ -21,8 +21,8 @@ BUILD_DIRECTORY = File.expand_path("../build", __dir__).freeze
 SCREENSHOTS_DIRECTORY = File.expand_path("screenshots", __dir__).freeze
 SENSORKIT_ENTITLEMENT = "com.apple.developer.sensorkit.reader.allow".freeze
 ASSOCIATED_DOMAINS_ENTITLEMENT = "com.apple.developer.associated-domains".freeze
-# DNS labels of up to 63 characters without a hyphen at either end, and at most 253 characters in total.
-HOSTNAME_FORMAT = /\A(?=.{1,253}\z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\z/
+# DNS labels of up to 63 characters without a hyphen at either end, a letter in the last label, and at most 253 characters in total.
+HOSTNAME_FORMAT = /\A(?=.{1,253}\z)(?=.*\.[a-z0-9-]*[a-z][a-z0-9-]*\z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\z/
 # The study walk captures these screens on every display. Each display has its pixel size.
 SCREENSHOT_NAMES = %w[01-Studies 02-Study 03-Consent 04-Health-Data].freeze
 SCREENSHOT_DEVICES = {
