@@ -46,6 +46,19 @@ def hooks(fastfile: str) -> list[str]:
     return subprocess.run(["ruby", "-e", lexer], input=fastfile, capture_output=True, text=True, check=True).stdout.split()
 
 
+def strings(value: object) -> list[str]:
+    """Every string in parsed YAML, keys included, so a reference cannot hide in an escape, a line break or a nested value."""
+    if isinstance(value, dict):
+        return [text for key, item in value.items() for text in (*strings(key), *strings(item))]
+    if isinstance(value, list):
+        return [text for item in value for text in strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
+def names_secrets(value: object) -> bool:
+    return any(re.search(r"\bsecrets\b", text, re.IGNORECASE) for text in strings(value))
+
+
 def status_rule(*checks: dict) -> dict:
     return {"type": "required_status_checks", "parameters": {"required_status_checks": list(checks)}}
 
@@ -278,6 +291,13 @@ class DistributionWorkflowTests(unittest.TestCase):
     def gate_step(self) -> dict:
         return next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "checks")
 
+    def test_the_secret_search_reads_every_parsed_string(self) -> None:
+        for job in ("env:\n  TOKEN: |\n    ${{\n    secrets.TOKEN }}\n", "steps:\n  - run: echo ${{ Secrets.Token }}\n",
+                    "secrets: inherit\n", "with:\n  values: [a, {b: \"${{ SECRETS['B'] }}\"}]\n", "env:\n  TOKEN: \"${{\\tsecrets.TOKEN }}\"\n"):
+            with self.subTest(job=job):
+                self.assertTrue(names_secrets(yaml.safe_load(job)))
+        self.assertFalse(names_secrets(yaml.safe_load("steps:\n  - run: echo \"${{ github.sha }}\"\n    env: {NAME: undisclosed}\n")))
+
     def test_the_gate_accepts_only_main_and_passes_on_its_own_result(self) -> None:
         gate = self.jobs["gate"]
         self.assertEqual((gate["needs"], gate["if"]), ("plan", "needs.plan.outputs.release != 'none'"))
@@ -369,6 +389,16 @@ class DistributionWorkflowTests(unittest.TestCase):
                 status, output, error, _ = self.run_gate(*stages)
                 self.assertEqual((status, output), (1, ""), error)
 
+    def test_the_gate_reads_every_page_of_the_branch_rules(self) -> None:
+        # A is required on the first page and B on the second. Reading only the first page would accept the failed B.
+        later = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B"})]]
+        status, output, log, _ = self.run_gate({"rules": later, "checks": [page(2, run("A"), run("B", conclusion="failure"))]})
+        self.assertEqual((status, output), (1, ""), log)
+        # A binding to one app on a later page is refused like one on the first page.
+        bound = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B", "integration_id": 15368})]]
+        status, output, log, _ = self.run_gate({"rules": bound, "checks": [page(2, run("A"), run("B"))]})
+        self.assertEqual((status, output), (1, ""), log)
+
     def test_the_gate_asks_again_when_a_page_repeats_a_run(self) -> None:
         # B becomes required and both required checks appear successful, but the second page repeats run 30 with another
         # conclusion, so a run is missing. Only the next complete answer may be accepted.
@@ -447,9 +477,9 @@ class DistributionWorkflowTests(unittest.TestCase):
         self.assertEqual(set(self.jobs), {"plan", "dry-run", "gate", *expected})
         # Every job would inherit a workflow-level environment, and this workflow needs none.
         self.assertNotIn("env", self.workflow)
-        self.assertNotRegex(json.dumps({key: value for key, value in self.workflow.items() if key != "jobs"}), re.compile(r"\bsecrets\b", re.IGNORECASE))
+        self.assertFalse(names_secrets({key: value for key, value in self.workflow.items() if key != "jobs"}))
         for name in ("plan", "dry-run", "gate"):
-            self.assertNotRegex(json.dumps(self.jobs[name]), re.compile(r"\bsecrets\b", re.IGNORECASE))
+            self.assertFalse(names_secrets(self.jobs[name]), name)
             self.assertNotIn("environment", {*self.jobs[name], *self.jobs[name].get("with", {})})
         for name, (condition, environment, secrets, lane) in expected.items():
             with self.subTest(job=name):
