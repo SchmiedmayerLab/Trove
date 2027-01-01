@@ -76,7 +76,7 @@ class FakeCommands:
         # Each command with the timeout it ran with.
         self.calls, self.documents, self.removed = [], [], []
         self.fail = None
-        self.after = {}
+        self.after, self.before = {}, {}
         self.stuck = set()
         self.hang = None
         # A controlled clock that each deletion advances by cost seconds, when a test sets it.
@@ -99,6 +99,10 @@ class FakeCommands:
             raise subprocess.TimeoutExpired(command, timeout)
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(command, 1, "", "Error from server (InternalError): connection reset")
+        for pattern, change in list(self.before.items()):
+            if pattern in line:
+                del self.before[pattern]
+                change(self)
         if self.clock and (command[1:3] == ["delete", "--raw"] or command[1:3] == ["ec2", "delete-volume"]):
             self.clock.now += self.cost
         try:
@@ -303,12 +307,14 @@ class RetirementTests(unittest.TestCase):
                 self.assertFalse((self.directory / change.__name__).exists())
 
     def test_a_claim_without_a_volume_is_deleted_by_its_uid(self):
-        # A replacement trove-db that never started left a pending claim and no volume.
-        self.fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", "cluster-trove", None)
+        # A replacement trove-db that never started left a pending claim and no volume. Without a controlling owner it
+        # outlives the deletion of the Cluster, so its own deletion is what removes it.
+        self.fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", None, None)
         del self.fake.objects["persistentvolumes"]["pv-trove"], self.fake.ebs["vol-0a1"]
         state = copy.deepcopy((self.fake.objects, self.fake.ebs))
         record = self.inventory()
-        self.assertEqual(json.loads(record.read_text())["claims"]["trove-db-1"], {"uid": "claim-pending", "owner": "cluster-trove", "volume": None})
+        self.assertEqual(json.loads(record.read_text())["claims"]["trove-db-1"], {"uid": "claim-pending", "owner": None, "volume": None})
+        path = "/api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1"
 
         # A volume that binds the claim after the inventory stops the deletion before anything is deleted.
         def bound(fake):
@@ -320,10 +326,27 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("claim trove-db-1", errors)
         self.assertEqual(self.fake.deletions(), [])
+
+        # A claim that replaces it after the last check and before its deletion request is kept.
+        def replaced(fake):
+            fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-replacement", None, None)
+
         self.fake.objects, self.fake.ebs = copy.deepcopy(state)
+        self.fake.documents.clear()
+        code, _, errors = self.delete(record, before={path: replaced})
+        self.assertEqual(code, 1)
+        self.assertIn("Conflict", errors)
+        self.assertEqual(self.fake.documents[-1]["preconditions"]["uid"], "claim-pending")
+        self.assertEqual(self.fake.objects["persistentvolumeclaims"]["trove-db-1"]["metadata"]["uid"], "claim-replacement")
+
+        self.fake.objects, self.fake.ebs = copy.deepcopy(state)
+        self.fake.documents.clear()
         code, _, errors = self.delete(record)
         self.assertEqual(code, 0, errors)
         self.assertEqual(self.fake.deletions(), [entry for entry in FULL if entry != "ec2 delete-volume --volume-id vol-0a1"])
+        self.assertEqual([document["preconditions"]["uid"] for document in self.fake.documents][-1:], ["claim-pending"])
+        self.assertIn(path, self.fake.removed)
+        self.assertNotIn("trove-db-1", self.fake.objects["persistentvolumeclaims"])
 
     def test_every_failed_lookup_stops_the_inventory(self):
         for lookup in ("get deployments.apps", "get persistentvolumeclaims", "get persistentvolumes", "get clusters",
