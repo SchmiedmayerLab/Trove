@@ -262,7 +262,7 @@ class DeployFunctionTests(unittest.TestCase):
             kubernetes = FakeKubernetes()
             merge(kubernetes.app["spec"]["source"], copy.deepcopy(set_aws_revision.patch(REVISION, digests, IDENTITY)["spec"]["source"]))
             source = kubernetes.app["spec"]["source"]
-            kubernetes.app["status"] = {"sync": {"status": "Synced", "comparedTo": {"source": copy.deepcopy(source)}}, "health": {"status": "Healthy"}, "operationState": {
+            kubernetes.app["status"] = {"sync": {"status": "Synced", "revision": REVISION, "comparedTo": {"source": copy.deepcopy(source)}}, "health": {"status": "Healthy"}, "operationState": {
                 "phase": "Succeeded", "operation": {"sync": {"source": copy.deepcopy(kubernetes.app["spec"]["source"])}}}}
             merge(kubernetes.app, changes)
             return kubernetes
@@ -281,6 +281,9 @@ class DeployFunctionTests(unittest.TestCase):
             ({"status": {"operationState": {"phase": "Failed"}}}, "has not completed the sync"),
             ({"status": {"operationState": {"operation": {"sync": {"source": {"targetRevision": OTHER}}}}}}, "has not completed the sync"),
             ({"status": {"sync": {"status": "OutOfSync"}}}, "has not completed the sync"),
+            # The revision that Argo CD synchronized, missing or another one.
+            ({"status": {"sync": {"revision": None}}}, "has not completed the sync"),
+            ({"status": {"sync": {"revision": OTHER}}}, "has not completed the sync"),
             ({"status": {"sync": {"comparedTo": {"source": {"targetRevision": OTHER}}}}}, "has not completed the sync"),
             ({"status": {"health": {"status": "Progressing"}}}, "has not completed the sync"),
             ({"status": {"health": None}}, "has not completed the sync"),
@@ -315,7 +318,7 @@ class DeployFunctionTests(unittest.TestCase):
         operation = kubernetes.app.pop("operation")
         source = copy.deepcopy(kubernetes.app["spec"]["source"])
         status.update({"operationState": {"phase": "Failed", "operation": operation}, "health": {"status": "Degraded"},
-                       "sync": {"status": "Synced", "comparedTo": {"source": source}}})
+                       "sync": {"status": "Synced", "revision": REVISION, "comparedTo": {"source": source}}})
         with self.assertRaises(deploy_function.Unfinished):
             confirm(second)
         status["operationState"]["phase"], status["health"]["status"] = "Succeeded", "Healthy"

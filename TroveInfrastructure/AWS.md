@@ -1836,7 +1836,7 @@ Its request carries exactly the commit, the four images and the validator identi
  "validatorIdentity": "sha256:..."}
 ```
 
-With the further field `"confirmOnly": true` it writes nothing. It refuses unless the root has exactly this commit, these digests and this validator identity, its last sync succeeded, and it and its children are synced and healthy.
+With the further field `"confirmOnly": true` it writes nothing. It refuses unless the root has exactly this commit, these digests and this validator identity, its last sync succeeded at this commit, and it and its children are synced and healthy.
 The Argo CD values report a child as healthy only when its status describes its current source, so an earlier healthy status does not count.
 It refuses other fields, other repositories, malformed values and the all-zero placeholder digest and identity.
 The validator identity is not part of the image, so it is checked only for its format; the publication approval covers it.

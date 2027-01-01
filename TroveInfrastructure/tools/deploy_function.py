@@ -296,7 +296,9 @@ def kubernetes_opener(certificate: str) -> urllib.request.OpenerDirector:
 
 
 def confirm(application: dict, deployment: dict) -> None:
-    """Refuse unless the root's source is this deployment, its last sync succeeded and every child is synced and healthy."""
+    """Refuse unless the root's source is this deployment, its last sync succeeded at its revision and every child is synced and healthy.
+
+    The release workflow and the recording of a deployment in setup_aws_environment.py both use this check."""
     source, wanted = application["spec"]["source"], deployment["spec"]["source"]
     if (source.get("targetRevision") != wanted["targetRevision"]
             or (source.get("kustomize") or {}).get("commonAnnotations") != wanted["kustomize"]["commonAnnotations"]):
@@ -309,6 +311,7 @@ def confirm(application: dict, deployment: dict) -> None:
     # Like that rule, this accepts a status only for the source it describes.
     if (application.get("operation") or not set_aws_revision.uses_spec(application)
             or set_aws_revision.without_empty(compared) != set_aws_revision.without_empty(source)
+            or (status.get("sync") or {}).get("revision") != wanted["targetRevision"]
             or [(status.get(field) or {}).get(key) for field, key in (("operationState", "phase"), ("sync", "status"), ("health", "status"))]
             != ["Succeeded", "Synced", "Healthy"]):
         raise Unfinished("The environment has not completed the sync of these image digests. Run the deployment again once "

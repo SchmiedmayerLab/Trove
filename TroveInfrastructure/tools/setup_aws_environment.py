@@ -2066,14 +2066,13 @@ class Setup:
         running.source()
         root = self.live_root(self.kubeconfig(self.outputs()))
         running.candidate_matches(root)
-        unfinished = "Argo CD has not synchronized root-aws with this candidate. Repeat the command after the deployment has finished."
         # The evidence of a finished deployment that the release workflow requires: the compared and operated source is the candidate,
-        # the sync succeeded, and the root with its children is synced and healthy.
+        # the sync succeeded at its revision, and the root with its children is synced and healthy.
         try:
             deploy_function.confirm(root, set_aws_revision.patch(running.e.revision, running.e.digests, running.e.validator))
         except (deploy_function.Refused, set_aws_revision.Held):
-            raise Stop(unfinished) from None
-        require(root["status"]["sync"].get("revision") == running.e.revision, unfinished)
+            raise Stop("Argo CD has not synchronized root-aws with this candidate. "
+                       "Repeat the command after the deployment has finished.") from None
         activation = encode(e.activation_record | {"candidate_sha256": digest})
         print(f"Revision of the candidate: {e.revision} -> {running.e.revision}")
         for name in ("candidate", "candidate_sha256"):
