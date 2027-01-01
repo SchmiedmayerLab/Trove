@@ -286,15 +286,30 @@ class InvokeTests(unittest.TestCase):
                "images": {component: {"repository": repository, "digest": "sha256:" + str(index) * 64}
                           for index, (component, repository) in enumerate(set_aws_revision.CANDIDATE.values(), 3)}}
 
+    @staticmethod
+    def fake_aws(directory, behavior):
+        """The environment that puts the fake aws first on the path, and its log."""
+        aws = Path(directory) / "aws"
+        aws.write_text(FAKE_AWS.format(python=sys.executable))
+        aws.chmod(0o755)
+        log = Path(directory) / "log"
+        log.touch()
+        return {"PATH": f"{directory}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(log), "FAKE_AWS_BEHAVIOR": behavior}, log
+
+    def command(self, behavior, *arguments):
+        """Run the command line as the Deploy workflow does and return its process and the calls of aws."""
+        with tempfile.TemporaryDirectory() as directory:
+            environment, log = self.fake_aws(directory, behavior)
+            request = Path(directory) / "request.json"
+            request.write_text(json.dumps(self.REQUEST))
+            process = subprocess.run(
+                [sys.executable, "-B", str(Path(deploy_candidate.__file__)), *arguments, "--function", "trove-dev-deploy",
+                 "--request", str(request)], env={**os.environ, **environment}, capture_output=True, text=True, timeout=60)
+            return process, [json.loads(line) for line in log.read_text().splitlines()]
+
     def invoke(self, behavior, call=deploy_candidate.invoke):
         with tempfile.TemporaryDirectory() as directory:
-            aws = Path(directory) / "aws"
-            aws.write_text(FAKE_AWS.format(python=sys.executable))
-            aws.chmod(0o755)
-            log = Path(directory) / "log"
-            log.touch()
-            environment = {"PATH": f"{directory}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(log),
-                           "FAKE_AWS_BEHAVIOR": behavior}
+            environment, log = self.fake_aws(directory, behavior)
             request = json.loads(json.dumps(self.REQUEST))
             original = dict(os.environ)
             os.environ.update(environment)
@@ -330,6 +345,21 @@ class InvokeTests(unittest.TestCase):
         result, calls = self.invoke("refused", confirm(60))
         self.assertIn("The web digest: placeholder.", str(result))
         self.assertEqual(len(calls), 1)
+
+    def test_the_command_fails_on_a_refusal_and_after_the_wait(self):
+        # The workflow step fails only through the exit status of the process.
+        process, calls = self.command("deployed", "confirm", "--timeout", "0")
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual([call["payload"] for call in calls], [self.REQUEST | {"confirmOnly": True}])
+        for behavior, arguments, message in (("unfinished", ("confirm", "--timeout", "0"), "The sync has not completed."),
+                                             ("refused", ("confirm", "--timeout", "60"), "The web digest: placeholder."),
+                                             ("refused", ("invoke",), "The web digest: placeholder."),
+                                             ("throttled", ("invoke",), "Budget Controls")):
+            with self.subTest(behavior=behavior, command=arguments[0]):
+                process, calls = self.command(behavior, *arguments)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertIn(message, process.stderr)
+                self.assertEqual(len(calls), 1)
 
     def test_reports_a_refusal_and_a_blocked_function(self):
         result, _ = self.invoke("refused")

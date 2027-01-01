@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
@@ -355,6 +356,23 @@ class CIResultTests(unittest.TestCase):
                 self.assertTrue(lines[-3].startswith("#"), lines[-3])
                 self.assertEqual(lines[-2:], [f"""grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/{log}.log\"""",
                                               f"""if grep -q 'skipped' "$RUNNER_TEMP/{log}.log"; then exit 1; fi"""])
+                # The step as the runner executes it, with stand-ins for python3 and docker that print a test result.
+                for output, status, expected in (("Ran 3 tests in 0.1s\n\nOK", 0, 0),
+                                                 ("Ran 3 tests in 0.1s\n\nFAILED (failures=1)", 1, 1),
+                                                 ("Ran 3 tests in 0.1s\n\nOK (skipped=1)", 0, 1),
+                                                 ("Ran 0 tests in 0.0s\n\nNO TESTS RAN", 0, 1)):
+                    with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+                        for name in ("python3", "docker"):
+                            stand_in = Path(directory) / name
+                            stand_in.write_text('#!/bin/bash\nprintf \'%b\\n\' "$RESULT" >&2\nexit "$STATUS"\n')
+                            stand_in.chmod(0o755)
+                        (Path(directory) / "step.sh").write_text(run)
+                        result = subprocess.run(
+                            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(Path(directory) / "step.sh")],
+                            env={"PATH": f"{directory}:/usr/bin:/bin", "RUNNER_TEMP": directory, "GITHUB_WORKSPACE": directory,
+                                 "FHIR_VALIDATOR_IMAGE": "sha256:" + "0" * 64, "RESULT": output, "STATUS": str(status)},
+                            capture_output=True, text=True)
+                        self.assertEqual(result.returncode != 0, bool(expected), result.stderr)
         self.assertEqual(commands.count("unittest discover"), len(logs))
         build = "\n".join(step.get("run", "") for step in workflow["jobs"]["real-store-build"]["steps"])
         self.assertIn("--product trove", build)
