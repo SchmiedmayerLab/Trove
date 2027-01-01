@@ -152,8 +152,8 @@ fastlane screenshots
 
 The lane captures the study list, a study, its consent and Health Data on an iPhone 18
 Pro Max, an iPad Pro 13-inch (M5) and both displays of an iPhone Duo. It creates its own
-simulators, builds the server and starts a stack with synthetic data on ports 8080, 8180
-and 9000. [RocketSim](https://www.rocketsim.app) poses the iPhone Duo and has to be
+simulators, builds the server unless `TROVE_UI_TEST_SERVER_BINARY` names one, and starts a
+stack with synthetic data on ports 8080, 8180 and 9000. [RocketSim](https://www.rocketsim.app) poses the iPhone Duo and has to be
 running with its command-line tool installed. Keycloak needs `openjdk@21`.
 
 The lane replaces the images in `fastlane/screenshots`. Review every image before

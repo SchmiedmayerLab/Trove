@@ -13,6 +13,17 @@
 
 set -euo pipefail
 
+# The stack runs with a small fixed environment, so no setting of the caller reaches it: no deployment URL,
+# provider configuration, Keycloak or Java option, or process identifier. The caller may choose Xcode, Java
+# and a prebuilt server.
+if [ -z "${TROVE_SCREENSHOT_STACK:-}" ]; then
+    keep=(TROVE_SCREENSHOT_STACK=1 "PATH=$PATH" "HOME=$HOME" "TMPDIR=${TMPDIR:-/tmp}")
+    for name in USER LANG DEVELOPER_DIR JAVA_HOME TROVE_UI_TEST_SERVER_BINARY; do
+        [ -z "${!name:-}" ] || keep+=("$name=${!name}")
+    done
+    exec env -i "${keep[@]}" "$BASH" "$0" "$@"
+fi
+
 command="${1:-}"
 work="${2:-}"
 if [[ ! "$command" =~ ^(prepare|start|stop)$ ]] || [ ! -d "$work" ]; then
@@ -20,11 +31,6 @@ if [[ ! "$command" =~ ^(prepare|start|stop)$ ]] || [ ! -d "$work" ]; then
     exit 2
 fi
 cd "$(dirname "$0")/../.."
-# The seed must reach the stack below, never a deployment from the caller's environment. The server must not
-# load the caller's provider deployment either, so the synthetic data offers no wearable service.
-unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT PROVIDER_CONFIGURATION_FILE PROVIDER_SECRETS_FILE
-# Keycloak takes no settings from the caller, so its database stays in the work directory.
-while read -r name; do unset "$name"; done < <(compgen -e | grep '^KC_' || true)
 
 prepare() {
     # A clean copy of the release that Build and Test pins. An installation of the caller could carry a
@@ -85,9 +91,9 @@ STUDIES
 
 stop() {
     [ -f "$work/environment" ] || return 0
-    # Only processes that this stack started are stopped, never one named by an inherited variable.
+    # Only the processes that this stack recorded are stopped.
     # shellcheck disable=SC1091  # written by start-ui-test-stack.sh
-    (unset TROVE_SERVER_PID TROVE_KEYCLOAK_PID; set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
+    (set -a; . "$work/environment"; bash TroveiOS/scripts/stop-ui-test-stack.sh)
     rm -f "$work/environment"
 }
 
