@@ -1299,30 +1299,56 @@ done
 
 ### Full WAL Volume
 
-When archiving fails for long enough, the WAL fills the data volume and PostgreSQL stops. The `trove-ebs` StorageClass allows the volumes to grow while they are in use. To recover a database, here `keycloak-db`:
+When archiving fails for long enough, the WAL fills the data volume and PostgreSQL stops. The `trove-ebs` StorageClass allows the volumes to grow while they are in use. To recover a database:
 
-1. Find and fix the cause of the archiving failure in the log of the plugin sidecar, for example a NetworkPolicy or the backup role:
+1. Name the affected Cluster and its database, find its primary instance, whose claim has the same name, and read the claim's current capacity:
 
    ```bash
-   kubectl logs -n trove keycloak-db-1 -c plugin-barman-cloud --tail 50
+   CLUSTER=keycloak-db DATABASE=keycloak   # or CLUSTER=trove-db DATABASE=trove
+   PRIMARY="$(kubectl get cluster -n trove "$CLUSTER" -o jsonpath='{.status.currentPrimary}')"
+   kubectl get pvc -n trove "${PRIMARY:?}" -o jsonpath='{.status.capacity.storage}{"\n"}'
    ```
 
-2. Grow the claim of the instance. EBS changes a volume at most once in six hours, so choose a size with margin:
+2. Find and fix the cause of the archiving failure in the log of the plugin sidecar, for example a NetworkPolicy or the backup role:
 
    ```bash
-   kubectl patch pvc -n trove keycloak-db-1 --type merge -p '{"spec":{"resources":{"requests":{"storage":"20Gi"}}}}'
-   kubectl get pvc -n trove keycloak-db-1 -o jsonpath='{.status.capacity.storage}{"\n"}'
+   kubectl logs -n trove "$PRIMARY" -c plugin-barman-cloud --tail 50
    ```
 
-3. Once the capacity shows the new size, PostgreSQL starts again. Wait until the cluster is healthy and the archiver has caught up: `last_failed_time` is empty or older than `last_archived_time`, and the check commands above show `True` for archiving.
+3. Choose a size larger than the current capacity and get it approved. EBS changes a volume at most once in six hours, so choose it with margin. Grow the claim and repeat the second command until it shows the new size:
 
    ```bash
-   kubectl exec -n trove keycloak-db-1 -c postgres -- psql -U postgres -d keycloak -At \
+   SIZE=40Gi   # the approved size, larger than the current capacity
+   kubectl patch pvc -n trove "$PRIMARY" --type merge -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$SIZE\"}}}}"
+   kubectl get pvc -n trove "$PRIMARY" -o jsonpath='{.status.capacity.storage}{"\n"}'
+   ```
+
+4. Once the capacity shows the new size, PostgreSQL starts again. Wait until the cluster is healthy and the archiver has caught up: `last_failed_time` is empty or older than `last_archived_time`, and the check commands above show `True` for archiving.
+
+   ```bash
+   kubectl exec -n trove "$PRIMARY" -c postgres -- psql -U postgres -d "$DATABASE" -At \
      -c "select archived_count, last_archived_time, failed_count, last_failed_time from pg_stat_archiver"
    ```
 
-4. Take a base backup with a `Backup` as above and wait until `kubectl get backup -n trove` shows it `completed`. Until then a restore depends on the WAL since the last base backup.
-5. Set the same size or more for the cluster in the infrastructure overlay, such as [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), and deploy it. A volume does not shrink, and an instance that is created again gets the configured size.
+5. Take a base backup of the Cluster and wait until `kubectl get backup -n trove` shows it `completed`. Until then a restore depends on the WAL since the last base backup.
+
+   ```bash
+   kubectl create -f - <<EOF
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Backup
+   metadata:
+     generateName: $CLUSTER-manual-
+     namespace: trove
+   spec:
+     cluster:
+       name: $CLUSTER
+     method: plugin
+     pluginConfiguration:
+       name: barman-cloud.cloudnative-pg.io
+   EOF
+   ```
+
+6. Set the new size or more for the Cluster in the infrastructure overlay, such as [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), and deploy it. A volume does not shrink, and an instance that is created again gets the configured size.
 
 ### Source Identity Keyring
 
@@ -2691,7 +2717,7 @@ Remove them while the cluster still runs, in this order:
 1. Use the commands in [Runtime Rebuild](#runtime-rebuild), steps 2 and 3, to plan and apply the approved cluster teardown. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Delete the approved volume claims and retained volumes, and empty only the approved live artifact bucket. Keep backup history until separately retired.
+4. Stop the workloads in `trove` and delete both database Clusters while the CloudNativePG operator still runs, so that no pod keeps a volume attached. Then delete the approved claims that are left and, once each approved volume is detached, the approved volumes. Empty only the approved live artifact bucket. Keep backup history until separately retired.
 5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
 6. Apply the separately reviewed retirement plan in `terraform/aws`.
 
@@ -2704,13 +2730,21 @@ Run steps 2 to 5 in the [operator shell](#operator-shell).
 ```bash
 kubectl delete certificate -n trove "${CERTIFICATE_NAME:?set the environment certificate name}"   # cert-manager removes the TXT record
 kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
-kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
+kubectl get persistentvolumeclaim -n trove -o custom-columns=CLAIM:.metadata.name,VOLUME:.spec.volumeName
+kubectl delete deployment,cronjob,job -n trove --all --timeout 5m
+kubectl delete cluster.postgresql.cnpg.io -n trove trove-db keycloak-db --ignore-not-found --timeout 10m
+kubectl delete pod -n trove -l cnpg.io/cluster --timeout 10m   # waits until the database pods are gone
+kubectl get persistentvolumeclaim -n trove
+kubectl delete persistentvolumeclaim -n trove CLAIM --timeout 2m   # for each approved claim that is left; trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(output -raw region)" \
   --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$TROVE_ENVIRONMENT" \
-  --query 'Volumes[].VolumeId' --output text
-aws ec2 delete-volume --region "$(output -raw region)" --volume-id VOLUME_ID   # for each approved volume ID
+  --query 'Volumes[].[VolumeId,State]' --output text
+aws ec2 delete-volume --region "$(output -raw region)" --volume-id VOLUME_ID   # for each approved volume that is available
 aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
 ```
+
+Argo CD is gone after step 1, so nothing starts the workloads or the Clusters again. Each Cluster owns its claims, which Kubernetes deletes with it. A claim stays while a pod uses it, and EBS deletes only a volume in the state `available`.
+When a command ends with a timeout, nothing later in the list has run. Look for what is left with `kubectl get cluster,pod,persistentvolumeclaim -n trove` and `kubectl describe`, for example a pod on a node that no longer answers or a CloudNativePG operator that no longer runs, and repeat the command once the cause is removed. Do not remove a finalizer by hand.
 
 Backup retirement requires a complete [inventory](tools/recovery_inventory.py) of versions, delete markers and their dependencies. Do not bulk-delete versions or markers. Stop retirement while any dependency or ownership is unresolved.
 
