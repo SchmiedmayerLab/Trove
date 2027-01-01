@@ -855,7 +855,7 @@ class ResetTests(unittest.TestCase):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=replaced)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("trove-db was replaced after its base backup under the archive generation", result.stderr)
-                    self.assertIn("run_aws_procedure.py --restart", result.stderr)
+                    self.assertIn("cannot be completed. Remove the runtime and build it again as AWS.md, Runtime Rebuild", result.stderr)
                     self.assertEqual(len(after["created"]), 6)
                     self.assertFalse([call for call in calls if call[1] == "create"])
 
@@ -1025,14 +1025,18 @@ class ResetTests(unittest.TestCase):
                 self.assertEqual(result.returncode != 0, blocked)
         # The check after sync is held applies the same phases to a backup that started meanwhile, and nothing is deleted
         # while it can write.
+        # The reviewed inventory holds a platform credential, which survives.
+        secrets = OTHER_SECRETS | secret(FIRST)
         with tempfile.TemporaryDirectory() as directory:
-            record = self.inventory_record(directory)
-            for phase in [phase for phase, blocked in phases if blocked]:
-                fake = generation_state()
-                fake["database_backup_after_pause"] = running("keycloak-db") | {"status": {"phase": phase}}
-                with self.subTest(phase=phase, after="pause"):
+            record = self.inventory_record(directory, generation_state(applied=False, secrets=copy.deepcopy(secrets)))
+            self.assertEqual([item["name"] for item in json.loads(record.read_text())["platform_credentials"]], [FIRST])
+            for database, phase in [(database, phase) for database in ("trove-db", "keycloak-db") for phase, blocked in phases if blocked]:
+                fake = generation_state(secrets=copy.deepcopy(secrets))
+                fake["database_backup_after_pause"] = running(database) | {"status": {"phase": phase}}
+                with self.subTest(database=database, phase=phase, after="pause"):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
-                    self.assertIn(f"outstanding database backup: daily of keycloak-db in phase {phase or 'none'}", result.stderr)
+                    self.assertIn(f"outstanding database backup: daily of {database} in phase {phase or 'none'}", result.stderr)
+                    self.assertEqual(after["secrets"][FIRST], secrets[FIRST])
                     self.assertTrue([call for call in calls if call[1] == "patch"])
                     self.assertFalse([call for call in calls if "rm" in call or any(
                         str(item).startswith("delete") for item in call)], calls)

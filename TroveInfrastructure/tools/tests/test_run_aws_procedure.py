@@ -417,8 +417,8 @@ class Commands(setups.FakeCommands):
 class Run(procedure.Reset):
     """The order of the steps with every command in this process."""
 
-    def __init__(self, world, site, approval=None, interrupted=None, restart=False):
-        super().__init__(site, approval, restart)
+    def __init__(self, world, site, approval=None, interrupted=None):
+        super().__init__(site, approval)
         self.world, self.interrupted = world, interrupted
 
     def call(self, *command, session=True):
@@ -630,61 +630,6 @@ class ProcedureTests(unittest.TestCase):
         self.assertEqual(self.world.load()["applies"], ["aws"] + ["aws-cluster"] * 4)
         # The failed base backup is replaced, and the other one is kept.
         self.assertEqual(len(self.world.load()["created"]), 3)
-
-    def test_a_replaced_database_restarts_the_reset_under_another_generation(self):
-        deletion = self.until("deletion")
-        with self.world.state() as state:
-            state["backup_fails"] = True
-        with self.assertRaisesRegex(operator.Stop, "a base backup failed"):
-            self.attempt(deletion)
-        earlier = json.loads(self.site.read_bytes())["site"]["archive_generation"]
-        # Another trove-db replaced the one whose labelled backup started. It cannot archive into the generation, and Argo CD
-        # reports the Cluster as degraded.
-        with self.world.state() as state:
-            state["apps"]["infrastructure"]["status"]["health"] = {"status": "Degraded"}
-            latest = datetime.strptime(state["created"][-1]["metadata"]["creationTimestamp"], "%Y-%m-%dT%H:%M:%SZ")
-            state["cluster"]["metadata"].update(uid="uid-replacement", creationTimestamp=f"{latest + timedelta(seconds=1):%Y-%m-%dT%H:%M:%SZ}")
-        for _ in range(2):
-            with self.assertRaisesRegex(operator.Stop, "trove-db was replaced after its base backup"):
-                self.attempt()
-        created = len(self.world.load()["created"])
-        # The restart needs its own approval and changes nothing before it.
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            with self.assertRaises(procedure.ApprovalNeeded) as needed:
-                Run(self.world, self.site, restart=True).run()
-        self.assertIn("Approval of restart.", output.getvalue())
-        self.assertEqual(json.loads(self.site.read_bytes())["site"]["archive_generation"], earlier)
-        with self.assertRaisesRegex(operator.Stop, "does not match restart"):
-            self.attempt("0" * 64)
-        restart = re.fullmatch(r"(?s).*--approve ([0-9a-f]{64})", str(needed.exception))[1]
-        # The restart takes a new inventory, whose deletion needs its own approval.
-        deletion = self.attempt(restart)
-        self.assertIn("Approval of deletion.", self.output)
-        restarted = json.loads(self.site.read_bytes())["site"]["archive_generation"]
-        self.assertIn("uid-replacement", (self.root / f"trove-dev-operator/reset-{restarted}/reset.json").read_text())
-        public = self.attempt(deletion)
-        self.assertIn("Approval of public.", self.output)
-        self.assertIsNone(self.attempt(public))
-        site, state = json.loads(self.site.read_bytes()), self.world.load()
-        generation = site["site"]["archive_generation"]
-        self.assertNotEqual(generation, earlier)
-        self.assertEqual((state["outputs"]["archive_generation"], self.world.gate(), state["cluster"]["metadata"]["uid"]),
-                         (generation, "ready", f"uid-{generation}"))
-        # Both databases took a base backup under the new generation. The records of the earlier one remain.
-        self.assertEqual({item["spec"]["cluster"]["name"] for item in state["created"][created:]}, {"trove-db", "keycloak-db"})
-        work = self.root / "trove-dev-operator"
-        records = {path.parent.name: json.loads(path.read_bytes()) for path in work.glob("reset-*/procedure.json")}
-        self.assertEqual(records[f"reset-{generation}"]["restarted_from"], earlier)
-        self.assertTrue(records[f"reset-{generation}"]["finished"])
-        self.assertEqual(json.loads((work / f"reset-{earlier}/reset.json").read_bytes())["archive_generation"], earlier)
-        # A later reset starts as usual.
-        self.publish("4" * 40)
-        self.assertEqual([name for name, _ in self.reset()], ["start", "deletion", "public"])
-
-    def test_a_restart_needs_a_completed_deletion(self):
-        self.until("deletion")
-        with self.assertRaisesRegex(operator.Stop, "Only a reset whose deletion completed"):
-            Run(self.world, self.site, restart=True).run()
 
     def test_a_changed_descriptor_plans_an_unsettled_stage_again(self):
         """A repaired tool changes the descriptor's configuration revision, which the approval of the stage names."""
@@ -1318,7 +1263,7 @@ class ProcedureTests(unittest.TestCase):
     def test_the_command_ends_with_the_next_command(self):
         def main(*arguments):
             with contextlib.redirect_stdout(io.StringIO()) as output, patch.object(
-                    procedure, "Reset", lambda site, approval, restart: Run(self.world, site, approval, restart=restart)):
+                    procedure, "Reset", lambda site, approval: Run(self.world, site, approval)):
                 return procedure.main([str(self.site), "reset", *arguments]), output.getvalue()
 
         status, output = main()
