@@ -26,7 +26,7 @@ that is not bound to its volume and an EBS volume that was created for another
 claim. It prints the record and its SHA-256.
 
 Both steps refuse an applied state without the access fence. delete takes the
-approved record, of the record FORMAT of this version, and its SHA-256 and deletes, in this order, the Certificate,
+approved record, which must have the record FORMAT, and its SHA-256 and deletes, in this order, the Certificate,
 the Traefik Service, the workloads, the Clusters and the claims, each by its
 recorded UID, then the EBS volumes and the objects in the artifact bucket.
 Before each of these deletions it compares the live objects with the record:
@@ -38,11 +38,12 @@ it. Each EBS volume must be available or reported gone, first for all volumes
 and again right before its deletion; a description without a state stops the
 command. Every failed lookup, deletion or check stops the command.
 
-Every request has a time limit of REQUEST_SECONDS, the verification of the
-cluster and the applied state together three times that, and the whole command
-that of --timeout-seconds, a positive finite number; the removal of the bucket's
-objects may use what remains of it. Reading or writing the record, a regular
-file of at most RECORD_BYTES in a local directory, may take REQUEST_SECONDS.
+Every Kubernetes and AWS request has a time limit of REQUEST_SECONDS, the
+verification of the cluster and the applied state together three times that,
+and the removal of the bucket's objects what remains of --timeout-seconds, a
+positive finite number. No request starts or runs past that limit. Reading
+or writing the record, a regular file of at most RECORD_BYTES in a local
+directory, may take REQUEST_SECONDS. Output to the terminal has no time limit.
 The provisioning role's session ends after an hour. Run delete again with the
 same record and new credentials after an interruption; it accepts what is
 already gone.
@@ -379,8 +380,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError("The record is not the approved one.")
             record = json.loads(content)
             if record.get("format") != FORMAT:
-                raise RuntimeError("The record comes from another version of this tool. Finish the retirement with the checkout "
-                                   "that wrote it, or take and approve a new inventory.")
+                raise RuntimeError(f"The record has the format {record.get('format')}, and this version reads only the format "
+                                   f"{FORMAT}. Finish the retirement with the checkout that wrote it, or take and approve a new "
+                                   "inventory.")
             if record.get("environment") != arguments.environment:
                 raise RuntimeError(f"The record belongs to the environment {record.get('environment')}.")
             delete(record, arguments.environment)

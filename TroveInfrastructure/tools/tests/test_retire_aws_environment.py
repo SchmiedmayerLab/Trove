@@ -250,13 +250,15 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual((code, path.exists(), "SHA-256" in output), (0, True, True) if accepted else (1, False, False))
                 if not accepted:
                     self.assertIn(f"would be larger than {limit} bytes", errors)
-        # A record of another version is refused before any deletion.
-        earlier = self.directory / "earlier.json"
-        earlier.write_text(json.dumps({key: value for key, value in record.items() if key != "format"}))
-        code, _, errors = self.delete(earlier)
-        self.assertEqual(code, 1)
-        self.assertIn("another version of this tool", errors)
-        self.assertEqual(self.fake.deletions(), [])
+        # A record without the format 2, or with another one, is refused before any deletion.
+        for name, value in (("earlier", None), ("later", 3)):
+            with self.subTest(format=value):
+                other = self.directory / f"{name}.json"
+                other.write_text(json.dumps({key: item for key, item in (record | {"format": value}).items() if item is not None}))
+                code, _, errors = self.delete(other)
+                self.assertEqual(code, 1)
+                self.assertIn(f"has the format {value}, and this version reads only the format 2", errors)
+                self.assertEqual(self.fake.deletions(), [])
         # An existing record is never overwritten.
         path = self.directory / "record-0.json"
         self.assertEqual(self.run_tool("inventory", "--record", str(path))[0], 1)
@@ -621,9 +623,11 @@ class GuideTests(unittest.TestCase):
         """Step 3 of a rebuild keeps the databases, volumes and artifacts, so it runs exactly these commands."""
         steps = (ROOT / "AWS.md").read_text().split("\n#### Rebuild Steps\n", 1)[1].split("\n#### ", 1)[0]
         step = steps.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
-        fenced = re.findall(r"(?ms)^ *```(\S*)\n(.*?)^ *```", step)
-        self.assertEqual([language for language, _ in fenced], ["bash"] * 3)
-        blocks = [textwrap.dedent(block) for _, block in fenced]
+        # Every line that could open or close a code block, with backticks or tildes, is one of three Bash blocks.
+        lines = step.splitlines()
+        fences = [index for index, line in enumerate(lines) if re.match(r"\s*(`{3,}|~{3,})", line)]
+        self.assertEqual([lines[index] for index in fences], ["   ```bash", "   ```"] * 3)
+        blocks = [textwrap.dedent("\n".join(lines[start + 1:end])) for start, end in zip(fences[::2], fences[1::2])]
         self.assertEqual([line for block in blocks for line in block.splitlines()], [
             "kubectl get persistentvolume -o custom-columns=CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle,"
             "POLICY:.spec.persistentVolumeReclaimPolicy | tee \"$WORK/volumes.txt\"",
