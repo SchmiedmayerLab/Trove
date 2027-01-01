@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import certificate_publisher_identity as publisher
+import deploy_function
 import repeated_reads
 import set_aws_revision
 import archive_generation
@@ -2061,9 +2062,14 @@ class Setup:
         running.source()
         root = self.live_root(self.kubeconfig(self.outputs()))
         running.candidate_matches(root)
-        sync = root.get("status", {}).get("sync", {})
-        require(not root.get("operation") and sync.get("status") == "Synced" and sync.get("revision") == running.e.revision,
-                "Argo CD has not synchronized root-aws with this candidate. Repeat the command after the deployment has finished.")
+        unfinished = "Argo CD has not synchronized root-aws with this candidate. Repeat the command after the deployment has finished."
+        # The evidence of a finished deployment that the release workflow requires: the compared and operated source is the candidate,
+        # the sync succeeded, and the root with its children is synced and healthy.
+        try:
+            deploy_function.confirm(root, set_aws_revision.patch(running.e.revision, running.e.digests, running.e.validator))
+        except (deploy_function.Refused, set_aws_revision.Held):
+            raise Stop(unfinished) from None
+        require(root["status"]["sync"].get("revision") == running.e.revision, unfinished)
         activation = encode(e.activation_record | {"candidate_sha256": digest})
         print(f"Revision of the candidate: {e.revision} -> {running.e.revision}")
         for name in ("candidate", "candidate_sha256"):

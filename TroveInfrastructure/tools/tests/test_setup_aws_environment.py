@@ -1787,7 +1787,10 @@ class SetupTests(unittest.TestCase):
         path.write_bytes(operator.encode(document))
         source = operator.set_aws_revision.patch(*operator.set_aws_revision.candidate_values(document))["spec"]["source"]
         self.c.root = root_document(revision, source["kustomize"]["commonAnnotations"])
-        self.c.root["status"] = {"sync": {"status": "Synced", "revision": revision}}
+        spec = self.c.root["spec"]["source"]
+        self.c.root["status"] = {"sync": {"status": "Synced", "revision": revision, "comparedTo": {"source": copy.deepcopy(spec)}},
+                                 "health": {"status": "Healthy"}, "operationState": {
+                                     "phase": "Succeeded", "operation": {"sync": {"revision": revision, "source": copy.deepcopy(spec)}}}}
         run = self.c.run
 
         def git(*args, **options):
@@ -1908,6 +1911,20 @@ class SetupTests(unittest.TestCase):
         for changed in ({"revision": REVISION}, {"status": "OutOfSync"}):
             with self.subTest(changed=changed), patch.dict(sync, changed):
                 refused("has not synchronized")
+        # Another candidate of the same commit whose digests Argo CD has not compared or synchronized yet: the status is the
+        # earlier candidate's.
+        state = self.c.root["status"]
+        earlier = copy.deepcopy(source)
+        earlier["kustomize"]["commonAnnotations"] = annotations | {next(iter(annotations)): "sha256:" + "9" * 64}
+        for where in (sync["comparedTo"], state["operationState"]["operation"]["sync"]):
+            with self.subTest(stale=where), patch.dict(where, source=earlier):
+                refused("has not synchronized")
+        for field, changed in (("operationState", {"phase": "Running"}), ("operationState", {"phase": "Failed"}),
+                               ("health", {"status": "Degraded"}), ("health", {"status": "Progressing"})):
+            with self.subTest(field=field, changed=changed), patch.dict(state[field], changed):
+                refused("has not synchronized")
+        with patch.dict(self.c.root["spec"], syncPolicy={"automated": {"enabled": False}}):
+            refused("has not synchronized")
         with patch.dict(self.c.root, operation={}):
             self.setup.record_deployment(path)
         with patch.dict(self.c.root, operation={"sync": {}}):
