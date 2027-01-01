@@ -32,9 +32,11 @@ COMMIT = "a" * 40
 
 
 def hooks(fastfile: str) -> list[str]:
-    """Every use of a Fastlane hook name in the code, found with Ruby's own lexer, so comments and strings do not count.
+    """Direct hook identifiers in the code, found with Ruby's own lexer, so comments and strings do not count.
 
-    Any form of declaration counts, with or without a receiver or parentheses, and so does any other use of the name, which fails closed.
+    A direct declaration counts with or without a receiver or parentheses, and so does any other identifier with a hook name. A hook
+    reached dynamically, for example through `send` with a string, is not found; the text snapshots of the lane and the shared hook
+    are the other part of the review.
     """
     lexer = """
         require "ripper"
@@ -210,6 +212,8 @@ class DistributionWorkflowTests(unittest.TestCase):
         job = self.jobs["dry-run"]
         self.assertEqual(set(job), {"name", "if", "concurrency", "uses", "permissions", "with"})
         self.assertEqual(job["if"], "github.event_name == 'push' || inputs.operation == 'dry-run'")
+        # A newer run of the same event on the same branch cancels a running archive.
+        self.assertEqual(job["concurrency"], {"group": "ios-distribution-dry-run-${{ github.event_name }}-${{ github.ref }}", "cancel-in-progress": True})
         self.assertEqual(job["uses"], "SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@"
                                       "7e1b85d9085e05dd86e879660720383c041f9423")
         self.assertEqual({key: value for key, value in job["with"].items() if key != "job_name"}, {
@@ -247,7 +251,7 @@ class DistributionWorkflowTests(unittest.TestCase):
         lane = re.search(r"^  lane :dry_run do \|options\|\n.*?^  end\n", fastfile, re.MULTILINE | re.DOTALL)
         assert lane is not None
         self.assertEqual(lane.group(0), expected)
-        # Every lane runs the shared hook first, so it is reviewed here too, and no other hook may exist.
+        # Every lane runs the shared hook first, so it is reviewed here too, and no other direct hook identifier may appear.
         hook = re.search(r"^  before_all do\n.*?^  end\n", fastfile, re.MULTILINE | re.DOTALL)
         assert hook is not None
         self.assertEqual(hook.group(0), """  before_all do
@@ -257,7 +261,7 @@ class DistributionWorkflowTests(unittest.TestCase):
 """)
         self.assertEqual(hooks(fastfile), ["before_all"])
 
-    def test_hook_declarations_are_found_in_every_form(self) -> None:
+    def test_direct_hook_identifiers_are_found(self) -> None:
         for declaration in ("after_all do |lane|\nend", "  self.after_all do |lane|\nend", "before_each { |lane| }", "x = 1; error do |lane, exception|\nend",
                             "  self.before_each{ |lane| }", "after_all() do |lane|\nend", "  self.after_all() do |lane|\nend", "after_each(&block)"):
             with self.subTest(declaration=declaration):
