@@ -1312,7 +1312,7 @@ The tools apply these rules as follows:
 
 - The observer checks the base backups in the `cluster` stage with activation evidence and in the `deployment` stage. The closed and internal states of a first setup, a reset and a rebuild come before the first base backup of the new databases has ended. When no backup completed in the last 26 hours and the newest one started within that time and still runs, the observer waits for it, before an apply as well as after it.
 - When the `cluster` stage with activation evidence finishes an interrupted apply, setup runs the observer's archive inspection of both databases again right before the remaining apply: archiving, volume usage and base backups. The archive identity must match the approval. While a base backup runs without a recent completed one, the command stops without waiting. Repeat it once the backup has ended.
-- The reset starts the labelled base backups of the new generation and keeps one of the live Cluster that has not failed. It does not check their age. When a labelled backup belongs to an earlier Cluster with the same name, the database was replaced after its base backup started. The replacement cannot archive into the generation, so the reset stops and cannot finish. The reset has already deleted the data, so remove the runtime and build it again as under [Runtime Rebuild](#runtime-rebuild). After a restore, rebuild it with the same source generation.
+- The reset starts the labelled base backups of the new generation and keeps one of the live Cluster that has not failed. It does not check their age. When a labelled backup belongs to an earlier Cluster with the same name, the database was replaced after its base backup started. The replacement cannot archive into the generation, so the reset or restore stops and cannot finish. [Replaced Database During a Reset or Restore](#replaced-database-during-a-reset-or-restore) describes the way forward.
 - After a reset or a restore, `recover_aws_environment.py verify` waits up to `--wait-seconds` for a completed labelled base backup of both databases, then applies the rule above to all of their backups. It judges both databases by one list of the Backups in each round. The limit counts from the first round, after the other checks of verify. While a backup runs, the next round starts 15 seconds later; when the limit comes first, verify stops at the limit without another round. The Kubernetes requests of a round have no limit of their own, so a round can end after the limit. When every labelled backup of a database has failed, repeat the finishing reset or restore, which starts another. Before the first activation, verify instead checks that both databases are empty and waits for no backup.
 - `recover open` checks again, without waiting, that both databases are the ones that verify recorded and that their backups pass these rules. It does so right before it starts the consumers, after the wait for earlier access tokens, and when it continues an interrupted release.
 
@@ -1514,7 +1514,7 @@ The check has these limits. It cannot detect WAL that was never archived. A gap 
 | `reconcile` failed, or the last database operator Job had failed before `close`. | Correct the cause and repeat `reconcile`. After `close` it runs the operator Job again itself. When it refuses because that Job has failed, before it stopped anything, start a sync of `apps` first, for example with `argocd app sync apps`, because Argo CD does not repeat a failed sync of the same source. |
 | A database was lost before `open`, after `restore` completed and accepted the end, and both databases have a completed base backup in the new generation. | Start a new restore of both databases with another new generation. |
 | A database that this restore did not recover was lost before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Repeat the recovery with `--cluster both` and the records of that generation. |
-| A database that this restore recovered was replaced before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Remove the runtime and build it again as under [Runtime Rebuild](#runtime-rebuild), with another new generation and the same source generation. The repeat and `restore` refuse the replacement. |
+| A database that this restore recovered was replaced before `open`, and `restore` did not complete, the end was refused, or either database has no completed base backup in the new generation. | Follow [Replaced Database During a Reset or Restore](#replaced-database-during-a-reset-or-restore). The repeat and `restore` refuse the replacement. |
 | A database was lost after `open`. | Start a new restore with another new generation. |
 | A rebuilt runtime created the refused databases. | Rebuild it again with another new generation and the same source generation. |
 
@@ -1964,7 +1964,7 @@ After a failure or an interruption, correct the reported cause and run the same 
 - A state lock that an interrupted OpenTofu run left is removed by hand, as [Planning and Applying](#planning-and-applying) describes.
 - A request for the site's certificate stops every run until the request no longer exists.
 - A renewal that became due stops every stage that can create the Certificate, as [Renewal During a Reset](#renewal-during-a-reset) describes.
-- A `trove-db` that replaced the new database after its base backup started stops the reset, which then cannot finish. The data is already deleted. Remove the runtime and build it again as under [Runtime Rebuild](#runtime-rebuild).
+- A `trove-db` that replaced the new database after its base backup started stops the reset, which then cannot finish. Follow [Replaced Database During a Reset or Restore](#replaced-database-during-a-reset-or-restore).
 
 When the inventory or the plan of the public stage changed, the command asks for that approval again.
 The daily backups run between 02:45 and 04:30 UTC. The command refuses the start and the deletion when this window or another scheduled backup falls into the next 90 minutes, the expected outage, and while a backup runs. The clock is checked again before the server stops and before the first deletion. After such a refusal, the database is intact, and a site that is already stopped can be brought back as under [Abandoning a Reset](#abandoning-a-reset). As long as the reviewed database is intact, a repeated command makes every check of the first one. Once the database is being deleted, the command continues inside the window with a warning, because the data is already incomplete and waiting only prolongs the outage. It still stops while a backup of `keycloak-db` or of the artifacts runs, and continues when it is repeated afterwards.
@@ -2736,6 +2736,18 @@ aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
   --namespace "$(output -raw inference_platform_namespace)" \
   --recovery-window-days "$(output -raw secret_recovery_window_days)"
 ```
+
+#### Replaced Database During a Reset or Restore
+
+A database that was replaced during a reset, or during a restore before its first base backup in the new generation completed, has no base backup to recover from. [Runtime Rebuild](#runtime-rebuild) restores both databases from one source generation, so it cannot bring it back either. On dev, whose data is synthetic, remove the environment's data and set it up again empty. This discards Keycloak with its accounts, the Trove database and the artifacts. For an environment whose data must be kept, stop and report it.
+
+The reset or restore holds automated sync, and a database can be missing or without a primary. The steps below use neither the sync nor a primary:
+
+1. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
+2. Fence the runtime and apply the cluster teardown as in steps 2 and 3. The teardown removes Argo CD, so the held sync no longer matters.
+3. Record and delete the Certificate, the Traefik Service, the database Clusters, the workloads, the claims, the volumes and the artifacts with `retire inventory` and `retire delete` of [Approved Environment Retirement](#approved-environment-retirement), and remove the platform inference credentials with the removal script there. The backup bucket and its archives stay.
+4. Continue with step 4 of Runtime Rebuild, and from step 5 with the differences of [Disposable Fixtures](#disposable-fixtures) after a separate change of the recovery policy to `{ mode = "disposable" }`.
+5. After a reset, move its directory `reset-GENERATION` to a name outside the pattern `reset-*` in the operator directory, for example `superseded-reset-GENERATION`, and keep it as evidence. Do not restore its `previous-site.json`. An unfinished `reset-*` directory stops the recording of deployments and renewals and the next reset.
 
 #### Manual Argo CD Bootstrap
 

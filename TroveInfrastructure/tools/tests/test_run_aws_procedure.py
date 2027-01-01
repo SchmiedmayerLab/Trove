@@ -631,6 +631,26 @@ class ProcedureTests(unittest.TestCase):
         # The failed base backup is replaced, and the other one is kept.
         self.assertEqual(len(self.world.load()["created"]), 3)
 
+    def test_the_finish_session_needs_the_approved_deletion(self):
+        # The candidate is the deployed one, so the live root already selects it.
+        self.assertEqual(self.world.load()["apps"]["root-aws"]["spec"]["source"]["targetRevision"], setups.REVISION)
+        self.until("deletion")
+        before = self.world.load()
+        with self.assertRaisesRegex(operator.Stop, "needs the approved and completed deletion"):
+            Run(self.world, self.site).step("finish")
+        after = self.world.load()
+        self.assertEqual([after[key] for key in ("cluster", "claims", "volumes", "secrets")],
+                         [before[key] for key in ("cluster", "claims", "volumes", "secrets")])
+        self.assertFalse(self.world.calls("aws", "s3", "rm"))
+
+    def test_a_superseded_reset_directory_is_not_resumed(self):
+        self.attempt()
+        earlier, = (self.root / "trove-dev-operator").glob("reset-*")
+        earlier.rename(earlier.with_name("superseded-" + earlier.name))
+        self.publish("4" * 40)
+        self.assertEqual([name for name, _ in self.reset()], ["start", "deletion", "public"])
+        self.assertTrue((earlier.with_name("superseded-" + earlier.name) / "procedure.json").exists())
+
     def test_a_changed_descriptor_plans_an_unsettled_stage_again(self):
         """A repaired tool changes the descriptor's configuration revision, which the approval of the stage names."""
         deletion = self.until("deletion")
