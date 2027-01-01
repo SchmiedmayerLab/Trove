@@ -26,7 +26,7 @@ that is not bound to its volume and an EBS volume that was created for another
 claim. It prints the record and its SHA-256.
 
 Both steps refuse an applied state without the access fence. delete takes the
-approved record and its SHA-256 and deletes, in this order, the Certificate,
+approved record, of the record FORMAT of this version, and its SHA-256 and deletes, in this order, the Certificate,
 the Traefik Service, the workloads, the Clusters and the claims, each by its
 recorded UID, then the EBS volumes and the objects in the artifact bucket.
 Before each of these deletions it compares the live objects with the record:
@@ -80,6 +80,9 @@ REQUEST_SECONDS = 60
 DRIVER = "ebs.csi.aws.com"
 RECORD_BYTES = 1 << 20
 POLL_SECONDS = 2
+# The version of the record's content. delete refuses a record of another one.
+FORMAT = 2
+clock = time.monotonic
 deadline = None
 
 
@@ -89,7 +92,7 @@ def certificate(environment: str) -> str:
 
 def remaining(limit: float | None = REQUEST_SECONDS) -> float:
     """The time a request may take: its own limit, at most what remains of the command's."""
-    left = deadline - time.monotonic()
+    left = deadline - clock()
     if left <= 0:
         raise RuntimeError("The command reached the time limit of --timeout-seconds.")
     return left if limit is None else min(limit, left)
@@ -222,7 +225,7 @@ def volume_state(volume: dict) -> str | None:
 
 
 def inventory(environment: str) -> dict:
-    record = identity(environment) | live(environment)
+    record = {"format": FORMAT} | identity(environment) | live(environment)
     record["volumes"] = {name: volume for name, volume in record["volumes"].items() if volume["namespace"] == NAMESPACE}
     if other := sorted(set(record["clusters"]) - set(DATABASES)):
         raise RuntimeError(f"The namespace holds other databases than trove-db and keycloak-db: {', '.join(other)}.")
@@ -270,7 +273,7 @@ def validate(record: dict, environment: str) -> None:
 
 
 def wait(message: str) -> None:
-    if time.monotonic() + POLL_SECONDS >= deadline:
+    if clock() + POLL_SECONDS >= deadline:
         raise RuntimeError(f"{message} at the time limit of --timeout-seconds.")
     time.sleep(POLL_SECONDS)
 
@@ -360,10 +363,12 @@ def main(argv: list[str] | None = None) -> int:
     removal.add_argument("--record", type=Path, required=True, help="the approved record")
     removal.add_argument("--sha256", required=True, help="the approved record's SHA-256")
     arguments = parser.parse_args(argv)
-    deadline = time.monotonic() + arguments.timeout_seconds
+    deadline = clock() + arguments.timeout_seconds
     try:
         if arguments.step == "inventory":
             content = (json.dumps(inventory(arguments.environment), indent=2, sort_keys=True) + "\n").encode()
+            if len(content) > RECORD_BYTES:
+                raise RuntimeError(f"The record would be larger than {RECORD_BYTES} bytes, which delete refuses.")
             with time_limit(REQUEST_SECONDS, f"Writing the record {arguments.record}"), arguments.record.open("xb") as file:
                 file.write(content)
             print(content.decode(), end="")
@@ -373,6 +378,9 @@ def main(argv: list[str] | None = None) -> int:
             if hashlib.sha256(content).hexdigest() != arguments.sha256:
                 raise RuntimeError("The record is not the approved one.")
             record = json.loads(content)
+            if record.get("format") != FORMAT:
+                raise RuntimeError("The record comes from another version of this tool. Finish the retirement with the checkout "
+                                   "that wrote it, or take and approve a new inventory.")
             if record.get("environment") != arguments.environment:
                 raise RuntimeError(f"The record belongs to the environment {record.get('environment')}.")
             delete(record, arguments.environment)

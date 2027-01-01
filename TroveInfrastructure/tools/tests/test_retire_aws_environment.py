@@ -79,6 +79,8 @@ class FakeCommands:
         self.after = {}
         self.stuck = set()
         self.hang = None
+        # A controlled clock that each deletion advances by cost seconds, when a test sets it.
+        self.clock, self.cost = None, 0
         self.started = time.monotonic()
 
     @property
@@ -97,6 +99,8 @@ class FakeCommands:
             raise subprocess.TimeoutExpired(command, timeout)
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(command, 1, "", "Error from server (InternalError): connection reset")
+        if self.clock and (command[1:3] == ["delete", "--raw"] or command[1:3] == ["ec2", "delete-volume"]):
+            self.clock.now += self.cost
         try:
             result = subprocess.CompletedProcess(command, 0, self.kubectl(command[1:], input) if command[0] == "kubectl"
                                                  else self.aws(command[1:]), "")
@@ -226,7 +230,7 @@ class RetirementTests(unittest.TestCase):
     def test_inventory_records_identities_and_changes_nothing(self):
         record = json.loads(self.inventory().read_text())
         self.assertEqual(self.fake.deletions(), [])
-        self.assertEqual(record, IDENTITY | {
+        self.assertEqual(record, {"format": 2} | IDENTITY | {
             "certificate": {"name": "trove-main-tls-cert", "uid": "certificate-1"}, "service": "service-1",
             "clusters": {"keycloak-db": "cluster-keycloak", "trove-db": "cluster-trove"},
             # The ReplicaSet and the Jobs go with the recorded objects that control them.
@@ -237,6 +241,22 @@ class RetirementTests(unittest.TestCase):
                                         "policy": "Retain", "driver": "ebs.csi.aws.com", "handle": "vol-0b2"},
                         "pv-trove": {"uid": "pv-1", "namespace": "trove", "claim": "trove-db-1", "claim_uid": "claim-trove",
                                      "policy": "Retain", "driver": "ebs.csi.aws.com", "handle": "vol-0a1"}}})
+        # The inventory refuses a record that delete would refuse, before it prints a digest.
+        size = len(self.directory.joinpath("record-0.json").read_bytes())
+        for limit, accepted in ((size, True), (size - 1, False)):
+            with self.subTest(limit=limit), patch.object(retire, "RECORD_BYTES", limit):
+                path = self.directory / f"limit-{limit}.json"
+                code, output, errors = self.run_tool("inventory", "--record", str(path))
+                self.assertEqual((code, path.exists(), "SHA-256" in output), (0, True, True) if accepted else (1, False, False))
+                if not accepted:
+                    self.assertIn(f"would be larger than {limit} bytes", errors)
+        # A record of another version is refused before any deletion.
+        earlier = self.directory / "earlier.json"
+        earlier.write_text(json.dumps({key: value for key, value in record.items() if key != "format"}))
+        code, _, errors = self.delete(earlier)
+        self.assertEqual(code, 1)
+        self.assertIn("another version of this tool", errors)
+        self.assertEqual(self.fake.deletions(), [])
         # An existing record is never overwritten.
         path = self.directory / "record-0.json"
         self.assertEqual(self.run_tool("inventory", "--record", str(path))[0], 1)
@@ -514,17 +534,28 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("did not finish in time", errors)
         self.assertEqual(self.fake.deletions(), FULL[:3])
-        # The removal of the objects has what remains of a short time limit, and a stalled one ends unsuccessfully.
-        for hang in (None, "s3 rm"):
-            with self.subTest(hang=hang):
-                code, _, errors = self.delete(record, "--timeout-seconds", "30", hang=hang)
-                self.assertEqual(code, 1 if hang else 0, errors)
-                if hang:
-                    self.assertIn("aws s3 rm did not finish in time", errors)
-                timeout, = [timeout for command, timeout in self.fake.calls if command[1:3] == ["s3", "rm"]]
-                self.assertTrue(20 < timeout <= 30, timeout)
-                # The first run deleted the volumes, so the second one removes the objects after the Kubernetes objects.
-                self.assertEqual(self.fake.deletions(), FULL if hang is None else FULL[:8] + FULL[-1:])
+
+    def test_the_removal_of_the_objects_has_what_remains_of_the_time_limit(self):
+        record = self.inventory()
+        state = copy.deepcopy((self.fake.objects, self.fake.ebs))
+
+        class Clock:
+            now = 1000.0
+
+            def __call__(self):
+                return self.now
+
+        # Ten deletions of two seconds each leave 10 of 30 seconds, ten of three seconds none.
+        for cost, hang, removal in ((2, None, 10), (2, "s3 rm", 10), (3, None, None)):
+            with self.subTest(cost=cost, hang=hang):
+                self.fake.objects, self.fake.ebs = copy.deepcopy(state)
+                clock = Clock()
+                with patch.object(retire, "clock", clock):
+                    code, _, errors = self.delete(record, "--timeout-seconds", "30", hang=hang, clock=clock, cost=cost)
+                self.assertEqual(code, 0 if removal and not hang else 1, errors)
+                timeouts = [timeout for command, timeout in self.fake.calls if command[1:3] == ["s3", "rm"]]
+                self.assertEqual(timeouts, [removal] if removal else [])
+                self.assertIn("aws s3 rm did not finish in time" if hang else "time limit" if not removal else "", errors)
 
     def test_time_limits_and_records_must_be_bounded(self):
         for value in ("nan", "inf", "-inf", "0", "-1"):
@@ -544,6 +575,18 @@ class RetirementTests(unittest.TestCase):
             code, _, errors = self.run_tool("delete", "--record", str(large), "--sha256", hashlib.sha256(large.read_bytes()).hexdigest())
         self.assertEqual(code, 1)
         self.assertIn("larger than 10 bytes", errors)
+        # The reader asks for at most one byte more than the limit.
+        sizes, fdopen = [], os.fdopen
+
+        def recording(*arguments, **options):
+            file = fdopen(*arguments, **options)
+            read = file.read
+            file.read = lambda size=-1: sizes.append(size) or read(size)
+            return file
+
+        with patch.object(retire.os, "fdopen", recording):
+            self.run_tool("delete", "--record", str(large), "--sha256", "0" * 64)
+        self.assertEqual(sizes, [retire.RECORD_BYTES + 1])
         # Reading and writing the record end at their time limit.
         slow = lambda *arguments, **options: time.sleep(5)  # noqa: E731
         with patch.object(retire, "REQUEST_SECONDS", 0.05):
@@ -578,7 +621,9 @@ class GuideTests(unittest.TestCase):
         """Step 3 of a rebuild keeps the databases, volumes and artifacts, so it runs exactly these commands."""
         steps = (ROOT / "AWS.md").read_text().split("\n#### Rebuild Steps\n", 1)[1].split("\n#### ", 1)[0]
         step = steps.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
-        blocks = [textwrap.dedent(block) for block in re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", step)]
+        fenced = re.findall(r"(?ms)^ *```(\S*)\n(.*?)^ *```", step)
+        self.assertEqual([language for language, _ in fenced], ["bash"] * 3)
+        blocks = [textwrap.dedent(block) for _, block in fenced]
         self.assertEqual([line for block in blocks for line in block.splitlines()], [
             "kubectl get persistentvolume -o custom-columns=CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle,"
             "POLICY:.spec.persistentVolumeReclaimPolicy | tee \"$WORK/volumes.txt\"",
