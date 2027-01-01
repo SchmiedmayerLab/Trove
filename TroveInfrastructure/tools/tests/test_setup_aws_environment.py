@@ -1740,6 +1740,9 @@ class SetupTests(unittest.TestCase):
         refused("reset-one")
         # An interrupted reset that a removal superseded stays as evidence outside the names of resets.
         reset.rename(reset.with_name("superseded-reset-one"))
+        # A finished reset does not stop it either.
+        (self.environment.work / "reset-two").mkdir()
+        (self.environment.work / "reset-two" / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
         self.setup.record_renewal(approval)
         self.assertNotEqual(self.files(), before)
 
@@ -1978,6 +1981,8 @@ class SetupTests(unittest.TestCase):
         (reset / "procedure.json").write_text("{}")
         refused("reset-one")
         reset.rename(reset.with_name("superseded-reset-one"))
+        (self.environment.work / "reset-two").mkdir()
+        (self.environment.work / "reset-two" / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
         with patch.object(self.environment, "activation_record", None):
             refused("only after the activation")
         # An interruption between both files leaves the earlier descriptor valid.
