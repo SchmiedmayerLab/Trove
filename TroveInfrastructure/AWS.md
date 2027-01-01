@@ -2751,7 +2751,7 @@ The reset or restore holds automated sync, and a database can be missing or with
 
 2. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence. Keep the infrastructure variable file at this policy from here on.
 3. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
-4. Fence the runtime and apply the cluster teardown as in steps 2 and 3. The teardown removes Argo CD, so the held sync no longer matters.
+4. Fence the runtime and apply the cluster teardown as step 1 of [Approved Environment Retirement](#approved-environment-retirement) describes: step 2 and step 3 of Runtime Rebuild up to the apply of the cluster teardown, without the deletions of step 3. `retire delete` deletes the Certificate and the Traefik Service by their recorded UIDs. The teardown removes Argo CD, so the held sync no longer matters.
 5. List the released volumes of earlier claims: retained volumes in `trove` whose claim reference does not name the current claim of that name. A restore leaves one for each database that it created again. They hold discarded data. After approval of the list, delete each listed volume by its name and UID, then its EBS volume by its handle once that is `available`:
 
    ```bash
