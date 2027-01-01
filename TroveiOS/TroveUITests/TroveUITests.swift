@@ -91,7 +91,11 @@ final class TroveUITests: XCTestCase {
         for _ in 0..<3 {
             focus(field, in: application)
             field.typeText(text)
-            guard let entered = field.value as? String, entered != text else {
+            guard let entered = field.value as? String else {
+                XCTFail("The entered text of the field could not be read.")
+                return
+            }
+            if entered == text {
                 return
             }
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: entered.count))
