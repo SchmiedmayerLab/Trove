@@ -643,6 +643,52 @@ class ProcedureTests(unittest.TestCase):
                          [before[key] for key in ("cluster", "claims", "volumes", "secrets")])
         self.assertFalse(self.world.calls("aws", "s3", "rm"))
 
+    def test_the_finish_session_checks_each_fact_of_the_approved_deletion(self):
+        deletion = self.until("deletion")
+        # The deletion completes, and the next step stops before the finish.
+        self.world.unsettled = {"candidate-staging"}
+        with self.assertRaisesRegex(operator.Stop, "candidate-staging did not settle"):
+            self.attempt(deletion)
+        directory = procedure.Procedure(self.site).directory
+        state_path, record_path = directory / "procedure.json", directory / "reset.json"
+        state, record = json.loads(state_path.read_bytes()), json.loads(record_path.read_bytes())
+        self.assertIn("deletion", state["completed"])
+        self.assertTrue(record["deleted"])
+
+        def without_approval(state, record):
+            del state["approvals"]["deletion"]
+
+        def other_approval(state, record):
+            state["approvals"]["deletion"] = "0" * 64
+
+        def changed_inventory(state, record):
+            record["trove_db_uid"] = "uid-other"
+
+        def not_completed(state, record):
+            state["completed"].remove("deletion")
+
+        def not_deleted(state, record):
+            del record["deleted"]
+
+        for change in (None, without_approval, other_approval, changed_inventory, not_completed, not_deleted):
+            changed_state, changed_record = copy.deepcopy(state), copy.deepcopy(record)
+            if change:
+                change(changed_state, changed_record)
+            state_path.write_bytes(operator.encode(changed_state))
+            record_path.write_bytes(operator.encode(changed_record))
+            # The descriptor references the record as written, so the finish itself has to refuse.
+            current = procedure.Procedure(self.site)
+            current.describe(database_evidence=current.reference(record_path))
+            with self.subTest(change=change and change.__name__), patch.object(procedure.Session, "reset") as finishing:
+                if change is None:
+                    # The approved, completed deletion passes to the tool, which synchronizes and starts the backups.
+                    Run(self.world, self.site).step("finish")
+                    finishing.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(operator.Stop, "needs the approved and completed deletion"):
+                        Run(self.world, self.site).step("finish")
+                    finishing.assert_not_called()
+
     def test_a_superseded_reset_directory_is_not_resumed(self):
         self.attempt()
         earlier, = (self.root / "trove-dev-operator").glob("reset-*")
