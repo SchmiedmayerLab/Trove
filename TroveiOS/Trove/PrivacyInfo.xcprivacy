@@ -167,7 +167,7 @@
 			<key>NSPrivacyCollectedDataTypePurposes</key>
 			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeOther</string></array>
 		</dict>
-		<!-- Access record: the server keeps who opened a consent, a collection plan or a receipt, and when. -->
+		<!-- Access record: the server audits access to consent records, receipts and collection plans, with the participant and the time. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeProductInteraction</string>

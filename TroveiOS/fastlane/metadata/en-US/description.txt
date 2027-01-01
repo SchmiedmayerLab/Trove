@@ -1,6 +1,6 @@
 Trove is the participant app of an open-source platform for digital health research studies.
 
-Browse the studies that are open to you and read about each study. Enroll in a study, review its consent document and decide whether to authorize data sharing. The app shares only health data that the study requests, that your consent covers and that you authorize in Health.
+Browse the studies that are open to you and read about each study. Enroll in a study, review its consent document and decide whether to authorize data sharing. The app shares only health data that the study requests, that your consent covers and that you authorize in Health. Shared health records can include accompanying notes, source information and device information.
 
 You can see your participation and data collection status in the app, and you can withdraw from a study at any time.
 
