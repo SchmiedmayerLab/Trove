@@ -182,7 +182,7 @@ class DistributionWorkflowTests(unittest.TestCase):
             "path": "TroveiOS", "runsonlabels": '["xcode-27"]', "xcodeversion": "27.2",
             "fastlanelane": "dry_run build_number:${{ github.run_number }}"})
 
-    def test_the_dry_run_lane_archives_without_signing_or_credentials(self) -> None:
+    def test_the_reviewed_dry_run_lane_and_shared_hook_are_unchanged(self) -> None:
         # The complete lane, so any added call, signing option or credential fails this test until it is reviewed here.
         expected = """  lane :dry_run do |options|
     build_number = required_option(options, :build_number, /\\A[1-9]\\d*\\z/)
