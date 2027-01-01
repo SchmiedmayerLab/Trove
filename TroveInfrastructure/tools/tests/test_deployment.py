@@ -184,6 +184,7 @@ SITE_VALUES = {
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 # The Pod spec fields of the artifact copy. Others, such as a scheduler, node, topology, runtime class or priority, need review.
 COPY_POD_FIELDS = {"serviceAccountName", "restartPolicy", "enableServiceLinks", "securityContext", "volumes", "containers"}
+COPY_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
@@ -1079,6 +1080,8 @@ class DeploymentContractTests(unittest.TestCase):
         # name something that no node or installed controller provides, and the Pod would never start.
         pod = job["jobTemplate"]["spec"]["template"]["spec"]
         self.assertLessEqual(set(pod), COPY_POD_FIELDS)
+        # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
+        self.assertEqual([container.get("resources") for container in pod["containers"]], [COPY_RESOURCES])
 
     def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
         infrastructure = self.rendered["infrastructure", "aws"]
@@ -1100,12 +1103,17 @@ class DeploymentContractTests(unittest.TestCase):
                                      "whenUnsatisfiable": "DoNotSchedule",
                                      "labelSelector": {"matchLabels": {"app": "trove-artifact-backup"}}}]}}, False),
                                  ({"template": {"runtimeClassName": "example-uninstalled-runtime"}}, False),
-                                 ({"template": {"priorityClassName": "example-missing-priority"}}, False)):
+                                 ({"template": {"priorityClassName": "example-missing-priority"}}, False),
+                                 ({"resources": {"example.org/backup-device": "1"}}, False)):
             with self.subTest(change=change):
                 documents = copy.deepcopy(infrastructure)
                 spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
                 if "template" in change:
                     spec["template"]["spec"].update(change["template"])
+                elif "resources" in change:
+                    # Added to the requests and limits of the copy container.
+                    for section in ("requests", "limits"):
+                        spec["template"]["spec"]["containers"][0]["resources"][section].update(change["resources"])
                 else:
                     spec.update(change)
                 if accepted:
