@@ -1093,20 +1093,35 @@ def database_identity(name: str) -> dict:
     return identity
 
 
-def wait_for_base_backup(context: Context, name: str, deadline: float) -> None:
-    """Wait for a completed base backup of the database in the generation. A failed one is not repeated here."""
-    while True:
-        phases = {item["metadata"]["name"]: item.get("status", {}).get("phase") or "pending"
-                  for item in reset.base_backups(name, context.generation)}
-        if "completed" in phases.values():
-            return
-        found = ", ".join(f"{backup} {phase}" for backup, phase in sorted(phases.items())) or "none"
-        require(any(phase != "failed" for phase in phases.values()), f"No base backup of {name} runs or has completed in the new "
-                f"generation: {found}. Repeat the finishing reset or restore, which starts one.")
-        require(time.monotonic() < deadline, f"No base backup of {name} has completed in the new generation in time: {found}. "
-                "Repeat verify.")
-        print(f"Waiting for the base backup of {name}: {found}.", flush=True)
-        time.sleep(15)
+def require_base_backups(context: Context, step: str, deadline: float | None = None) -> None:
+    """Each database has a completed base backup that the reset or restore started under the generation, and all of its base
+    backups pass archive_generation.backup_state: one ended within the age limit, and none of the newest failed.
+
+    Waits until the deadline while a backup runs; without one, refuses at once. A failed backup is not repeated here.
+    """
+    for name in DATABASES:
+        while True:
+            backups = (get("backups.postgresql.cnpg.io") or {}).get("items", [])
+            phases = {item["metadata"]["name"]: item.get("status", {}).get("phase") or "pending"
+                      for item in backups if archive_generation.barman_backup(item, name, context.generation)}
+            found = ", ".join(f"{backup} {phase}" for backup, phase in sorted(phases.items())) or "none"
+            require(any(phase != "failed" for phase in phases.values()), f"No base backup of {name} runs or has completed in the "
+                    f"new generation: {found}. Repeat the finishing reset or restore, which starts one.")
+            if "completed" in phases.values():
+                live = cluster(name)
+                require(live is not None, f"The database {name} does not exist.")
+                try:
+                    state = archive_generation.backup_state(live, backups, context.generation,
+                                                            datetime.fromtimestamp(time.time(), timezone.utc), boundary=True)
+                except ValueError as error:
+                    raise Refusal(str(error)) from None
+                if state == "current":
+                    break
+                found = f"no recent completed base backup while a newer one runs ({found} in the new generation)"
+            require(deadline is not None and time.monotonic() < deadline,
+                    f"No base backup of {name} has completed in the new generation in time: {found}. Repeat {step}.")
+            print(f"Waiting for the base backup of {name}: {found}.", flush=True)
+            time.sleep(15)
 
 
 def write_data_authority(context: Context, mode: str, identities: dict, recovered: dict, reconciled: dict | None) -> None:
@@ -1174,12 +1189,12 @@ def verify(context: Context, arguments) -> None:
         # Without the check, a lost database would come back from its old recovery point, with the accounts and sessions of then.
         require(SKIP_EMPTY_ARCHIVE_CHECK not in (live["metadata"].get("annotations") or {}),
                 f"{name} turns off the check that a new database starts with an empty archive.")
-        wait_for_base_backup(context, name, deadline)
         source = restored_databases.get(name, {}).get("source")
         component, values = rendered_cluster_values(name)
         require(context.names[name] in values and (source is None or component and source in values),
                 "The root does not render the restored databases. Apply the cluster stage with this archive generation and "
                 "recovery bootstrap while sync is held.")
+    require_base_backups(context, "verify", deadline)
     recovered = require_recovery_end(context, restored_databases, arguments.confirm)
     context.records.write("verify", recovered_to=recovered, cutoff=(reset_record or {}).get("cutoff"))
     write_data_authority(context, "retained-restored", identities, {
@@ -1206,8 +1221,12 @@ def open_environment(context: Context, _arguments) -> None:
             if remaining > 0:
                 print(f"Waiting {int(remaining) + 1} seconds until every earlier access token has expired.")
                 time.sleep(remaining + 1)
+        # Right before the consumers start, because a backup can fail or age while the environment is closed.
+        require_base_backups(context, "open")
         # From here on the environment is not closed any more, so an interrupted release only continues.
         record = context.records.write("open", phase="opening", before=closed["before"], recovered_to=verified["recovered_to"])
+    elif record["phase"] == "opening":
+        require_base_backups(context, "open")
     if record["phase"] == "opening":
         release(record["before"])
         context.records.write("open", phase="open", before=record["before"], recovered_to=record["recovered_to"])

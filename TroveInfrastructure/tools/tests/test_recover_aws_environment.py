@@ -6,6 +6,7 @@
 
 import contextlib
 import copy
+from datetime import datetime, timezone
 import functools
 import hashlib
 import io
@@ -40,6 +41,7 @@ TABLES = "SELECT count(*) FROM pg_tables"
 SESSIONS = "SELECT count(*) FROM pg_stat_activity"
 SEGMENT = 2**24
 TRANSACTION = "2026-12-20 10:11:12.5+00"
+HOUR = 3600
 REACHED = {"timeline": 1, "lsn": "0/6000000", "last_transaction": TRANSACTION, "archive_end": "verified", "later_files": None}
 
 
@@ -54,9 +56,22 @@ def history(*entries, reason=recover.NO_TARGET):
     return "\n".join(f"{timeline}\t{lsn}\t{reason}\n" for timeline, lsn in entries)
 
 
+def instant(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def base_backup(name, cluster, created, phase="completed", generation=TARGET):
+    """A Barman plugin backup of the cluster, labelled with the generation unless it is None, as the schedule takes them."""
+    labels = {} if generation is None else {archive_generation.GENERATION_LABEL: generation}
+    return {"metadata": {"name": name, "labels": labels, "creationTimestamp": instant(created)},
+            "spec": {"cluster": {"name": cluster}, "method": "plugin", "pluginConfiguration": {"name": archive_generation.PLUGIN}},
+            "status": {"phase": phase} | ({"stoppedAt": instant(created + 60)} if phase == "completed" else {})}
+
+
 def database(name, server, uid, system):
     return {"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "metadata": {
         "name": name, "namespace": "trove", "uid": uid, "labels": {"app": name}, "resourceVersion": "7",
+        "creationTimestamp": instant(CLOCK - 30 * 24 * HOUR),
         "annotations": {"kubectl.kubernetes.io/last-applied-configuration": "{}", "kept": "yes"}},
         "spec": {"instances": 1, "bootstrap": {"initdb": {
             "database": archive_generation.DATABASES.get(name, "trove"), "owner": "owner", "secret": {"name": "credentials"}}},
@@ -117,8 +132,11 @@ class World:
         # The operator and result of the audit event that the reconcile of a generation wrote.
         self.audits = {}
         self.answers = {TABLES: "0", SESSIONS: "0", "SELECT last_failed_time": "t"}
+        # The databases whose generation's base backup the reset or restore started, with its phase, and the other backups.
         self.backup_phase = "completed"
         self.backups = []
+        self.other_backups = []
+        self.now, self.started, self.generation = lambda: CLOCK, CLOCK, TARGET
         self.realms = {realm: {"users": {KEPT: True, DISABLED: False}, "sessions": 3, "not_before": 0} for realm in recover.REALMS}
         self.keycloak_answers = True
         self.created = {}
@@ -152,6 +170,12 @@ class World:
             return {"items": [{"metadata": {"name": volume}, "spec": {
                 "claimRef": {"namespace": "trove", "name": claim, "uid": uid}, "persistentVolumeReclaimPolicy": policy,
                 "csi": {"volumeHandle": "vol-0abc"}}} for volume, (claim, uid, policy) in self.volumes.items()]}
+        if kind == "backups.postgresql.cnpg.io":
+            found = [base_backup(f"{name}-backup", name, self.started, self.backup_phase, self.generation)
+                     for name in self.backups] + self.other_backups
+            label = selector.removeprefix(f"{archive_generation.GENERATION_LABEL}=")
+            return {"items": copy.deepcopy([item for item in found if not selector or
+                                            item["metadata"]["labels"].get(archive_generation.GENERATION_LABEL) == label])}
         if kind == "jobs.batch":
             return {"items": self.recovery_jobs.get(re.search("cluster=([a-z-]+)", selector)[1], [])}
         if kind == "job":
@@ -208,7 +232,7 @@ class World:
             assert name not in self.clusters
             attempt = sum(event == f"create {name}" for event in self.events) + 1
             live = copy.deepcopy(document)
-            live["metadata"]["uid"] = f"restored-{name}-{attempt}"
+            live["metadata"].update(uid=f"restored-{name}-{attempt}", creationTimestamp=instant(self.now()))
             live["status"] = status(name, "7" * 19 if name != "keycloak-db" else "8" * 19)
             self.clusters[name] = live
             self.claims[name] = {f"{name}-1": f"restored-claim-{name}-{attempt}"}
@@ -312,6 +336,7 @@ class World:
     def start_generation(self, generation, _wait):
         self.events.append("base backups")
         self.backups = [name for name in archive_generation.DATABASES]
+        self.started, self.generation = self.now(), generation
         self.archives |= {f"databases/{name}-{generation}" for name in self.backups}
 
     def logs(self, *_arguments, **_options):
@@ -331,6 +356,7 @@ class RecoverTests(unittest.TestCase):
             "hostname": SITE["hostname"], "recovery_policy": {"mode": "bounded", "window_days": 14},
             "backup_bucket": "backups", "artifact_bucket": "artifacts", "trove_db_side_restore_role_arn": ROLE}
         self.clock, self.operator = float(CLOCK), OPERATOR
+        world.now = lambda: int(self.clock)
 
         def sleep(seconds):
             self.clock += seconds
@@ -342,8 +368,6 @@ class RecoverTests(unittest.TestCase):
                 (recover.reset, "automated", lambda _name: {"prune": True, "selfHeal": True} | ({} if world.enabled else {"enabled": False})),
                 (recover.reset, "paused", lambda name: not world.enabled if name == "root-aws" else world.children_paused),
                 (recover.reset, "start_generation", world.start_generation),
-                (recover.reset, "base_backups", lambda name, _generation: [
-                    {"metadata": {"name": f"{name}-backup"}, "status": {"phase": world.backup_phase}}] if name in world.backups else []),
                 (recover.reset, "empty_prefix", lambda _bucket, _account, prefix: not any(
                     archive.startswith(prefix) for archive in world.archives)),
                 (recover.reset, "aws", world.aws), (recover.reset, "ebs_volume_exists", lambda *_: True),
@@ -1669,6 +1693,51 @@ class RecoverTests(unittest.TestCase):
         (self.records / "sign-in-reset.json").write_text(saved)
         self.world.row = SOURCE
         self.unchanged("open", fails="configured generation")
+
+    def test_verify_and_open_apply_the_backup_rule_to_every_base_backup(self):
+        self.reconciled()
+        opened = ["scale trove-server 2", "cleanup suspended False", "release sync"]
+        world, started = self.world, int(self.clock)
+        # Backups of the schedule carry no label. A failure before the generation's backup, or in another generation, does not
+        # count; a later one does.
+        world.other_backups = [base_backup("keycloak-db-before", "keycloak-db", started - HOUR, "failed", None),
+                               base_backup("keycloak-db-other", "keycloak-db", started + 60, "failed", OTHER)]
+        self.step("verify")
+        for database in archive_generation.DATABASES:
+            later = base_backup(f"{database}-scheduled", database, int(self.clock), "failed", None)
+            with self.subTest(database=database), patch.object(world, "other_backups", [later]):
+                self.unchanged("verify", fails=f"The last base backup of the database {database}, {database}-scheduled, failed")
+                # A failure between verify and open keeps the environment closed.
+                self.unchanged("open", fails=f"{database}-scheduled, failed")
+        self.assertFalse((self.records / "open.json").exists())
+        # After more than 26 hours without another backup the generation's backup is too old.
+        self.clock += 27 * HOUR
+        self.unchanged("verify", fails="The database trove-db has no base backup from the last 26 hours")
+        self.unchanged("open", fails="no base backup from the last 26 hours")
+        # One that runs does not replace a recent completed one.
+        running = [base_backup(f"{name}-scheduled", name, int(self.clock), "running", None) for name in archive_generation.DATABASES]
+        with patch.object(world, "other_backups", running):
+            self.unchanged("open", fails="in time: no recent completed base backup while a newer one runs")
+        # A recent completed one of the schedule is enough, once the generation's backup has completed.
+        world.other_backups = [base_backup(f"{name}-scheduled", name, int(self.clock) - HOUR, "completed", None)
+                               for name in archive_generation.DATABASES]
+        with patch.object(world, "backup_phase", "running"):
+            self.unchanged("open", fails="in time: trove-db-backup running. Repeat open")
+        with patch.object(world, "backups", []):
+            self.unchanged("open", fails="No base backup of trove-db runs or has completed in the new generation: none")
+        self.step("open")
+        self.assertEqual(world.events[-3:], opened)
+
+    def test_an_interrupted_release_checks_the_backups_again(self):
+        self.reconciled()
+        self.step("verify")
+        with patch.object(recover, "suspend_cleanup", side_effect=RuntimeError("connection lost")):
+            self.step("open", fails="connection lost")
+        self.world.other_backups = [base_backup("trove-db-scheduled", "trove-db", int(self.clock), "failed", None)]
+        self.unchanged("open", fails="trove-db-scheduled, failed")
+        self.world.other_backups = []
+        self.step("open")
+        self.assertEqual(self.record("open")["phase"], "open")
 
     def test_open_waits_until_earlier_access_tokens_expired(self):
         self.reconciled("keycloak-db")
