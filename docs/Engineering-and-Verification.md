@@ -89,8 +89,9 @@ candidate does not deploy it.
 
 The iOS Distribution workflow (`.github/workflows/ios-distribution.yml`) runs the lanes
 of `TroveiOS/fastlane/Fastfile`. A push to `main` that changes the app, its API contract
-or the workflow archives the Release build without secrets and checks its identifier,
-version, hostname setting, privacy manifest and icon. This dry run does not cover
+or the workflow archives the Release build without Apple credentials or explicitly
+forwarded repository secrets and checks its identifier, version, hostname setting,
+privacy manifest and icon. This dry run does not cover
 signing, export and upload.
 
 Every job that signs or uploads is skipped unless the variable `TESTFLIGHT_ENABLED` is

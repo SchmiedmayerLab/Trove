@@ -394,16 +394,23 @@ class DistributionWorkflowTests(unittest.TestCase):
         later = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B"})]]
         status, output, log, _ = self.run_gate({"rules": later, "checks": [page(2, run("A"), run("B", conclusion="failure"))]})
         self.assertEqual((status, output), (1, ""), log)
+        # Reading only the last page would accept the failed A, and refusing every answer with several pages would refuse this success.
+        status, output, log, _ = self.run_gate({"rules": later, "checks": [page(2, run("A", conclusion="failure"), run("B"))]})
+        self.assertEqual((status, output), (1, ""), log)
+        status, output, log, _ = self.run_gate({"rules": later, "checks": [page(2, run("A"), run("B"))]})
+        self.assertEqual((status, output), (0, "ready=true\n"), log)
+        self.assertIn("Required checks passed: A, B", log)
         # A binding to one app on a later page is refused like one on the first page.
         bound = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B", "integration_id": 15368})]]
         status, output, log, _ = self.run_gate({"rules": bound, "checks": [page(2, run("A"), run("B"))]})
         self.assertEqual((status, output), (1, ""), log)
+        self.assertIn("Release gate failed: A required check is bound to an integration", log)
 
     def test_the_gate_asks_again_when_a_page_repeats_a_run(self) -> None:
         # B becomes required and both required checks appear successful, but the second page repeats run 30 with another
         # conclusion, so a run is missing. Only the next complete answer may be accepted.
         repeated = [page(4, run("A", 10), run("B", 20), run("C", 30, None)), page(4, run("C", 30))]
-        status, output, log, _ = self.run_gate({"rules": required("A", "B"), "checks": repeated}, {"checks": [page(2, run("A", 11), run("B", 21))]})
+        status, output, log, _ = self.run_gate({"rules": required("A", "B"), "checks": repeated}, {"checks": [page(2, run("A", 11)), page(2, run("B", 21))]})
         self.assertEqual((status, output), (0, "ready=true\n"), log)
         self.assertIn("Release gate waits: The list of check runs is incomplete", log)
 
