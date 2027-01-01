@@ -132,8 +132,9 @@ class ReleaseGateTests(unittest.TestCase):
         # The second page repeats the first run, which hides a second run, so the gate asks again.
         changed = [page(4, run("A", 10), run("B", 20), run("C", 30, None)), page(4, run("C", 30))]
         for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))], [page(2, success), page(2, success)],
-                      [page(2, success, success)], changed):
-            with self.subTest(pages=pages), self.assertRaisesRegex(GATE.PendingChecks, "incomplete"):
+                      [page(2, success, success)], changed, [page(3, run("A")), page(2, run("B"))],
+                      [page(2, run("A"), run("B")), page(2, run("C"))]):
+            with self.subTest(pages=pages), self.assertRaisesRegex(GATE.PendingChecks, "^The list of check runs is incomplete$"):
                 GATE.verify_checks({"A", "B"} if pages is changed else {"A"}, pages, COMMIT)
 
     def test_environment_needs_reviewers_without_a_bypass(self) -> None:

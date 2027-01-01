@@ -117,7 +117,8 @@ class StoreScreenshotStackTests(unittest.TestCase):
         marker = f"trove-stack-test-{root.name}"
         settings = 'env | grep -E "^(KC_|JAVA_)" | grep -v -E "^(KC_BOOTSTRAP_|JAVA_HOME=)" | cut -d= -f1 | sort | paste -s -d, -'
         executable(release / f"keycloak-{version}/bin/kc.sh",
-                   f'echo "$$|$(cd "$(dirname "$0")/.." && pwd -P)|$({settings})|$*" >> {root}/keycloak.log; exec -a {marker} sleep 60')
+                   f'home="$(cd "$(dirname "$0")/.." && pwd -P)"; echo "$$|$home|$({settings})|$*|$(ls -A "$home/data" 2> /dev/null | paste -s -d, -)" >> {root}/keycloak.log; '
+                   f'exec -a {marker} sleep 60')
         executable(root / "server", f'echo "$$|$(pwd -P)|$(ls -A | paste -s -d, -)" >> {root}/server.log; exec -a {marker} sleep 60')
         executable(developer / "bin/kc.sh", f"echo developer > {root}/keycloak.log; exec -a {marker} sleep 60")
         (developer / "conf/keycloak.conf").write_text("db-url=jdbc:h2:file:/tmp/developer/keycloakdb\n")
@@ -178,11 +179,13 @@ class StoreScreenshotStackTests(unittest.TestCase):
                         if all(path.exists() and len(path.read_text().splitlines()) >= walk for path in (root / "keycloak.log", root / "server.log")):
                             break
                         time.sleep(0.1)
-                    keycloak_pid, installation, settings, arguments = (root / "keycloak.log").read_text().splitlines()[walk - 1].split("|")
+                    keycloak_pid, installation, settings, arguments, data = (root / "keycloak.log").read_text().splitlines()[walk - 1].split("|")
                     server_pid, server_directory, entries = (root / "server.log").read_text().splitlines()[walk - 1].split("|")
                     self.assertEqual(installation, str((work / next(work.glob("keycloak-*/")).name).resolve()))
                     self.assertIn("--db=dev-file", arguments.split())
                     self.assertEqual(settings, "")
+                    # Each walk starts Keycloak with only the realm import in its data, so the second walk finds no database from the first.
+                    self.assertEqual(data, "import")
                     # Each fake recorded its own identifier, so the stack's file must name both running processes.
                     pids = {"keycloak": int(keycloak_pid), "server": int(server_pid)}
                     self.assertNotEqual(pids["keycloak"], pids["server"])
@@ -194,6 +197,8 @@ class StoreScreenshotStackTests(unittest.TestCase):
                     self.assertEqual(entries, "")
                     directories.append(server_directory)
                     Path(server_directory, "left-by-walk").touch()
+                    Path(installation, "data").mkdir(exist_ok=True)
+                    Path(installation, "data", "left-by-walk").touch()
                     launch("stop")
                     self.assertFalse(any(alive(pid) for pid in pids.values()))
                 # prepare builds the server once for all walks.
