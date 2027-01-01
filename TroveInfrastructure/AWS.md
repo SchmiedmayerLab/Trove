@@ -2739,16 +2739,22 @@ aws s3 rm "s3://$(output -raw artifact_bucket)" --recursive
 
 #### Replaced Database During a Reset or Restore
 
-A database that was replaced during a reset, or during a restore before its first base backup in the new generation completed, has no base backup to recover from. [Runtime Rebuild](#runtime-rebuild) restores both databases from one source generation, so it cannot bring it back either. On dev, whose data is synthetic, remove the environment's data and set it up again empty. This discards Keycloak with its accounts, the Trove database and the artifacts. For an environment whose data must be kept, stop and report it.
+A database that was replaced during a reset, or during a restore before its first base backup in the new generation completed, has no base backup to recover from. [Runtime Rebuild](#runtime-rebuild) restores both databases from one source generation, so it cannot bring it back either. On dev with initial credential custody, whose data is synthetic, remove the environment's data and set it up again empty. This discards Keycloak with its accounts, the Trove database and the artifacts. A site with adopted custody can only activate restored data, and an environment whose data must be kept needs another way; for both, stop and report it.
 
 The reset or restore holds automated sync, and a database can be missing or without a primary. The steps below use neither the sync nor a primary:
 
-1. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence.
-2. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
-3. Fence the runtime and apply the cluster teardown as in steps 2 and 3. The teardown removes Argo CD, so the held sync no longer matters.
-4. Record and delete the Certificate, the Traefik Service, the database Clusters, the workloads, the claims, the volumes and the artifacts with `retire inventory` and `retire delete` of [Approved Environment Retirement](#approved-environment-retirement), and remove the platform inference credentials with the removal script there. The inventory also records a claim that no volume is bound to, such as the pending claim of a replacement that never started. The backup bucket and its archives stay.
-5. Continue with step 4 of Runtime Rebuild, and from step 5 with the differences of [Disposable Fixtures](#disposable-fixtures).
-6. After a reset, move its directory `reset-GENERATION` to a name outside the pattern `reset-*` in the operator directory, for example `superseded-reset-GENERATION`, and keep it as evidence. Do not restore its `previous-site.json`. An unfinished `reset-*` directory stops the recording of deployments and renewals and the next reset.
+1. Before anything else, check that the descriptor is of dev with initial custody. The command prints `dev initialize`; otherwise stop:
+
+   ```bash
+   jq -r '"\(.environment) \(.credential_mode)"' "$SITE"
+   ```
+
+2. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence.
+3. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
+4. Fence the runtime and apply the cluster teardown as in steps 2 and 3. The teardown removes Argo CD, so the held sync no longer matters.
+5. Record and delete the Certificate, the Traefik Service, the database Clusters, the workloads, the claims, the volumes and the artifacts with `retire inventory` and `retire delete` of [Approved Environment Retirement](#approved-environment-retirement), and remove the platform inference credentials with the removal script there. The inventory also records a claim that no volume is bound to, such as the pending claim of a replacement that never started. The backup bucket and its archives stay.
+6. Continue with step 4 of Runtime Rebuild, and from step 5 with the differences of [Disposable Fixtures](#disposable-fixtures).
+7. After a reset, move its directory `reset-GENERATION` to a name outside the pattern `reset-*` in the operator directory, for example `superseded-reset-GENERATION`, and keep it as evidence. Do not restore its `previous-site.json`. An unfinished `reset-*` directory stops the recording of deployments and renewals and the next reset.
 
 #### Manual Argo CD Bootstrap
 
