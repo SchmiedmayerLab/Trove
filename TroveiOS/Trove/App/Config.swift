@@ -64,12 +64,12 @@ enum Config {
     }
 
     /// Accepts a bare hostname only, so a build setting cannot select another scheme, port, path or an IP address.
-    /// DNS labels have up to 63 characters without a hyphen at either end, the last label contains a letter,
+    /// DNS labels have up to 63 characters without a hyphen at either end, the last label has letters only,
     /// and a name has at most 253 characters.
     static func deploymentURL(hostname: String?) -> URL? {
         guard let hostname, hostname.count <= 253,
               hostname.wholeMatch(of: #/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+/#) != nil,
-              hostname.split(separator: ".").last?.contains(where: \.isLetter) == true else {
+              hostname.split(separator: ".").last?.allSatisfy({ ("a"..."z").contains($0) }) == true else {
             return nil
         }
         return URL(string: "https://\(hostname)")

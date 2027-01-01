@@ -254,18 +254,30 @@ class DistributionWorkflowTests(unittest.TestCase):
     def test_the_hostname_is_a_dns_name_in_the_workflow_and_the_archive_lane(self) -> None:
         step = next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "configuration")
         fastfile = (ROOT / "TroveiOS/fastlane/Fastfile").read_text()
-        ruby = re.search(r"^HOSTNAME_FORMAT = /(.*)/$", fastfile, re.MULTILINE)
-        assert ruby is not None
-        lane = re.compile(ruby.group(1).replace(r"\z", r"\Z"))
-        self.assertIn("required_option(options, :hostname, HOSTNAME_FORMAT)", fastfile)
+        archive = re.search(r"^  lane :archive do \|options\|\n(.*?)^  end\n", fastfile, re.MULTILINE | re.DOTALL)
+        assert archive is not None
+        self.assertIn("    hostname = required_option(options, :hostname, HOSTNAME_FORMAT)\n", archive.group(1))
         label = "a" * 63
-        for hostname, valid in (("study.example.org", True), ("a1.b-2.org", True), (".".join([label] * 3) + ".org", True),
-                                ("-study.example.org", False), ("study-.example.org", False), ("study.-example.org", False),
-                                ("a" * 64 + ".org", False), (".".join([label] * 4) + ".org", False), ("localhost", False),
-                                ("Study.example.org", False), ("study..org", False), ("study.example.org.", False),
-                                ("127.0.0.1", False), ("10.0.0.8", False), ("study.example.123", False), ("study.a1", True)):
+        cases = (("study.example.org", True), ("a1.b-2.org", True), (".".join([label] * 3) + ".org", True),
+                 ("-study.example.org", False), ("study-.example.org", False), ("study.-example.org", False),
+                 ("a" * 64 + ".org", False), (".".join([label] * 4) + ".org", False), ("localhost", False),
+                 ("Study.example.org", False), ("study..org", False), ("study.example.org.", False),
+                 ("127.0.0.1", False), ("10.0.0.8", False), ("study.example.123", False), ("127.0.0.0x1", False),
+                 ("study.a1", False), ("study.app", True))
+        # Runs the Fastfile's own constant and validator, with fastlane's error reporting replaced by an exception.
+        validator = """
+            source = File.read(ARGV.fetch(0))
+            eval(source[/^HOSTNAME_FORMAT = .*$/] + "\\n" + source[/^def required_option\\(.*?^end$/m])
+            module UI; def self.user_error!(message) = raise(ArgumentError, message); end
+            $stdin.each_line(chomp: true) do |value|
+              puts(begin; required_option({ hostname: value }, :hostname, HOSTNAME_FORMAT) == value; rescue ArgumentError; false; end)
+            end
+        """
+        accepted = subprocess.run(["ruby", "-e", validator, str(ROOT / "TroveiOS/fastlane/Fastfile")], capture_output=True, text=True,
+                                  input="".join(f"{hostname}\n" for hostname, _ in cases), check=True).stdout.split()
+        self.assertEqual(accepted, ["true" if valid else "false" for _, valid in cases])
+        for hostname, valid in cases:
             with self.subTest(hostname=hostname), tempfile.TemporaryDirectory() as directory:
-                self.assertEqual(lane.fullmatch(hostname) is not None, valid)
                 result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, env={
                     "PATH": os.environ["PATH"], "HOSTNAME_VALUE": hostname, "GROUP_VALUE": "Internal", "OPERATION": "testflight",
                     "GITHUB_SHA": COMMIT, "GITHUB_RUN_NUMBER": "1", "GITHUB_OUTPUT": f"{directory}/output",

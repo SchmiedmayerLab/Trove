@@ -55,7 +55,7 @@ struct DeploymentConfigurationTests {
         "study.example.org:8443", "user@study.example.org", "study.example.org\n",
         "-study.example.org", "study-.example.org", "study.-example.org", "\(String(repeating: "a", count: 64)).example.org",
         Array(repeating: String(repeating: "a", count: 63), count: 4).joined(separator: ".") + ".org",
-        "127.0.0.1", "10.0.0.8", "study.example.123"
+        "127.0.0.1", "10.0.0.8", "study.example.123", "127.0.0.0x1", "study.a1"
     ])
     func otherValuesAreRejected(hostname: String?) {
         #expect(Config.deploymentURL(hostname: hostname) == nil)

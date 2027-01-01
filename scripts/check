@@ -167,6 +167,7 @@ case "${1:-}" in
         require_tool actionlint
         require_tool shellcheck
         require_tool python3
+        require_tool ruby
         actionlint
         shellcheck scripts/check TroveiOS/scripts/start-ui-test-stack.sh TroveiOS/scripts/seed-ui-test.sh TroveiOS/scripts/verify-ui-test-consent.sh
         shellcheck TroveiOS/scripts/capture-documentation.sh TroveiOS/scripts/store-screenshot-stack.sh

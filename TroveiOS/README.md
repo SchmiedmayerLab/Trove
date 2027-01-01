@@ -119,8 +119,9 @@ background scheduling, retention availability or successful research deployment.
 
 Debug builds connect to the local stack. Release builds connect to the host in the
 `TROVE_HOSTNAME` build setting, over HTTPS with the API under `/api/v0` and the
-participant realm under `/auth/realms/trove`. A deployment sets its own hostname
-when it builds the app; `TroveInfo.plist` carries the value into the signed app.
+participant realm under `/auth/realms/trove`. The hostname is a lowercase DNS name
+whose last label has letters only. A deployment sets its own hostname when it builds
+the app; `TroveInfo.plist` carries the value into the signed app.
 
 ## Distribution builds
 
