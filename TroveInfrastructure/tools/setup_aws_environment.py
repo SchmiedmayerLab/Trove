@@ -8,7 +8,6 @@
 import argparse
 from contextlib import contextmanager, nullcontext, redirect_stdout
 import base64
-import datetime
 import fcntl
 import hashlib
 import ipaddress
@@ -1842,12 +1841,27 @@ class Setup:
                 shown = reason
                 self.clock.sleep(min(SETTLE_INTERVAL, limit - elapsed))
 
-    def runtime_observation(self, stage, kubeconfig, *, phase, first_use_job_uid):
+    def observer(self, stage, phase, *args):
+        """Run the reviewed observer and return its evidence. Its refusals keep their kind."""
         require(RUNTIME_CHECK.is_file() and not RUNTIME_CHECK.is_symlink(),
                 "TLS registration and runtime fencing integration is unavailable; stop before activation.")
         self.c.run("git", "ls-files", "--error-unmatch", "--", str(RUNTIME_CHECK))
         self.e.binding()
-        args = ["--descriptor", str(self.e.path), "--stage", stage, "--phase", phase]
+        try:
+            answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), "--descriptor", str(self.e.path), "--stage", stage,
+                                            "--phase", phase, *args, timeout=OBSERVATION_LIMIT))
+        except CommandFailed as error:
+            kind = {kind.code: kind for kind in (Stop, Settling, Running)}.get(error.returncode, Stop)
+            raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
+        expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
+                    "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
+                    "candidate_sha256": self.e.data["candidate_sha256"]}
+        require(set(answer) == set(expected) | {"evidence"} and all(answer.get(key) == value and
+                type(answer[key]) is type(value) for key, value in expected.items()), "Runtime check identity differs.")
+        return answer["evidence"]
+
+    def runtime_observation(self, stage, kubeconfig, *, phase, first_use_job_uid):
+        args = []
         submitted = stage == "certificate-first-use" and phase == "verify"
         require(matches(first_use_job_uid, UID) if submitted else first_use_job_uid is None,
                 "First-use verification requires the exact submitted Job UID.")
@@ -1864,17 +1878,7 @@ class Setup:
             args.extend(("--kubeconfig", str(kubeconfig)))
         elif kubeconfig:
             require(kubeconfig == self.e.work / "kubeconfig.json", "Unexpected scoped kubeconfig for runtime observation.")
-        try:
-            answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args, timeout=OBSERVATION_LIMIT))
-        except CommandFailed as error:
-            kind = {kind.code: kind for kind in (Stop, Settling, Running)}.get(error.returncode, Stop)
-            raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
-        expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
-                    "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
-                    "candidate_sha256": self.e.data["candidate_sha256"]}
-        require(set(answer) == set(expected) | {"evidence"} and all(answer.get(key) == value and
-                type(answer[key]) is type(value) for key, value in expected.items()), "Runtime check identity differs.")
-        evidence = answer["evidence"]
+        evidence = self.observer(stage, phase, *args)
         required = {"states", "runtime_lifecycle", "certificate"}
         if stage in ("credentials", *CLOSED_STAGES, "cluster", "deployment"):
             required.add("custody_evidence_sha256")
@@ -2942,38 +2946,36 @@ class Setup:
                 all(encode(state[key]) == encode(approved[key]) for key in ("cluster_uid", "credentials") if key in approved),
                 "The state, cluster, credentials or root Application changed after the apply; plan again.")
         if self.opens(stage):
-            self.require_reviewed_databases(kubeconfig)
+            self.require_reviewed_databases(kubeconfig, metadata["runtime_evidence"])
         print(f"The change of {stage} is already applied. Completing the stage without another change.", flush=True)
         self.restart_given_up_syncs(kubeconfig)
         self.runtime_check(stage, kubeconfig, phase="verify")
         (record / "apply-completed").touch(exist_ok=False)
         print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
-    def require_reviewed_databases(self, kubeconfig):
-        """The live databases are those of the activation record, and with bounded recovery they have a recent base backup."""
+    def require_reviewed_databases(self, kubeconfig, approved):
+        """The live databases are those of the activation record. With bounded recovery, the observer's inspection of both
+        archives passes again and finds the archive identity of the approval."""
         proof, _ = self.e.evidence("data_authority_proof")
-
-        def items(kind):
-            found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
-                                           f"/apis/postgresql.cnpg.io/v1/namespaces/trove/{kind.lower()}s"))
-            meta = found.get("metadata") or {}
-            require(found.get("kind") == f"{kind}List" and not meta.get("continue") and not meta.get("remainingItemCount"),
-                    f"Expected a complete {kind}List.")
-            return found["items"]
-
-        found, generation = items("Cluster"), self.e.data["site"].get("archive_generation")
+        found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
+                                       "/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters"))
+        meta = found.get("metadata") or {}
+        require(found.get("kind") == "ClusterList" and not meta.get("continue") and not meta.get("remainingItemCount"),
+                "Expected a complete ClusterList.")
         try:
             archive_generation.require_data_authority(
                 read_object(proof.read_bytes()), {key: self.e.data[key] for key in archive_generation.SITE},
-                generation, self.e.activation_record["data_authority"]["mode"],
-                {cluster["metadata"]["name"]: cluster for cluster in found})
-            if self.e.data["recovery_policy"]["mode"] == "bounded":
-                backups, now = items("Backup"), datetime.datetime.now(datetime.timezone.utc)
-                for cluster in (cluster for cluster in found if cluster["metadata"]["name"] in archive_generation.DATABASES):
-                    if archive_generation.required_backup_state(self.e.activation_record, cluster, backups, generation, now) != "current":
-                        raise Running(f"The base backup of the database {cluster['metadata']['name']} runs. Repeat the command once it has ended.")
+                self.e.data["site"].get("archive_generation"), self.e.activation_record["data_authority"]["mode"],
+                {cluster["metadata"]["name"]: cluster for cluster in found["items"]})
         except ValueError as error:
             raise Stop(str(error)) from None
+        if self.e.data["recovery_policy"]["mode"] == "bounded":
+            try:
+                evidence = self.observer("cluster", "archive", "--kubeconfig", str(kubeconfig))
+            except Running as error:
+                raise Running(f"{error} Repeat the command once it has ended.") from None
+            require(set(evidence) == {"barman_sha256"} and evidence["barman_sha256"] == approved["barman_sha256"],
+                    "The archive configuration or identity changed since the approval; plan again.")
 
     def resume(self, stage, record, metadata):
         """Finish an apply of this approval that ended before OpenTofu had applied everything.
@@ -2995,8 +2997,6 @@ class Setup:
                 live["metadata"]["uid"] == metadata["runtime_evidence"].get("root_uid", live["metadata"]["uid"]) and
                 (record / "site.tfvars.json").read_bytes() == encode(variables),
                 "The infrastructure, cluster, credentials or certificate changed since the approval; plan again.")
-        if self.opens(stage):
-            self.require_reviewed_databases(kubeconfig)
         print(f"The apply of {stage} was interrupted. Planning what is left of the approved changes.", flush=True)
         self.runtime_verifier_available()
         plan = record / "resumed.tfplan"
@@ -3011,6 +3011,9 @@ class Setup:
                 all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()) and
                 set(root_changes(document)) <= set(metadata["root_changes"]),
                 "What is left differs from the approved changes; plan again.")
+        if self.opens(stage):
+            # Right before the change, because a backup can fail, or the WAL archiving stop, while the plan runs.
+            self.require_reviewed_databases(kubeconfig, metadata["runtime_evidence"])
         if all(change["address"] == ACTIVATION_REFRESH or change["actions"] == ["read"] for change in changes):
             # Only the record of the apply is missing. The refresh stores a time in every apply and changes nothing else.
             self.require_applied_root(live)

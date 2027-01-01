@@ -2784,16 +2784,37 @@ class CompletionTests(unittest.TestCase):
                 self.assertRegex(self.repeat(record)[1], "changed since the approval; plan again")
         with patch.dict(self.fixture.objects["clusters"][0]["status"], systemID="9" * 19):
             self.assertRegex(self.repeat(record)[1], "is not the database")
-        # The public stage opens only with recent base backups, also when it finishes an interrupted apply.
+        # The public stage opens only with healthy archives of both databases, also when it finishes an interrupted apply.
         hours = datetime.timedelta(hours=1)
-        others = [value for value in self.fixture.objects["backups"] if value["spec"]["cluster"]["name"] != "trove-db"]
-        for own, message in (([backup("trove-db-earlier", "trove-db", 3 * hours), backup("trove-db-now", "trove-db", hours, "failed")],
-                              "trove-db, trove-db-now, failed"),
-                             ([backup("trove-db-old", "trove-db", 50 * hours)], "trove-db has no base backup from the last 26 hours"),
-                             ([backup("trove-db-old", "trove-db", 50 * hours), backup("trove-db-now", "trove-db", hours, "running")],
-                              "base backup of the database trove-db runs")):
-            with self.subTest(backups=[value["metadata"]["name"] for value in own]), patch.dict(self.fixture.objects, backups=others + own):
-                self.assertRegex(self.repeat(record)[1], message)
+        for name in PRIMARIES:
+            others = [value for value in self.fixture.objects["backups"] if value["spec"]["cluster"]["name"] != name]
+            for own, message in (([backup(f"{name}-earlier", name, 3 * hours), backup(f"{name}-now", name, hours, "failed")],
+                                  f"{name}, {name}-now, failed"),
+                                 ([backup(f"{name}-old", name, 50 * hours)], f"{name} has no base backup from the last 26 hours"),
+                                 ([backup(f"{name}-old", name, 50 * hours), backup(f"{name}-now", name, hours, "running")],
+                                  f"running base backup of the database {name}")):
+                with self.subTest(backups=[value["metadata"]["name"] for value in own]), \
+                     patch.dict(self.fixture.objects, backups=others + own):
+                    self.assertRegex(self.repeat(record)[1], message)
+            primary = f"pod/{PRIMARIES[name]}"
+            with self.subTest(database=name, archiving="failed"), patch.dict(self.fixture.archiving, {primary: b"f\n"}):
+                self.assertRegex(self.repeat(record)[1], f"{name} does not archive its WAL")
+            with self.subTest(database=name, volume="full"), patch.dict(self.fixture.volumes, {primary: VOLUME % (8000000, 2000000)}):
+                self.assertRegex(self.repeat(record)[1], f"volume of the database {name} is 80 percent full")
+            # A backup that fails while the rest is planned.
+            plan, failed = self.fake.tofu, backup(f"{name}-during-plan", name, datetime.timedelta(0), "failed")
+
+            def failing(root, *args):
+                if args[0] == "plan":
+                    self.fixture.objects["backups"].append(failed)
+                return plan(root, *args)
+
+            with self.subTest(database=name, failed="during the plan"), patch.object(self.fake, "tofu", side_effect=failing):
+                self.assertRegex(self.repeat(record)[1], f"{name}, {name}-during-plan, failed")
+            self.fixture.objects["backups"].remove(failed)
+            self.assertEqual(len(self.applies), 1)
+        with patch.dict(self.fixture.objects["objectstores"][0]["metadata"], uid="12345678-1234-1234-1234-123456789ccc"):
+            self.assertRegex(self.repeat(record)[1], "archive configuration or identity changed since the approval")
         for extra in (fixtures.change(["update"], "helm_release.argocd"), {"address": "terraform_data.site_values", "change": {
                 "actions": ["no-op"], "before": {"input": {"public_access": "false"}}, "after": {"input": {"public_access": "true"}}}}):
             self.fake.current_plan["resource_changes"].append(extra)

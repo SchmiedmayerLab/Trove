@@ -1378,11 +1378,33 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
             "candidate_sha256": e.data["candidate_sha256"], "evidence": evidence}
 
 
+def archive(operator, stage, kubeconfig):
+    """Only the inspection of both Barman archives. Setup repeats it right before it resumes an interrupted activation, whose
+    root can differ from the state until the apply ends."""
+    e, c = operator.e, operator.c
+    require(stage == "cluster" and kubeconfig is not None and e.data["recovery_policy"]["mode"] == "bounded",
+            "Only the bounded cluster stage inspects its archives alone.")
+    require(all(c.env.get(key) for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")),
+            "Use the existing provisioning operator session.")
+    operator.preflight()
+    e.binding()
+    states = operator.state_objects()
+    require(states["aws"] is not None and states["aws-cluster"] is not None, "Missing applied infrastructure or cluster state.")
+    state = c.state("aws", states["aws"])
+    cluster = operator.cluster_endpoint({key: item["value"] for key, item in state["outputs"].items()})
+    check_config(e, kubeconfig, cluster)
+    digest = barman_evidence(operator, kubeconfig, state)
+    require(operator.state_objects() == states, "State identity changed during inspection.")
+    e.binding()
+    return {"schema_version": 2, **{key: e.data[key] for key in SITE}, "stage": stage, "phase": "archive",
+            "candidate_sha256": e.data["candidate_sha256"], "evidence": {"barman_sha256": digest}}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--descriptor", type=Path, required=True)
     parser.add_argument("--stage", choices=setup.STAGES, required=True)
-    parser.add_argument("--phase", choices=("prepare", "verify"), required=True)
+    parser.add_argument("--phase", choices=("prepare", "verify", "archive"), required=True)
     parser.add_argument("--kubeconfig", type=Path)
     parser.add_argument("--resume-intent")
     parser.add_argument("--first-use-job-uid", action="append")
@@ -1390,8 +1412,13 @@ def main(argv=None):
     try:
         e = setup.Environment(args.descriptor)
         require(len(args.first_use_job_uid or []) <= 1, "Ambiguous first-use Job UID.")
-        result = observe(setup.Setup(e, Observations(e), args.resume_intent), args.stage, args.phase, args.kubeconfig,
-                         first_use_job_uid=args.first_use_job_uid[0] if args.first_use_job_uid else None)
+        operator = setup.Setup(e, Observations(e), args.resume_intent)
+        if args.phase == "archive":
+            require(args.resume_intent is None and not args.first_use_job_uid, "The archive inspection takes no other option.")
+            result = archive(operator, args.stage, args.kubeconfig)
+        else:
+            result = observe(operator, args.stage, args.phase, args.kubeconfig,
+                             first_use_job_uid=args.first_use_job_uid[0] if args.first_use_job_uid else None)
         print(json.dumps(result, allow_nan=False))
         return 0
     except Stop as error:
