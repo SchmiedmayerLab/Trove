@@ -75,8 +75,10 @@ final class TroveUITests: XCTestCase {
                 XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10), "The keyboard still covers the field.")
             }
             field.tap()
-            // Focus is enough: the caller checks the entered text, which also works with a hardware keyboard.
             if field.wait(for: \.hasFocus, toEqual: true, timeout: 2) {
+                // Typing right after focus can lose characters while the software keyboard appears. With a hardware
+                // keyboard none appears; the caller's check of the entered text decides in both cases.
+                _ = keyboard.waitForExistence(timeout: 10)
                 return
             }
         }
