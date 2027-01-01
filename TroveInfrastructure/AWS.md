@@ -86,14 +86,14 @@ A budget notifies once per threshold: after `--resume` with an unchanged budget,
 
 Scheduled work that came due while no node ran can be missing. Steps 1 and 2 apply to bounded recovery; a disposable environment schedules no backups. Once the nodes run again:
 
-1. Compare the last scheduled and the last successful time of the artifact backup:
+1. Check that the artifact backup has succeeded since its most recent scheduled time: 04:00 UTC today once that time has passed, otherwise 04:00 UTC yesterday.
 
    ```sh
    kubectl get cronjob -n trove trove-artifact-backup \
-     -o jsonpath='{.status.lastScheduleTime}{"\n"}{.status.lastSuccessfulTime}{"\n"}'
+     -o jsonpath='{.status.lastSuccessfulTime}{"\n"}{.status.active}{"\n"}'
    ```
 
-   If the scheduled time is newer and no Job of it is running, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups) and delete it after its success. Its success updates the last successful time. Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
+   The first line is the completion time of the last successful scheduled run and is empty before the first one. If it is that time or later, the copy is complete. Otherwise, if the second line names a running Job, wait for it and check again. If no Job runs, that day's copy is missing. Run the job `artifact-backup-manual` as under [Backups](#backups). A Job created by hand does not change the last successful time of the CronJob, so check the Job itself: `kubectl get job -n trove artifact-backup-manual -o jsonpath='{.status.succeeded}'` prints `1` once the copy has succeeded. Read its log, then delete the Job. Until a run succeeds, the Applications `infrastructure` and `root-aws` stay Degraded.
 2. Check with `kubectl get backup -n trove` that `trove-db` and `keycloak-db` each have a completed backup since their last scheduled time, 03:00 and 03:15 UTC. If one is missing and none is running, create a `Backup` for that cluster as under [Backups](#backups).
 3. Delete the failed Jobs of `trove-certificate-publisher` whose pods never started. They [stop a reset](#development-database-reset), and the next run every two minutes replaces them.
 4. Wait until all Applications are Healthy. The hourly artifact cleanup makes up for missed runs with its next one.
