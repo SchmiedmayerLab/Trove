@@ -1059,6 +1059,18 @@ class ResetTests(unittest.TestCase):
             self.assertIn("--root-sha256 finishes a reset, but the inventory record shows no completed deletion", result.stderr)
             self.assertFalse([call for call in calls if call[1] in ("patch", "delete", "create") or "rm" in call])
             self.assertEqual(after, fake)
+            # An empty or malformed digest, for example from an unset shell variable, is no way around the check.
+            for value in ("", "A" * 64, "0" * 63):
+                with self.subTest(value=value):
+                    result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), "--root-sha256",
+                                                          value, fake=fake)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("--root-sha256: expected a SHA-256 digest", result.stderr)
+                    self.assertFalse(calls)
+                    self.assertEqual(after, fake)
+            result, calls, _ = self.run_reset(*NEW_GENERATION, "--root-sha256", "0" * 64, fake=fake)
+            self.assertIn("--root-sha256 finishes a reset from its --inventory record", result.stderr)
+            self.assertFalse(calls)
 
     def test_a_scheduled_credential_is_accepted_only_after_its_own_deletion_was_attempted(self):
         reviewed = OTHER_SECRETS | secret(FIRST)

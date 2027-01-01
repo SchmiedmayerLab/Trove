@@ -698,6 +698,12 @@ def start_backup(cluster: dict, generation: str) -> str:
     return created["metadata"]["name"]
 
 
+def sha256_digest(value: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise argparse.ArgumentTypeError("expected a SHA-256 digest of 64 lowercase hexadecimal digits")
+    return value
+
+
 def root_sha256(app: dict) -> str:
     """The digest of the spec of the root Application. A paused root counts with the policy that the reset turns on again."""
     spec = app["spec"]
@@ -841,7 +847,8 @@ def main() -> None:
                         help="reset a bounded deployment into this new site.archive_generation")
     parser.add_argument("--record", type=Path, help="write the new generation's inventory record here (without --yes)")
     parser.add_argument("--inventory", type=Path, help="the inventory record that --new-generation --yes resets from")
-    parser.add_argument("--root-sha256", help="the approved root Application that the second run of --new-generation --yes synchronizes")
+    parser.add_argument("--root-sha256", type=sha256_digest,
+                        help="the approved root Application that the second run of --new-generation --yes synchronizes")
     parser.add_argument("--yes", action="store_true", help="delete and deploy; without it, only list what is deleted")
     parser.add_argument("--wait-seconds", type=int, default=300,
                         help="how long to wait for a sync of the new revision to start (default 300)")
@@ -858,6 +865,8 @@ def main() -> None:
         parser.error("--record writes the inventory of --new-generation without --yes")
     if (arguments.inventory is not None) != bool(arguments.new_generation and arguments.yes):
         parser.error("--new-generation --yes takes the --inventory record of the inventory run")
+    if arguments.root_sha256 is not None and arguments.inventory is None:
+        parser.error("--root-sha256 finishes a reset from its --inventory record")
     try:
         # Read once, so that the reviewed bytes are the ones that are used.
         publication = Path(arguments.candidate).read_bytes()
@@ -878,7 +887,7 @@ def main() -> None:
         policy_evidence = new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket)
         require_no_backup_workloads(schedules=False)
     phase, record = generation_phase(arguments, found, candidate_sha256) if arguments.new_generation and arguments.yes else (None, None)
-    if phase == "delete" and arguments.root_sha256:
+    if phase == "delete" and arguments.root_sha256 is not None:
         raise RuntimeError("--root-sha256 finishes a reset, but the inventory record shows no completed deletion. Nothing was changed.")
     # The finish run deletes nothing, and the new database may already have created its own credentials.
     credentials = [] if phase == "finish" else platform_credentials()
