@@ -188,18 +188,23 @@ class VerificationInputTests(unittest.TestCase):
                 self.assertIn(b"absolute path to an executable", result.stderr)
 
     def test_ui_stack_stops_before_runtime_creation_when_port_preflight_fails(self):
+        # A prepared server gets its own working directory, which must not exist before the ports are free either.
         for status in (1, 2):
-            with self.subTest(status=status):
-                result, runtime_exists = self.run_ui_preflight(f'#!/bin/bash\nexit {status}\n')
-                self.assertEqual(result.returncode, status)
-                self.assertFalse(runtime_exists)
+            for prepared in (False, True):
+                with self.subTest(status=status, prepared=prepared):
+                    result, runtime_exists = self.run_ui_preflight(f'#!/bin/bash\nexit {status}\n', prepared)
+                    self.assertEqual(result.returncode, status)
+                    self.assertFalse(runtime_exists)
 
-    def run_ui_preflight(self, python_script):
+    def run_ui_preflight(self, python_script, prepared=False):
         with tempfile.TemporaryDirectory(prefix="trove-port-test-") as directory:
             temporary = pathlib.Path(directory)
             executable = temporary / "python3"
             executable.write_text(python_script)
             executable.chmod(0o755)
+            server = temporary / "server"
+            server.write_text("#!/bin/bash\n")
+            server.chmod(0o755)
             runtime = temporary / "runtime"
             result = subprocess.run(
                 ["bash", str(ROOT / "TroveiOS/scripts/start-ui-test-stack.sh")],
@@ -209,7 +214,7 @@ class VerificationInputTests(unittest.TestCase):
                     "GITHUB_ENV": str(temporary / "environment"),
                     "KEYCLOAK_HOME": str(temporary / "keycloak"),
                     "RUNNER_TEMP": str(runtime),
-                    "TROVE_UI_TEST_SERVER_BINARY": "",
+                    "TROVE_UI_TEST_SERVER_BINARY": str(server) if prepared else "",
                 },
                 capture_output=True, check=False,
             )

@@ -22,10 +22,6 @@ if [ -n "${TROVE_UI_TEST_SERVER_BINARY:-}" ]; then
         exit 1
     fi
     server_command=("$TROVE_UI_TEST_SERVER_BINARY")
-    # An empty directory, so the server loads no .env file that a developer keeps in TroveServer.
-    server_directory="$runtime_directory/server"
-    rm -rf "$server_directory"
-    mkdir -p "$server_directory"
 fi
 
 # Readiness must belong to the processes started below, never an existing local stack.
@@ -37,6 +33,10 @@ python3 TroveiOS/scripts/check-ui-test-ports.py
 
 server_client_secret="${TROVE_UI_TEST_SERVER_CLIENT_SECRET:-dev-server-secret}"
 mkdir -p "$runtime_directory" "$KEYCLOAK_HOME/data/import"
+if [ -n "${TROVE_UI_TEST_SERVER_BINARY:-}" ]; then
+    # A new empty directory, so the server loads no .env file that a developer keeps in TroveServer.
+    server_directory="$(mktemp -d "$runtime_directory/server.XXXXXX")"
+fi
 jq --arg server_client_secret "$server_client_secret" '
     [
         .clients[]
