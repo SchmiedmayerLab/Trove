@@ -1073,16 +1073,31 @@ class DeploymentContractTests(unittest.TestCase):
             job["jobTemplate"]["spec"].get("parallelism", 1), job["jobTemplate"]["spec"].get("completions", 1))))
         # Kubernetes' own Job controller runs the Jobs. Trove installs no other, so a Job that names one would never start.
         self.assertEqual(job["jobTemplate"]["spec"].get("managedBy", "kubernetes.io/job-controller"), "kubernetes.io/job-controller")
+        # The default scheduler places the Pod, and no scheduling gate holds it back, because Trove installs nothing that
+        # would remove one.
+        pod = job["jobTemplate"]["spec"]["template"]["spec"]
+        self.assertEqual(pod.get("schedulerName", "default-scheduler"), "default-scheduler")
+        self.assertEqual(pod.get("schedulingGates") or [], [])
 
     def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
         infrastructure = self.rendered["infrastructure", "aws"]
-        self.assertNotIn("managedBy", named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"])
+        rendered = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
+        self.assertNotIn("managedBy", rendered)
+        self.assertFalse({"schedulerName", "schedulingGates"} & set(rendered["template"]["spec"]))
         for change, accepted in (({"managedBy": "kubernetes.io/job-controller"}, True),
                                  ({"managedBy": "example.org/uninstalled-controller"}, False),
-                                 ({"parallelism": 0}, False), ({"completions": 0}, False)):
+                                 ({"parallelism": 0}, False), ({"completions": 0}, False),
+                                 ({"template": {"schedulerName": "default-scheduler"}}, True),
+                                 ({"template": {"schedulingGates": []}}, True),
+                                 ({"template": {"schedulerName": "example.org/uninstalled-scheduler"}}, False),
+                                 ({"template": {"schedulingGates": [{"name": "example.org/approval"}]}}, False)):
             with self.subTest(change=change):
                 documents = copy.deepcopy(infrastructure)
-                named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"].update(change)
+                spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
+                if "template" in change:
+                    spec["template"]["spec"].update(change["template"])
+                else:
+                    spec.update(change)
                 if accepted:
                     self.assert_backup_schedules(documents)
                 else:
