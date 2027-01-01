@@ -1068,6 +1068,9 @@ class DeploymentContractTests(unittest.TestCase):
         job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
         self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
         self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
+        # Each Job starts one copy, as Kubernetes defaults both fields.
+        self.assertTrue(all(type(value) is int and value == 1 for value in (
+            job["jobTemplate"]["spec"].get("parallelism", 1), job["jobTemplate"]["spec"].get("completions", 1))))
 
     def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
         """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
