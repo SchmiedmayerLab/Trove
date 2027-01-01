@@ -28,11 +28,13 @@ extension TroveUITests {
 
         study.tap()
         XCTAssertTrue(app.navigationBars["Daily Activity Study"].waitForExistence(timeout: 30))
-        // On a tall display the button is visible and replaces a progress indicator. A short display has both off screen.
+        // The button replaces a progress indicator once the enrollment state has loaded. A short display has it off screen,
+        // so the walk requires it and then returns to the top of the study for the capture.
         let enroll = app.buttons["Enroll"]
-        _ = enroll.waitForExistence(timeout: 10)
-        let loading = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Loading Enrollment")).firstMatch
-        XCTAssertTrue(loading.waitForNonExistence(timeout: 60), "The enrollment state is still loading.")
+        reveal(enroll, in: app)
+        XCTAssertTrue(enroll.wait(for: \.isEnabled, toEqual: true, timeout: 60))
+        reveal(app.staticTexts["Summary"], in: app)
+        app.collectionViews.firstMatch.swipeDown(velocity: .fast)
         try capture("02-Study", in: directory)
 
         reveal(enroll, in: app)
@@ -55,6 +57,8 @@ extension TroveUITests {
         let setUp = app.buttons["Set Up This Device"]
         XCTAssertTrue(setUp.waitForExistence(timeout: 30))
         XCTAssertTrue(setUp.wait(for: \.isEnabled, toEqual: true, timeout: 60))
+        // The saved settings load separately from the setup state. The example account has none on this device.
+        XCTAssertTrue(app.staticTexts["No saved collection settings on this device."].waitForExistence(timeout: 60))
         try capture("04-Health-Data", in: directory)
     }
 
