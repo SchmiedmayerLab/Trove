@@ -23,6 +23,8 @@ cd "$(dirname "$0")/../.."
 # The seed must reach the stack below, never a deployment from the caller's environment. The server must not
 # load the caller's provider deployment either, so the synthetic data offers no wearable service.
 unset SERVER_URL KEYCLOAK_URL KEYCLOAK_REALM KEYCLOAK_DEV_CLIENT PROVIDER_CONFIGURATION_FILE PROVIDER_SECRETS_FILE
+# Keycloak uses its own database in the work directory, never one that the caller configured.
+while read -r name; do unset "$name"; done < <(compgen -e | grep '^KC_DB' || true)
 
 prepare() {
     if [ -z "${KEYCLOAK_HOME:-}" ]; then
