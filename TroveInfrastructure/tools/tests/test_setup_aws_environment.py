@@ -1908,9 +1908,12 @@ class SetupTests(unittest.TestCase):
                 refused("does not select the reviewed immutable candidate")
         with patch.dict(source, targetRevision=REVISION):
             refused("does not select the reviewed immutable candidate")
-        for changed in ({"revision": REVISION}, {"status": "OutOfSync"}):
+        for changed in ({"revision": REVISION}, {"revision": None}, {"status": "OutOfSync"}):
             with self.subTest(changed=changed), patch.dict(sync, changed):
                 refused("has not synchronized")
+        with patch.dict(sync):
+            del sync["revision"]
+            refused("has not synchronized")
         # Another candidate of the same commit whose digests Argo CD has not compared or synchronized yet: the status is the
         # earlier candidate's.
         # Both revisions stay; each of the four digests and the validator identity differs in turn.

@@ -296,6 +296,13 @@ class DeployFunctionTests(unittest.TestCase):
             # Only an unfinished sync is worth another question.
             self.assertEqual(isinstance(refusal.exception, deploy_function.Unfinished), "has not completed" in message)
             self.assertEqual(kubernetes.app, before)
+        # A status without the synchronized revision.
+        kubernetes = deployed()
+        del kubernetes.app["status"]["sync"]["revision"]
+        before = copy.deepcopy(kubernetes.app)
+        with self.assertRaisesRegex(deploy_function.Unfinished, "has not completed the sync"):
+            self.run_function(request, registry, kubernetes)
+        self.assertEqual(kubernetes.app, before)
         with self.assertRaises(set_aws_revision.Held):
             self.run_function(request, registry, deployed(spec={"syncPolicy": {"automated": {"enabled": False}}}))
         for value in (False, None, "true", 1):
