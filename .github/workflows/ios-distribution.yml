@@ -119,7 +119,7 @@ jobs:
           while true; do
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
             # Read again for every decision, because the protection can change while the checks run.
-            gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" > "$RUNNER_TEMP/rules.json"
             gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
             gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
             result=0

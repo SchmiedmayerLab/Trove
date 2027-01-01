@@ -18,10 +18,11 @@ class PendingChecks(ValueError):
     """The result can still change, so the caller may ask again."""
 
 
-def required_checks(rules: object) -> set[str]:
-    """The check names that the rules of the default branch require."""
-    if not isinstance(rules, list):
-        raise ValueError("Branch rules must be a list")
+def required_checks(pages: object) -> set[str]:
+    """The check names that the rules of the default branch require, from every page of the paginated answer."""
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise ValueError("Branch rules must be a list of pages")
+    rules = [rule for page in pages for rule in page]
     checks = [check for rule in rules if rule["type"] == "required_status_checks" for check in rule["parameters"]["required_status_checks"]]
     # The gate accepts GitHub Actions runs by name, so a check bound to another integration cannot be verified here.
     if any(check.get("integration_id") is not None for check in checks):

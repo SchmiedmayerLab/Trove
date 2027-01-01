@@ -46,10 +46,13 @@ def hooks(fastfile: str) -> list[str]:
     return subprocess.run(["ruby", "-e", lexer], input=fastfile, capture_output=True, text=True, check=True).stdout.split()
 
 
-def required(*contexts: str) -> list[dict]:
-    """Branch rules that require the named checks, in one rule as on GitHub."""
-    return [{"type": "deletion"}, {"type": "required_status_checks",
-                                   "parameters": {"required_status_checks": [{"context": context} for context in contexts]}}]
+def status_rule(*checks: dict) -> dict:
+    return {"type": "required_status_checks", "parameters": {"required_status_checks": list(checks)}}
+
+
+def required(*contexts: str) -> list[list[dict]]:
+    """The one page of branch rules that requires the named checks in one rule, as the paginated request returns it."""
+    return [[{"type": "deletion"}, status_rule(*({"context": context} for context in contexts))]]
 
 
 IDENTIFIERS = itertools.count(1000)
@@ -77,11 +80,12 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_required_checks_come_from_the_branch_rules(self) -> None:
         self.assertEqual(GATE.required_checks(required("A", "B")), {"A", "B"})
-        bound = required("A")
-        bound[1]["parameters"]["required_status_checks"].append({"context": "B", "integration_id": 15368})
+        # Requirements can be spread over several rules and pages, and an integration binding on a later page counts too.
+        spread = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B"}), status_rule({"context": "C"})]]
+        self.assertEqual(GATE.required_checks(spread), {"A", "B", "C"})
         with self.assertRaisesRegex(ValueError, "integration"):
-            GATE.required_checks(bound)
-        for invalid in ([], [{"type": "deletion"}], {"message": "Not Found"}):
+            GATE.required_checks([*required("A"), [status_rule({"context": "B", "integration_id": 15368})]])
+        for invalid in ([], [[]], [[{"type": "deletion"}]], [{"type": "deletion"}], {"message": "Not Found"}):
             with self.assertRaises(ValueError):
                 GATE.required_checks(invalid)
 
@@ -312,7 +316,7 @@ class DistributionWorkflowTests(unittest.TestCase):
             # Each request must name the commit, the branch and the environment of the run. Anything else fails.
             for name, script in (("gh", f"""case "$*" in
                 "api --paginate --slurp repos/owner/repository/commits/{COMMIT}/check-runs?per_page=100") cat "$ROOT/checks" ;;
-                "api repos/owner/repository/rules/branches/main") cat "$ROOT/rules" ;;
+                "api --paginate --slurp repos/owner/repository/rules/branches/main?per_page=100") cat "$ROOT/rules" ;;
                 "api repos/owner/repository/environments/{environment}") cat "$ROOT/environment" ;;
                 "api repos/owner/repository/environments/{environment}/deployment-branch-policies?per_page=100") cat "$ROOT/policies" ;;
                 "api repos/owner/repository/commits/main --jq .sha") cat "$ROOT/main" ;;
@@ -336,7 +340,7 @@ class DistributionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.run_gate({})[:2], (0, "ready=true\n"))
         # Each protection input changes on its own while the checks run.
         for later in ({"environment": {**ReleaseGateTests.environment, "protection_rules": []}},
-                      {"rules": [{"type": "deletion"}]},
+                      {"rules": [[{"type": "deletion"}]]},
                       {"policies": {"total_count": 1, "branch_policies": [{"type": "branch", "name": "*"}]}}):
             with self.subTest(later=later):
                 status, output, error, _ = self.run_gate(later)
