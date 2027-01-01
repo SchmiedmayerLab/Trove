@@ -182,9 +182,18 @@ class DistributionWorkflowTests(unittest.TestCase):
                          {"configuration": '"Release"', "destination": '"generic/platform=iOS"', "skip_codesigning": "true",
                           "skip_package_ipa": "true"})
         self.assertNotIn("export_options", options)
-        # The lane calls no action that signs, exports or signs in to Apple.
-        calls = set(re.findall(r"(?<![.\w])([a-z_]+)\(", lane.group(1)))
-        self.assertEqual(calls, {"required_option", "sh", "build_app", "inspect_app", "record", "require_values"})
+        # Every name in the lane, called with or without parentheses, is on this list, so it cannot sign, export or sign in to Apple.
+        # String literals count only with their interpolations, and hash keys and method calls on a receiver are left out.
+        code = re.sub(r"^\s*#.*$", "", lane.group(1), flags=re.MULTILINE)
+        code = re.sub(r"/\\A.*?\\z/", "", code)
+        code = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda literal: " ".join(re.findall(r"#\{([^}]*)\}", literal.group(1))), code)
+        names = set(re.findall(r"(?<![.:\w\\])([A-Za-z_]\w*[?!]?)(?![\w?!])(?!:[^:])", code))
+        self.assertEqual(names, {
+            "required_option", "sh", "build_app", "inspect_app", "record", "require_values",
+            "options", "build_number", "hostname", "archive_path", "facts", "true", "false", "File", "PROJECT", "BUILD_DIRECTORY", "__dir__"})
+        self.assertEqual(re.findall(r"(?<![.\w])sh\(((?:[^()]|\([^()]*\))*)\)", lane.group(1)), [
+            '"bash", File.expand_path("../../scripts/check-xcode.sh", __dir__)',
+            '"git", "rev-parse", "HEAD", log: false'])
         self.assertNotRegex(lane.group(1), r"CODE_SIGN|APP_STORE_CONNECT|PROVISION")
 
     def gate_step(self) -> dict:
