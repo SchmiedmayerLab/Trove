@@ -31,8 +31,16 @@ COMMIT = "a" * 40
 
 
 def hooks(fastfile: str) -> list[str]:
-    """Fastlane hook declarations, with or without the explicit receiver `self`. A commented one counts too, which fails closed."""
-    return re.findall(r"(?:^|[\s;]|\bself\.)(before_all|after_all|before_each|after_each|error)\s*(?:do\b|\{)", fastfile, re.MULTILINE)
+    """Every use of a Fastlane hook name in the code, found with Ruby's own lexer, so comments and strings do not count.
+
+    Any form of declaration counts, with or without a receiver or parentheses, and so does any other use of the name, which fails closed.
+    """
+    lexer = """
+        require "ripper"
+        names = %w[before_all after_all before_each after_each error]
+        Ripper.lex($stdin.read).each { |(_, type, token, _)| puts(token) if type == :on_ident && names.include?(token) }
+    """
+    return subprocess.run(["ruby", "-e", lexer], input=fastfile, capture_output=True, text=True, check=True).stdout.split()
 
 
 def required(*contexts: str) -> list[dict]:
@@ -146,7 +154,9 @@ class DistributionWorkflowTests(unittest.TestCase):
         # PyYAML's YAML 1.1 loader reads the unquoted workflow key `on` as True.
         triggers = self.workflow[True]
         self.assertEqual(set(triggers), {"push", "workflow_dispatch"})
-        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(triggers["push"], {"branches": ["main"], "paths": [
+            "TroveiOS/**", "!TroveiOS/**/*.md", "TroveAPI/**", "scripts/check-release-gate.py", "scripts/check-xcode.sh",
+            ".github/workflows/ios-distribution.yml"]})
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
 
     def plan(self, enabled: str, operation: str) -> tuple[str, str]:
@@ -229,11 +239,11 @@ class DistributionWorkflowTests(unittest.TestCase):
         self.assertEqual(hooks(fastfile), ["before_all"])
 
     def test_hook_declarations_are_found_in_every_form(self) -> None:
-        for declaration in ("after_all do |lane|", "  self.after_all do |lane|", "before_each { |lane| }", "x = 1; error do |lane, exception|",
-                            "  self.before_each{ |lane| }"):
+        for declaration in ("after_all do |lane|\nend", "  self.after_all do |lane|\nend", "before_each { |lane| }", "x = 1; error do |lane, exception|\nend",
+                            "  self.before_each{ |lane| }", "after_all() do |lane|\nend", "  self.after_all() do |lane|\nend", "after_each(&block)"):
             with self.subTest(declaration=declaration):
                 self.assertEqual(len(hooks(declaration)), 1)
-        for other in ('UI.user_error!("Pass a valid name.")', 'result["error"]', "error_count = 0"):
+        for other in ('UI.user_error!("Pass a valid name.")', 'result["error"]', "error_count = 0", "# after_all do", 'text = "after_all do"'):
             with self.subTest(other=other):
                 self.assertEqual(hooks(other), [])
 
@@ -407,7 +417,7 @@ class DistributionWorkflowTests(unittest.TestCase):
                 job = self.jobs[name]
                 self.assertEqual(job["needs"], ["plan", "gate"])
                 self.assertEqual(job["if"], f"github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && {condition}")
-                self.assertRegex(job["uses"], r"^SchmiedmayerLab/\.github/\.github/workflows/xcode-deploy\.yml@[0-9a-f]{40}$")
+                self.assertEqual(job["uses"], "SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423")
                 self.assertEqual(job["secrets"], {secret: f"${{{{ secrets.{secret} }}}}" for secret in secrets})
                 self.assertEqual(job["with"]["environment"], environment)
                 self.assertEqual(job["with"].get("setup_signing", False), name != "listing")
