@@ -419,6 +419,42 @@ class DistributionWorkflowTests(unittest.TestCase):
                 self.assertEqual(replaced in summary, expected == 0)
                 self.assertNotIn("unexpected request", error)
 
+    def test_listing_uploads_require_a_clean_working_tree(self) -> None:
+        # Runs the Fastfile's listing lanes with fastlane's actions replaced by recorders, so only committed files can be uploaded.
+        harness = """
+            require "json"
+            CALLS = []
+            LANES = {}
+            module UI; def self.user_error!(message) = raise(message); def self.success(_) = nil; end
+            %i[default_platform skip_docs desc before_all].each { |name| define_method(name) { |*| nil } }
+            def platform(_) = yield
+            def lane(name, &block) = LANES[name] = block
+            def ensure_git_status_clean
+              CALLS << "ensure_git_status_clean"
+              raise "Git repository is dirty" if ENV["DIRTY"] == "1"
+            end
+            def app_store_connect_api_key(**) = CALLS << "app_store_connect_api_key"
+            def get_version_number(**) = "1.0"
+            def upload_to_app_store(**) = CALLS << "upload_to_app_store"
+            source = File.read(ARGV.fetch(0)).sub(/^require "plist"$/, "")
+            eval(source, binding, ARGV.fetch(0))
+            begin
+              LANES.fetch(ARGV.fetch(1).to_sym).call({})
+            rescue RuntimeError => error
+              CALLS << error.message
+            end
+            puts JSON.generate(CALLS)
+        """
+        upload = ["ensure_git_status_clean", "app_store_connect_api_key", "upload_to_app_store"]
+        for lane in ("upload_metadata", "upload_store_screenshots"):
+            for dirty, calls in (("0", upload), ("1", ["ensure_git_status_clean", "Git repository is dirty"])):
+                with self.subTest(lane=lane, dirty=dirty):
+                    result = subprocess.run(["ruby", "-e", harness, str(ROOT / "TroveiOS/fastlane/Fastfile"), lane], capture_output=True, text=True,
+                                            env={"PATH": os.environ["PATH"], "DIRTY": dirty, "APP_STORE_CONNECT_API_KEY_ID": "key",
+                                                 "APP_STORE_CONNECT_ISSUER_ID": "issuer", "APP_STORE_CONNECT_API_KEY_BASE64": "content"})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), calls)
+
     def test_the_hostname_is_a_dns_name_in_the_workflow_and_the_archive_lane(self) -> None:
         step = next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "configuration")
         fastfile = (ROOT / "TroveiOS/fastlane/Fastfile").read_text()

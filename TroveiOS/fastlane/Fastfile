@@ -192,6 +192,7 @@ end
 
 # Changes the editable version in App Store Connect. Submitting it for review stays a manual step there.
 def update_listing(**options)
+  ensure_git_status_clean
   sign_in_to_app_store_connect
   upload_to_app_store(
     app_identifier: APP_IDENTIFIER,
