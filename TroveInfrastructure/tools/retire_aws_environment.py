@@ -38,10 +38,11 @@ it. Each EBS volume must be available or reported gone, first for all volumes
 and again right before its deletion; a description without a state stops the
 command. Every failed lookup, deletion or check stops the command.
 
-Every Kubernetes and AWS request has a time limit of REQUEST_SECONDS, the
-verification of the cluster and the applied state together three times that,
-and the removal of the bucket's objects what remains of --timeout-seconds, a
-positive finite number. No request starts or runs past that limit. Reading
+The verification of the cluster and the applied state at the start has three
+times REQUEST_SECONDS for all of its requests together. After it, every
+Kubernetes and AWS request has a time limit of REQUEST_SECONDS, and the removal
+of the bucket's objects what remains of --timeout-seconds, a positive finite
+number. No request starts or runs past that limit. Reading
 or writing the record, a regular file of at most RECORD_BYTES in a local
 directory, may take REQUEST_SECONDS. Output to the terminal has no time limit.
 The provisioning role's session ends after an hour. Run delete again with the
@@ -356,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--environment", required=True)
     parser.add_argument("--timeout-seconds", type=seconds, default=3600,
-                        help="how long the whole command may take (default 3600)")
+                        help="after how many seconds no Kubernetes or AWS request may run any more (default 3600)")
     step = parser.add_subparsers(dest="step", required=True)
     step.add_parser("inventory", help="record what delete removes").add_argument("--record", type=Path, required=True,
                                                                                  help="the new record file")

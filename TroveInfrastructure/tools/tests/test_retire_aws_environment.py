@@ -623,9 +623,9 @@ class GuideTests(unittest.TestCase):
         """Step 3 of a rebuild keeps the databases, volumes and artifacts, so it runs exactly these commands."""
         steps = (ROOT / "AWS.md").read_text().split("\n#### Rebuild Steps\n", 1)[1].split("\n#### ", 1)[0]
         step = steps.split("\n3. ", 1)[1].split("\n4. ", 1)[0]
-        # Every line that could open or close a code block, with backticks or tildes, is one of three Bash blocks.
+        # Every line with three or more backticks or tildes, also in a quote or list, opens or closes one of three Bash blocks.
         lines = step.splitlines()
-        fences = [index for index, line in enumerate(lines) if re.match(r"\s*(`{3,}|~{3,})", line)]
+        fences = [index for index, line in enumerate(lines) if re.search(r"`{3,}|~{3,}", line)]
         self.assertEqual([lines[index] for index in fences], ["   ```bash", "   ```"] * 3)
         blocks = [textwrap.dedent("\n".join(lines[start + 1:end])) for start, end in zip(fences[::2], fences[1::2])]
         self.assertEqual([line for block in blocks for line in block.splitlines()], [
