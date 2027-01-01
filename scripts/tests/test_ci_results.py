@@ -248,8 +248,16 @@ class CIResultTests(unittest.TestCase):
         # Every release ends with the confirmation of its images, also when the instance already served the commit.
         self.assertEqual(invoke["if"], "steps.plan.outputs.action == 'deploy'")
         self.assertIn("deploy_candidate.py verify", steps[-2]["run"])
-        self.assertIn("deploy_candidate.py confirm", steps[-1]["run"])
-        self.assertEqual(steps[-1]["if"], "inputs.tag-object != ''")
+        # The complete step, so an allowed failure, such as continue-on-error or an added "|| true", or another request is found.
+        self.assertIn('--request "$RUNNER_TEMP/request.json" --output', plan["run"])
+        self.assertEqual({key: value for key, value in steps[-1].items() if key != "name"}, {
+            "if": "inputs.tag-object != ''",
+            "env": {"DEPLOY_FUNCTION": "trove-${{ inputs.environment }}-deploy"},
+            "run": 'python3 -B TroveInfrastructure/tools/deploy_candidate.py confirm --function "$DEPLOY_FUNCTION" \\\n'
+                   '  --request "$RUNNER_TEMP/request.json"\n'})
+        self.assertNotIn("continue-on-error", job)
+        self.assertFalse([step for step in steps if "continue-on-error" in step])
+        self.assertNotIn("defaults", yaml.safe_load(source))
         self.assertEqual(role_check["if"], credentials["if"])
         self.assertEqual(role_check["env"], {
             "AWS_DEPLOY_ROLE_ARN": credentials["with"]["role-to-assume"],
@@ -329,9 +337,17 @@ class CIResultTests(unittest.TestCase):
             self.assertIn(required, commands)
         logs = {"test_offline_validator.py": "offline-validator", "test_recovery_artifact_sql.py": "artifact-query",
                 "test_database_operator_transport.py": "operator-transport"}
+        job = workflow["jobs"]["postgres"]
+        self.assertIn(1, job["strategy"]["matrix"]["shard"])
+        self.assertNotIn("continue-on-error", job)
         for pattern, log in logs.items():
             with self.subTest(tests=pattern):
-                run = next(step["run"] for step in steps if f"-p {pattern} -v" in step.get("run", ""))
+                step = next(step for step in steps if f"-p {pattern} -v" in step.get("run", ""))
+                # Each check runs on the first shard, and its failure fails the job.
+                self.assertEqual(step["if"], "matrix.shard == 1")
+                self.assertEqual(step["shell"], "bash")
+                self.assertNotIn("continue-on-error", step)
+                run = step["run"]
                 # Complete lines, so a comment or an added "|| true" is found.
                 lines = [line.strip() for line in run.splitlines()]
                 self.assertEqual(lines[0], "set -euo pipefail")

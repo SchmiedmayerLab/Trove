@@ -263,10 +263,10 @@ FAKE_AWS = textwrap.dedent("""\
     if behavior == "unfinished" and len(open(os.environ["FAKE_AWS_LOG"]).readlines()) == 2:
         behavior = "deployed"
     with open(os.environ["FAKE_AWS_LOG"], "a") as log:
-        log.write(json.dumps({{"arguments": sys.argv[1:], "attempts": os.environ.get("AWS_MAX_ATTEMPTS")}}) + "\\n")
+        request = json.load(open(sys.argv[sys.argv.index("--payload") + 1].removeprefix("fileb://")))
+        log.write(json.dumps({{"arguments": sys.argv[1:], "attempts": os.environ.get("AWS_MAX_ATTEMPTS"), "payload": request}}) + "\\n")
     if behavior == "throttled":
         sys.exit("An error occurred (TooManyRequestsException): Rate Exceeded.")
-    request = json.load(open(sys.argv[sys.argv.index("--payload") + 1].removeprefix("fileb://")))
     if behavior == "refused":
         json.dump({{"errorMessage": "The web digest: placeholder.", "errorType": "Refused"}}, open(sys.argv[-1], "w"))
         print(json.dumps({{"StatusCode": 200, "FunctionError": "Unhandled"}}))
@@ -281,6 +281,11 @@ FAKE_AWS = textwrap.dedent("""\
 
 
 class InvokeTests(unittest.TestCase):
+    # Distinct digests, so a request that loses or swaps one is found.
+    REQUEST = {"revision": "2" * 40, "validatorIdentity": "sha256:" + "9" * 64,
+               "images": {component: {"repository": repository, "digest": "sha256:" + str(index) * 64}
+                          for index, (component, repository) in enumerate(set_aws_revision.CANDIDATE.values(), 3)}}
+
     def invoke(self, behavior, call=deploy_candidate.invoke):
         with tempfile.TemporaryDirectory() as directory:
             aws = Path(directory) / "aws"
@@ -290,7 +295,7 @@ class InvokeTests(unittest.TestCase):
             log.touch()
             environment = {"PATH": f"{directory}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(log),
                            "FAKE_AWS_BEHAVIOR": behavior}
-            request = {"revision": "2" * 40, "images": {}}
+            request = json.loads(json.dumps(self.REQUEST))
             original = dict(os.environ)
             os.environ.update(environment)
             try:
@@ -309,13 +314,15 @@ class InvokeTests(unittest.TestCase):
         arguments = calls[0]["arguments"]
         self.assertEqual(arguments[:4], ["lambda", "invoke", "--function-name", "trove-dev-deploy"])
         self.assertEqual(calls[0]["attempts"], "1")
+        self.assertEqual(calls[0]["payload"], self.REQUEST)
 
     def test_waits_a_bounded_time_for_the_confirmation_of_the_images(self):
         def confirm(timeout):
             return lambda function, request: deploy_candidate.confirm(function, request, timeout, interval=0.01)
         result, calls = self.invoke("unfinished", confirm(60))
         self.assertIsNone(result)
-        self.assertEqual(len(calls), 3)
+        # Every question carries the complete request of the release.
+        self.assertEqual([call["payload"] for call in calls], [self.REQUEST | {"confirmOnly": True}] * 3)
         result, calls = self.invoke("unfinished", confirm(0))
         self.assertIn("The sync has not completed.", str(result))
         self.assertEqual(len(calls), 1)
