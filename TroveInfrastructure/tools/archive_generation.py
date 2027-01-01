@@ -126,6 +126,11 @@ CLOCK_SKEW = datetime.timedelta(minutes=5)
 UNFINISHED_BACKUP_PHASES = (None, "pending", "started", "running", "finalizing")
 
 
+# The phases after which a Backup does nothing any more. A destructive step waits for every other phase, also a failure
+# that the operator can still leave and a phase that it does not know.
+ENDED_BACKUP_PHASES = ("completed", "failed")
+
+
 def backup_phase(backup):
     """`completed`, `running` while the backup has not ended, or `failed` for every other phase."""
     phase = (backup.get("status") or {}).get("phase")

@@ -241,7 +241,7 @@ def require_no_backup_workloads(schedules: bool = True, database_exists: bool = 
         raise RuntimeError("--no-backups conflicts with deployed backup schedules")
     for backup in backup_items("backups.postgresql.cnpg.io"):
         orphan = not database_exists and backup.get("spec", {}).get("cluster", {}).get("name") == CLUSTER
-        if archive_generation.backup_phase(backup) == "running" and not orphan:
+        if (backup.get("status") or {}).get("phase") not in archive_generation.ENDED_BACKUP_PHASES and not orphan:
             raise RuntimeError("Reset is blocked by an outstanding database backup.")
     for job in backup_items("jobs.batch"):
         metadata = job.get("metadata", {})
@@ -651,7 +651,7 @@ def start_generation(generation: str, wait_seconds: float) -> list[str]:
             raise RuntimeError("The databases did not become ready under the new archive generation in time; "
                                "check kubectl get clusters -n trove, then rerun the reset to resume.")
         time.sleep(5)
-    backups = [start_backup(database, generation) for database in names]
+    backups = [start_backup(clusters[database], generation) for database in names]
     print(f"Started the base backups {', '.join(backups)} under the new archive generation.")
     return backups
 
@@ -663,9 +663,24 @@ def base_backups(database: str, generation: str) -> list[dict]:
     return [item for item in items if archive_generation.barman_backup(item, database, generation)]
 
 
-def start_backup(database: str, generation: str) -> str:
-    """Start the generation's base backup of a database, which the schedule took under the earlier name; keep one that has not failed."""
-    for item in base_backups(database, generation):
+def start_backup(cluster: dict, generation: str) -> str:
+    """Start the generation's base backup of the live Cluster, which the schedule took under the earlier name; keep one of
+    this Cluster that has not failed.
+
+    A labelled backup of an earlier Cluster with the same name means that the database was replaced after the reset or
+    restore started its base backup. The replacement cannot archive into the generation, which already holds the WAL of the
+    earlier one.
+    """
+    database = cluster["metadata"]["name"]
+    labelled = base_backups(database, generation)
+    try:
+        own = [item for _, item in archive_generation.cluster_backups(cluster, labelled, generation, datetime.now(timezone.utc))]
+    except ValueError as error:
+        raise RuntimeError(str(error)) from None
+    if len(own) < len(labelled):
+        raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started. "
+                           "Start a new reset or restore with another archive generation.")
+    for item in own:
         if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]
     created = json.loads(kubectl_input(

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -117,7 +118,8 @@ FAKE_KUBECTL = textwrap.dedent("""\
                 generation = state.get("generation_after_sync")
                 if generation and "syncPolicy" in body.get("spec", {{}}):
                     ready = {{"conditions": [{{"type": kind, "status": "True"}} for kind in ("Ready", "ContinuousArchiving")]}}
-                    state["cluster"] = {{"metadata": {{"name": "trove-db", "uid": "uid-" + generation}}, "status": ready,
+                    state["cluster"] = {{"metadata": {{"name": "trove-db", "uid": "uid-" + generation,
+                        "creationTimestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}, "status": ready,
                         "spec": {{"plugins": [{{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
                         "parameters": {{"barmanObjectName": "trove-backup", "serverName": "trove-db-" + generation}}}}]}}}}
                     keycloak = state["keycloak_cluster"]
@@ -312,7 +314,8 @@ def generation_state(applied=True, **changes):
     fake = state(**changes)
     plugin = {"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": {"barmanObjectName": "trove-backup"}}
     fake["keycloak_cluster"] = {
-        "metadata": {"name": "keycloak-db", "uid": "uid-keycloak-db"}, "spec": {"plugins": [copy.deepcopy(plugin)]},
+        "metadata": {"name": "keycloak-db", "uid": "uid-keycloak-db", "creationTimestamp": "2026-01-01T00:00:00Z"},
+        "spec": {"plugins": [copy.deepcopy(plugin)]},
         "status": {"conditions": [{"type": "ContinuousArchiving", "status": "True"}]}}
     fake["outputs"].update(backup_bucket="trove-dev-backups-example", runtime_enabled=True, runtime_access_fenced=False)
     fake["backup_lists"]["scheduledbackups.postgresql.cnpg.io"]["items"] = [{"metadata": {"name": "trove-db-daily"}}]
@@ -837,6 +840,16 @@ class ResetTests(unittest.TestCase):
             result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((len(final["created"]), final["created"][-1]["spec"]["cluster"]["name"]), (6, "keycloak-db"))
+            # A trove-db that replaced the one whose base backup started cannot archive into the generation, whose earlier
+            # labelled backups it does not own.
+            final["cluster"]["metadata"].update(uid="uid-replacement", creationTimestamp=time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 120)))
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("trove-db was replaced after its base backup under the archive generation", result.stderr)
+            self.assertIn("another archive generation", result.stderr)
+            self.assertEqual(len(after["created"]), 6)
+            self.assertFalse([call for call in calls if call[1] == "create"])
 
     def test_an_active_certificate_closes_the_site_before_the_cluster_stage(self):
         for active in (True, False):
@@ -979,8 +992,12 @@ class ResetTests(unittest.TestCase):
         def running(database="trove-db"):
             return {"metadata": {"name": "daily"}, "spec": {"cluster": {"name": database}}, "status": {"phase": "running"}}
 
+        # Only a completed or failed backup has ended. A failure that the operator can still leave, or a phase that the
+        # reset does not know, can still write.
+        phases = (("running", True), (None, True), ("finalizing", True), ("walArchivingFailing", True), ("future phase", True),
+                  ("invalid backup definition", True), ("completed", False), ("failed", False))
         fake = generation_state(applied=False)
-        for phase, blocked in (("running", True), (None, True), ("finalizing", True), ("invalid backup definition", False)):
+        for phase, blocked in phases:
             fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running() | {"status": {"phase": phase}}]
             result, _, _ = self.run_reset(*NEW_GENERATION, fake=fake)
             self.assertEqual("outstanding database backup" in result.stderr, blocked, (phase, result.stderr))
@@ -994,6 +1011,19 @@ class ResetTests(unittest.TestCase):
                 result, _, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
                 self.assertEqual("outstanding database backup" in result.stderr, blocked, result.stderr)
                 self.assertEqual(result.returncode != 0, blocked)
+        # The last check before the deletion applies the same phases, and nothing is deleted while a backup can write.
+        for phase, blocked in phases:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                record = self.inventory_record(directory)
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"started": "2026-12-25T00:00:00Z"}))
+                fake = generation_state(cluster=None, claims=[], volumes=[])
+                fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [running("keycloak-db") | {"status": {"phase": phase}}]
+                result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                self.assertEqual("outstanding database backup" in result.stderr, blocked, result.stderr)
+                if blocked:
+                    self.assertFalse([call for call in calls if "rm" in call or any(
+                        str(item).startswith("delete") for item in call)], calls)
+                    self.assertEqual((after["secrets"], after["volumes"]), (fake["secrets"], fake["volumes"]))
 
     def test_a_scheduled_credential_is_accepted_only_after_its_own_deletion_was_attempted(self):
         reviewed = OTHER_SECRETS | secret(FIRST)
