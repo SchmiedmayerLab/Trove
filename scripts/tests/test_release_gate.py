@@ -311,17 +311,19 @@ class DistributionWorkflowTests(unittest.TestCase):
                  ("127.0.0.1", False), ("10.0.0.8", False), ("study.example.123", False), ("127.0.0.0x1", False),
                  ("study.a1", False), ("study.app", True))
         # Runs the Fastfile's own constant and validator, with fastlane's error reporting replaced by an exception.
+        # A valid value must come back unchanged, and an invalid one must raise, so a substituted value fails too.
         validator = """
             source = File.read(ARGV.fetch(0))
             eval(source[/^HOSTNAME_FORMAT = .*$/] + "\\n" + source[/^def required_option\\(.*?^end$/m])
-            module UI; def self.user_error!(message) = raise(ArgumentError, message); end
+            class Refused < StandardError; end
+            module UI; def self.user_error!(message) = raise(Refused, message); end
             $stdin.each_line(chomp: true) do |value|
-              puts(begin; required_option({ hostname: value }, :hostname, HOSTNAME_FORMAT) == value; rescue ArgumentError; false; end)
+              puts(begin; "returned #{required_option({ hostname: value }, :hostname, HOSTNAME_FORMAT).inspect}"; rescue Refused; "refused"; end)
             end
         """
-        accepted = subprocess.run(["ruby", "-e", validator, str(ROOT / "TroveiOS/fastlane/Fastfile")], capture_output=True, text=True,
-                                  input="".join(f"{hostname}\n" for hostname, _ in cases), check=True).stdout.split()
-        self.assertEqual(accepted, ["true" if valid else "false" for _, valid in cases])
+        results = subprocess.run(["ruby", "-e", validator, str(ROOT / "TroveiOS/fastlane/Fastfile")], capture_output=True, text=True,
+                                 input="".join(f"{hostname}\n" for hostname, _ in cases), check=True).stdout.splitlines()
+        self.assertEqual(results, [f'returned "{hostname}"' if valid else "refused" for hostname, valid in cases])
         for hostname, valid in cases:
             with self.subTest(hostname=hostname), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, capture_output=True, text=True, env={
