@@ -133,7 +133,7 @@ class World:
         self.audits = {}
         self.answers = {TABLES: "0", SESSIONS: "0", "SELECT last_failed_time": "t"}
         # The databases whose generation's base backup the reset or restore started, with its phase, and the other backups.
-        self.backup_phase, self.backup_phases = "completed", {}
+        self.backup_phase, self.backup_phases, self.backup_reads = "completed", {}, 0
         self.backups = []
         self.other_backups = []
         self.now, self.started, self.generation = lambda: CLOCK, CLOCK, TARGET
@@ -171,6 +171,7 @@ class World:
                 "claimRef": {"namespace": "trove", "name": claim, "uid": uid}, "persistentVolumeReclaimPolicy": policy,
                 "csi": {"volumeHandle": "vol-0abc"}}} for volume, (claim, uid, policy) in self.volumes.items()]}
         if kind == "backups.postgresql.cnpg.io":
+            self.backup_reads += 1
             found = [base_backup(f"{name}-backup", name, self.started, self.backup_phases.get(name, self.backup_phase),
                                  self.generation)
                      for name in self.backups] + self.other_backups
@@ -1749,6 +1750,59 @@ class RecoverTests(unittest.TestCase):
         self.assertFalse((self.records / "data-authority.json").exists())
         world.other_backups = []
         self.step("verify")
+
+    def test_each_round_reads_the_backups_once(self):
+        self.reconciled()
+        world = self.world
+        self.step("verify")
+        self.assertEqual(world.backup_reads, 1)
+        # While verify waits, each round reads them once.
+        world.backup_reads, world.backup_phases, sleeps = 0, {"keycloak-db": "running"}, []
+
+        def sleep(seconds):
+            self.clock += seconds
+            sleeps.append(seconds)
+            if len(sleeps) == 2:
+                world.backup_phases = {}
+
+        with patch.object(recover.time, "sleep", sleep):
+            self.step("verify")
+        self.assertEqual((world.backup_reads, len(sleeps)), (3, 2))
+        # Every read changes the inventory, so a second read in the same round would find a failure of trove-db.
+        get = world.get
+
+        def changing(*arguments):
+            found = get(*arguments)
+            if arguments[0] == "backups.postgresql.cnpg.io":
+                world.other_backups = [base_backup("trove-db-scheduled", "trove-db", int(self.clock), "failed", None)]
+            return found
+
+        world.backup_reads = 0
+        with patch.object(world, "get", changing), patch.object(recover.reset, "get", changing), \
+                patch.object(recover, "suspend_cleanup", side_effect=RuntimeError("connection lost")):
+            self.step("open", fails="connection lost")
+        self.assertEqual(world.backup_reads, 1)
+        world.other_backups, world.backup_reads = [], 0
+        # A resumed release reads them once as well.
+        with patch.object(recover.reset, "get", changing):
+            self.step("open")
+        self.assertEqual((world.backup_reads, self.record("open")["phase"]), (1, "open"))
+
+    def test_verify_waits_no_longer_than_its_limit(self):
+        self.reconciled()
+        world, sleeps = self.world, []
+        world.backup_phases = {"keycloak-db": "running"}
+
+        def sleep(seconds):
+            # The backup completes during the last second.
+            self.clock += seconds
+            sleeps.append(seconds)
+            world.backup_phases = {}
+
+        with patch.object(recover.time, "sleep", sleep):
+            self.unchanged("verify", "--wait-seconds", "1", fails="in time: keycloak-db: keycloak-db-backup running. Repeat verify")
+        self.assertEqual(sleeps, [1])
+        self.assertFalse((self.records / "data-authority.json").exists())
 
     def test_open_checks_both_databases_after_the_token_wait(self):
         self.reconciled("keycloak-db")
