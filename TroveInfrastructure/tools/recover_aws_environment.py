@@ -1094,34 +1094,48 @@ def database_identity(name: str) -> dict:
 
 
 def require_base_backups(context: Context, step: str, deadline: float | None = None) -> None:
-    """Each database has a completed base backup that the reset or restore started under the generation, and all of its base
+    """Each database has a completed base backup that the reset or restore started under the generation, and its base
     backups pass archive_generation.backup_state: one ended within the age limit, and none of the newest failed.
 
-    Waits until the deadline while a backup runs; without one, refuses at once. A failed backup is not repeated here.
+    Both databases are judged by one inventory of the Backups. Waits until the deadline while a backup runs; without one,
+    refuses at once. A failed backup is not repeated here.
     """
+    while True:
+        backups = (get("backups.postgresql.cnpg.io") or {}).get("items", [])
+        now = datetime.fromtimestamp(time.time(), timezone.utc)
+        waiting = []
+        for name in DATABASES:
+            live = cluster(name)
+            require(live is not None, f"The database {name} does not exist.")
+            try:
+                own = [backup for _, backup in archive_generation.cluster_backups(live, backups, context.generation, now)
+                       if archive_generation.labelled(backup, context.generation)]
+                phases = {backup["metadata"]["name"]: archive_generation.backup_phase(backup) for backup in own}
+                found = ", ".join(f"{backup['metadata']['name']} {backup.get('status', {}).get('phase') or 'pending'}"
+                                  for backup in own) or "none"
+                require(any(phase != "failed" for phase in phases.values()), f"No base backup of {name} runs or has completed in "
+                        f"the new generation: {found}. Repeat the finishing reset or restore, which starts one.")
+                if "completed" not in phases.values():
+                    waiting.append(f"{name}: {found}")
+                elif archive_generation.backup_state(live, backups, context.generation, now, boundary=True) != "current":
+                    waiting.append(f"{name}: no recent completed base backup while a newer one runs ({found} in the new generation)")
+            except ValueError as error:
+                raise Refusal(str(error)) from None
+        if not waiting:
+            return
+        require(deadline is not None and time.monotonic() < deadline,
+                f"No base backup has completed in the new generation in time: {'; '.join(waiting)}. Repeat {step}.")
+        print(f"Waiting for the base backups: {'; '.join(waiting)}.", flush=True)
+        time.sleep(15)
+
+
+def require_verified_databases(context: Context) -> None:
+    """The databases are those that verify recorded in the data authority record."""
+    record = context.records.read("data-authority")
+    require(record is not None, "Run verify first.")
     for name in DATABASES:
-        while True:
-            backups = (get("backups.postgresql.cnpg.io") or {}).get("items", [])
-            phases = {item["metadata"]["name"]: item.get("status", {}).get("phase") or "pending"
-                      for item in backups if archive_generation.barman_backup(item, name, context.generation)}
-            found = ", ".join(f"{backup} {phase}" for backup, phase in sorted(phases.items())) or "none"
-            require(any(phase != "failed" for phase in phases.values()), f"No base backup of {name} runs or has completed in the "
-                    f"new generation: {found}. Repeat the finishing reset or restore, which starts one.")
-            if "completed" in phases.values():
-                live = cluster(name)
-                require(live is not None, f"The database {name} does not exist.")
-                try:
-                    state = archive_generation.backup_state(live, backups, context.generation,
-                                                            datetime.fromtimestamp(time.time(), timezone.utc), boundary=True)
-                except ValueError as error:
-                    raise Refusal(str(error)) from None
-                if state == "current":
-                    break
-                found = f"no recent completed base backup while a newer one runs ({found} in the new generation)"
-            require(deadline is not None and time.monotonic() < deadline,
-                    f"No base backup of {name} has completed in the new generation in time: {found}. Repeat {step}.")
-            print(f"Waiting for the base backup of {name}: {found}.", flush=True)
-            time.sleep(15)
+        expected = {key: record["databases"][name][key] for key in ("uid", "system_identifier")}
+        require(database_identity(name) == expected, f"Another {name} replaced the one that verify checked. It needs a restore.")
 
 
 def write_data_authority(context: Context, mode: str, identities: dict, recovered: dict, reconciled: dict | None) -> None:
@@ -1221,11 +1235,14 @@ def open_environment(context: Context, _arguments) -> None:
             if remaining > 0:
                 print(f"Waiting {int(remaining) + 1} seconds until every earlier access token has expired.")
                 time.sleep(remaining + 1)
-        # Right before the consumers start, because a backup can fail or age while the environment is closed.
+        # Right before the consumers start and after every wait, because a database can be replaced, or a backup fail or
+        # age, while the environment is closed.
+        require_verified_databases(context)
         require_base_backups(context, "open")
         # From here on the environment is not closed any more, so an interrupted release only continues.
         record = context.records.write("open", phase="opening", before=closed["before"], recovered_to=verified["recovered_to"])
     elif record["phase"] == "opening":
+        require_verified_databases(context)
         require_base_backups(context, "open")
     if record["phase"] == "opening":
         release(record["before"])

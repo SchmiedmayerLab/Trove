@@ -693,6 +693,12 @@ class RuntimeTests(unittest.TestCase):
                 with patch.dict(self.objects, backups=others + [labelled(backup(f"{name}-reset", name, 3 * hours)),
                                                                  backup(f"{name}-daily", name, 2 * hours)]):
                     observe()
+                # The labelled backup of an earlier cluster with the same name does not count for a cluster created after it.
+                with patch.dict(cluster["metadata"], creationTimestamp=timestamp(2 * hours)), \
+                        patch.dict(self.objects, backups=others + [labelled(backup(f"{name}-reset", name, 3 * hours)),
+                                                                   backup(f"{name}-daily", name, hours)]), \
+                        self.assertRaisesRegex(setup.Stop, f"{name} has no base backup that the reset or restore started"):
+                    observe()
             slightly_ahead = backup(f"{name}-ahead", name, minutes)
             slightly_ahead["status"]["stoppedAt"] = timestamp(-2 * minutes)
             with patch.dict(self.objects, backups=backups + [slightly_ahead]):

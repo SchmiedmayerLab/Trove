@@ -133,7 +133,7 @@ class World:
         self.audits = {}
         self.answers = {TABLES: "0", SESSIONS: "0", "SELECT last_failed_time": "t"}
         # The databases whose generation's base backup the reset or restore started, with its phase, and the other backups.
-        self.backup_phase = "completed"
+        self.backup_phase, self.backup_phases = "completed", {}
         self.backups = []
         self.other_backups = []
         self.now, self.started, self.generation = lambda: CLOCK, CLOCK, TARGET
@@ -171,7 +171,8 @@ class World:
                 "claimRef": {"namespace": "trove", "name": claim, "uid": uid}, "persistentVolumeReclaimPolicy": policy,
                 "csi": {"volumeHandle": "vol-0abc"}}} for volume, (claim, uid, policy) in self.volumes.items()]}
         if kind == "backups.postgresql.cnpg.io":
-            found = [base_backup(f"{name}-backup", name, self.started, self.backup_phase, self.generation)
+            found = [base_backup(f"{name}-backup", name, self.started, self.backup_phases.get(name, self.backup_phase),
+                                 self.generation)
                      for name in self.backups] + self.other_backups
             label = selector.removeprefix(f"{archive_generation.GENERATION_LABEL}=")
             return {"items": copy.deepcopy([item for item in found if not selector or
@@ -1075,8 +1076,12 @@ class RecoverTests(unittest.TestCase):
                 (self.world.answers, {"SELECT last_failed_time": "f"}, "does not archive"),
                 (keycloak["status"], {"conditions": []}, "does not archive"),
                 (keycloak["metadata"], {"annotations": {recover.SKIP_EMPTY_ARCHIVE_CHECK: "enabled"}}, "turns off the check"),
-                (self.world.__dict__, {"backup_phase": "running"}, "in time: trove-db-backup running. Repeat verify"),
+                (self.world.__dict__, {"backup_phase": "running"}, "in time: trove-db: trove-db-backup running; keycloak-db: keycloak-db-backup running. Repeat verify"),
                 (self.world.__dict__, {"backup_phase": "failed"}, "trove-db-backup failed. Repeat the finishing reset"),
+                # Every phase but the unfinished ones and completed is a failure, as for the observer.
+                (self.world.__dict__, {"backup_phases": {"keycloak-db": "invalid backup definition"}},
+                 "keycloak-db-backup invalid backup definition. Repeat the finishing reset"),
+                (self.world.__dict__, {"backup_phases": {"trove-db": "walArchivingFailing"}}, "trove-db-backup walArchivingFailing"),
                 (self.world.__dict__, {"backups": ["trove-db"]}, "No base backup of keycloak-db"),
                 (self.world.__dict__, {"root_generation": OTHER}, "does not render"),
                 (self.world.__dict__, {"bootstraps": {"trove-db": f"trove-db-{SOURCE}"}}, "does not render"),
@@ -1717,16 +1722,75 @@ class RecoverTests(unittest.TestCase):
         # One that runs does not replace a recent completed one.
         running = [base_backup(f"{name}-scheduled", name, int(self.clock), "running", None) for name in archive_generation.DATABASES]
         with patch.object(world, "other_backups", running):
-            self.unchanged("open", fails="in time: no recent completed base backup while a newer one runs")
+            self.unchanged("open", fails="in time: trove-db: no recent completed base backup while a newer one runs")
         # A recent completed one of the schedule is enough, once the generation's backup has completed.
         world.other_backups = [base_backup(f"{name}-scheduled", name, int(self.clock) - HOUR, "completed", None)
                                for name in archive_generation.DATABASES]
         with patch.object(world, "backup_phase", "running"):
-            self.unchanged("open", fails="in time: trove-db-backup running. Repeat open")
+            self.unchanged("open", fails="in time: trove-db: trove-db-backup running; keycloak")
         with patch.object(world, "backups", []):
             self.unchanged("open", fails="No base backup of trove-db runs or has completed in the new generation: none")
         self.step("open")
         self.assertEqual(world.events[-3:], opened)
+
+    def test_both_databases_are_judged_by_one_inventory(self):
+        self.reconciled()
+        world = self.world
+        world.backup_phases = {"keycloak-db": "running"}
+
+        def sleep(seconds):
+            # While verify waits for keycloak-db, it completes and a scheduled backup of trove-db fails.
+            self.clock += seconds
+            world.backup_phases = {}
+            world.other_backups = [base_backup("trove-db-scheduled", "trove-db", int(self.clock), "failed", None)]
+
+        with patch.object(recover.time, "sleep", sleep):
+            self.unchanged("verify", fails="trove-db, trove-db-scheduled, failed")
+        self.assertFalse((self.records / "data-authority.json").exists())
+        world.other_backups = []
+        self.step("verify")
+
+    def test_open_checks_both_databases_after_the_token_wait(self):
+        self.reconciled("keycloak-db")
+        self.step("verify")
+        world, kept = self.world, copy.deepcopy(self.world.clusters["keycloak-db"])
+        failed = lambda: setattr(world, "other_backups", [base_backup("trove-db-scheduled", "trove-db", int(self.clock), "failed", None)])
+        replaced = lambda: world.clusters["keycloak-db"]["metadata"].update(uid="replacement")
+        for change, message in ((failed, "trove-db, trove-db-scheduled, failed"), (replaced, "Another keycloak-db replaced the one that verify checked")):
+            self.clock = CLOCK + 10.0
+
+            def sleep(seconds):
+                self.clock += seconds
+                change()
+
+            with self.subTest(message=message), patch.object(recover.time, "sleep", sleep):
+                self.unchanged("open", fails=message)
+            world.other_backups, world.clusters["keycloak-db"] = [], copy.deepcopy(kept)
+        self.assertFalse((self.records / "open.json").exists())
+        self.step("open")
+
+    def test_open_refuses_a_replaced_database_and_its_earlier_backups(self):
+        self.reconciled()
+        self.step("verify")
+        world = self.world
+        kept = copy.deepcopy(world.clusters["keycloak-db"])
+        # Another keycloak-db replaced the verified one. Its labelled backup stays, and the replacement has a recent one of the
+        # schedule.
+        world.clusters["keycloak-db"]["metadata"].update(uid="replacement", creationTimestamp=instant(int(self.clock) + 60))
+        world.other_backups = [base_backup("keycloak-db-scheduled", "keycloak-db", int(self.clock) + 120, "completed", None)]
+        self.clock += 180
+        self.unchanged("open", fails="Another keycloak-db replaced the one that verify checked")
+        # Without the identity check, the backups alone still refuse it.
+        with patch.object(recover, "require_verified_databases"):
+            self.unchanged("open", fails="No base backup of keycloak-db runs or has completed in the new generation: none")
+        # Also when an interrupted release continues.
+        world.clusters["keycloak-db"], world.other_backups = copy.deepcopy(kept), []
+        with patch.object(recover, "suspend_cleanup", side_effect=RuntimeError("connection lost")):
+            self.step("open", fails="connection lost")
+        world.clusters["keycloak-db"]["metadata"]["uid"] = "replacement"
+        self.unchanged("open", fails="Another keycloak-db replaced the one that verify checked")
+        world.clusters["keycloak-db"] = kept
+        self.step("open")
 
     def test_an_interrupted_release_checks_the_backups_again(self):
         self.reconciled()

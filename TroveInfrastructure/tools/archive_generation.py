@@ -121,8 +121,20 @@ def require_volume_space(cluster, answer):
 BACKUP_AGE_LIMIT = datetime.timedelta(hours=26)
 # How far the clocks of the operator and of the cluster may differ.
 CLOCK_SKEW = datetime.timedelta(minutes=5)
-# The phases of a Backup that has not ended yet. Every phase but these and `completed` counts as a failure.
+# The phases of a Backup that has not ended yet. Every phase but these and `completed` counts as a failure, also one such as
+# `walArchivingFailing` that the operator can still leave.
 UNFINISHED_BACKUP_PHASES = (None, "pending", "started", "running", "finalizing")
+
+
+def backup_phase(backup):
+    """`completed`, `running` while the backup has not ended, or `failed` for every other phase."""
+    phase = (backup.get("status") or {}).get("phase")
+    return "completed" if phase == "completed" else "running" if phase in UNFINISHED_BACKUP_PHASES else "failed"
+
+
+def labelled(backup, generation):
+    """The backup carries the label of the generation, which the reset and the restore set on the backups they start."""
+    return (backup["metadata"].get("labels") or {}).get(GENERATION_LABEL) == generation
 
 
 def barman_backup(backup, cluster, generation=None):
@@ -130,8 +142,32 @@ def barman_backup(backup, cluster, generation=None):
     is given. A backup with another method or with other plugin parameters does not reach the archive."""
     spec = backup.get("spec") or {}
     return (spec.get("cluster") == {"name": cluster} and spec.get("method") == "plugin" and
-            spec.get("pluginConfiguration") == {"name": PLUGIN} and
-            (generation is None or (backup["metadata"].get("labels") or {}).get(GENERATION_LABEL) == generation))
+            spec.get("pluginConfiguration") == {"name": PLUGIN} and (generation is None or labelled(backup, generation)))
+
+
+def instant(value, now, what):
+    parsed = datetime.datetime.fromisoformat(value) if type(value) is str else None
+    if parsed is None or parsed.tzinfo is None or parsed > now + CLOCK_SKEW:
+        raise ValueError(f"The {what} reports no valid time or one more than five minutes in the future.")
+    return parsed
+
+
+def cluster_backups(cluster, backups, generation, now):
+    """The Barman plugin backups that count for the live Cluster in the generation, oldest first, with their creation time.
+
+    Backups outlive a deleted Cluster, so only those created after the live one count, without a label or with the label
+    of the generation. Once one with the label exists, only it and later ones count, because a kept Cluster wrote the
+    earlier ones to the archive of its earlier generation.
+    """
+    name = cluster["metadata"]["name"]
+    created = instant(cluster["metadata"].get("creationTimestamp"), now, f"database {name}")
+    own = sorted(((instant(backup["metadata"].get("creationTimestamp"), now, f"base backup {backup['metadata']['name']} of the "
+                           f"database {name}"), backup) for backup in backups
+                  if barman_backup(backup, name) and (labelled(backup, None) or labelled(backup, generation))),
+                 key=lambda entry: entry[0])
+    own = [(started, backup) for started, backup in own if started >= created]
+    first = [started for started, backup in own if labelled(backup, generation)][:1]
+    return [(started, backup) for started, backup in own if started >= max([created, *first])]
 
 
 def required_backup_state(activation, cluster, backups, generation, now):
@@ -152,45 +188,27 @@ def backup_state(cluster, backups, generation, now, *, boundary=False):
     """`current` when the cluster has a base backup that ended within BACKUP_AGE_LIMIT and none of its newest backups failed,
     `running` when it has no recent one but a backup started within BACKUP_AGE_LIMIT runs. Raises otherwise.
 
-    Only Barman plugin backups of this cluster and archive generation count: those created after the cluster and, once the
-    reset or the restore started one under the generation, after it. With `boundary`, that backup is required.
+    Only the backups that cluster_backups returns count. With `boundary`, one with the label of the generation is required.
     """
-    def instant(value, backup=None):
-        parsed = datetime.datetime.fromisoformat(value) if type(value) is str else None
-        if parsed is None or parsed.tzinfo is None or parsed > now + CLOCK_SKEW:
-            what = f"base backup {backup['metadata']['name']} of the database {name}" if backup else f"database {name}"
-            raise ValueError(f"The {what} reports no valid time or one more than five minutes in the future.")
-        return parsed
-
-    def phase(backup):
-        return backup.get("status", {}).get("phase")
-
     name = cluster["metadata"]["name"]
-    created = instant(cluster["metadata"].get("creationTimestamp"))
     limit = f"{BACKUP_AGE_LIMIT.total_seconds() / 3600:.0f} hours"
-    own = sorted(((instant(backup["metadata"].get("creationTimestamp"), backup), backup) for backup in backups
-                  if barman_backup(backup, name) and (backup["metadata"].get("labels") or {}).get(GENERATION_LABEL) in (None, generation)),
-                 key=lambda entry: entry[0])
-    # Backups outlive a deleted cluster, so those of an earlier cluster with the same name do not count. A kept cluster
-    # wrote the earlier ones to the archive of its earlier generation.
-    labelled = [started for started, backup in own if barman_backup(backup, name, generation)]
-    if boundary and not labelled:
+    own = cluster_backups(cluster, backups, generation, now)
+    if boundary and not any(labelled(backup, generation) for _, backup in own):
         raise ValueError(f"The database {name} has no base backup that the reset or restore started under its archive generation.")
-    own = [(started, backup) for started, backup in own if started >= max([created, *labelled[:1]])]
     # Backups created at the same time have no order, so a failure among them counts.
     newest = [backup for started, backup in own if started == own[-1][0]] if own else []
-    failed = [backup["metadata"]["name"] for backup in newest if phase(backup) != "completed" and phase(backup) not in UNFINISHED_BACKUP_PHASES]
+    failed = [backup["metadata"]["name"] for backup in newest if backup_phase(backup) == "failed"]
     if failed:
         raise ValueError(f"The last base backup of the database {name}, {', '.join(failed)}, failed.")
     ended = []
     for started, backup in own:
-        if phase(backup) == "completed" and backup["status"].get("stoppedAt"):
-            ended.append(instant(backup["status"]["stoppedAt"], backup))
+        if backup_phase(backup) == "completed" and backup["status"].get("stoppedAt"):
+            ended.append(instant(backup["status"]["stoppedAt"], now, f"base backup {backup['metadata']['name']} of the database {name}"))
             if ended[-1] < started - CLOCK_SKEW:
                 raise ValueError(f"The base backup {backup['metadata']['name']} of the database {name} ended before it was created.")
     if ended and now - max(ended) <= BACKUP_AGE_LIMIT:
         return "current"
-    running = [backup["metadata"]["name"] for backup in newest if phase(backup) in UNFINISHED_BACKUP_PHASES]
+    running = [backup["metadata"]["name"] for backup in newest if backup_phase(backup) == "running"]
     if running:
         if now - own[-1][0] <= BACKUP_AGE_LIMIT:
             return "running"
