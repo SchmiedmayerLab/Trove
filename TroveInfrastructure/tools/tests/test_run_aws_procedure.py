@@ -689,14 +689,6 @@ class ProcedureTests(unittest.TestCase):
                         Run(self.world, self.site).step("finish")
                     finishing.assert_not_called()
 
-    def test_a_superseded_reset_directory_is_not_resumed(self):
-        self.attempt()
-        earlier, = (self.root / "trove-dev-operator").glob("reset-*")
-        earlier.rename(earlier.with_name("superseded-" + earlier.name))
-        self.publish("4" * 40)
-        self.assertEqual([name for name, _ in self.reset()], ["start", "deletion", "public"])
-        self.assertTrue((earlier.with_name("superseded-" + earlier.name) / "procedure.json").exists())
-
     def test_a_changed_descriptor_plans_an_unsettled_stage_again(self):
         """A repaired tool changes the descriptor's configuration revision, which the approval of the stage names."""
         deletion = self.until("deletion")

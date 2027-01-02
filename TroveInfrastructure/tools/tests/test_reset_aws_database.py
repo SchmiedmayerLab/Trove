@@ -860,7 +860,7 @@ class ResetTests(unittest.TestCase):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=replaced)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("trove-db was replaced after its base backup under the archive generation", result.stderr)
-                    self.assertIn("cannot be completed. On dev, remove the data and set the environment up again as AWS.md, Replaced Database During a Reset or Restore", result.stderr)
+                    self.assertIn("cannot be completed. Nothing further is deleted. Stop and report it.", result.stderr)
                     self.assertEqual(len(after["created"]), 6)
                     self.assertFalse([call for call in calls if call[1] == "create"])
 

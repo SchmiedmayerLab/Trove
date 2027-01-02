@@ -28,7 +28,6 @@ VERIFIED_IDENTITY = retire.identity
 
 IDENTITY = {"environment": "staging", "account": "111122223333", "endpoint": "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com",
             "region": "us-west-2", "artifact_bucket": "trove-staging-artifacts-abc123"}
-DEV = IDENTITY | {"environment": "dev", "artifact_bucket": "trove-dev-artifacts-abc123"}
 
 
 def item(kind, name, uid, owner=None, **fields):
@@ -38,13 +37,6 @@ def item(kind, name, uid, owner=None, **fields):
 
 def claim(name, uid, owner, volume):
     return item("PersistentVolumeClaim", name, uid, owner, spec={"volumeName": volume})
-
-
-def outside_request():
-    """A pending claim in another namespace that asks for the earlier volume pv-trove by its name."""
-    value = claim("recovery", "claim-recovery", None, "pv-trove")
-    value["metadata"]["namespace"] = "restore"
-    return value
 
 
 def volume(name, uid, claim_name, claim_uid, handle, policy="Retain"):
@@ -84,7 +76,7 @@ class FakeCommands:
         # Each command with the timeout it ran with.
         self.calls, self.documents, self.removed = [], [], []
         self.fail = None
-        self.after, self.before = {}, {}
+        self.after = {}
         self.stuck = set()
         self.hang = None
         # A controlled clock that each deletion advances by cost seconds, when a test sets it.
@@ -107,10 +99,6 @@ class FakeCommands:
             raise subprocess.TimeoutExpired(command, timeout)
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(command, 1, "", "Error from server (InternalError): connection reset")
-        for pattern, change in list(self.before.items()):
-            if pattern in line:
-                del self.before[pattern]
-                change(self)
         if self.clock and (command[1:3] == ["delete", "--raw"] or command[1:3] == ["ec2", "delete-volume"]):
             self.clock.now += self.cost
         try:
@@ -130,13 +118,8 @@ class FakeCommands:
             found = self.objects[arguments[1].partition(".")[0]].get(arguments[2])
             return json.dumps(found) if found else ""
         if arguments[0] == "get":
-            # Volumes have no namespace. A listing of namespaced objects without --namespace or --all-namespaces reads the
-            # namespace default, which holds nothing here.
             kinds = [kind.partition(".")[0] for kind in arguments[1].split(",")]
-            namespace = arguments[arguments.index("--namespace") + 1] if "--namespace" in arguments else "default"
-            return json.dumps({"items": [self.listed(kind, value) for kind in kinds for value in self.objects[kind].values()
-                                         if kind == "persistentvolumes" or "--all-namespaces" in arguments or
-                                         value["metadata"].get("namespace", "trove") == namespace]})
+            return json.dumps({"items": [copy.deepcopy(value) for kind in kinds for value in self.objects[kind].values()]})
         assert arguments[:2] == ["delete", "--raw"] and arguments[3:5] == ["--filename", "-"], arguments
         document = json.loads(document)
         self.documents.append(document)
@@ -150,14 +133,6 @@ class FakeCommands:
             self.remove(kind, name)
             self.removed.append(arguments[2])
         return ""
-
-    @staticmethod
-    def listed(kind, value):
-        """An object as Kubernetes lists it. Objects in trove leave out their namespace in the state."""
-        value = copy.deepcopy(value)
-        if kind != "persistentvolumes":
-            value["metadata"].setdefault("namespace", "trove")
-        return value
 
     def remove(self, kind, name):
         """Delete an object, its dependents first, and release the EBS volume of a claim."""
@@ -227,15 +202,14 @@ class RetirementTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.fake = FakeCommands()
-        self.identity, self.policy = dict(IDENTITY), None
+        self.identity = dict(IDENTITY)
         self.enterContext(patch.object(retire.subprocess, "run", self.fake))
         # The tool's own verification runs over stand-ins for the cluster and the applied state that describe self.identity.
         self.enterContext(patch.object(retire.reset, "require_cluster", lambda environment: (
             self.identity["account"], self.identity["endpoint"], "operator")))
         self.enterContext(patch.object(retire.reset, "applied_state", lambda account, environment: ({
             "cluster_name": f"trove-{self.identity['environment']}", "cluster_endpoint": self.identity["endpoint"],
-            "artifact_bucket": self.identity["artifact_bucket"], "runtime_access_fenced": True, "recovery_policy": self.policy},
-            {"region": self.identity["region"]})))
+            "artifact_bucket": self.identity["artifact_bucket"], "runtime_access_fenced": True}, {"region": self.identity["region"]})))
         self.assertIs(retire.identity, VERIFIED_IDENTITY)
         self.enterContext(patch.object(retire, "POLL_SECONDS", 0))
 
@@ -252,13 +226,12 @@ class RetirementTests(unittest.TestCase):
         self.assertIn(hashlib.sha256(record.read_bytes()).hexdigest(), output)
         return record
 
-    def delete(self, record, *options, environment="staging", **changes):
+    def delete(self, record, *options, **changes):
         """Run delete with the approved record after the inventory, with the fake prepared by changes."""
         self.fake.calls.clear()
         for name, value in changes.items():
             setattr(self.fake, name, value)
-        return self.run_tool(*options, "delete", "--record", str(record), "--sha256", hashlib.sha256(record.read_bytes()).hexdigest(),
-                             environment=environment)
+        return self.run_tool(*options, "delete", "--record", str(record), "--sha256", hashlib.sha256(record.read_bytes()).hexdigest())
 
     def test_inventory_records_identities_and_changes_nothing(self):
         record = json.loads(self.inventory().read_text())
@@ -334,319 +307,6 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(message, errors)
                 self.assertFalse((self.directory / change.__name__).exists())
-
-    def test_a_claim_without_a_volume_is_deleted_by_its_uid(self):
-        # A replacement trove-db that never started left a pending claim and no volume. Without a controlling owner it
-        # outlives the deletion of the Cluster, so its own deletion is what removes it.
-        self.fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", None, None)
-        del self.fake.objects["persistentvolumes"]["pv-trove"], self.fake.ebs["vol-0a1"]
-        state = copy.deepcopy((self.fake.objects, self.fake.ebs))
-        record = self.inventory()
-        self.assertEqual(json.loads(record.read_text())["claims"]["trove-db-1"], {"uid": "claim-pending", "owner": None, "volume": None})
-        path = "/api/v1/namespaces/trove/persistentvolumeclaims/trove-db-1"
-
-        # A volume that binds the claim after the inventory stops the deletion before anything is deleted.
-        def bound(fake):
-            fake.objects["persistentvolumeclaims"]["trove-db-1"]["spec"]["volumeName"] = "pv-new"
-            fake.objects["persistentvolumes"]["pv-new"] = volume("pv-new", "pv-9", "trove-db-1", "claim-pending", "vol-0c3")
-
-        bound(self.fake)
-        code, _, errors = self.delete(record)
-        self.assertEqual(code, 1)
-        self.assertIn("claim trove-db-1", errors)
-        self.assertEqual(self.fake.deletions(), [])
-
-        # A claim that replaces it after the last check and before its deletion request is kept.
-        def replaced(fake):
-            fake.objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-replacement", None, None)
-
-        self.fake.objects, self.fake.ebs = copy.deepcopy(state)
-        self.fake.documents.clear()
-        code, _, errors = self.delete(record, before={path: replaced})
-        self.assertEqual(code, 1)
-        self.assertIn("Conflict", errors)
-        self.assertEqual(self.fake.documents[-1]["preconditions"]["uid"], "claim-pending")
-        self.assertEqual(self.fake.objects["persistentvolumeclaims"]["trove-db-1"]["metadata"]["uid"], "claim-replacement")
-
-        self.fake.objects, self.fake.ebs = copy.deepcopy(state)
-        self.fake.documents.clear()
-        code, _, errors = self.delete(record)
-        self.assertEqual(code, 0, errors)
-        self.assertEqual(self.fake.deletions(), [entry for entry in FULL if entry != "ec2 delete-volume --volume-id vol-0a1"])
-        self.assertEqual([document["preconditions"]["uid"] for document in self.fake.documents][-1:], ["claim-pending"])
-        self.assertIn(path, self.fake.removed)
-        self.assertNotIn("trove-db-1", self.fake.objects["persistentvolumeclaims"])
-
-    def historical(self, current="pending"):
-        """Reset the fake to dev after an interrupted restore: the retained volume of the earlier trove-db-1 is released, and
-        the current trove-db-1 is pending or bound to a new volume."""
-        self.fake.__init__()
-        self.identity, self.policy = DEV, retire.DISPOSABLE
-        self.fake.buckets[DEV["artifact_bucket"]] = {"studies/s1/artifacts/a1.json"}
-        objects = self.fake.objects
-        objects["persistentvolumes"]["pv-trove"]["spec"]["claimRef"]["uid"] = "claim-earlier"
-        objects["persistentvolumes"]["pv-trove"]["status"] = {"phase": "Released"}
-        self.fake.ebs["vol-0a1"]["states"] = ["available"]
-        if current == "pending":
-            objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-pending", None, None)
-        else:
-            objects["persistentvolumeclaims"]["trove-db-1"] = claim("trove-db-1", "claim-new", "cluster-trove", "pv-new")
-            objects["persistentvolumes"]["pv-new"] = volume("pv-new", "pv-9", "trove-db-1", "claim-new", "vol-0c3")
-            self.fake.ebs["vol-0c3"] = {"claim": "trove-db-1", "states": ["in-use"]}
-
-    def released(self):
-        record = self.directory / f"released-{len(list(self.directory.iterdir()))}.json"
-        code, output, errors = self.run_tool("released", "--record", str(record), environment="dev")
-        self.assertEqual(code, 0, errors)
-        self.assertIn(hashlib.sha256(record.read_bytes()).hexdigest(), output)
-        return record
-
-    def dispose(self, record, **changes):
-        self.fake.calls.clear()
-        self.fake.documents.clear()
-        for name, value in changes.items():
-            setattr(self.fake, name, value)
-        return self.run_tool("dispose", "--record", str(record), "--sha256", hashlib.sha256(record.read_bytes()).hexdigest(),
-                             environment="dev")
-
-    def test_a_released_volume_of_an_earlier_claim_is_disposed_of_by_its_uid(self):
-        path, handle = "/api/v1/persistentvolumes/pv-trove", "ec2 delete-volume --volume-id vol-0a1"
-        for current in ("pending", "bound"):
-            with self.subTest(current=current):
-                self.historical(current)
-                # The retirement inventory refuses the volume of the earlier claim.
-                code, _, errors = self.run_tool("inventory", "--record", str(self.directory / f"refused-{current}"), environment="dev")
-                self.assertEqual(code, 1)
-                self.assertIn("another incarnation of the claim trove-db-1", errors)
-                record = self.released()
-                self.assertEqual(self.fake.deletions(), [])
-                content = json.loads(record.read_text())
-                self.assertEqual(content, {"format": "released-1", **DEV,
-                                           "volumes": {"pv-trove": {"uid": "pv-1", "namespace": "trove", "claim": "trove-db-1",
-                                                                    "claim_uid": "claim-earlier", "policy": "Retain",
-                                                                    "driver": "ebs.csi.aws.com", "handle": "vol-0a1"}}})
-                code, _, errors = self.dispose(record)
-                self.assertEqual(code, 0, errors)
-                self.assertEqual(self.fake.deletions(), [path, handle])
-                self.assertEqual([document["preconditions"]["uid"] for document in self.fake.documents], ["pv-1"])
-                self.assertNotIn("pv-trove", self.fake.objects["persistentvolumes"])
-                self.assertNotIn("vol-0a1", self.fake.ebs)
-                # A repeated dispose accepts what is gone, and the retirement removes everything else.
-                code, _, errors = self.dispose(record)
-                self.assertEqual((code, self.fake.deletions()), (0, []), errors)
-                code, _, errors = self.delete(self.inventory_for("dev"), environment="dev")
-                self.assertEqual(code, 0, errors)
-                volumes = ["vol-0b2"] + (["vol-0c3"] if current == "bound" else [])
-                self.assertEqual(self.fake.deletions(), [entry for entry in FULL if entry.startswith("/")] + [
-                    f"ec2 delete-volume --volume-id {handle}" for handle in volumes] + ["s3 rm s3://trove-dev-artifacts-abc123"])
-                self.assertEqual((self.fake.objects["persistentvolumeclaims"], self.fake.ebs), ({}, {}))
-
-    def test_the_released_record_refuses_what_is_not_safe_to_delete(self):
-        def other_environment(test):
-            test.identity = dict(IDENTITY)
-
-        def bounded(test):
-            test.policy = {"mode": "bounded", "window_days": 30}
-
-        def requested(test):
-            # A current claim that asks for the earlier volume, which Kubernetes has not bound yet.
-            test.fake.objects["persistentvolumeclaims"]["trove-db-1"]["spec"]["volumeName"] = "pv-trove"
-
-        def requested_elsewhere(test):
-            test.fake.objects["persistentvolumeclaims"]["restore/recovery"] = outside_request()
-
-        def restore_check(test):
-            # A restore check left its own database, with the released volume of an earlier claim.
-            test.fake.objects["clusters"]["trove-db-restore"] = item("Cluster", "trove-db-restore", "cluster-restore")
-            test.fake.objects["persistentvolumeclaims"]["trove-db-restore-1"] = claim("trove-db-restore-1", "claim-restore",
-                                                                                      "cluster-restore", None)
-            test.fake.objects["persistentvolumes"]["pv-restore"] = volume("pv-restore", "pv-5", "trove-db-restore-1",
-                                                                          "claim-restore-earlier", "vol-0d4")
-            test.fake.objects["persistentvolumes"]["pv-restore"]["status"] = {"phase": "Released"}
-            test.fake.ebs["vol-0d4"] = {"claim": "trove-db-restore-1", "states": ["available"]}
-
-        def handle_reused(test):
-            test.fake.objects["persistentvolumes"]["pv-copy"] = volume("pv-copy", "pv-8", "copy", "claim-copy", "vol-0a1")
-            test.fake.objects["persistentvolumes"]["pv-copy"]["spec"]["claimRef"]["namespace"] = "restore"
-
-        def not_released(test):
-            test.fake.objects["persistentvolumes"]["pv-trove"]["status"] = {"phase": "Bound"}
-
-        def not_retained(test):
-            test.fake.objects["persistentvolumes"]["pv-trove"]["spec"]["persistentVolumeReclaimPolicy"] = "Delete"
-
-        def no_claim_uid(test):
-            test.fake.objects["persistentvolumes"]["pv-trove"]["spec"]["claimRef"]["uid"] = None
-            # A volume without a claim UID is no earlier binding, and the retirement inventory refuses it instead.
-            test.fake.objects["persistentvolumes"]["pv-trove"]["status"] = {"phase": "Available"}
-
-        def attached(test):
-            test.fake.ebs["vol-0a1"]["states"] = ["in-use"]
-
-        def other_claims_volume(test):
-            test.fake.ebs["vol-0a1"]["claim"] = "keycloak-db-1"
-
-        for change, message in ((other_environment, "only in dev with the applied disposable recovery policy"),
-                                (bounded, "only in dev with the applied disposable recovery policy"),
-                                (requested, "The claim trove/trove-db-1 requests the volume pv-trove"),
-                                (requested_elsewhere, "The claim restore/recovery requests the volume pv-trove"),
-                                (restore_check, "other databases than trove-db and keycloak-db: trove-db-restore"),
-                                (handle_reused, "The volume pv-copy also names the EBS volume vol-0a1 of pv-trove"),
-                                (not_released, "pv-trove of an earlier claim trove-db-1 is not a released"),
-                                (not_retained, "pv-trove of an earlier claim trove-db-1 is not a released"),
-                                (attached, "vol-0a1 of pv-trove is in-use"),
-                                (other_claims_volume, "vol-0a1 was not created for the claim trove/trove-db-1")):
-            with self.subTest(change=change.__name__):
-                self.historical()
-                change(self)
-                path = self.directory / change.__name__
-                code, _, errors = self.run_tool("released", "--record", str(path), environment=self.identity["environment"])
-                self.assertEqual(code, 1)
-                self.assertIn(message, errors)
-                self.assertFalse(path.exists())
-                self.assertEqual(self.fake.deletions(), [])
-        with self.subTest(change="no_claim_uid"):
-            self.historical()
-            no_claim_uid(self)
-            self.assertEqual(json.loads(self.released().read_text())["volumes"], {})
-
-    def test_dispose_deletes_nothing_that_changed_since_the_approval(self):
-        path = "/api/v1/persistentvolumes/pv-trove"
-
-        def copy_of_the_handle(fake):
-            fake.objects["persistentvolumes"]["pv-copy"] = volume("pv-copy", "pv-8", "copy", "claim-copy", "vol-0a1")
-            fake.objects["persistentvolumes"]["pv-copy"]["spec"]["claimRef"]["namespace"] = "restore"
-
-        def bound_again(fake):
-            fake.objects["persistentvolumes"]["pv-trove"]["spec"]["claimRef"]["uid"] = "claim-pending"
-            fake.objects["persistentvolumes"]["pv-trove"]["status"] = {"phase": "Bound"}
-
-        def replaced(fake):
-            fake.objects["persistentvolumes"]["pv-trove"] = copy.deepcopy(fake.objects["persistentvolumes"]["pv-trove"])
-            fake.objects["persistentvolumes"]["pv-trove"]["metadata"]["uid"] = "pv-7"
-
-        def attached(fake):
-            fake.ebs["vol-0a1"]["states"] = ["in-use"]
-
-        def retagged(fake):
-            fake.ebs["vol-0a1"]["claim"] = "keycloak-db-1"
-
-        def requested(fake):
-            fake.objects["persistentvolumeclaims"]["trove-db-1"]["spec"]["volumeName"] = "pv-trove"
-
-        def restore_check(fake):
-            fake.objects["clusters"]["trove-db-restore"] = item("Cluster", "trove-db-restore", "cluster-restore")
-
-        def requested_elsewhere(fake):
-            fake.objects["persistentvolumeclaims"]["restore/recovery"] = outside_request()
-
-        def recreated(fake):
-            # Another volume takes the name of the deleted one, with the same EBS volume.
-            fake.objects["persistentvolumes"]["pv-trove"] = volume("pv-trove", "pv-7", "copy", "claim-copy", "vol-0a1")
-            fake.objects["persistentvolumes"]["pv-trove"]["spec"]["claimRef"]["namespace"] = "restore"
-
-        def attached_after_the_first_check(fake):
-            # The first check of all volumes sees it available, the check right before its deletion attached.
-            fake.ebs["vol-0a1"]["states"] = ["available", "in-use"]
-
-        before = "get persistentvolumeclaims"
-        # Each case: what changes, when, the refusal, and whether the volume object is gone afterwards. What changes before
-        # the first deletion stops dispose before it requests any.
-        for name, changes, message, gone in (
-                ("bound_again", {"before": {before: bound_again}}, "pv-trove changed since the approval", False),
-                ("handle_reused", {"before": {before: copy_of_the_handle}}, "pv-copy also names the EBS volume vol-0a1", False),
-                ("requested", {"before": {before: requested}}, "The claim trove/trove-db-1 requests the volume pv-trove", False),
-                ("requested_elsewhere", {"before": {before: requested_elsewhere}}, "restore/recovery requests the volume", False),
-                ("attached_after_the_first_check", {"before": {"get clusters": attached_after_the_first_check}},
-                 "vol-0a1 of pv-trove is in-use", False),
-                ("restore_check", {"before": {before: restore_check}}, "other databases than trove-db and keycloak-db", False),
-                ("attached", {"before": {before: attached}}, "vol-0a1 of pv-trove is in-use", False),
-                ("retagged", {"before": {before: retagged}}, "vol-0a1 was not created for the claim trove/trove-db-1", False),
-                ("failed_description", {"fail": "describe-volumes"}, "describe-volumes failed", False),
-                ("replaced", {"before": {path: replaced}}, "Conflict", False),
-                ("failed_volume_deletion", {"fail": path}, "failed", False),
-                ("handle_named_after_the_deletion", {"after": {path: copy_of_the_handle}}, "pv-copy also names the EBS volume", True),
-                ("requested_after_the_deletion", {"after": {path: requested}}, "trove-db-1 requests the volume pv-trove", True),
-                ("requested_elsewhere_after_the_deletion", {"after": {path: requested_elsewhere}},
-                 "restore/recovery requests the volume pv-trove", True),
-                ("recreated_after_the_deletion", {"after": {path: recreated}},
-                 "The volume pv-trove also names the EBS volume vol-0a1 of pv-trove", False),
-                ("attached_after_the_deletion", {"after": {path: attached}}, "is in-use. Run dispose again", True),
-                ("failed_ebs_deletion", {"fail": "delete-volume"}, "failed", True)):
-            with self.subTest(change=name):
-                self.historical()
-                record = self.released()
-                code, _, errors = self.dispose(record, **changes)
-                self.assertEqual(code, 1)
-                self.assertIn(message, errors)
-                self.assertIn("vol-0a1", self.fake.ebs)
-                self.assertNotIn("ec2 delete-volume --volume-id vol-0a1", self.fake.removed)
-                self.assertEqual("pv-trove" not in self.fake.objects["persistentvolumes"], gone)
-                if name not in ("replaced", "failed_volume_deletion", "recreated_after_the_deletion") and not gone:
-                    self.assertEqual(self.fake.deletions(), [])
-                if name == "recreated_after_the_deletion":
-                    self.assertEqual(self.fake.deletions(), [path])
-                    self.assertEqual(self.fake.objects["persistentvolumes"]["pv-trove"]["metadata"]["uid"], "pv-7")
-                if name == "replaced":
-                    self.assertEqual(self.fake.documents[-1]["preconditions"]["uid"], "pv-1")
-                    self.assertEqual(self.fake.objects["persistentvolumes"]["pv-trove"]["metadata"]["uid"], "pv-7")
-                if name == "requested_after_the_deletion":
-                    # A retry after the volume object is gone checks the claims again before the EBS volume.
-                    code, _, errors = self.dispose(record)
-                    self.assertEqual(code, 1)
-                    self.assertIn("trove-db-1 requests the volume pv-trove", errors)
-                    self.assertEqual(self.fake.deletions(), [])
-                if name == "failed_ebs_deletion":
-                    # An interruption between both deletions is finished by dispose with the same record.
-                    code, _, errors = self.dispose(record, fail=None)
-                    self.assertEqual(code, 0, errors)
-                    self.assertEqual(self.fake.deletions(), ["ec2 delete-volume --volume-id vol-0a1"])
-                    self.assertNotIn("vol-0a1", self.fake.ebs)
-        # With two approved volumes, the second one that is no longer safe to delete also keeps the first.
-        first = "ec2 delete-volume --volume-id vol-0b2"
-        for attached_second, changes in ((True, {"before": {before: attached}}), (False, {}),
-                                         (True, {"after": {first: attached}}), (True, {"after": {first: retagged}})):
-            with self.subTest(volumes=2, changes=changes):
-                self.historical()
-                objects = self.fake.objects
-                objects["persistentvolumeclaims"]["keycloak-db-1"] = claim("keycloak-db-1", "claim-keycloak-new", "cluster-keycloak", None)
-                objects["persistentvolumes"]["pv-keycloak"]["status"] = {"phase": "Released"}
-                self.fake.ebs["vol-0b2"]["states"] = ["available"]
-                record = self.released()
-                self.assertEqual(sorted(json.loads(record.read_text())["volumes"]), ["pv-keycloak", "pv-trove"])
-                code, _, errors = self.dispose(record, **changes)
-                if "after" in changes:
-                    # The second volume changed after the first one was deleted, and it survives.
-                    self.assertEqual((code, self.fake.deletions()), (1, ["/api/v1/persistentvolumes/pv-keycloak", first]))
-                    self.assertIn("vol-0a1", errors)
-                    self.assertIn("pv-trove", self.fake.objects["persistentvolumes"])
-                    self.assertIn("vol-0a1", self.fake.ebs)
-                elif attached_second:
-                    self.assertEqual((code, self.fake.deletions()), (1, []))
-                    self.assertIn("vol-0a1 of pv-trove is in-use", errors)
-                else:
-                    self.assertEqual(code, 0, errors)
-                    self.assertEqual(self.fake.deletions(), [
-                        "/api/v1/persistentvolumes/pv-keycloak", "ec2 delete-volume --volume-id vol-0b2",
-                        "/api/v1/persistentvolumes/pv-trove", "ec2 delete-volume --volume-id vol-0a1"])
-        # Each step reads only its own records.
-        self.historical()
-        released = self.released()
-        code, _, errors = self.run_tool("delete", "--record", str(released), "--sha256",
-                                        hashlib.sha256(released.read_bytes()).hexdigest(), environment="dev")
-        self.assertIn("has the format released-1", errors)
-        self.assertEqual(self.fake.deletions(), [])
-        self.fake.__init__()
-        retirement = self.inventory_for("dev")
-        code, _, errors = self.dispose(retirement)
-        self.assertIn("has the format 2, and this version reads only the format released-1", errors)
-        self.assertEqual(self.fake.deletions(), [])
-
-    def inventory_for(self, environment):
-        record = self.directory / f"record-{len(list(self.directory.iterdir()))}.json"
-        code, _, errors = self.run_tool("inventory", "--record", str(record), environment=environment)
-        self.assertEqual(code, 0, errors)
-        return record
 
     def test_every_failed_lookup_stops_the_inventory(self):
         for lookup in ("get deployments.apps", "get persistentvolumeclaims", "get persistentvolumes", "get clusters",
@@ -1057,10 +717,7 @@ class IdentityTests(unittest.TestCase):
                    "runtime_access_fenced": True}
         self.enterContext(patch.object(retire, "deadline", time.monotonic() + 60))
         with patch.object(retire.reset, "require_cluster", return_value=(IDENTITY["account"], endpoint, "operator")):
-            for changes, result in (({}, IDENTITY | {"recovery_policy": None}),
-                                    ({"recovery_policy": {"mode": "disposable", "window_days": None}},
-                                     IDENTITY | {"recovery_policy": {"mode": "disposable", "window_days": None}}),
-                                    ({"cluster_endpoint": "https://OTHER"}, "does not describe"),
+            for changes, result in (({}, IDENTITY), ({"cluster_endpoint": "https://OTHER"}, "does not describe"),
                                     ({"artifact_bucket": "trove-production-artifacts-abc123"}, "expected the artifacts bucket")):
                 with self.subTest(changes=changes), patch.object(
                         retire.reset, "applied_state", return_value=(outputs | changes, {"region": "us-west-2"})):

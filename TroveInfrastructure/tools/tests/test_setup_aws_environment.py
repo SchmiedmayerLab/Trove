@@ -1469,30 +1469,6 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(operator.Stop):
             operator.Environment(self.descriptor)
 
-    def test_the_descriptor_after_a_replaced_database_is_disposable(self):
-        """AWS.md, Replaced Database During a Reset or Restore, turns a bounded dev descriptor with initial custody into this one."""
-        self.assertEqual((self.data["environment"], self.data["credential_mode"], self.data["recovery_policy"]["mode"]),
-                         ("dev", "initialize", "bounded"))
-        self.data["site"]["recovery_bootstrap"] = {"clusters": ["trove-db"]}
-        self.descriptor.write_bytes(operator.encode(self.data))
-        operator.Environment(self.descriptor)
-        changed = copy.deepcopy(self.data)
-        for name in ("archive_generation", "recovery_bootstrap"):
-            del changed["site"][name]
-        changed.pop("activation_evidence", None)
-        # Keeping the bounded policy, as an ordinary rebuild does, leaves a descriptor that no stage accepts.
-        self.descriptor.write_bytes(operator.encode(changed))
-        with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
-            operator.Environment(self.descriptor)
-        changed["recovery_policy"] = {"mode": "disposable", "window_days": None}
-        self.descriptor.write_bytes(operator.encode(changed))
-        environment = operator.Environment(self.descriptor)
-        self.assertEqual(environment.variables("aws")["recovery_policy"], {"mode": "disposable", "window_days": None})
-        self.assertIsNone(environment.variables("aws").get("archive_generation"))
-        for stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
-            self.assertIsNone(environment.variables("aws-cluster", stage).get("archive_generation"))
-            self.assertNotIn("recovery_bootstrap", environment.variables("aws-cluster", stage))
-
     def test_recovery_bootstrap_names_restored_databases_and_another_generation(self):
         site, source = self.data["site"], "12345678-1234-4234-8234-123456789abc"
         for bootstrap in ({"clusters": ["trove-db"]}, {"clusters": ["trove-db", "keycloak-db"], "source_archive_generation": source}):
@@ -1738,11 +1714,7 @@ class SetupTests(unittest.TestCase):
         reset.mkdir()
         (reset / "procedure.json").write_text("{}")
         refused("reset-one")
-        # An interrupted reset that a removal superseded stays as evidence outside the names of resets.
-        reset.rename(reset.with_name("superseded-reset-one"))
-        # A finished reset does not stop it either.
-        (self.environment.work / "reset-two").mkdir()
-        (self.environment.work / "reset-two" / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
         self.setup.record_renewal(approval)
         self.assertNotEqual(self.files(), before)
 
@@ -1980,9 +1952,7 @@ class SetupTests(unittest.TestCase):
         reset.mkdir()
         (reset / "procedure.json").write_text("{}")
         refused("reset-one")
-        reset.rename(reset.with_name("superseded-reset-one"))
-        (self.environment.work / "reset-two").mkdir()
-        (self.environment.work / "reset-two" / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
         with patch.object(self.environment, "activation_record", None):
             refused("only after the activation")
         # An interruption between both files leaves the earlier descriptor valid.

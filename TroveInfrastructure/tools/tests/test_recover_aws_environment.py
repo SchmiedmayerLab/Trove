@@ -632,7 +632,7 @@ class RecoverTests(unittest.TestCase):
     def test_restore_does_not_replace_a_database_that_replaced_the_restored_one(self):
         self.restored()
         self.world.clusters["trove-db"]["metadata"]["uid"] = "another"
-        self.unchanged("restore", fails="Another trove-db replaced the restored one. It cannot be recovered again in place. On dev, remove the data")
+        self.unchanged("restore", fails="Another trove-db replaced the restored one. It cannot be recovered again in place. Nothing further is deleted. Stop and report it.")
 
     def test_an_unobserved_recovery_time_is_reported(self):
         self.world.recovery_log = ""
@@ -1386,7 +1386,7 @@ class RecoverTests(unittest.TestCase):
         plugin, external = live["spec"]["plugins"][0]["parameters"], live["spec"]["externalClusters"][0]["plugin"]["parameters"]
         for values, change, message in (
                 (live["metadata"], {"uid": "another"}, "replaced the one that the earlier generation restored. It cannot be recovered "
-                 "again in place. On dev, remove the data"),
+                 "again in place. Nothing further is deleted. Stop and report it."),
                 (plugin, {"serverName": f"trove-db-{SOURCE}"}, "is not the database"),
                 (plugin, {"serverName": f"trove-db-{OTHER}"}, "restores both databases"),
                 (external, {"serverName": f"trove-db-{TARGET}"}, "is not the database"),

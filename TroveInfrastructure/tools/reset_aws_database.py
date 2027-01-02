@@ -96,9 +96,8 @@ BACKUP_PLUGIN = archive_generation.PLUGIN
 OBJECT_STORE = "trove-backup"
 ARTIFACT_BACKUP = "trove-artifact-backup"
 GENERATION_LABEL = archive_generation.GENERATION_LABEL
-# The way forward when a database was replaced during a reset or a restore.
-REBUILD = ("On dev, remove the data and set the environment up again as AWS.md, Replaced Database During a Reset or Restore, "
-           "describes. This discards Keycloak and all data. For an environment whose data must be kept, stop and report it.")
+# What to do when a database was replaced during a reset or a restore, which then cannot continue in place.
+STOP = "Nothing further is deleted. Stop and report it."
 # The root's policy in argocd-apps/aws/root-app.yaml, restored when an
 # interrupted reset already turned it off.
 ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
@@ -685,7 +684,7 @@ def start_backup(cluster: dict, generation: str) -> str:
         raise RuntimeError(str(error)) from None
     if len(own) < len(labelled):
         raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started, "
-                           f"so the generation cannot be completed. {REBUILD}")
+                           f"so the generation cannot be completed. {STOP}")
     for item in own:
         if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]

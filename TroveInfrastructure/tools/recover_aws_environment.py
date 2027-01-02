@@ -394,7 +394,7 @@ def repeated(context: Context, clusters: dict, selected: list[str], arguments) -
     for name, entry in entries.items():
         live = clusters[name]
         require(live["metadata"]["uid"] == entry["uid"], f"Another {name} replaced the one that the earlier generation restored. "
-                f"It cannot be recovered again in place. {reset.REBUILD}")
+                f"It cannot be recovered again in place. {reset.STOP}")
         require(archive_server(live) == names[name] and origin(live) == entry["source"],
                 f"The live {name} is not the database that the earlier generation restored.")
         require_base_backup(context, entry["source"])
@@ -767,7 +767,7 @@ def restore(context: Context, arguments) -> None:
         entry = entries.get(name, {})
         if entry.get("phase") == "restored":
             require(live[name] is not None and live[name]["metadata"]["uid"] == entry["uid"],
-                    f"Another {name} replaced the restored one. It cannot be recovered again in place. {reset.REBUILD}")
+                    f"Another {name} replaced the restored one. It cannot be recovered again in place. {reset.STOP}")
             continue
         pending.append(name)
         if restored(live[name], name, context) and origin(live[name]) == sources[name] and not any(
