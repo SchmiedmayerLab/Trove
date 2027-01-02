@@ -1301,9 +1301,10 @@ class DeploymentContractTests(unittest.TestCase):
                     raise state
                 return state[path.rsplit("/", 1)[1]]
 
-            def publish(arguments, check):
+            def publish(arguments, check=False):
+                # Like subprocess.run: a failed command raises only with check.
                 calls.append(arguments)
-                if publish_fails:
+                if publish_fails and check:
                     raise subprocess.CalledProcessError(255, arguments)
 
             script["items"] = items
