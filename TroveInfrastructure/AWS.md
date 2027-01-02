@@ -2472,14 +2472,13 @@ AWS_VARS="$WORK/aws.tfvars.json" CLUSTER_VARS="$WORK/aws-cluster.tfvars.json"
 SOURCE_GENERATION="$(output -raw archive_generation)"
 FORMER_GENERATION="$(output -raw certificate_publisher_generation)"
 CERTIFICATE_ARN="$(output -raw certificate_secret_arn)"
-CERTIFICATE_VERSION="$(aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
-  --query "Versions[?contains(VersionStages, 'AWSCURRENT')].VersionId" --output text)"
+CERTIFICATE_VERSION="$(jq -er .certificate.current_version "$SITE")"
 keep WORK AWS_VARS CLUSTER_VARS SOURCE_GENERATION FORMER_GENERATION CERTIFICATE_ARN CERTIFICATE_VERSION
 keep SITE COMMIT PUBLICATION_RUN NEW_CANDIDATE DEPLOYMENT_HELD CANDIDATE
 cp -p "$SITE" "$WORK/site-before-rebuild.json"
 ```
 
-Each rebuild attempt gets a new `WORK`; only a resumed, interrupted attempt uses its earlier one. `keep` appends the values to `values.sh` in `WORK`, and the later steps keep the values they choose the same way. The outputs of the runtime are absent after step 4, so these values come only from here. A new shell, for example on another day, needs the operator shell of the checkout of its step, the functions of this section and of sub-steps 6 and 7 of step 1, then `WORK` set to the same directory and `. "$WORK/values.sh"`. `CERTIFICATE_VERSION` must be one identifier. The receipt of a plan binds the two backends and the state evidence read from the peer, and the operator repeats those checks before apply.
+Each rebuild attempt gets a new `WORK`; only a resumed, interrupted attempt uses its earlier one. `keep` appends the values to `values.sh` in `WORK`, and the later steps keep the values they choose the same way. The outputs of the runtime are absent after step 4, so these values come only from here. A new shell, for example on another day, needs the operator shell of the checkout of its step, the functions of this section and of sub-steps 6 and 7 of step 1, then `WORK` set to the same directory and `. "$WORK/values.sh"`. `CERTIFICATE_VERSION` is the version the descriptor names, so sub-step 2 of step 1 records any renewal the publisher stored since. The receipt of a plan binds the two backends and the state evidence read from the peer, and the operator repeats those checks before apply.
 
 `AWS_VARS` and `CLUSTER_VARS` are the variable files of the two roots. Setup keeps the file of each stage as `site.tfvars.json` in its record folder `STAGE-ID` below the operator directory, and a completed apply leaves `apply-completed` there. Set `AWS_RECORD` to the folder of the last applied `infrastructure` or `refresh` stage and `CLUSTER_RECORD` to that of the last applied `cluster` stage. After a [reset](#development-database-reset), use `reset-GENERATION/preflight-aws` for `AWS_RECORD`; it holds an earlier archive generation, which the command corrects. When `terraform/aws` was applied by hand since then, as in an earlier rebuild, write the variables of that apply as JSON, with the same names as in the setup file, to `site.tfvars.json` in a new folder and use this folder. The unchanged plan below decides: a folder is right when its file, after the generation correction, gives no change. `CANDIDATE` is the running candidate set above; `CLUSTER_RECORD` does not name it when a later commit was deployed automatically.
 
