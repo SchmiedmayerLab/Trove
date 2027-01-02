@@ -1314,7 +1314,7 @@ A `Backup` with the label `troveplatform.org/archive-generation` counts only for
 
 A backup without a phase, or in `pending`, `started`, `running` or `finalizing`, still runs. Every phase but these and `completed` is a failure, also `walArchivingFailing`, which the operator can still leave. The observer, the reset and recovery judge the health of backups by these phases.
 
-Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check of the observer, the reset and recovery. The five minutes allow for the difference between the operator's clock and the cluster's.
+Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check of the observer and of recovery. The finishing reset checks only the creation time and the phase of its backups. The five minutes allow for the difference between the operator's clock and the cluster's.
 
 The tools apply these rules as follows:
 
