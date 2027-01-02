@@ -39,6 +39,18 @@ it. Each EBS volume must be available or reported gone, first for all volumes
 and again right before its deletion; a description without a state stops the
 command. Every failed lookup, deletion or check stops the command.
 
+released and dispose remove the volumes of earlier claims in dev with the
+applied disposable recovery policy, before the inventory of the dev removal
+after a replaced database. released changes nothing. It writes a new record of
+each volume in trove whose nonempty claim UID differs from the current claim of
+that name. Each must be Released, retained, an EBS volume of DRIVER whose
+handle no other volume names, created for that claim and available or gone.
+dispose takes the approved record, which must have the format RELEASED_FORMAT,
+and its SHA-256. For each volume it checks the live volumes again, deletes the
+volume by its recorded UID and, once no volume names its EBS volume and a new
+description reports it available, deletes the EBS volume. Run dispose again
+with the same record after an interruption; it accepts what is already gone.
+
 The verification of the cluster and the applied state at the start has three
 times REQUEST_SECONDS for all of its requests together. After it, every
 Kubernetes and AWS request has a time limit of REQUEST_SECONDS, and the removal
@@ -77,7 +89,7 @@ WORKLOADS = {"Deployment": "deployments.apps", "StatefulSet": "statefulsets.apps
 API = {"deployments.apps": "/apis/apps/v1", "statefulsets.apps": "/apis/apps/v1", "daemonsets.apps": "/apis/apps/v1",
        "replicasets.apps": "/apis/apps/v1", "cronjobs.batch": "/apis/batch/v1", "jobs.batch": "/apis/batch/v1",
        "clusters.postgresql.cnpg.io": "/apis/postgresql.cnpg.io/v1", "certificates.cert-manager.io": "/apis/cert-manager.io/v1",
-       "services": "/api/v1", "persistentvolumeclaims": "/api/v1"}
+       "services": "/api/v1", "persistentvolumeclaims": "/api/v1", "persistentvolumes": "/api/v1"}
 REQUEST_SECONDS = 60
 # The EBS CSI driver that provisions the Trove volumes, and the largest record that delete reads.
 DRIVER = "ebs.csi.aws.com"
@@ -85,6 +97,8 @@ RECORD_BYTES = 1 << 20
 POLL_SECONDS = 2
 # The version of the record's content. delete refuses a record of another one.
 FORMAT = 2
+RELEASED_FORMAT = "released-1"
+DISPOSABLE = {"mode": "disposable", "window_days": None}
 clock = time.monotonic
 deadline = None
 
@@ -144,8 +158,9 @@ def listing(resources: str, namespaced: bool = True) -> list[dict]:
     return value["items"]
 
 
-def get(resource: str, name: str) -> dict | None:
-    output = kubectl("get", resource, name, "--namespace", NAMESPACE, "--ignore-not-found", "--output", "json")
+def get(resource: str, name: str, namespaced: bool = True) -> dict | None:
+    scope = ("--namespace", NAMESPACE) if namespaced else ()
+    output = kubectl("get", resource, name, *scope, "--ignore-not-found", "--output", "json")
     return json.loads(output) if output.strip() else None
 
 
@@ -162,6 +177,17 @@ def controller(value: dict) -> str | None:
     return next((owner.get("uid") for owner in value["metadata"].get("ownerReferences", []) if owner.get("controller")), None)
 
 
+def volume_entry(item: dict) -> dict:
+    """A volume in the form of the record: its claim binding, reclaim policy, CSI driver and EBS volume."""
+    claim = item["spec"].get("claimRef") or {}
+    csi, in_tree = item["spec"].get("csi"), item["spec"].get("awsElasticBlockStore")
+    # An in-tree EBS volume names its volume as aws://ZONE/VOLUME or as the volume ID alone.
+    driver, handle = ((csi.get("driver"), csi.get("volumeHandle")) if csi else
+                      ("kubernetes.io/aws-ebs", (in_tree.get("volumeID") or "").rpartition("/")[2]) if in_tree else (None, None))
+    return {"uid": uid(item), "namespace": claim.get("namespace"), "claim": claim.get("name"), "claim_uid": claim.get("uid"),
+            "policy": item["spec"].get("persistentVolumeReclaimPolicy"), "driver": driver, "handle": handle}
+
+
 def live(environment: str) -> dict:
     """The live objects in the form of the record. Workloads carry their controller, which the record leaves out."""
     workloads = {}
@@ -171,17 +197,8 @@ def live(environment: str) -> dict:
         workloads[f"{WORKLOADS[item['kind']]}/{item['metadata']['name']}"] = {"uid": uid(item), "owner": controller(item)}
     claims = {item["metadata"]["name"]: {"uid": uid(item), "owner": controller(item), "volume": item["spec"].get("volumeName")}
               for item in listing("persistentvolumeclaims")}
-    volumes = {}
     # Every volume, also one bound elsewhere, so that delete sees a recorded one that was bound again.
-    for item in listing("persistentvolumes", namespaced=False):
-        claim = item["spec"].get("claimRef") or {}
-        csi, in_tree = item["spec"].get("csi"), item["spec"].get("awsElasticBlockStore")
-        # An in-tree EBS volume names its volume as aws://ZONE/VOLUME or as the volume ID alone.
-        driver, handle = ((csi.get("driver"), csi.get("volumeHandle")) if csi else
-                          ("kubernetes.io/aws-ebs", (in_tree.get("volumeID") or "").rpartition("/")[2]) if in_tree else (None, None))
-        volumes[item["metadata"]["name"]] = {
-            "uid": uid(item), "namespace": claim.get("namespace"), "claim": claim.get("name"), "claim_uid": claim.get("uid"),
-            "policy": item["spec"].get("persistentVolumeReclaimPolicy"), "driver": driver, "handle": handle}
+    volumes = {item["metadata"]["name"]: volume_entry(item) for item in listing("persistentvolumes", namespaced=False)}
     name = certificate(environment)
     return {"certificate": {"name": name, "uid": uid(get("certificates.cert-manager.io", name))},
             "service": uid(get("services", SERVICE)),
@@ -204,7 +221,7 @@ def identity(environment: str) -> dict:
     except argparse.ArgumentTypeError as error:
         raise RuntimeError(str(error)) from None
     return {"environment": environment, "account": account, "endpoint": endpoint, "region": evidence["region"],
-            "artifact_bucket": bucket}
+            "artifact_bucket": bucket, "recovery_policy": outputs.get("recovery_policy")}
 
 
 def volume_state(volume: dict) -> str | None:
@@ -228,7 +245,9 @@ def volume_state(volume: dict) -> str | None:
 
 
 def inventory(environment: str) -> dict:
-    record = {"format": FORMAT} | identity(environment) | live(environment)
+    found = identity(environment)
+    found.pop("recovery_policy", None)
+    record = {"format": FORMAT} | found | live(environment)
     record["volumes"] = {name: volume for name, volume in record["volumes"].items() if volume["namespace"] == NAMESPACE}
     if other := sorted(set(record["clusters"]) - set(DATABASES)):
         raise RuntimeError(f"The namespace holds other databases than trove-db and keycloak-db: {', '.join(other)}.")
@@ -285,16 +304,16 @@ def wait(message: str) -> None:
     time.sleep(POLL_SECONDS)
 
 
-def delete_object(resource: str, name: str, expected: str) -> None:
+def delete_object(resource: str, name: str, expected: str, namespaced: bool = True) -> None:
     """Delete exactly the recorded object, after its dependents, and wait until it is gone."""
-    path = f"{API[resource]}/namespaces/{NAMESPACE}/{resource.partition('.')[0]}/{name}"
+    path = f"{API[resource]}/{f'namespaces/{NAMESPACE}/' if namespaced else ''}{resource.partition('.')[0]}/{name}"
     options = {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Foreground", "preconditions": {"uid": expected}}
     try:
         kubectl("delete", "--raw", path, "--filename", "-", document=options)
     except RuntimeError as error:
         if "(NotFound)" not in str(error):
             raise
-    while uid(get(resource, name)) == expected:
+    while uid(get(resource, name, namespaced)) == expected:
         wait(f"{resource}/{name} still exists")
     print(f"Deleted {resource}/{name}.")
 
@@ -334,6 +353,92 @@ def delete(record: dict, environment: str) -> None:
     print(f"Deleted the objects in the artifact bucket {record['artifact_bucket']}.")
 
 
+def current_volumes() -> tuple[dict, dict]:
+    """The UIDs of the claims in trove by name, and every volume with its phase."""
+    claims = {item["metadata"]["name"]: uid(item) for item in listing("persistentvolumeclaims")}
+    volumes = {item["metadata"]["name"]: volume_entry(item) | {"phase": (item.get("status") or {}).get("phase")}
+               for item in listing("persistentvolumes", namespaced=False)}
+    return claims, volumes
+
+
+def released(claims: dict, volumes: dict) -> dict:
+    """The volumes in trove bound to an earlier claim than the current one of that name. Refuse one that is not safe to delete."""
+    handles = [volume["handle"] for volume in volumes.values() if volume["handle"]]
+    found = {}
+    for name, volume in sorted(volumes.items()):
+        current = claims.get(volume["claim"]) if volume["namespace"] == NAMESPACE else None
+        if current is None or not volume["claim_uid"] or volume["claim_uid"] == current:
+            continue
+        if ((volume["phase"], volume["policy"], volume["driver"]) != ("Released", "Retain", DRIVER) or
+                re.fullmatch(r"vol-[0-9a-f]+", volume["handle"] or "") is None):
+            raise RuntimeError(f"The volume {name} of an earlier claim {volume['claim']} is not a released, retained EBS volume "
+                               f"of {DRIVER}.")
+        if handles.count(volume["handle"]) != 1:
+            raise RuntimeError(f"Another volume also names the EBS volume {volume['handle']} of {name}.")
+        found[name] = {key: value for key, value in volume.items() if key != "phase"}
+    return found
+
+
+def replaced_database(environment: str) -> dict:
+    """The verified identity of a dev environment whose applied recovery policy is disposable, without the policy."""
+    found = identity(environment)
+    if found["environment"] != "dev" or found.pop("recovery_policy", None) != DISPOSABLE:
+        raise RuntimeError("The volumes of earlier claims are removed only in dev with the applied disposable recovery policy.")
+    return found
+
+
+def released_inventory(environment: str) -> dict:
+    record = {"format": RELEASED_FORMAT} | replaced_database(environment) | {"volumes": released(*current_volumes())}
+    for name, volume in record["volumes"].items():
+        if (state := volume_state(volume)) not in ("available", None):
+            raise RuntimeError(f"The EBS volume {volume['handle']} of {name} is {state}.")
+    return record
+
+
+def dispose(record: dict, environment: str) -> None:
+    if replaced_database(environment) != {key: value for key, value in record.items() if key not in ("format", "volumes")}:
+        raise RuntimeError("The record belongs to another environment, cluster or artifact bucket.")
+    for name, volume in sorted(record["volumes"].items()):
+        claims, volumes = current_volumes()
+        if name in volumes:
+            if released(claims, volumes).get(name) != volume:
+                raise RuntimeError(f"The volume {name} changed since the approval. Nothing further was deleted.")
+            delete_object("persistentvolumes", name, volume["uid"], namespaced=False)
+        if any(other["handle"] == volume["handle"] for other in current_volumes()[1].values()):
+            raise RuntimeError(f"A volume names the EBS volume {volume['handle']} of {name}. Nothing further was deleted.")
+        state = volume_state(volume)
+        if state == "available":
+            aws("ec2", "delete-volume", "--volume-id", volume["handle"])
+            print(f"Deleted the EBS volume {volume['handle']} of {name}.")
+        elif state is not None:
+            raise RuntimeError(f"The EBS volume {volume['handle']} of {name} is {state}. "
+                               "Run dispose again once it is available or gone.")
+
+
+def write_record(path: Path, record: dict) -> None:
+    content = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
+    if len(content) > RECORD_BYTES:
+        raise RuntimeError(f"The record would be larger than {RECORD_BYTES} bytes, which delete refuses.")
+    with time_limit(REQUEST_SECONDS, f"Writing the record {path}"), path.open("xb") as file:
+        file.write(content)
+    print(content.decode(), end="")
+    print(f"Review and approve the record {path}, SHA-256 {hashlib.sha256(content).hexdigest()}.")
+
+
+def approved(arguments: argparse.Namespace, expected: int | str) -> dict:
+    content = read_record(arguments.record)
+    if hashlib.sha256(content).hexdigest() != arguments.sha256:
+        raise RuntimeError("The record is not the approved one.")
+    record = json.loads(content)
+    if record.get("format") != expected:
+        raise RuntimeError(f"The record has the format {record.get('format')}, and this version reads only the format "
+                           f"{expected}. Finish the retirement with the checkout that wrote it, or take and approve a new "
+                           "inventory.")
+    if record.get("environment") != arguments.environment:
+        raise RuntimeError(f"The record belongs to the environment {record.get('environment')}.")
+    return record
+
+
 def seconds(value: str) -> float:
     number = float(value)
     if not math.isfinite(number) or number <= 0:
@@ -364,35 +469,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-seconds", type=seconds, default=3600,
                         help="after how many seconds no Kubernetes or AWS request may run any more (default 3600)")
     step = parser.add_subparsers(dest="step", required=True)
-    step.add_parser("inventory", help="record what delete removes").add_argument("--record", type=Path, required=True,
-                                                                                 help="the new record file")
-    removal = step.add_parser("delete", help="delete what the approved record lists")
-    removal.add_argument("--record", type=Path, required=True, help="the approved record")
-    removal.add_argument("--sha256", required=True, help="the approved record's SHA-256")
+    for name, text in (("inventory", "record what delete removes"), ("released", "record what dispose removes")):
+        step.add_parser(name, help=text).add_argument("--record", type=Path, required=True, help="the new record file")
+    for name, text in (("delete", "delete what the approved record lists"),
+                       ("dispose", "delete the volumes of earlier claims that the approved record lists")):
+        removal = step.add_parser(name, help=text)
+        removal.add_argument("--record", type=Path, required=True, help="the approved record")
+        removal.add_argument("--sha256", required=True, help="the approved record's SHA-256")
     arguments = parser.parse_args(argv)
     deadline = clock() + arguments.timeout_seconds
     try:
         if arguments.step == "inventory":
-            content = (json.dumps(inventory(arguments.environment), indent=2, sort_keys=True) + "\n").encode()
-            if len(content) > RECORD_BYTES:
-                raise RuntimeError(f"The record would be larger than {RECORD_BYTES} bytes, which delete refuses.")
-            with time_limit(REQUEST_SECONDS, f"Writing the record {arguments.record}"), arguments.record.open("xb") as file:
-                file.write(content)
-            print(content.decode(), end="")
-            print(f"Review and approve the record {arguments.record}, SHA-256 {hashlib.sha256(content).hexdigest()}.")
-        else:
-            content = read_record(arguments.record)
-            if hashlib.sha256(content).hexdigest() != arguments.sha256:
-                raise RuntimeError("The record is not the approved one.")
-            record = json.loads(content)
-            if record.get("format") != FORMAT:
-                raise RuntimeError(f"The record has the format {record.get('format')}, and this version reads only the format "
-                                   f"{FORMAT}. Finish the retirement with the checkout that wrote it, or take and approve a new "
-                                   "inventory.")
-            if record.get("environment") != arguments.environment:
-                raise RuntimeError(f"The record belongs to the environment {record.get('environment')}.")
-            delete(record, arguments.environment)
+            write_record(arguments.record, inventory(arguments.environment))
+        elif arguments.step == "released":
+            write_record(arguments.record, released_inventory(arguments.environment))
+        elif arguments.step == "delete":
+            delete(approved(arguments, FORMAT), arguments.environment)
             print("Deleted the approved resources.")
+        else:
+            dispose(approved(arguments, RELEASED_FORMAT), arguments.environment)
+            print("Deleted the approved volumes of earlier claims.")
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"{arguments.step} stopped: {error}", file=sys.stderr)
         return 1

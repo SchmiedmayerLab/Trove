@@ -2752,17 +2752,11 @@ The reset or restore holds automated sync, and a database can be missing or with
 2. Change the recovery policy to `{ mode = "disposable" }`, with `archive_generation` left out, in a separate policy-change plan as [Operator Access](#operator-access) describes. The plan verifier accepts this change only while the runtime is enabled and open, so it comes before the fence. Keep the infrastructure variable file at this policy from here on.
 3. In [Runtime Rebuild](#runtime-rebuild), run sub-steps 2 and 7 of step 1: note the certificate fingerprint, suspend the certificate publisher and close the store.
 4. Fence the runtime and apply the cluster teardown as step 1 of [Approved Environment Retirement](#approved-environment-retirement) describes: step 2 and step 3 of Runtime Rebuild up to the apply of the cluster teardown, without the deletions of step 3. `retire delete` deletes the Certificate and the Traefik Service by their recorded UIDs. The teardown removes Argo CD, so the held sync no longer matters.
-5. List the released volumes of earlier claims: retained volumes in `trove` whose claim reference does not name the current claim of that name. A restore leaves one for each database that it created again. They hold discarded data. After approval of the list, delete each listed volume by its name and UID, then its EBS volume by its handle once that is `available`:
+5. Remove the released volumes of earlier claims with the `released` and `dispose` steps of [`retire_aws_environment.py`](tools/retire_aws_environment.py), using the `retire` function of [Approved Environment Retirement](#approved-environment-retirement). A restore leaves one such volume for each database that it created again, and the retirement inventory refuses it. They hold discarded data. Both steps require dev, the applied disposable recovery policy and the access fence. `released` changes nothing. It records each volume in `trove` whose claim UID differs from the current claim of that name, and refuses one that is not `Released`, not retained, not an EBS volume of `ebs.csi.aws.com`, whose EBS volume another volume also names or was created for another claim, or that is attached. After approval of the record and its SHA-256, `dispose` checks the volumes again and deletes each volume by its recorded UID, then its EBS volume once no volume names it and AWS reports it `available`. After an interruption, run `dispose` again with the same record.
 
    ```bash
-   kubectl get persistentvolumes -o json | jq -r --slurpfile claims <(kubectl get persistentvolumeclaims -n trove -o json) '
-     ($claims[0].items | map({key: .metadata.name, value: .metadata.uid}) | from_entries) as $current
-     | .items[] | select(.spec.claimRef.namespace == "trove" and $current[.spec.claimRef.name] != .spec.claimRef.uid)
-     | "\(.metadata.name) \(.metadata.uid) \(.spec.persistentVolumeReclaimPolicy) \(.spec.csi.volumeHandle)"'
-   printf '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"%s"}}' "$VOLUME_UID" |
-     kubectl delete --raw "/api/v1/persistentvolumes/$VOLUME_NAME" --filename -
-   aws ec2 describe-volumes --region "$REGION" --volume-ids "$VOLUME_ID" --query 'Volumes[].State'
-   aws ec2 delete-volume --region "$REGION" --volume-id "$VOLUME_ID"
+   retire released --record "$OPERATOR_DIR/released-volumes.json"
+   retire dispose --record "$OPERATOR_DIR/released-volumes.json" --sha256 APPROVED_SHA256
    ```
 
 6. Record and delete the Certificate, the Traefik Service, the database Clusters, the workloads, the claims, the volumes and the artifacts with `retire inventory` and `retire delete` of [Approved Environment Retirement](#approved-environment-retirement), and remove the platform inference credentials with the removal script there. The inventory also records a claim that no volume is bound to, such as the pending claim of a replacement that never started. The backup bucket and its archives stay.
