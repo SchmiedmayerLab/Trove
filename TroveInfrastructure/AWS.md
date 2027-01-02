@@ -1426,10 +1426,15 @@ kubectl wait -n trove --for=condition=Ready cluster/trove-db-restore cluster/key
 To recover to an earlier time, add `recoveryTarget: {targetTime: "2026-12-01T10:00:00Z"}` to `bootstrap.recovery`.
 The server and Keycloak keep using `trove-db` and `keycloak-db`; the NetworkPolicies do not admit them to the restored clusters.
 The restored clusters' volumes are kept like all `trove-ebs` volumes.
-After the check, remove the two restore clusters and delete the volumes individually identified as belonging to those test clusters:
+After the check, note the volumes of the two restore clusters, remove the clusters, and delete each of their PersistentVolumes and, once it is `available`, its EBS volume:
 
 ```bash
+kubectl get persistentvolume -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle |
+  grep -E ' (trove|keycloak)-db-restore-'
 kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
+kubectl delete persistentvolume PV_NAME
+aws ec2 describe-volumes --region "$REGION" --volume-ids VOLUME_ID --query 'Volumes[].State' --output text
+aws ec2 delete-volume --region "$REGION" --volume-id VOLUME_ID
 ```
 
 ### Archive Generations
@@ -1843,7 +1848,7 @@ The [Deploy workflow](../.github/workflows/deploy.yml) deploys a published candi
 The workflow runs on a GitHub-hosted runner in the GitHub environment of the same name and never contacts the Kubernetes API.
 The [Release workflow](../.github/workflows/release.yml) runs it for `staging` or `production` with the candidate of a release tag.
 It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
-The variable applies to every environment. During a [Runtime Rebuild](#runtime-rebuild) an administrator sets it to `false`.
+The variable applies to every environment. During a [Runtime Rebuild](#runtime-rebuild) a repository administrator sets it to `false` when a push or a release can deploy to the environment.
 
 `staging` and `production` require reviewers and admit only release tags, which have no prefix:
 
@@ -2391,13 +2396,39 @@ Use these two checkouts. They are the same one when the rebuild does not change 
 
 Leave the descriptor and the running candidate as they are until step 5. The operator directory with both data directories serves both checkouts.
 
-Before the new version's candidate is published, an administrator holds the automatic deployments of all environments and waits for a running deployment to end. Candidates are still published.
+Steps 5 to 8 run the published candidate of the new version. The candidate that runs before the rebuild cannot serve there, because the site patches of the new version can name resources that its manifests lack. The rebuild applies the cluster configuration of the new version itself, so [Changed Cluster Configuration](#changed-cluster-configuration) does not apply.
+
+The rebuild commands do not check the daily backup window. Start the outage, sub-step 3 of step 1, after 04:30 UTC, so that the steps up to sub-step 5 of step 7 end before the next window starts at 02:45 UTC, or plan the outage to end before 02:45 UTC. The base backups at 03:00 and 03:15 UTC and the artifact copy at 04:00 UTC then run neither during `close`, the switch of the last WAL segment nor the restore. The backup alert at 06:00 UTC can send a message during the outage; it needs no action.
+
+When `aws/account` differs between the two versions, an account administrator updates the account stack from `aws/account` of the new version before step 1 and verifies it, as under [Account Setup](#account-setup). Options that are not given keep the values of the previous run:
+
+```bash
+bash setup-account.sh --account ACCOUNT --environment ENVIRONMENT --region REGION
+bash setup-account.sh --verify --account ACCOUNT --environment ENVIRONMENT --region REGION
+```
+
+Automatic deployments must not reach the environment during the rebuild. This needs a hold when a push or a release can start a deployment to the environment, which is the case when the Build and Test or Release workflow of `main` contains the Deploy job. A repository administrator then sets the repository variable before the new version's candidate is published and waits for a running deployment to end. Candidates are still published. Without such a workflow the variable stays as it is. In both cases nobody starts a manual Build and Test run with `deploy` for the environment until the rebuild has ended.
 
 ```bash
 gh variable set TROVE_DEPLOYMENT_ENABLED --body false
 ```
 
-Open the [operator shell](#operator-shell) in the first checkout and keep the shell for all steps, or set the variables again. `infra`, `output`, `kubectl`, `aws` and `recover` come from there. Add:
+Publish the candidate of the new version without deploying it, before step 1. `BRANCH` is a branch that contains `COMMIT`, the commit of the second checkout, and that the `image-publication` environment admits. After the approval of the publication, download the candidate of that run, save its `candidate.json` next to the descriptor under a new name, and keep the running one:
+
+```bash
+gh workflow run build-and-test.yml --repo SchmiedmayerLab/Trove --ref BRANCH \
+  -f revision=COMMIT -f publish=true -f deploy=false
+gh run list --repo SchmiedmayerLab/Trove --workflow build-and-test.yml --branch BRANCH \
+  --event workflow_dispatch --limit 1 --json databaseId,status,url
+DOWNLOAD="$(mktemp -d)"
+gh run download RUN --repo SchmiedmayerLab/Trove --name Trove-Published-Candidate --dir "$DOWNLOAD"
+install -m 600 "$DOWNLOAD/candidate.json" "$(dirname "$SITE")/candidate-COMMIT.json"
+shasum -a 256 "$(dirname "$SITE")/candidate-COMMIT.json"
+```
+
+Record the run ID and the SHA-256, and review the candidate and its manifests as under [Deploy Workflow](#deploy-workflow). Step 7 names this file in the descriptor.
+
+Open the [operator shell](#operator-shell) in the first checkout. `infra`, `output`, `kubectl`, `aws` and `recover` come from there. Add:
 
 ```bash
 cluster_mode() {
@@ -2406,6 +2437,7 @@ cluster_mode() {
     --infrastructure-data-dir "$OPERATOR_DIR/data-aws" "$@"
 }
 runtime_off() { infra --cluster-data-dir "$OPERATOR_DIR/data-aws-cluster" "$@"; }
+keep() { declare -p "$@" >> "$WORK/values.sh"; }
 
 WORK="$OPERATOR_DIR/rebuild-$(date +%Y%m%d)"
 install -d -m 700 "$WORK"
@@ -2415,11 +2447,17 @@ FORMER_GENERATION="$(output -raw certificate_publisher_generation)"
 CERTIFICATE_ARN="$(output -raw certificate_secret_arn)"
 CERTIFICATE_VERSION="$(aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
   --query "Versions[?contains(VersionStages, 'AWSCURRENT')].VersionId" --output text)"
+keep WORK AWS_VARS CLUSTER_VARS SOURCE_GENERATION FORMER_GENERATION CERTIFICATE_ARN CERTIFICATE_VERSION
 ```
 
-Record these values in the private environment record. `CERTIFICATE_VERSION` must be one identifier. The outputs of the runtime are absent after step 4. The receipt of a plan binds the two backends and the state evidence read from the peer, and the operator repeats those checks before apply.
+`keep` appends the values to `values.sh` in `WORK`, and the later steps keep the values they choose the same way. The outputs of the runtime are absent after step 4, so these values come only from here. A new shell, for example on another day, needs the operator shell of the checkout of its step, the functions of this section and of sub-steps 6 and 7 of step 1, then `WORK` set to the same directory and `. "$WORK/values.sh"`. `CERTIFICATE_VERSION` must be one identifier. The receipt of a plan binds the two backends and the state evidence read from the peer, and the operator repeats those checks before apply.
 
-`AWS_VARS` and `CLUSTER_VARS` are the variable files of the two roots. Setup keeps the file of each stage as `site.tfvars.json` in its record folder `STAGE-ID` below the operator directory, and a completed apply leaves `apply-completed` there. Set `AWS_RECORD` to the folder of the last applied `infrastructure` or `refresh` stage and `CLUSTER_RECORD` to that of the last applied `cluster` stage. After a [reset](#development-database-reset), use `reset-GENERATION/preflight-aws` for `AWS_RECORD`; it holds an earlier archive generation, which the command corrects. When `terraform/aws` was applied by hand since then, as in an earlier rebuild, copy the variable file of that apply to `site.tfvars.json` in a new folder and use this folder. Set `CANDIDATE` to the publication evidence of the running commit, which `CLUSTER_RECORD` does not name when a later commit was deployed automatically.
+`AWS_VARS` and `CLUSTER_VARS` are the variable files of the two roots. Setup keeps the file of each stage as `site.tfvars.json` in its record folder `STAGE-ID` below the operator directory, and a completed apply leaves `apply-completed` there. Set `AWS_RECORD` to the folder of the last applied `infrastructure` or `refresh` stage and `CLUSTER_RECORD` to that of the last applied `cluster` stage. After a [reset](#development-database-reset), use `reset-GENERATION/preflight-aws` for `AWS_RECORD`; it holds an earlier archive generation, which the command corrects. When `terraform/aws` was applied by hand since then, as in an earlier rebuild, write the variables of that apply as JSON, with the same names as in the setup file, to `site.tfvars.json` in a new folder and use this folder. The unchanged plan below decides: a folder is right when its file, after the generation correction, gives no change. Set `CANDIDATE` to the publication evidence of the running commit, which `CLUSTER_RECORD` does not name when a later commit was deployed automatically.
+
+```bash
+AWS_RECORD=RECORD_FOLDER CLUSTER_RECORD=RECORD_FOLDER CANDIDATE=CANDIDATE_FILE
+keep AWS_RECORD CLUSTER_RECORD CANDIDATE
+```
 
 ```bash
 jq --arg generation "$SOURCE_GENERATION" '.archive_generation = $generation' \
@@ -2436,19 +2474,48 @@ infra plan -var-file="$AWS_VARS" -out="$WORK/unchanged.tfplan"
 
 The last plan must show no change. A change means that the file or the checkout does not match the applied configuration.
 
+Run the [Restore Check](#restore-check) in this shell before step 1, unless one passed in the last seven days on the archives of `SOURCE_GENERATION`. Step 7 restores from the same archives. Remove the restore clusters and their volumes before step 1, because the cluster checks refuse additional databases.
+
 With the private API setting, open the [setup connection](#planning-and-applying) with the present descriptor before step 1 and keep it open to the end of step 3, because the setup command opens none while the runtime is fenced. When it ends during the fence, open the forward with `./aws-operator.sh bash -c "$(output -raw port_forward_command)"`.
 
 #### Rebuild Steps
 
 1. Close the site and make the archives and the certificate final.
 
-   1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop imports and verify a recovery point for both databases, their WAL, the retained artifacts and the required key versions, as under [Restore Check](#restore-check).
-   2. Verify the stored certificate and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names.
+   1. Check the site before the outage. These commands change nothing. The unchanged plan of the preparation has already checked the backends, their state and the persistent resources.
 
       ```bash
-      ./aws-operator.sh python3 -B ../../tools/verify_aws_certificate.py --environment "$TROVE_ENVIRONMENT" --stored-only \
-        --arn "$CERTIFICATE_ARN" --version "$CERTIFICATE_VERSION" --hostname "$TROVE_HOSTNAME" --trust-roots "${TRUST_ROOTS:?}"
+      aws sts get-caller-identity --query '[Account, Arn]' --output text
+      output -raw hostname
+      curl -sS "https://$TROVE_HOSTNAME/api/v0/revision"
+      kubectl get application -n argocd root-aws \
+        -o jsonpath='{.spec.source.targetRevision}{"\n"}{.spec.source.kustomize.commonAnnotations}{"\n"}'
+      jq '{sourceRevision, digests: (.images | map_values(.digest)), validatorIdentity}' "$CANDIDATE"
+      kubectl get cluster -n trove trove-db keycloak-db \
+        -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{end}'
+      kubectl get backups -n trove
+      kubectl get cronjob -n trove trove-artifact-backup -o jsonpath='{.status.lastSuccessfulTime}{"\n"}'
+      keyrings="s3://$(output -raw backup_bucket)/keyring-versions/"
+      aws s3 cp "$keyrings$(aws s3 ls "$keyrings" | tail -1 | awk '{print $4}')" - | jq .VersionIdsToStages
+      aws secretsmanager describe-secret --secret-id "$(output -raw source_identity_keyring_secret)" --query VersionIdsToStages
       ```
+
+      The identity names `ACCOUNT` and the role `trove-ENVIRONMENT-deployer`, and the output names `TROVE_HOSTNAME`. The revision endpoint and the root Application name the commit, the digests and the validator identity of `CANDIDATE`. Both databases show `True`, and each has a `completed` base backup from the last 26 hours. The artifact copy succeeded after its last scheduled time, 04:00 UTC. The newest keyring record has the same current version as the secret. Compare the month's costs with the budget, with the report under [Measured Costs](#measured-costs) without `--estimates`. Tell the users of the site when the outage starts; sub-step 3 ends uploads and imports with public access.
+   2. Verify the certificate as under [Certificate Verification](#certificate-verification) and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names, relative to the descriptor's directory unless it is absolute.
+
+      ```bash
+      TRUST_ROOTS="$(jq -er .certificate.trust_roots.path "$SITE")"
+      [[ "$TRUST_ROOTS" = /* ]] || TRUST_ROOTS="$(dirname "$SITE")/$TRUST_ROOTS"
+      ./kubectl-operator.sh "$KUBECONFIG" python3 -B ../../tools/verify_aws_certificate.py --environment "$TROVE_ENVIRONMENT" \
+        --arn "$CERTIFICATE_ARN" --version "$CERTIFICATE_VERSION" --hostname "$TROVE_HOSTNAME" --trust-roots "${TRUST_ROOTS:?}" \
+        --publisher-role-id "$(output -raw certificate_publisher_role_id)" | tee "$WORK/certificate.txt"
+      ./kubectl-operator.sh "$KUBECONFIG" bash ../../tools/platform-check/tls-check.sh "$TROVE_HOSTNAME" | tee "$WORK/tls-check.txt"
+      kubectl get certificaterequests -n trove | tee "$WORK/certificate-requests.txt"
+      CERTIFICATE_FINGERPRINT=PRINTED_LEAF_SHA256
+      keep TRUST_ROOTS CERTIFICATE_FINGERPRINT
+      ```
+
+      The first command compares the stored version with the registration, the publisher identity and the serving Secret with its annotations. `tls-check.sh` prints the fingerprint that each endpoint serves, which must equal the printed one, written with colons. The files in `WORK` keep the outputs and the count of CertificateRequests. A refusal or a difference stops the rebuild before sub-step 3.
 
    3. Stop the public consumers while the archive generation is still the earlier one. The site then has the [internal state](#archive-generations), which keeps Keycloak and the server configuration that `close` needs. This comes first, because `recover close` holds automated sync and a later cluster plan reaches no workload.
 
@@ -2473,6 +2540,7 @@ With the private API setting, open the [setup connection](#planning-and-applying
 
       ```bash
       ARCHIVE_GENERATION="$(uuidgen | tr A-F a-f)"
+      keep ARCHIVE_GENERATION
       for file in "$AWS_VARS" "$CLUSTER_VARS"; do
         jq --arg generation "$ARCHIVE_GENERATION" '.archive_generation = $generation' "$file" > "$file.new" && mv "$file.new" "$file"
       done
@@ -2485,11 +2553,12 @@ With the private API setting, open the [setup connection](#planning-and-applying
       infra apply "$WORK/generation.tfplan"
       ```
 
-   5. Record the accounts and stop the remaining writers. Add `--previous-records` with the records directory of the earlier generation when a database came from an earlier restore. On a runtime whose own recovery was refused, leave `--previous-records` out and confirm the printed token; its archives do not become the source.
+   5. Record the accounts and stop the remaining writers. Add `--previous-records` with the records directory of the earlier generation when a database came from an earlier restore. On a runtime whose own recovery was refused, leave `--previous-records` out and confirm the printed token; its archives do not become the source. When `SOURCE_GENERATION` came from a reset, no records of a restore belong to it, so leave the option out. `close` then prints a `--confirm TOKEN` when a database was created from an earlier archive, or its archive holds the history of a restore, for example a `keycloak-db` that the reset kept from an earlier rebuild. Review the listed databases and repeat the command with the token.
 
       ```bash
       CLOSE_RECORDS="$OPERATOR_DIR/records-$ARCHIVE_GENERATION-close"
       install -d -m 700 "$CLOSE_RECORDS"
+      keep CLOSE_RECORDS
       RECORDS="$CLOSE_RECORDS" recover close --cluster both
       ```
 
@@ -2531,8 +2600,16 @@ With the private API setting, open the [setup connection](#planning-and-applying
       install_store_policy
       ```
 
-      When the publisher stored another version since the preparation, read `CERTIFICATE_VERSION` again and repeat sub-step 2.
-   8. Retain required log evidence and recovery copies.
+      When the publisher stored another version since the preparation, read `CERTIFICATE_VERSION` again and repeat the first command of sub-step 2 with `--stored-only` in place of `--publisher-role-id` and with `./aws-operator.sh` in place of `./kubectl-operator.sh "$KUBECONFIG"`, because the store is closed now. `keep` the new version and fingerprint.
+   8. Keep what the removal deletes. The logs of the pods in `trove` and the list of Backups go to `WORK`. The archives, the backup bucket, `CLOSE_RECORDS` and the database volumes are the recovery copies and stay where they are.
+
+      ```bash
+      install -d -m 700 "$WORK/logs"
+      kubectl get backups -n trove -o json > "$WORK/backups.json"
+      for pod in $(kubectl get pods -n trove -o name); do
+        kubectl logs -n trove "$pod" --all-containers --timestamps > "$WORK/logs/${pod#pod/}.log"
+      done
+      ```
 
 2. Fence the runtime. This transition permits only the removal of the public DNS record and of the deployment function's access entry, and two bucket policy updates. It is refused while the state differs from AWS, for example because it lacks the readback of a new role's policy. An ordinary apply records the readback. Without one, first review and apply a `-refresh-only` plan with `runtime_access_fenced = false`.
 
@@ -2546,7 +2623,7 @@ With the private API setting, open the [setup connection](#planning-and-applying
    infra apply "$WORK/fence.tfplan"
    ```
 
-   Verify that the artifact and backup policies restrict writes to provisioning, that public DNS and the deployment function's cluster access are removed, and that `kubectl get nodes` still answers. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+   Verify that the artifact and backup policies restrict writes to provisioning, that public DNS and the deployment function's cluster access are removed, and that `kubectl get nodes` still answers. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Sub-steps 3 and 5 of step 1 have already stopped the public routes, the server, the artifact cleanup and Keycloak, and the sign-in reset of step 7 ends the earlier sessions.
 
 3. Record the database volumes and remove the Argo CD applications while the cluster API and its controllers work.
 
@@ -2583,12 +2660,13 @@ With the private API setting, open the [setup connection](#planning-and-applying
    runtime_off apply "$WORK/runtime-off.tfplan"
    ```
 
-   The operator requires the plan-time fence precondition to pass, both bucket policy readbacks to equal their fenced configuration, and the persistent resource inventory to remain unchanged. Both cluster teardown and runtime removal recheck the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. When the apply stops partway, remove what blocked it, then plan and apply this step again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
+   The operator requires the plan-time fence precondition to pass, both bucket policy readbacks to equal their fenced configuration, and the persistent resource inventory to remain unchanged. Both cluster teardown and runtime removal recheck the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. When the apply stops partway, remove what blocked it, then plan and apply this step again. AWS releases the network interfaces of the deployment function some minutes after the function, so the deletion of its security group can wait on them and outlast the one-hour session of the apply. After such a stop, wait until the interfaces are gone and plan and apply again. The repeated plan deletes exactly the runtime resources that are left. The operator checks the bucket policies again, and the deployment access entry while the cluster is left. It does not check the hostname again, because the first apply cleared the outputs with the hostname and its zone; that apply started only after the check had passed. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
 
    Then end the registration of the stored certificate, which still names the former cluster and publisher generation. `RECORD` is a new file.
 
    ```bash
    RECORD="$WORK/ended-registration.json"
+   keep RECORD
    end=(--end-registration --environment "$TROVE_ENVIRONMENT" --account "$ACCOUNT" --region "$REGION" --hostname "$TROVE_HOSTNAME"
         --arn "${CERTIFICATE_ARN:?}" --generation "${FORMER_GENERATION:?}" --version "${CERTIFICATE_VERSION:?}"
         --fingerprint "${CERTIFICATE_FINGERPRINT:?}" --trust-roots "${TRUST_ROOTS:?}" --record "$RECORD")
@@ -2603,9 +2681,11 @@ With the private API setting, open the [setup connection](#planning-and-applying
 
    The tool requires that the cluster and every publisher role of the environment are gone, that the store has the provisioning-only policy, and that the current version, its fingerprint and the registration match. The certificate must still be valid and the registration confirmed and `ready`. It writes the registration to `RECORD` and then removes `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and `BootstrapIntent`. It writes and deletes no certificate version. After an interruption, reconcile the [registration lock](#registration-lock) and repeat both commands with the same `RECORD`; the tool removes the tags that are left.
 
-5. Create the new runtime behind the fence. Go to `TroveInfrastructure/aws/account` of the second checkout, at the reviewed commit of the new version, and run the initialization of both roots from [Operator Shell](#operator-shell) there. Compare `AWS_VARS` with `terraform/aws/variables.tf` of that version. Choose a `PUBLISHER_GENERATION` that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. The new `archive_generation` of step 1 stays.
+5. Create the new runtime behind the fence. Go to `TroveInfrastructure/aws/account` of the second checkout, at the reviewed commit of the new version, and run the initialization of both roots from [Operator Shell](#operator-shell) there. Compare `AWS_VARS` with `terraform/aws/variables.tf` of that version. Choose a `PUBLISHER_GENERATION` that no earlier runtime of the environment used, so also not `FORMER_GENERATION`. It has 1 to 64 letters, digits, `_` and `-`, starts with a letter or digit and is not `disabled`, for example `dev-20270103` for the day of the rebuild. The new `archive_generation` of step 1 stays.
 
    ```bash
+   PUBLISHER_GENERATION=dev-YYYYMMDD
+   keep PUBLISHER_GENERATION
    jq --arg generation "${PUBLISHER_GENERATION:?}" '.certificate_publisher_generation = $generation' "$AWS_VARS" > "$AWS_VARS.new" &&
      mv "$AWS_VARS.new" "$AWS_VARS"
    infra plan -var-file="$AWS_VARS" -var=runtime_enabled=true -var=runtime_access_fenced=true -out="$WORK/runtime-on.tfplan"
@@ -2664,12 +2744,13 @@ With the private API setting, open the [setup connection](#planning-and-applying
       ```
 
       The file contains exactly these fields. `ended_registration` is the complete content of `RECORD`. It is required when a publisher wrote the current version, and accepted otherwise.
-   4. Plan and apply `cluster-closed`, `candidate-staging`, `certificate-registration`, `certificate-issuance` and `cluster` in this order. `cluster-closed` creates the databases from the end of their earlier archives. `certificate-registration` pauses the controllers itself. `cluster` leaves the site in the [internal state](#archive-generations), because the descriptor has no `activation_evidence`. Retained secrets need no `credentials` stage.
+   4. Plan and apply `cluster-closed`, `candidate-staging`, `certificate-registration`, `certificate-issuance` and `cluster` in this order. `cluster-closed` creates the databases from the end of their earlier archives. `certificate-registration` pauses the controllers itself. `cluster` leaves the site in the [internal state](#archive-generations), because the descriptor has no `activation_evidence`. Retained secrets need no `credentials` or `external-credentials` stage. Each cluster stage compares every configured external credential source with its secret, so the Keychain items that `external_credentials` in the descriptor names must be present.
    5. Finish the restore in the operator shell, with a new empty records directory. The new Keycloak already runs on restored data, so it is no source for a sign-in record, and the record of step 1 is copied. Without that record, pass `--without-sign-in-record` to `close`.
 
       ```bash
       RECORDS="$OPERATOR_DIR/records-$ARCHIVE_GENERATION"
       install -d -m 700 "$RECORDS"
+      keep RECORDS
       install -m 600 "$CLOSE_RECORDS/sign-in-record.json" "$RECORDS/"
       recover close --cluster both
       recover restore
@@ -2679,7 +2760,7 @@ With the private API setting, open the [setup connection](#planning-and-applying
       recover open
       ```
 
-      `close` adopts the restored databases and `restore` deletes nothing. When the source generation itself came from a restore, `close` also requires its records with `--previous-records`, or the printed `--confirm TOKEN` when they are lost. Here `open` waits for earlier access tokens and turns automated sync on, but starts no server.
+      `close` adopts the restored databases and `restore` deletes nothing. When the source generation itself came from a restore, `close` also requires its records with `--previous-records`, or the printed `--confirm TOKEN` when they are lost. When the source generation came from a reset, review a printed token as in sub-step 5 of step 1. Here `open` waits for earlier access tokens and turns automated sync on, but starts no server.
 
 8. Write the [activation record](#reviewed-authority-records) from the data authority record, get it approved and add `activation_evidence` with the printed SHA-256 to the descriptor.
 
@@ -2696,11 +2777,26 @@ With the private API setting, open the [setup connection](#planning-and-applying
    shasum -a 256 "$WORK/activation.json"
    ```
 
-   Then plan and apply the `cluster` stage again. Outside `dev`, this apply requires a terminal. It starts the server and opens public access. Verify the site as under [Deployment Verification](#deployment-verification). An administrator then turns automatic deployments on again:
+   Then plan and apply the `cluster` stage again. Outside `dev`, this apply requires a terminal. It starts the server and opens public access. Verify the site as under [Deployment Verification](#deployment-verification).
+
+   Write the [evidence record](#evidence-record) after the last setup command, with `--output "$WORK/aws-$TROVE_ENVIRONMENT.json"`, so that the dedicated checkout stays clean. An operator rebuild has no deployment run, so `--approvals` takes the approvals of the publication run of the preparation. Write one line in `index.tsv` for each section of [Deployment Verification](#deployment-verification), named `argo-cd`, `workload-identity`, `databases`, `network-policies` and `tls-routes`, and pass `argo-cd` as `--release-check`, because it compared the running commit and digests with the candidate. Commit the record to `TroveInfrastructure/evidence/aws-ENVIRONMENT.json` from another working copy through a pull request.
+
+   If the preparation held automatic deployments, a repository administrator turns them on again:
 
    ```bash
    gh variable set TROVE_DEPLOYMENT_ENABLED --body true
    ```
+
+9. Delete the former database volumes, which `volumes.txt` of step 3 lists, once the site has passed the verification of step 8. Get the deletion of each volume approved, check that it is `available`, and delete it by its identifier:
+
+   ```bash
+   aws ec2 describe-volumes --region "$REGION" --volume-ids VOLUME_ID --query 'Volumes[].[VolumeId, State, Size]' --output text
+   aws ec2 delete-volume --region "$REGION" --volume-id VOLUME_ID
+   ```
+
+#### Abandoning a Rebuild
+
+Before sub-step 3 of step 1 the site is unchanged, and the rebuild can be given up at any time. After sub-step 3 and before sub-step 4, the `cluster` stage of the setup command, run from `TroveInfrastructure` of the first checkout with the unchanged descriptor, opens the site again; review its plan as usual. From sub-step 4 on, complete the rebuild: correct the cause of a stop and repeat the step, as each step describes. If the preparation held automatic deployments, whoever gives up the rebuild tells a repository administrator, who sets `TROVE_DEPLOYMENT_ENABLED` back to `true` once the site is public again. The published candidate of the new version and the files in `WORK` stay.
 
 #### Descriptor of the New Runtime
 
