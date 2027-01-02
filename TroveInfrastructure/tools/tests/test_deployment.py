@@ -4,8 +4,11 @@
 
 """Check the rendered deployment contract, not just individual YAML fragments."""
 
+import contextlib
 import copy
+import datetime
 import hashlib
+import io
 import json
 from ipaddress import ip_network
 import os
@@ -16,12 +19,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import urllib.error
 import urllib.parse
 
 from lupa import lua51
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import archive_generation  # noqa: E402
 import bootstrap_aws_certificate  # noqa: E402
 import recover_aws_environment  # noqa: E402
 import run_aws_procedure  # noqa: E402
@@ -156,6 +162,8 @@ SITE_VALUES = {
     "keycloak_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup",
     "artifact_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-backup",
     "artifact_cleanup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup",
+    "backup_alert_role_arn": "arn:aws:iam::111122223333:role/trove-test-backup-alert",
+    "backup_alert_topic_arn": "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports",
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
@@ -586,7 +594,7 @@ class DeploymentContractTests(unittest.TestCase):
         # One egress rule for one Service, without an address, a port or a second destination.
         self.assertEqual(policy["spec"], {
             "tier": "default",
-            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik'",
+            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-backup-alert'",
             "types": ["Egress"],
             "egress": [{"action": "Allow", "destination": {"services": {"name": "kubernetes", "namespace": "default"}}}],
         })
@@ -1200,6 +1208,197 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
             self.assertEqual(records, [first, second, second])
 
+    def test_aws_backup_alert_reads_only_the_backup_state_and_only_publishes_to_the_report_topic(self):
+        infrastructure = self.rendered["infrastructure", "aws"]
+        cron = named(infrastructure, "CronJob", "trove-backup-alert")["spec"]
+        copy_job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
+        # Once a day, after the artifact copy has ended or reached its deadline.
+        self.assertEqual((cron["schedule"], cron["timeZone"], cron["concurrencyPolicy"]), ("0 6 * * *", "Etc/UTC", "Forbid"))
+        copy_end = int(copy_job["schedule"].split()[1]) + copy_job["jobTemplate"]["spec"]["activeDeadlineSeconds"] / 3600
+        self.assertLess(copy_end, int(cron["schedule"].split()[1]))
+        self.assertFalse(cron.get("suspend", False))
+        pod = cron["jobTemplate"]["spec"]["template"]
+        spec = pod["spec"]
+        self.assertEqual(pod["metadata"]["labels"], {"app": "trove-backup-alert"})
+        self.assertEqual((spec["serviceAccountName"], spec["automountServiceAccountToken"], spec["restartPolicy"]),
+                         ("trove-backup-alert", True, "Never"))
+        self.assertEqual(spec["securityContext"], COPY_POD_SECURITY)
+        check, = spec["containers"]
+        self.assertEqual(check["image"], copy_job["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"])
+        self.assertEqual(check["command"][:3], ["/usr/bin/python3", "-I", "-c"])
+        self.assertEqual((check["securityContext"], check["resources"]), (COPY_SECURITY, COPY_RESOURCES))
+        self.assertTrue(all(set(entry) == {"name", "value"} for entry in check["env"]))
+        account = named(infrastructure, "ServiceAccount", "trove-backup-alert")
+        self.assertIs(account["automountServiceAccountToken"], False)
+        # Lists the Backups, Clusters and Jobs of trove, nothing else.
+        role = named(infrastructure, "Role", "trove-backup-alert")
+        self.assertEqual(role["metadata"]["namespace"], "trove")
+        self.assertEqual(role["rules"], [
+            {"apiGroups": ["postgresql.cnpg.io"], "resources": ["backups", "clusters"], "verbs": ["list"]},
+            {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["list"]}])
+        binding = named(infrastructure, "RoleBinding", "trove-backup-alert")
+        self.assertEqual((binding["roleRef"], binding["subjects"]), (
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "trove-backup-alert"},
+            [{"kind": "ServiceAccount", "name": "trove-backup-alert", "namespace": "trove"}]))
+        self.assertFalse([item for item in infrastructure if item["kind"] in ("ClusterRoleBinding", "RoleBinding") and
+                          any(subject.get("name") == "trove-backup-alert" for subject in item.get("subjects", [])) and
+                          item["metadata"]["name"] != "trove-backup-alert"])
+        # STS through its interface endpoint, like the artifact copy, and SNS through the NAT gateway on 443 only. The
+        # Kubernetes API through the Calico policy of the database pods.
+        policy = named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]
+        storage = named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]
+        self.assertEqual((policy["podSelector"], policy["policyTypes"]), ({"matchLabels": pod["metadata"]["labels"]}, ["Egress"]))
+        self.assertEqual(policy["egress"], [storage["egress"][0], {
+            "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
+                "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}],
+            "ports": [{"protocol": "TCP", "port": 443}]}])
+        self.assertIn("app == 'trove-backup-alert'", named(infrastructure, "NetworkPolicy", "allow-kubernetes-api-egress")["spec"]["selector"])
+        self.assertNotIn("troveplatform.org/backup", pod["metadata"]["labels"])
+        # Its role may only publish, to the one topic that the account stack creates and whose subscriber is the alert address.
+        identities = (ROOT / "terraform/aws/identities.tf").read_text()
+        self.assertIn('service_account = "trove:trove-backup-alert"', identities)
+        policy = re.search(r"(?ms)^    backup-alert = jsonencode\(\{\n(.*?)^    \}\)$", identities)[1]
+        self.assertEqual(re.findall(r"(Effect|Action|Resource) += (.*)", policy), [
+            ("Effect", '"Allow"'), ("Action", '"sns:Publish"'), ("Resource", "local.backup_alert_topic_arn")])
+        self.assertIn('backup_alert_topic_arn = "arn:aws:sns:${var.region}:${local.account_id}:${local.name}-spend-reports"', identities)
+        self.assertIn("TopicName: !Sub trove-${Environment}-spend-reports", (ROOT / "aws/account/account-setup.yaml").read_text())
+
+    def backup_alert(self):
+        """The backup alert's script with stand-ins for the Kubernetes reads and the AWS CLI."""
+        container, = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-backup-alert")["spec"]["jobTemplate"][
+            "spec"]["template"]["spec"]["containers"]
+        script = {"__name__": "backup_alert"}
+        exec(compile(container["command"][3], "backup-alert", "exec"), script)
+        return script
+
+    def test_aws_backup_alert_sends_one_message_when_a_backup_failed_or_is_stale(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def stamp(hours):
+            return (now - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def backup(name, cluster, created, phase, stopped=None):
+            return {"metadata": {"name": name, "creationTimestamp": stamp(created)},
+                    "spec": {"cluster": {"name": cluster}, "method": "plugin",
+                             "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"}},
+                    "status": {"phase": phase, **({"stoppedAt": stamp(stopped)} if stopped is not None else {})}}
+
+        def job(name, created, condition):
+            return {"metadata": {"name": name, "creationTimestamp": stamp(created),
+                                 "ownerReferences": [{"kind": "CronJob", "name": "trove-artifact-backup"}]},
+                    "status": {"conditions": [{"type": condition, "status": "True"}]}}
+
+        def healthy():
+            return {"clusters": [{"metadata": {"name": name, "creationTimestamp": stamp(100)}} for name in ("trove-db", "keycloak-db")],
+                    "backups": [backup("trove-db-1", "trove-db", 3, "completed", 2.9), backup("keycloak-db-1", "keycloak-db", 2.8, "completed", 2.7)],
+                    "jobs": [job("trove-artifact-backup-1", 26, "Failed"), job("trove-artifact-backup-2", 2, "Complete")]}
+
+        def run(state, publish_fails=False):
+            script, calls = self.backup_alert(), []
+
+            def items(path):
+                if isinstance(state, Exception):
+                    raise state
+                return state[path.rsplit("/", 1)[1]]
+
+            def publish(arguments, check=False):
+                # Like subprocess.run: a failed command raises only with check.
+                calls.append(arguments)
+                if publish_fails and check:
+                    raise subprocess.CalledProcessError(255, arguments)
+
+            script["items"] = items
+            script["subprocess"] = type("Stand-in", (), {"run": staticmethod(publish)})
+            with unittest.mock.patch.dict(os.environ, {"TOPIC_ARN": "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                script["main"]()
+            return calls
+
+        self.assertEqual(run(healthy()), [])
+        # A completed backup from the last 26 hours is enough while a newer one runs, and so is a backup that still runs.
+        state = healthy()
+        state["backups"].append(backup("trove-db-2", "trove-db", 1, "running"))
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 1, "running")
+        self.assertEqual(run(state), [])
+        cases = []
+        state = healthy()
+        state["backups"].append(backup("trove-db-2", "trove-db", 1, "failed"))
+        cases.append((state, ["The newest base backup of the database trove-db, trove-db-2, failed."]))
+        state = healthy()
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 30, "completed", 29)
+        cases.append((state, ["The database keycloak-db has no base backup that ended in the last 26 hours."]))
+        state = healthy()
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 27, "running")
+        cases.append((state, ["The database keycloak-db has no base backup that ended in the last 26 hours."]))
+        state = healthy()
+        state["jobs"].append(job("trove-artifact-backup-3", 1, "Failed"))
+        cases.append((state, ["The newest artifact copy, trove-artifact-backup-3, failed."]))
+        state = healthy()
+        del state["clusters"][0]
+        cases.append((state, ["The database trove-db does not exist."]))
+        state = healthy()
+        state["backups"] = [backup("keycloak-db-1", "keycloak-db", 2.8, "walArchivingFailing")]
+        state["jobs"].append(job("trove-artifact-backup-3", 1, "Failed"))
+        cases.append((state, ["The database trove-db has no base backup that ended in the last 26 hours.",
+                              "The newest base backup of the database keycloak-db, keycloak-db-1, failed.",
+                              "The newest artifact copy, trove-artifact-backup-3, failed."]))
+        cases.append((urllib.error.URLError("refused"), ["The backup check could not read the backup state: <urlopen error refused>"]))
+        for state, problems in cases:
+            with self.subTest(problems=problems):
+                call, = run(state)
+                self.assertEqual(call, [
+                    "aws", "sns", "publish", "--region", "eu-central-1",
+                    "--topic-arn", "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports",
+                    "--subject", "Backup check failed in trove-test",
+                    "--message", "\n".join(problems + ["", "AWS.md, Backups, describes how to inspect the backups and repeat one."]),
+                    "--query", "MessageId", "--output", "text"])
+        # A message that cannot be sent fails the job, which tries again.
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(cases[0][0], publish_fails=True)
+
+    def test_aws_backup_alert_judges_base_backups_like_the_runtime_observer(self):
+        """Without archive generation labels, the alert and archive_generation.backup_state accept the same backups."""
+        now = datetime.datetime(2026, 6, 1, 6, tzinfo=datetime.timezone.utc)
+        script = self.backup_alert()
+        cluster = {"metadata": {"name": "trove-db", "creationTimestamp": "2026-05-01T00:00:00Z"}}
+
+        def backup(name, created, phase, stopped=None, **spec):
+            return {"metadata": {"name": name, "creationTimestamp": created},
+                    "spec": {"cluster": {"name": "trove-db"}, "method": "plugin",
+                             "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"}, **spec},
+                    "status": {"phase": phase, **({"stoppedAt": stopped} if stopped else {})}}
+
+        cases = {
+            "none": [],
+            "current": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z")],
+            "stale": [backup("a", "2026-05-31T03:00:00Z", "completed", "2026-05-31T03:05:00Z")],
+            "just within 26 hours": [backup("a", "2026-05-31T04:00:00Z", "completed", "2026-05-31T04:00:00Z")],
+            "newest failed": [backup("a", "2026-05-31T03:00:00Z", "completed", "2026-05-31T03:05:00Z"),
+                              backup("b", "2026-06-01T03:00:00Z", "failed")],
+            "unknown phase": [backup("b", "2026-06-01T03:00:00Z", "walArchivingFailing")],
+            "failed among the newest": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z"),
+                                        backup("b", "2026-06-01T03:00:00Z", "failed")],
+            "older failure": [backup("a", "2026-05-31T03:00:00Z", "failed"),
+                              backup("b", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z")],
+            "running": [backup("a", "2026-06-01T03:00:00Z", "running")],
+            "running too long": [backup("a", "2026-05-31T03:00:00Z", "running")],
+            "running after a recent one": [backup("a", "2026-05-31T05:00:00Z", "completed", "2026-05-31T05:05:00Z"),
+                                           backup("b", "2026-06-01T03:00:00Z", "started")],
+            "other method": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z", method="volumeSnapshot")],
+            "earlier cluster": [backup("a", "2026-04-30T03:00:00Z", "completed", "2026-04-30T03:05:00Z")],
+        }
+        for name, backups in cases.items():
+            with self.subTest(case=name):
+                try:
+                    archive_generation.backup_state(cluster, backups, None, now)
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                self.assertEqual(script["database_problem"]("trove-db", [cluster], backups, now) is None, accepted)
+        self.assertEqual(script["LIMIT"], archive_generation.BACKUP_AGE_LIMIT)
+        self.assertEqual(script["UNFINISHED"], archive_generation.UNFINISHED_BACKUP_PHASES)
+        self.assertEqual(script["PLUGIN"], {"name": archive_generation.PLUGIN})
+
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -1778,6 +1977,14 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"] != "HOME"},
                          {"ARTIFACT_BUCKET": SITE_VALUES["artifact_bucket"], "BACKUP_BUCKET": SITE_VALUES["backup_bucket"],
                           "KEYRING_SECRET": SITE_VALUES["keyring_secret"]})
+        # The backup alert publishes with its own role to the report topic, and reaches STS through its endpoint.
+        self.assertEqual(named(infrastructure, "ServiceAccount", "trove-backup-alert")["metadata"]["annotations"][
+            "eks.amazonaws.com/role-arn"], SITE_VALUES["backup_alert_role_arn"])
+        check, = named(infrastructure, "CronJob", "trove-backup-alert")["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"]
+        self.assertEqual({entry["name"]: entry["value"] for entry in check["env"] if entry["name"] != "HOME"},
+                         {"TOPIC_ARN": SITE_VALUES["backup_alert_topic_arn"]})
+        self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]["egress"][0]["to"],
+                         json.loads(SITE_VALUES["storage_endpoint_peers"]))
         annotations = values["service"]["annotations"]
         self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
                          SITE_VALUES["load_balancer_subnets"])
@@ -1793,6 +2000,8 @@ class DeploymentContractTests(unittest.TestCase):
             ("ServiceAccount", "trove-artifact-backup"), ("CronJob", "trove-artifact-backup"),
             ("NetworkPolicy", "allow-backup-to-aws-storage"),
             ("NetworkPolicy", "allow-artifact-backup-to-secrets-manager"),
+            ("ServiceAccount", "trove-backup-alert"), ("Role", "trove-backup-alert"), ("RoleBinding", "trove-backup-alert"),
+            ("CronJob", "trove-backup-alert"), ("NetworkPolicy", "allow-backup-alert-egress"),
         }
         configured = {**IDENTITY_PROVIDER_SITE_VALUES,
                       "infrastructure_components": json.dumps(["../components/identity-provider", "../components/staging-certificate"])}

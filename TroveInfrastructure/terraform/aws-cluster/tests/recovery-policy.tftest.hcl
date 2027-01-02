@@ -41,6 +41,8 @@ override_data {
       keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-dev-keycloak-db-backup"
       artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-dev-artifact-backup"
       artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-dev-artifact-cleanup"
+      backup_alert_role_arn             = "arn:aws:iam::111122223333:role/trove-dev-backup-alert"
+      backup_alert_topic_arn            = "arn:aws:sns:eu-central-1:111122223333:trove-dev-spend-reports"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]

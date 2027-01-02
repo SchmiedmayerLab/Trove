@@ -347,6 +347,8 @@ WORKLOAD_WRITES = {
     "trove-db-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
     "keycloak-db-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
     "artifact-backup": {"aws_s3_bucket.backups": ("kept", "s3:PutObject")},
+    # A message to the report topic of the account stack.
+    "backup-alert": {"local.backup_alert_topic_arn": ("kept", "sns:Publish")},
     # Belong to the account, the cluster and the site, which remain.
     "vpc-cni": {"AmazonEKS_CNI_Policy": ("kept", "managed")},
     "load-balancer-controller": {

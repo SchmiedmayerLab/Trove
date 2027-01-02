@@ -638,6 +638,20 @@ run "development" {
 
   assert {
     condition = (
+      local.workloads["backup-alert"].service_account == "trove:trove-backup-alert" &&
+      local.workloads["backup-alert"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["backup-alert"].policy).Statement == [
+        { Effect = "Allow", Action = "sns:Publish", Resource = "arn:aws:sns:us-west-2:111122223333:trove-dev-spend-reports" },
+      ] &&
+      aws_iam_role.workload["backup-alert"].name == "trove-dev-backup-alert" &&
+      aws_iam_role.workload["backup-alert"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary &&
+      output.backup_alert_topic_arn == "arn:aws:sns:us-west-2:111122223333:trove-dev-spend-reports"
+    )
+    error_message = "The backup alert role trusts its CronJob's service account and may only publish to the report topic of the account stack."
+  }
+
+  assert {
+    condition = (
       local.workloads["trove-db-side-restore"].service_account == "trove:trove-db-side" &&
       local.workloads["trove-db-side-restore"].managed == [] &&
       jsondecode(aws_iam_role_policy.workload["trove-db-side-restore"].policy).Statement == [
@@ -800,6 +814,7 @@ run "development" {
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
       output.artifact_cleanup_role_arn != null,
+      output.backup_alert_role_arn != null,
       output.source_identity_keyring_secret == "source-identity-keyring",
       output.account_id == "111122223333",
       output.database_operator_role_arn != null,
@@ -1379,6 +1394,7 @@ run "runtime_off_retains_environment" {
           output.hosted_zone_id, output.cert_manager_role_arn, output.deployment_group, output.session_manager_instance_id,
           output.port_forward_command, output.trove_db_backup_role_arn, output.keycloak_db_backup_role_arn,
           output.artifact_backup_role_arn, output.artifact_cleanup_role_arn, output.database_operator_role_arn,
+          output.backup_alert_role_arn,
         ] : value == null
       ]) &&
       output.artifact_bucket == "trove-dev-artifacts-example" && output.backup_bucket == "trove-dev-backups-example" &&

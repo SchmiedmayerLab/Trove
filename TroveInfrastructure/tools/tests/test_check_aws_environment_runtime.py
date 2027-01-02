@@ -924,6 +924,34 @@ class RuntimeTests(unittest.TestCase):
                          self.assertRaisesRegex(setup.Settling, "Unexpected (consumer Pod|Job) remains"):
                         self.observe(stage, phase)
 
+    def test_a_closed_site_keeps_the_backup_alert_and_its_jobs(self):
+        self.retained_site(False)
+        template = {"serviceAccountName": "trove-backup-alert", "containers": [
+            {"name": "check", "image": "public.ecr.aws/aws-cli/aws-cli@sha256:" + "d" * 64, "command": ["/usr/bin/python3"]}]}
+        schedule = "00000000-0000-0000-0002-000000000001"
+        cron = item("trove-backup-alert", spec={"jobTemplate": {"spec": {"template": {"spec": deepcopy(template)}}}})
+        cron["metadata"]["uid"] = schedule
+        job = item("trove-backup-alert-1", spec={"template": {"spec": deepcopy(template)}}, status={"active": 1})
+        job["metadata"].update(uid=JOB_UID, ownerReferences=[
+            {"controller": True, "kind": "CronJob", "name": "trove-backup-alert", "uid": schedule}])
+        pod = item("trove-backup-alert-1-x7k2p", spec=deepcopy(template), status={"phase": "Running"})
+        pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "Job", "name": "trove-backup-alert-1", "uid": JOB_UID}]
+        self.objects["cronjobs"].append(cron)
+        self.objects.setdefault("jobs", []).append(job)
+        self.objects.setdefault("pods", []).append(pod)
+        self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["consumer_gate"], "closed")
+        for values, change, refusal, message in (
+                (cron["spec"]["jobTemplate"]["spec"]["template"]["spec"], {"serviceAccountName": "trove-artifact-backup"},
+                 setup.Stop, "Unexpected backup identity"),
+                (cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0],
+                 {"image": "ghcr.io/schmiedmayerlab/trove-server@sha256:" + "e" * 64}, setup.Stop, "Consumer or publisher remains"),
+                (job["spec"]["template"]["spec"], {"serviceAccountName": "other"}, setup.Settling, "Unexpected Job remains"),
+                (job["metadata"]["ownerReferences"][0], {"uid": POD_UID}, setup.Settling, "Unexpected Job remains"),
+                (pod["spec"], {"serviceAccountName": "trove-artifact-backup"}, setup.Settling, "Unexpected consumer Pod remains"),
+                (pod["metadata"], {"ownerReferences": []}, setup.Settling, "Unexpected consumer Pod remains")):
+            with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(refusal, message):
+                self.observe("candidate-staging", "verify")
+
     def retained_site(self, issuing):
         """The closed site of an active certificate."""
         self.operator.verify_certificate = Mock()

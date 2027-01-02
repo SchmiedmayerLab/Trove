@@ -905,8 +905,9 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
     settled(not names, f"Consumer controller or route remains: {names}.")
     for name, service in services.items():
         settled(database_service(name, service), f"Consumer Service remains: {name}.")
-    backup = "trove-artifact-backup"
-    settled(crons.keys() <= {backup, PUBLISHER}, "Unexpected scheduled consumer.")
+    # The artifact copy and the backup alert, each with the service account of its name.
+    backups = ("trove-artifact-backup", "trove-backup-alert")
+    settled(crons.keys() <= {*backups, PUBLISHER}, "Unexpected scheduled consumer.")
 
     def check_infrastructure(spec):
         require(not any(volume.get("secret", {}).get("secretName") in (SERVING, ISSUED)
@@ -916,10 +917,11 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
                         for field in ("containers", "initContainers", "ephemeralContainers") for c in spec.get(field, [])),
                 "Consumer or publisher remains in an infrastructure workload.")
 
-    if backup in crons:
-        backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
-        require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
-        check_infrastructure(backup_pod)
+    for backup in backups:
+        if backup in crons:
+            backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+            require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
+            check_infrastructure(backup_pod)
     # A retained Job has a final condition without an active or terminating Pod, and each of its Pods has finished.
     for name, job in list(jobs.items()):
         meta, status = job["metadata"], job.get("status", {})
@@ -928,15 +930,19 @@ def consumers(e, get, routes, jobs, pods, crons, gate):
             jobs = {key: other for key, other in jobs.items() if key != name}
             pods = {key: pod for key, pod in pods.items() if not (
                 owner(pod, "Job", name, meta["uid"]) and pod["status"]["phase"] in ("Succeeded", "Failed"))}
-    # Closed infrastructure retains the two CloudNativePG clusters and artifact backup. Everything else can still finish or
-    # disappear after an apply, such as the last run of the publisher or the Job that initializes a new database.
+    # Closed infrastructure retains the two CloudNativePG clusters, the artifact backup and the backup alert. Everything else
+    # can still finish or disappear after an apply, such as the last run of the publisher or the Job that initializes a new
+    # database.
     for name, job in jobs.items():
-        settled(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
-                job["spec"]["template"]["spec"]["serviceAccountName"] == backup, f"Unexpected Job remains: {name}.")
+        settled(any(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
+                    job["spec"]["template"]["spec"]["serviceAccountName"] == backup for backup in backups),
+                f"Unexpected Job remains: {name}.")
         check_infrastructure(job["spec"]["template"]["spec"])
     for name, pod in pods.items():
         account = pod["spec"].get("serviceAccountName")
-        settled((account == backup and any(owner(pod, "Job", key, job["metadata"]["uid"]) for key, job in jobs.items()))
+        settled((account in backups and any(owner(pod, "Job", key, job["metadata"]["uid"]) and
+                                            job["spec"]["template"]["spec"]["serviceAccountName"] == account
+                                            for key, job in jobs.items()))
                 or (account in ("trove-db", "keycloak-db") and pod["metadata"]["labels"]["cnpg.io/cluster"] == account
                     and any(ref["kind"] == "Cluster" and ref["name"] == account and ref.get("controller") is True
                             for ref in pod["metadata"].get("ownerReferences", []))), f"Unexpected consumer Pod remains: {name}.")
