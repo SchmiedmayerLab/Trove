@@ -52,6 +52,7 @@ coverage.lcov
 /TroveAPI/*.xcodeproj
 /TroveServer/*.xcodeproj
 /TroveiOS/build/
+/TroveiOS/fastlane/report.xml
 
 # Web
 /TroveWeb/node_modules/

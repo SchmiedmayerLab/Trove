@@ -5,7 +5,7 @@
 <plist version="1.0">
 <dict>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
-    <array><string>org.trove.sensorkit.collection</string></array>
+    <array><string>edu.stanford.trove.sensorkit.collection</string></array>
     <key>UIBackgroundModes</key>
     <array><string>processing</string></array>
     <key>TroveSensorKitEnabled</key>
@@ -32,12 +32,19 @@
         <key>SRSensorUsagePhoneUsage</key>
         <dict><key>Description</key><string>Your studies use call counts and durations to study communication patterns.</string></dict>
     </dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>TroveHostname</key>
+	<string>$(TROVE_HOSTNAME)</string>
 	<key>TroveProviderRedirectURI</key>
 	<string>$(TROVE_PROVIDER_REDIRECT_URI)</string>
 	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
 	<string>Trove reads the clinical records you authorize to share with your enrolled research studies.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes.</string>
+	<!-- Required because the HealthKit module contains the write API. The app never requests write access. -->
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Trove does not save data to the Health app.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

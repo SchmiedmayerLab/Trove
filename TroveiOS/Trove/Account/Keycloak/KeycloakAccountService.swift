@@ -36,7 +36,7 @@ import UIKit
 @MainActor
 public final class KeycloakAccountService: AccountService {
     private static let supportedKeys = AccountKeyCollection { \.accountId; \.userId; \.keycloakAccountConsole }
-    private static let keychainTag = CredentialsTag.genericPassword(forService: "org.troveplatform.app.keycloak.authState")
+    private static let keychainTag = CredentialsTag.genericPassword(forService: "edu.stanford.trove.keycloak.authState")
     private static let keychainUsername = "authState"
 
     @Dependency(Account.self) private var account

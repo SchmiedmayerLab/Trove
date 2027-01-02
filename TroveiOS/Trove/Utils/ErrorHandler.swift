@@ -15,7 +15,7 @@ import SwiftUI
 final class ErrorHandler {
     static let shared = ErrorHandler()
 
-    private let logger = Logger(subsystem: "org.troveplatform.app", category: "ErrorHandler")
+    private let logger = Logger(subsystem: "edu.stanford.trove", category: "ErrorHandler")
     var currentError: ErrorPresentation?
 
     func handle(_ error: any Error) {

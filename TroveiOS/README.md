@@ -65,7 +65,7 @@ must configure all of the following together:
   the native HealthKit and SensorKit entitlements as well as the provider callback domain.
 - Host the `apple-app-site-association` file on that domain with a `webcredentials`
   association for the signed application's team and bundle identifier
-  (`org.troveplatform.app` by default). The app and association file must use the
+  (`edu.stanford.trove` by default). The app and association file must use the
   same signing identity and domain.
 
 Keep the callback path free of analytics, referrer forwarding and query-string
@@ -114,6 +114,50 @@ Apple documents the managed entitlement and usage descriptions in
 [Configuring your project for sensor reading](https://developer.apple.com/documentation/sensorkit/configuring-your-project-for-sensor-reading).
 Simulator tests do not establish managed signing, physical-device authorization,
 background scheduling, retention availability or successful research deployment.
+
+## Release build configuration
+
+Debug builds connect to the local stack. Release builds connect to the host in the
+`TROVE_HOSTNAME` build setting, over HTTPS with the API under `/api/v0` and the
+participant realm under `/auth/realms/trove`. The hostname is a lowercase DNS name
+whose last label has letters only. A deployment sets its own hostname when it builds
+the app; `TroveInfo.plist` carries the value into the signed app.
+
+## Distribution builds
+
+The [Fastfile](fastlane/Fastfile) archives and signs the app, uploads it to TestFlight,
+captures the App Store screenshots and uploads the listing.
+[iOS Distribution](../docs/Engineering-and-Verification.md#ios-distribution) describes the
+release procedure.
+
+Distributed builds sign with `Trove.entitlements` without the SensorKit entitlement,
+and SensorKit is disabled. They do not use `TroveProvider.entitlements`, so connecting a
+new wearable service is unavailable in them.
+
+Install fastlane, xcbeautify and the selected Xcode with its simulators. From `TroveiOS`:
+
+```sh
+fastlane dry_run build_number:1
+fastlane archive build_number:1 hostname:study.example.org
+```
+
+`dry_run` checks an unsigned Release archive. `archive` needs the distribution
+certificate and the App Store profile of `edu.stanford.trove` on the Mac.
+
+### App Store screenshots
+
+```sh
+fastlane screenshots
+```
+
+The lane captures the study list, a study, its consent and Health Data on an iPhone 18
+Pro Max, an iPad Pro 13-inch (M5) and both displays of an iPhone Duo. It creates its own
+simulators, builds the server unless `TROVE_UI_TEST_SERVER_BINARY` names one, and starts a
+stack with synthetic data on ports 8080, 8180 and 9000. [RocketSim](https://www.rocketsim.app) poses the iPhone Duo and has to be
+running with its command-line tool installed. Keycloak needs `openjdk@21`.
+
+The lane replaces the images in `fastlane/screenshots`. Review every image before
+committing it. The repository checks require the complete set in the exact sizes.
 
 ## HealthKit collection after an enrollment ends
 

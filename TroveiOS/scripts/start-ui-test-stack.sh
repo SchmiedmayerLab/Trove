@@ -13,7 +13,9 @@ set -euo pipefail
 : "${KEYCLOAK_HOME:?KEYCLOAK_HOME is required}"
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 
+runtime_directory="$RUNNER_TEMP/trove-ui-test-stack"
 server_command=(swift run --force-resolved-versions TroveServer)
+server_directory=TroveServer
 if [ -n "${TROVE_UI_TEST_SERVER_BINARY:-}" ]; then
     if [[ "$TROVE_UI_TEST_SERVER_BINARY" != /* ]] || [ ! -f "$TROVE_UI_TEST_SERVER_BINARY" ] || [ ! -x "$TROVE_UI_TEST_SERVER_BINARY" ]; then
         echo "TROVE_UI_TEST_SERVER_BINARY must be an absolute path to an executable server binary." >&2
@@ -29,9 +31,12 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 python3 TroveiOS/scripts/check-ui-test-ports.py
 
-runtime_directory="$RUNNER_TEMP/trove-ui-test-stack"
 server_client_secret="${TROVE_UI_TEST_SERVER_CLIENT_SECRET:-dev-server-secret}"
 mkdir -p "$runtime_directory" "$KEYCLOAK_HOME/data/import"
+if [ -n "${TROVE_UI_TEST_SERVER_BINARY:-}" ]; then
+    # A new empty directory, so the server loads no .env file that a developer keeps in TroveServer.
+    server_directory="$(mktemp -d "$runtime_directory/server.XXXXXX")"
+fi
 jq --arg server_client_secret "$server_client_secret" '
     [
         .clients[]
@@ -67,6 +72,7 @@ KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
         --http-host=127.0.0.1 \
         --http-management-host=127.0.0.1 \
         --http-port=8180 \
+        --db=dev-file \
         --hostname=http://localhost:8180 \
         --import-realm \
         > "$keycloak_log" 2>&1 &
@@ -128,7 +134,7 @@ server_log="$runtime_directory/server.log"
 # real manifest, but do not configure a worker or claim FHIR-validation coverage.
 validator_identity="sha256:$(shasum --algorithm 256 TroveInfrastructure/validator/manifest.json | awk '{print $1}')"
 (
-    cd TroveServer
+    cd "$server_directory"
     exec env -u FHIR_VALIDATOR_URL \
         APP_ENVIRONMENT=development \
         TROVE_UI_TEST_MODE=true \

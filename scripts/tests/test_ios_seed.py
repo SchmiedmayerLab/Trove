@@ -24,7 +24,7 @@ CANDIDATE = "33333333-3333-4333-8333-333333333333"
 
 
 class IOSSeedTests(unittest.TestCase):
-    def run_seed(self, patch_status=200, receipt_revision=UPDATED):
+    def run_seed(self, patch_status=200, receipt_revision=UPDATED, environment=None, existing_title="Trove UI Test Study"):
         calls = []
         routes = [
             ("POST", "/realms/trove/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
@@ -33,7 +33,7 @@ class IOSSeedTests(unittest.TestCase):
             ("POST", "/participant/profile", 201, {}),
             ("GET", "/participant/enrollments", 200, []),
             ("GET", "/groups", 200, [{"id": "group"}]),
-            ("GET", "/groups/group/studies", 200, [{"id": "old", "title": "Trove UI Test Study"}]),
+            ("GET", "/groups/group/studies", 200, [{"id": "other", "title": "Other Study"}, {"id": "old", "title": existing_title}]),
             ("GET", "/studies/old", 200, {"draftRevision": CREATED}),
             ("DELETE", "/studies/old", 204, None),
             ("POST", "/groups/group/studies", 201, {"id": "new", "draftRevision": CREATED}),
@@ -72,7 +72,7 @@ class IOSSeedTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", str(ROOT / "TroveiOS/scripts/seed-ui-test.sh")],
                 env={**os.environ, "KEYCLOAK_URL": endpoint, "SERVER_URL": endpoint,
-                     "KEYCLOAK_DEV_PASSWORD": "synthetic", "GITHUB_OUTPUT": ""},
+                     "KEYCLOAK_DEV_PASSWORD": "synthetic", "GITHUB_OUTPUT": "", **(environment or {})},
                 capture_output=True, timeout=15, check=False,
             )
         finally:
@@ -91,6 +91,17 @@ class IOSSeedTests(unittest.TestCase):
         patch = json.loads(calls[10][3])
         self.assertEqual(set(patch), {"consent", "collectionRequirements", "readinessFacts"})
         self.assertFalse(any("questionnaire" in call[1] for call in calls))
+
+    def test_a_title_and_summary_name_the_replaced_and_the_created_study(self):
+        title = "Daily Activity Study"
+        result, calls = self.run_seed(environment={"TROVE_UI_TEST_STUDY_TITLE": title, "TROVE_UI_TEST_STUDY_SUMMARY": "A summary."},
+                                      existing_title=title)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 14)
+        self.assertEqual(calls[8][:2], ("DELETE", "/studies/old"))
+        self.assertEqual(json.loads(calls[9][3])["title"], title)
+        self.assertEqual(json.loads(calls[10][3])["details"], {
+            "sourceLanguage": "en", "content": {"en": {"title": title, "shortExplanationText": "A summary."}}})
 
     def test_stale_patch_stops_without_refresh_or_publication(self):
         result, calls = self.run_seed(patch_status=412)

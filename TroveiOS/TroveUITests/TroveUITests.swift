@@ -60,16 +60,25 @@ final class TroveUITests: XCTestCase {
         return app
     }
 
-    /// The keyboard can still be visible from the previously focused web field.
+    /// The keyboard can still be visible from the previously focused web field and covers the next one on a short display.
     @MainActor
     private func focus(_ field: XCUIElement, in application: XCUIApplication) {
+        let keyboard = application.keyboards.firstMatch
+        // The toolbar for moving between the fields of a form is the upper edge of the keyboard.
+        // A tap below it reaches the keyboard instead of the field.
+        let formToolbar = application.toolbars.containing(.button, identifier: "Next")
+        let dismissKeyboard = formToolbar.buttons["Done"].firstMatch
         for _ in 0..<3 {
+            if keyboard.exists, keyboard.isHittable, dismissKeyboard.exists, dismissKeyboard.isHittable,
+               field.frame.midY > dismissKeyboard.frame.minY {
+                dismissKeyboard.tap()
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10), "The keyboard still covers the field.")
+            }
             field.tap()
             if field.wait(for: \.hasFocus, toEqual: true, timeout: 2) {
-                XCTAssertTrue(
-                    application.keyboards.firstMatch.waitForExistence(timeout: 10),
-                    "The keyboard did not appear for the focused field."
-                )
+                // Typing right after focus can lose characters while the software keyboard appears. With a hardware
+                // keyboard none appears; the caller's check of the entered text decides in both cases.
+                _ = keyboard.waitForExistence(timeout: 10)
                 return
             }
         }
@@ -82,7 +91,11 @@ final class TroveUITests: XCTestCase {
         for _ in 0..<3 {
             focus(field, in: application)
             field.typeText(text)
-            guard let entered = field.value as? String, entered != text else {
+            guard let entered = field.value as? String else {
+                XCTFail("The entered text of the field could not be read.")
+                return
+            }
+            if entered == text {
                 return
             }
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: entered.count))

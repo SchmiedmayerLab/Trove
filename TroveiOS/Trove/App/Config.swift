@@ -13,25 +13,20 @@ import TroveAPITypes
 
 enum Config {
     #if DEBUG
-    private static let environment = Environment.development
+    static let isRelease = false
     #else
-    private static let environment = Environment.production
+    static let isRelease = true
     #endif
 
-    static var apiBaseURL: URL {
-        #if DEBUG
-        endpointOverride(named: "TROVE_API_BASE_URL") ?? environment.apiBaseURL
-        #else
-        environment.apiBaseURL
-        #endif
-    }
-    static var keycloakIssuer: URL {
-        #if DEBUG
-        endpointOverride(named: "TROVE_KEYCLOAK_ISSUER") ?? environment.keycloakIssuer
-        #else
-        environment.keycloakIssuer
-        #endif
-    }
+    /// Every build configuration selects its endpoints through the same function, so the unit tests cover it.
+    static let environment = selectEnvironment(
+        release: isRelease,
+        hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String,
+        launchEnvironment: ProcessInfo.processInfo.environment
+    )
+
+    static var apiBaseURL: URL { environment.apiBaseURL }
+    static var keycloakIssuer: URL { environment.keycloakIssuer }
     /// An operator-approved HTTPS callback requires the matching Associated Domains entitlement.
     static var providerRedirectURI: URL? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "TroveProviderRedirectURI") as? String,
@@ -41,8 +36,8 @@ enum Config {
         return url
     }
 
-    static var keycloakClientID: String { environment.keycloakClientID }
-    static var keycloakRedirectScheme: String { environment.keycloakRedirectScheme }
+    static var keycloakClientID: String { "trove-app" }
+    static var keycloakRedirectScheme: String { "trove" }
     static var keycloakRedirectURI: URL {
         guard let url = URL(string: "\(keycloakRedirectScheme)://callback") else {
             preconditionFailure("The redirect scheme does not form a valid URL")
@@ -50,9 +45,38 @@ enum Config {
         return url
     }
 
-    #if DEBUG
-    private static func endpointOverride(named name: String) -> URL? {
-        guard let value = ProcessInfo.processInfo.environment[name] else {
+    /// A Release build uses the deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
+    /// Only other builds use the local stack, and only they accept endpoint overrides from their launch environment.
+    static func selectEnvironment(release: Bool, hostname: String?, launchEnvironment: [String: String]) -> Environment {
+        guard release else {
+            return Environment(
+                apiBaseURL: endpointOverride(named: "TROVE_API_BASE_URL", in: launchEnvironment)
+                    ?? endpoint("http://localhost:8080/api/v0"),
+                keycloakIssuer: endpointOverride(named: "TROVE_KEYCLOAK_ISSUER", in: launchEnvironment)
+                    ?? endpoint("http://localhost:8180/realms/trove")
+            )
+        }
+        guard let deployment = deploymentURL(hostname: hostname) else {
+            preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
+        }
+        // The paths mirror the ingress routes in TroveInfrastructure; keep them in step when the deployment moves.
+        return Environment(apiBaseURL: deployment.appending(path: "api/v0"), keycloakIssuer: deployment.appending(path: "auth/realms/trove"))
+    }
+
+    /// Accepts a bare hostname only, so a build setting cannot select another scheme, port, path or an IP address.
+    /// DNS labels have up to 63 characters without a hyphen at either end, the last label has letters only,
+    /// and a name has at most 253 characters.
+    static func deploymentURL(hostname: String?) -> URL? {
+        guard let hostname, hostname.count <= 253,
+              hostname.wholeMatch(of: #/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+/#) != nil,
+              hostname.split(separator: ".").last?.allSatisfy({ ("a"..."z").contains($0) }) == true else {
+            return nil
+        }
+        return URL(string: "https://\(hostname)")
+    }
+
+    private static func endpointOverride(named name: String, in launchEnvironment: [String: String]) -> URL? {
+        guard let value = launchEnvironment[name] else {
             return nil
         }
         guard let url = URL(string: value),
@@ -63,39 +87,20 @@ enum Config {
         }
         return url
     }
-    #endif
+
+    /// The local endpoints are compile-time constants, so a failure here is a build mistake.
+    private static func endpoint(_ string: String) -> URL {
+        guard let url = URL(string: string) else {
+            preconditionFailure("Not a valid built-in endpoint: \(string)")
+        }
+        return url
+    }
 }
 
 extension Config {
-    fileprivate enum Environment {
-        case development
-        case production
-
-        // These mirror TroveInfrastructure/apps/prod; keep them in step when the deployment moves.
-        var apiBaseURL: URL {
-            switch self {
-            case .development: Self.endpoint("http://localhost:8080/api/v0")
-            case .production: Self.endpoint("https://console.troveplatform.org/api/v0")
-            }
-        }
-
-        var keycloakIssuer: URL {
-            switch self {
-            case .development: Self.endpoint("http://localhost:8180/realms/trove")
-            case .production: Self.endpoint("https://console.troveplatform.org/auth/realms/trove")
-            }
-        }
-
-        var keycloakClientID: String { "trove-app" }
-        var keycloakRedirectScheme: String { "trove" }
-
-        /// The endpoints above are compile-time constants, so a failure here is a build mistake.
-        private static func endpoint(_ string: String) -> URL {
-            guard let url = URL(string: string) else {
-                preconditionFailure("Not a valid built-in endpoint: \(string)")
-            }
-            return url
-        }
+    struct Environment: Equatable {
+        let apiBaseURL: URL
+        let keycloakIssuer: URL
     }
 }
 

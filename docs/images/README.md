@@ -90,7 +90,7 @@ participant from the development realm. Open RocketSim's live preview for visual
 Explicitly install the built `Trove.app` with `xcrun simctl install` after tests.
 Do not assume that launching the ordinary app uses the test build: Xcode's test
 installation can leave an older app available. Use `xcrun simctl get_app_container
-SIMULATOR_UDID org.troveplatform.app app` to locate the installed bundle and compare
+SIMULATOR_UDID edu.stanford.trove app` to locate the installed bundle and compare
 its executable (and `Trove.debug.dylib`, when present) against the build output.
 Reinstalling must preserve the synthetic participant's data; do not uninstall or
 reset queued data to resolve a build mismatch.

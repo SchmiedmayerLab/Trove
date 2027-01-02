@@ -1,0 +1,284 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+name: iOS Distribution
+run-name: "iOS Distribution: ${{ inputs.operation || 'main' }}"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "TroveiOS/**"
+      - "!TroveiOS/**/*.md"
+      - "TroveAPI/**"
+      - "scripts/check-release-gate.py"
+      - "scripts/check-xcode.sh"
+      - ".github/workflows/ios-distribution.yml"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: |
+          dry-run archives without signing. rehearsal signs and exports without an upload; testflight also uploads to the internal group.
+          The upload operations change the App Store listing without a review submission. All except dry-run need TESTFLIGHT_ENABLED.
+        required: true
+        default: dry-run
+        type: choice
+        options:
+          - dry-run
+          - rehearsal
+          - testflight
+          - upload-metadata
+          - upload-screenshots
+
+permissions:
+  contents: read
+
+jobs:
+  # The only place that reads the switch. Expressions compare strings without case, so a shell compares it exactly.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - name: Select the operation
+        id: plan
+        env:
+          ENABLED: ${{ vars.TESTFLIGHT_ENABLED }}
+          OPERATION: ${{ github.event_name == 'push' && 'testflight' || inputs.operation }}
+        run: |
+          if [ "$OPERATION" = dry-run ]; then
+            release=none
+            echo "Dry run: signing, export and upload are not part of this run." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ENABLED" = true ]; then
+            release="$OPERATION"
+          else
+            release=none
+            echo "The repository variable TESTFLIGHT_ENABLED is not set to true, so signing, export and upload were skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  # Runs without Apple credentials or explicitly forwarded repository secrets, and without an environment. It is a separate signal: the signing jobs do not wait for it and archive on their own.
+  dry-run:
+    name: Dry Run
+    if: github.event_name == 'push' || inputs.operation == 'dry-run'
+    concurrency:
+      group: ios-distribution-dry-run-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
+    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Unsigned Release Archive (without Signing, Export and Upload)
+      path: TroveiOS
+      runsonlabels: '["xcode-27"]'
+      xcodeversion: '27.2'
+      fastlanelane: dry_run build_number:${{ github.run_number }}
+
+  # Receives no Apple credentials. The jobs that name an environment wait for it and then for the environment's reviewer.
+  gate:
+    name: Release Gate
+    needs: plan
+    if: needs.plan.outputs.release != 'none'
+    runs-on: ubuntu-24.04
+    # The Swift code scan of a push takes up to two hours.
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      ready: ${{ steps.checks.outputs.ready }}
+      hostname: ${{ steps.configuration.outputs.hostname }}
+      group: ${{ steps.configuration.outputs.group }}
+    steps:
+      # Expressions compare strings without case, so the shell compares the branch exactly.
+      - name: Require the main branch
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are built from main only."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the checks on this commit and the approval boundary
+        id: checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ startsWith(needs.plan.outputs.release, 'upload-') && 'app-store-listing' || 'testflight' }}
+        run: |
+          set -euo pipefail
+          while true; do
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+            # Read again for every decision, because the protection can change while the checks run.
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" > "$RUNNER_TEMP/rules.json"
+            gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
+            gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
+            result=0
+            python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
+              --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json" \
+              --branch-policies "$RUNNER_TEMP/policies.json" || result=$?
+            # 3 means that a required check has not finished.
+            [ "$result" = 3 ] || break
+            sleep 120
+          done
+          if [ "$result" = 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A newer push to main can cancel the required checks of this commit. A failed request ends the step here.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            current="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+            if [[ "$current" =~ ^[0-9a-f]{40}$ ]] && [ "$current" != "$GITHUB_SHA" ]; then
+              echo "A newer commit on main replaced this one before its checks passed. Nothing is uploaded for this commit." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          exit 1
+      - name: Validate and show what the reviewer approves
+        id: configuration
+        if: steps.checks.outputs.ready == 'true'
+        env:
+          HOSTNAME_VALUE: ${{ vars.TROVE_APP_HOSTNAME }}
+          GROUP_VALUE: ${{ vars.TESTFLIGHT_GROUP }}
+          OPERATION: ${{ needs.plan.outputs.release }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^.*MARKETING_VERSION = \(.*\);$/\1/p' TroveiOS/Trove.xcodeproj/project.pbxproj | sort -u)"
+          {
+            echo "### Approval Request"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Operation | $OPERATION |"
+            echo "| Commit | $GITHUB_SHA |"
+            echo "| Version | $version |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$OPERATION" in
+            upload-metadata)
+              git ls-files TroveiOS/fastlane/metadata | while read -r file; do
+                printf '\n**%s**\n\n' "${file#TroveiOS/fastlane/metadata/}"
+                sed 's/^/    /' "$file"
+              done >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+            upload-screenshots)
+              images="$(git ls-files 'TroveiOS/fastlane/screenshots/*.jpg')"
+              if [ -z "$images" ]; then
+                echo "::error::Commit reviewed screenshots first."
+                exit 1
+              fi
+              {
+                printf '\nAll existing screenshots of the listing are replaced by:\n\n'
+                while read -r image; do echo "- $image"; done <<< "$images"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
+          # Both values become part of the deployment command, so only plain characters are accepted.
+          # A last label of letters only rules out IP addresses in any notation.
+          label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+          if [[ ! "$HOSTNAME_VALUE" =~ ^$label(\.$label)+$ ]] || [[ ! "${HOSTNAME_VALUE##*.}" =~ ^[a-z]+$ ]] \
+            || [ "${#HOSTNAME_VALUE}" -gt 253 ]; then
+            echo "::error::Set the repository variable TROVE_APP_HOSTNAME to a hostname."
+            exit 1
+          fi
+          if [[ ! "$GROUP_VALUE" =~ ^[A-Za-z0-9]([A-Za-z0-9 -]*[A-Za-z0-9])?$ ]]; then
+            echo "::error::Set the repository variable TESTFLIGHT_GROUP to the name of the internal group."
+            exit 1
+          fi
+          {
+            echo "hostname=$HOSTNAME_VALUE"
+            echo "group=$GROUP_VALUE"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "| Bundle identifier | $(sed -n 's/^APP_IDENTIFIER = "\(.*\)".freeze$/\1/p' TroveiOS/fastlane/Fastfile) |"
+            echo "| Distribution | Internal testing only |"
+            echo "| Build number | $GITHUB_RUN_NUMBER |"
+            echo "| Hostname | $HOSTNAME_VALUE |"
+            [ "$OPERATION" != testflight ] || echo "| TestFlight group | $GROUP_VALUE |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The jobs with an environment have no concurrency group. A request that nobody approves would hold it for up to 30 days.
+  # A repeated run reuses the switch and the gate of its first attempt, so only a first attempt signs or uploads.
+  rehearsal:
+    name: Rehearsal
+    needs: [plan, gate]
+    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'rehearsal'
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Archive and Export
+      path: TroveiOS
+      # The label has to select hosted runners only. Self-hosted runners also run pull request jobs, and the shared
+      # workflow installs the certificate before the command below can check the runner.
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: testflight
+      setup_signing: true
+      # The job can read every secret of its environment, including the upload key. The archive lane does not upload.
+      command: >-
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && fastlane archive build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+    secrets:
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+
+  testflight:
+    name: TestFlight
+    needs: [plan, gate]
+    if: github.run_attempt == 1 && needs.gate.outputs.ready == 'true' && needs.plan.outputs.release == 'testflight'
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Upload to the Internal Group
+      path: TroveiOS
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: testflight
+      setup_signing: true
+      command: >-
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && fastlane deploy build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+        group:"${{ needs.gate.outputs.group }}"
+    secrets:
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+
+  listing:
+    name: App Store Listing
+    needs: [plan, gate]
+    if: >-
+      github.run_attempt == 1 && needs.gate.outputs.ready == 'true'
+      && (needs.plan.outputs.release == 'upload-metadata' || needs.plan.outputs.release == 'upload-screenshots')
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Update the Listing
+      path: TroveiOS
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: app-store-listing
+      command: >-
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && fastlane ${{ needs.plan.outputs.release == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
+    secrets:
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}

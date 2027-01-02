@@ -26,6 +26,8 @@ path = [
     "TroveiOS/Trove.xcodeproj/**",
     "TroveiOS/Trove/Assets.xcassets/**",
     "TroveiOS/Trove/*.xcstrings",
+    "TroveiOS/fastlane/metadata/**",
+    "TroveiOS/fastlane/screenshots/**",
 ]
 SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)"
 SPDX-License-Identifier = "MIT"
