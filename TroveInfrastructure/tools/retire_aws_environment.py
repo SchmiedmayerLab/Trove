@@ -43,13 +43,16 @@ released and dispose remove the volumes of earlier claims in dev with the
 applied disposable recovery policy, before the inventory of the dev removal
 after a replaced database. released changes nothing. It writes a new record of
 each volume in trove whose nonempty claim UID differs from the current claim of
-that name. Each must be Released, retained, an EBS volume of DRIVER whose
-handle no other volume names, created for that claim and available or gone.
-dispose takes the approved record, which must have the format RELEASED_FORMAT,
-and its SHA-256. For each volume it checks the live volumes again, deletes the
-volume by its recorded UID and, once no volume names its EBS volume and a new
-description reports it available, deletes the EBS volume. Run dispose again
-with the same record after an interruption; it accepts what is already gone.
+that name. Each must be Released, retained and an EBS volume of DRIVER that no
+current claim requests, whose handle no other volume names, created for that
+claim and available or gone. Both refuse databases other than trove-db and
+keycloak-db. dispose takes the approved record, which must have the format
+RELEASED_FORMAT, and its SHA-256. It checks every recorded volume and its EBS
+volume again before the first deletion and each volume again right before its
+own. It deletes the volume by its recorded UID and, once no claim requests the
+volume, no volume names its EBS volume and a new description reports it
+available, deletes the EBS volume. Run dispose again with the same record after
+an interruption; it accepts what is already gone.
 
 The verification of the cluster and the applied state at the start has three
 times REQUEST_SECONDS for all of its requests together. After it, every
@@ -98,6 +101,8 @@ POLL_SECONDS = 2
 # The version of the record's content. delete refuses a record of another one.
 FORMAT = 2
 RELEASED_FORMAT = "released-1"
+# The fields of a record that identify its environment, cluster and artifact bucket.
+IDENTITY = ("environment", "account", "endpoint", "region", "artifact_bucket")
 DISPOSABLE = {"mode": "disposable", "window_days": None}
 clock = time.monotonic
 deadline = None
@@ -224,6 +229,17 @@ def identity(environment: str) -> dict:
             "artifact_bucket": bucket, "recovery_policy": outputs.get("recovery_policy")}
 
 
+def verified(environment: str) -> dict:
+    """The identity fields of the verified cluster and applied state."""
+    found = identity(environment)
+    return {key: found[key] for key in IDENTITY}
+
+
+def require_known_databases(clusters) -> None:
+    if other := sorted(set(clusters) - set(DATABASES)):
+        raise RuntimeError(f"The namespace holds other databases than trove-db and keycloak-db: {', '.join(other)}.")
+
+
 def volume_state(volume: dict) -> str | None:
     """The state of a recorded EBS volume, or None when AWS reports it gone. Refuse one that was created for another claim."""
     try:
@@ -245,12 +261,9 @@ def volume_state(volume: dict) -> str | None:
 
 
 def inventory(environment: str) -> dict:
-    found = identity(environment)
-    found.pop("recovery_policy", None)
-    record = {"format": FORMAT} | found | live(environment)
+    record = {"format": FORMAT} | verified(environment) | live(environment)
     record["volumes"] = {name: volume for name, volume in record["volumes"].items() if volume["namespace"] == NAMESPACE}
-    if other := sorted(set(record["clusters"]) - set(DATABASES)):
-        raise RuntimeError(f"The namespace holds other databases than trove-db and keycloak-db: {', '.join(other)}.")
+    require_known_databases(record["clusters"])
     owners = set(record["clusters"].values()) | {item["uid"] for item in record["workloads"].values()}
     record["workloads"] = {name: item["uid"] for name, item in record["workloads"].items() if item["owner"] not in owners}
     for name, volume in record["volumes"].items():
@@ -319,7 +332,7 @@ def delete_object(resource: str, name: str, expected: str, namespaced: bool = Tr
 
 
 def delete(record: dict, environment: str) -> None:
-    if identity(environment) != {key: record[key] for key in ("environment", "account", "endpoint", "region", "artifact_bucket")}:
+    if verified(environment) != {key: record[key] for key in IDENTITY}:
         raise RuntimeError("The record belongs to another environment, cluster or artifact bucket.")
     targets = [("certificates.cert-manager.io", record["certificate"]["name"], record["certificate"]["uid"]),
                ("services", SERVICE, record["service"])]
@@ -354,65 +367,94 @@ def delete(record: dict, environment: str) -> None:
 
 
 def current_volumes() -> tuple[dict, dict]:
-    """The UIDs of the claims in trove by name, and every volume with its phase."""
-    claims = {item["metadata"]["name"]: uid(item) for item in listing("persistentvolumeclaims")}
+    """The claims in trove by name with their UID and requested volume, and every volume with its phase. Refuse databases
+    other than trove-db and keycloak-db, whose volumes no step of the dev removal may delete."""
+    require_known_databases(item["metadata"]["name"] for item in listing("clusters.postgresql.cnpg.io"))
+    claims = {item["metadata"]["name"]: {"uid": uid(item), "volume": item["spec"].get("volumeName")}
+              for item in listing("persistentvolumeclaims")}
     volumes = {item["metadata"]["name"]: volume_entry(item) | {"phase": (item.get("status") or {}).get("phase")}
                for item in listing("persistentvolumes", namespaced=False)}
     return claims, volumes
 
 
+def require_unclaimed(name: str, volume: dict, claims: dict, volumes: dict) -> None:
+    """Refuse a volume that a current claim requests or whose EBS volume another volume names."""
+    if requested := sorted(claim for claim, value in claims.items() if value["volume"] == name):
+        raise RuntimeError(f"The claim {', '.join(requested)} requests the volume {name}. Nothing further was deleted.")
+    if others := sorted(other for other, value in volumes.items() if other != name and value["handle"] == volume["handle"]):
+        raise RuntimeError(f"The volume {', '.join(others)} also names the EBS volume {volume['handle']} of {name}. "
+                           "Nothing further was deleted.")
+
+
 def released(claims: dict, volumes: dict) -> dict:
     """The volumes in trove bound to an earlier claim than the current one of that name. Refuse one that is not safe to delete."""
-    handles = [volume["handle"] for volume in volumes.values() if volume["handle"]]
     found = {}
     for name, volume in sorted(volumes.items()):
         current = claims.get(volume["claim"]) if volume["namespace"] == NAMESPACE else None
-        if current is None or not volume["claim_uid"] or volume["claim_uid"] == current:
+        if current is None or not volume["claim_uid"] or volume["claim_uid"] == current["uid"]:
             continue
         if ((volume["phase"], volume["policy"], volume["driver"]) != ("Released", "Retain", DRIVER) or
                 re.fullmatch(r"vol-[0-9a-f]+", volume["handle"] or "") is None):
             raise RuntimeError(f"The volume {name} of an earlier claim {volume['claim']} is not a released, retained EBS volume "
                                f"of {DRIVER}.")
-        if handles.count(volume["handle"]) != 1:
-            raise RuntimeError(f"Another volume also names the EBS volume {volume['handle']} of {name}.")
+        require_unclaimed(name, volume, claims, volumes)
         found[name] = {key: value for key, value in volume.items() if key != "phase"}
     return found
 
 
+def require_available(name: str, volume: dict) -> str | None:
+    """The state of the EBS volume, which must have been created for the earlier claim and be available or gone."""
+    state = volume_state(volume)
+    if state not in ("available", None):
+        raise RuntimeError(f"The EBS volume {volume['handle']} of {name} is {state}. Run dispose again once it is available or "
+                           "gone. Nothing further was deleted.")
+    return state
+
+
 def replaced_database(environment: str) -> dict:
-    """The verified identity of a dev environment whose applied recovery policy is disposable, without the policy."""
+    """The verified identity of a dev environment whose applied recovery policy is disposable."""
     found = identity(environment)
-    if found["environment"] != "dev" or found.pop("recovery_policy", None) != DISPOSABLE:
+    if found["environment"] != "dev" or found.get("recovery_policy") != DISPOSABLE:
         raise RuntimeError("The volumes of earlier claims are removed only in dev with the applied disposable recovery policy.")
-    return found
+    return {key: found[key] for key in IDENTITY}
 
 
 def released_inventory(environment: str) -> dict:
     record = {"format": RELEASED_FORMAT} | replaced_database(environment) | {"volumes": released(*current_volumes())}
     for name, volume in record["volumes"].items():
-        if (state := volume_state(volume)) not in ("available", None):
-            raise RuntimeError(f"The EBS volume {volume['handle']} of {name} is {state}.")
+        require_available(name, volume)
     return record
 
 
+def outstanding(record: dict, names: list[str]) -> set[str]:
+    """Check the named volumes of the record as released does, with their EBS volumes, and return those whose volume object
+    remains. One that is gone may be requested by no claim, and its EBS volume named by no other volume."""
+    claims, volumes = current_volumes()
+    found = released(claims, volumes)
+    for name in names:
+        volume = record["volumes"][name]
+        if name in volumes and found.get(name) != volume:
+            raise RuntimeError(f"The volume {name} changed since the approval. Nothing further was deleted.")
+        require_unclaimed(name, volume, claims, volumes)
+        require_available(name, volume)
+    return {name for name in names if name in volumes}
+
+
 def dispose(record: dict, environment: str) -> None:
-    if replaced_database(environment) != {key: value for key, value in record.items() if key not in ("format", "volumes")}:
+    if replaced_database(environment) != {key: record[key] for key in IDENTITY}:
         raise RuntimeError("The record belongs to another environment, cluster or artifact bucket.")
-    for name, volume in sorted(record["volumes"].items()):
-        claims, volumes = current_volumes()
-        if name in volumes:
-            if released(claims, volumes).get(name) != volume:
-                raise RuntimeError(f"The volume {name} changed since the approval. Nothing further was deleted.")
+    names = sorted(record["volumes"])
+    # Every approved volume first, so that none is deleted while another one is no longer safe to delete.
+    outstanding(record, names)
+    for name in names:
+        volume = record["volumes"][name]
+        if outstanding(record, [name]):
             delete_object("persistentvolumes", name, volume["uid"], namespaced=False)
-        if any(other["handle"] == volume["handle"] for other in current_volumes()[1].values()):
-            raise RuntimeError(f"A volume names the EBS volume {volume['handle']} of {name}. Nothing further was deleted.")
-        state = volume_state(volume)
-        if state == "available":
+        claims, volumes = current_volumes()
+        require_unclaimed(name, volume, claims, volumes)
+        if require_available(name, volume) == "available":
             aws("ec2", "delete-volume", "--volume-id", volume["handle"])
             print(f"Deleted the EBS volume {volume['handle']} of {name}.")
-        elif state is not None:
-            raise RuntimeError(f"The EBS volume {volume['handle']} of {name} is {state}. "
-                               "Run dispose again once it is available or gone.")
 
 
 def write_record(path: Path, record: dict) -> None:
