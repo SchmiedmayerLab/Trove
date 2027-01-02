@@ -1076,6 +1076,8 @@ class DeploymentContractTests(unittest.TestCase):
         } for cluster, schedule in (("trove-db", "0 0 3 * * *"), ("keycloak-db", "0 15 3 * * *"))})
         job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
         self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
+        # Without a starting deadline, the controller starts a missed run late. A deadline of zero would skip every missed run.
+        self.assertNotIn("startingDeadlineSeconds", job)
         self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
         # Each Job starts one copy, as Kubernetes defaults both fields.
         self.assertTrue(all(type(value) is int and value == 1 for value in (
@@ -1126,6 +1128,7 @@ class DeploymentContractTests(unittest.TestCase):
                                      "name": "nonexistent-backup-configuration", "key": "token"}}}]}}, False),
                                  ({"container": {"securityContext": {"runAsUser": 0}}}, False),
                                  ({"pod_security": {"runAsUser": 0}}, False),
+                                 ({"cronjob": {"startingDeadlineSeconds": 0}}, False),
                                  ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
                                      "claimName": "nonexistent-backup-storage"}}]}}, False)):
             with self.subTest(change=change):
@@ -1137,6 +1140,8 @@ class DeploymentContractTests(unittest.TestCase):
                     container = spec["template"]["spec"]["containers"][0]
                     for field, value in change["container"].items():
                         container[field] = container.get(field, []) + value if isinstance(value, list) else container.get(field, {}) | value
+                elif "cronjob" in change:
+                    named(documents, "CronJob", "trove-artifact-backup")["spec"].update(change["cronjob"])
                 elif "pod_security" in change:
                     spec["template"]["spec"]["securityContext"] |= change["pod_security"]
                 elif "resources" in change:
