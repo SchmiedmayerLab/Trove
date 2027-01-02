@@ -2530,7 +2530,7 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       ```
 
       The identity names `ACCOUNT` and the role `trove-ENVIRONMENT-deployer`, and the output names `TROVE_HOSTNAME`. The revision endpoint reports only the commit, which must be the `sourceRevision` of `CANDIDATE`. The root Application's revision and annotations must name that commit, the digests and the validator identity of `CANDIDATE`. Both databases show `True`, each has a `completed` base backup from the last 26 hours, and no Backup is in a running phase as listed under [Backups](#backups). The artifact copy succeeded after its last scheduled time, 04:00 UTC, and no copy runs, so the second line is empty. The newest keyring record has the same current version as the secret. The cost report covers the month up to today and is compared with the budget, as under [Measured Costs](#measured-costs); on the first day of a month, use the previous month. Tell the users of the site when the outage starts; sub-step 3 ends uploads and imports with public access.
-   2. Verify the certificate as under [Certificate Verification](#certificate-verification) and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. First list the versions of the store with their staging labels, which shows no certificate value. The history must be settled: only `AWSCURRENT` on one version and at most `AWSPREVIOUS` on another, as `settled_history` in the setup command requires, because the end of the registration in step 4 refuses every other label. Investigate another label, for example a failed publisher run, while the publisher can still reconcile it. When `AWSCURRENT` is no longer `CERTIFICATE_VERSION`, set `CERTIFICATE_VERSION` to it and `keep` it before the verification. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names, relative to the descriptor's directory unless it is absolute.
+   2. Verify the certificate as under [Certificate Verification](#certificate-verification) and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. First list the versions of the store with their staging labels, which shows no certificate value. The history must be settled: only `AWSCURRENT` on one version and at most `AWSPREVIOUS` on another, as `settled_history` in the setup command requires, because the end of the registration in step 4 refuses every other label. Investigate another label, for example a failed publisher run, while the publisher can still reconcile it. When `AWSCURRENT` is no longer `CERTIFICATE_VERSION`, the certificate was renewed since the preparation: [record the renewal](#recording-a-renewal) from `TroveInfrastructure`, copy the descriptor again to `site-before-rebuild.json` in `WORK`, set `CERTIFICATE_VERSION` to the new version and `keep` it, then run this sub-step again. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names, relative to the descriptor's directory unless it is absolute.
 
       ```bash
       aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
@@ -2548,6 +2548,8 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
         served="$(printf %s "$fingerprint" | tr a-f A-F | sed 's/../&:/g; s/:$//')" &&
         [ "$(grep -E '^(Outside, Traefik|Backend deploy/(trove-server|trove-web|keycloak):[0-9]+):' "$WORK/tls-check.txt" |
           grep -ci "Fingerprint=$served")" -eq 4 ] &&
+        issued="$(kubectl get secret -n trove trove-main-tls-issued -o jsonpath='{.data.tls\.crt}' | base64 -d |
+          openssl x509 -noout -sha256 -fingerprint)" && [ "${issued#*=}" = "$served" ] &&
         CERTIFICATE_FINGERPRINT="$fingerprint" && keep TRUST_ROOTS CERTIFICATE_FINGERPRINT
       cat "$WORK/certificate.txt" "$WORK/tls-check.txt" "$WORK/certificate-requests.txt"
       echo "CERTIFICATE_FINGERPRINT=${CERTIFICATE_FINGERPRINT:-not set, stop the rebuild}"
@@ -2555,7 +2557,7 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
 
       The commands are joined with `&&`, so each must succeed, and no pipeline hides a failure. The verifier compares the stored version with the registration, the publisher identity and the serving Secret with its annotations. The comparison proves that Traefik and the server, web and Keycloak backends serve the verified fingerprint. Read the rest of the `tls-check.sh` output as well: a route answer that is not `200`, or a failed read, also stops the rebuild. The files in `WORK` keep the outputs and the list of CertificateRequests. When `CERTIFICATE_FINGERPRINT` is not set, a check failed or a fingerprint is missing or different; stop the rebuild before sub-step 3.
 
-      The publisher keeps running until sub-step 7 suspends it, and it stores a new version only after cert-manager renews the certificate. The `renewalTime` that `tls-check.sh` prints must therefore be later than the planned end of sub-step 7. Otherwise postpone the rebuild until the renewal is done and recorded.
+      The last comparison reads only the public certificate of the issuance Secret `trove-main-tls-issued`, which cert-manager renews. When it differs, a renewal waits for publication: wait until the publisher has stored it, record the renewal as above and run this sub-step again, before sub-step 3. The publisher keeps running until sub-step 7 suspends it, so plan the rebuild well before the `renewalTime` that `tls-check.sh` prints.
 
    3. Stop the public consumers while the archive generation is still the earlier one. The site then has the [internal state](#archive-generations), which keeps Keycloak and the server configuration that `close` needs. This comes first, because `recover close` holds automated sync and a later cluster plan reaches no workload.
 
@@ -2639,7 +2641,7 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       store_policy --closed
       ```
 
-      The version list must be the one of sub-step 2, with `AWSCURRENT` on `CERTIFICATE_VERSION`. If it differs, install no policy and stop: the public endpoints are gone, so the new version cannot be verified in this runtime. Report it. With the renewal time checked in sub-step 2 this does not happen. Otherwise, after approval of the printed policy, run
+      The version list must be the one of sub-step 2, with `AWSCURRENT` on `CERTIFICATE_VERSION`. If it differs, install no policy and stop: the public endpoints are gone, so the new version cannot be verified in this runtime. Report it. Otherwise, after approval of the printed policy, run
 
       ```bash
       install_store_policy
