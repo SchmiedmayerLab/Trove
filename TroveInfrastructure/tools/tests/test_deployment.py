@@ -186,6 +186,9 @@ SITE_VALUES = {
 COPY_POD_FIELDS = {"serviceAccountName", "restartPolicy", "enableServiceLinks", "securityContext", "volumes", "containers"}
 # The fields of the copy container. Others, such as environment sources, probes or ports, need review.
 COPY_CONTAINER_FIELDS = {"name", "image", "command", "env", "securityContext", "resources", "volumeMounts"}
+# The copy runs as nobody and reads the web identity token as that group.
+COPY_POD_SECURITY = {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534,
+                     "seccompProfile": {"type": "RuntimeDefault"}}
 COPY_SECURITY = {"readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
 COPY_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -1083,6 +1086,8 @@ class DeploymentContractTests(unittest.TestCase):
         # name something that no node or installed controller provides, and the Pod would never start.
         pod = job["jobTemplate"]["spec"]["template"]["spec"]
         self.assertLessEqual(set(pod), COPY_POD_FIELDS)
+        # The container inherits the Pod's settings. A root UID under runAsNonRoot, for example, keeps it from starting.
+        self.assertEqual(pod.get("securityContext"), COPY_POD_SECURITY)
         # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
         self.assertEqual([container.get("resources") for container in pod["containers"]], [COPY_RESOURCES])
         # Literal environment values only: a Secret or ConfigMap that does not exist would keep the container from starting.
@@ -1120,6 +1125,7 @@ class DeploymentContractTests(unittest.TestCase):
                                  ({"container": {"env": [{"name": "TOKEN", "valueFrom": {"secretKeyRef": {
                                      "name": "nonexistent-backup-configuration", "key": "token"}}}]}}, False),
                                  ({"container": {"securityContext": {"runAsUser": 0}}}, False),
+                                 ({"pod_security": {"runAsUser": 0}}, False),
                                  ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
                                      "claimName": "nonexistent-backup-storage"}}]}}, False)):
             with self.subTest(change=change):
@@ -1131,6 +1137,8 @@ class DeploymentContractTests(unittest.TestCase):
                     container = spec["template"]["spec"]["containers"][0]
                     for field, value in change["container"].items():
                         container[field] = container.get(field, []) + value if isinstance(value, list) else container.get(field, {}) | value
+                elif "pod_security" in change:
+                    spec["template"]["spec"]["securityContext"] |= change["pod_security"]
                 elif "resources" in change:
                     # Added to the requests and limits of the copy container.
                     for section in ("requests", "limits"):
