@@ -110,6 +110,15 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(runs=runs), self.assertRaises(ValueError):
                 GATE.verify_checks({"A"}, [page(len(runs), *runs)], COMMIT)
 
+    def test_every_run_is_checked_for_its_commit_and_app(self) -> None:
+        # A is valid. B from another commit fails the gate, and B from another app is no eligible run, beside A or on the next page.
+        for invalid, expected in ((run("B", commit="b" * 40), "^Check runs belong to another commit$"),
+                                  (run("B", app="other"), "^Required checks that have not finished: B$")):
+            for pages in ([page(2, run("A"), invalid)], [page(2, run("A")), page(2, invalid)]):
+                with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, expected) as failure:
+                    GATE.verify_checks({"A", "B"}, pages, COMMIT)
+                self.assertEqual(isinstance(failure.exception, GATE.PendingChecks), invalid["app"]["slug"] == "other")
+
     def test_only_an_unfinished_check_can_still_pass(self) -> None:
         for runs, pending in (([], True), ([run("B")], True), ([run("A", conclusion=None), run("B")], True),
                               ([run("A", conclusion="failure"), run("B", conclusion=None)], False), ([run("A", conclusion="cancelled")], False)):
@@ -120,8 +129,11 @@ class ReleaseGateTests(unittest.TestCase):
     def test_a_newer_unfinished_run_replaces_an_older_success(self) -> None:
         older, newer = run("A", 1), run("A", 2, None)
         for runs in ([older, newer], [newer, older]):
-            with self.subTest(order=[entry["id"] for entry in runs]), self.assertRaises(GATE.PendingChecks):
-                GATE.verify_checks({"A"}, [page(2, *runs)], COMMIT)
+            # The pair can share a page or be split over two pages, in either order.
+            for pages in ([page(2, *runs)], [page(2, runs[0]), page(2, runs[1])]):
+                with self.subTest(order=[entry["id"] for entry in runs], pages=len(pages)), \
+                        self.assertRaisesRegex(GATE.PendingChecks, "^Required checks that have not finished: A$"):
+                    GATE.verify_checks({"A"}, pages, COMMIT)
         GATE.verify_checks({"A"}, [page(2, older, run("A", 2))], COMMIT)
         with self.assertRaises(ValueError) as failure:
             GATE.verify_checks({"A"}, [page(2, run("A", 2, "failure"), older)], COMMIT)
@@ -407,7 +419,10 @@ class DistributionWorkflowTests(unittest.TestCase):
         # A binding to one app is refused on any page, also when the answer has only one page.
         for bound in ([[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B", "integration_id": 15368})]],
                       [[{"type": "deletion"}, status_rule({"context": "A", "integration_id": 15368})], [status_rule({"context": "B"})]],
-                      [[{"type": "deletion"}, status_rule({"context": "A", "integration_id": 15368}), status_rule({"context": "B"})]]):
+                      [[{"type": "deletion"}, status_rule({"context": "A", "integration_id": 15368}), status_rule({"context": "B"})]],
+                      # The repository's own ruleset puts several checks into one rule.
+                      [[status_rule({"context": "A"}, {"context": "B", "integration_id": 15368})]],
+                      [[status_rule({"context": "A", "integration_id": 15368}, {"context": "B"})]]):
             with self.subTest(bound=bound):
                 status, output, log, _ = self.run_gate({"rules": bound, "checks": [page(2, run("A"), run("B"))]})
                 self.assertEqual((status, output), (1, ""), log)
@@ -433,41 +448,93 @@ class DistributionWorkflowTests(unittest.TestCase):
                 self.assertEqual(replaced in summary, expected == 0)
                 self.assertNotIn("unexpected request", error)
 
-    def test_listing_uploads_require_a_clean_working_tree(self) -> None:
-        # Runs the Fastfile's listing lanes with fastlane's actions replaced by recorders, so only committed files can be uploaded.
+    def fastlane_calls(self, lane: str, change: str = "") -> list[str]:
+        """Runs a lane of the Fastfile with fastlane's actions and Apple's services replaced by recorders.
+
+        The working tree is clean until the recorded action named by `change` runs, and dirty from then on, or from the start.
+        """
         harness = """
             require "json"
             CALLS = []
             LANES = {}
+            $dirty = ENV.fetch("CHANGE") == "start"
             module UI; def self.user_error!(message) = raise(message); def self.success(_) = nil; end
+            module SharedValues; IPA_OUTPUT_PATH = :ipa; end
+            Struct.new("Group", :id, :name, :is_internal_group, :has_access_to_all_builds)
+            class FakeApp
+              def id = "app"
+              def get_beta_groups = [Struct::Group.new("group", "Internal", true, false)]
+            end
+            module Spaceship; module ConnectAPI
+              module App; def self.find(_) = FakeApp.new; end
+              module Build; def self.all(**) = raise("stopped after the upload"); end
+            end; end
             %i[default_platform skip_docs desc before_all].each { |name| define_method(name) { |*| nil } }
             def platform(_) = yield
-            def lane(name, &block) = LANES[name] = block
+            def lane(name, &block)
+              LANES[name] = block
+              define_method(name) { |options = {}| block.call(options) }
+            end
+            def call(name, result = nil)
+              CALLS << name
+              $dirty = true if name == ENV.fetch("CHANGE")
+              result
+            end
             def ensure_git_status_clean
               CALLS << "ensure_git_status_clean"
-              raise "Git repository is dirty" if ENV["DIRTY"] == "1"
+              raise "Git repository is dirty" if $dirty
             end
-            def app_store_connect_api_key(**) = CALLS << "app_store_connect_api_key"
-            def get_version_number(**) = "1.0"
-            def upload_to_app_store(**) = CALLS << "upload_to_app_store"
+            def sh(*arguments, **) = arguments[1] == "status" ? ($dirty ? " M Trove/App.swift" : "") : "commit"
+            def lane_context = { ipa: "Trove.ipa" }
+            def app_store_connect_api_key(**) = call("app_store_connect_api_key")
+            def get_version_number(**) = call("get_version_number", "1.0")
+            def update_code_signing_settings(**) = call("update_code_signing_settings")
+            def build_app(**) = call("build_app")
+            def upload_to_app_store(**) = call("upload_to_app_store")
+            def upload_to_testflight(**) = call("upload_to_testflight")
             source = File.read(ARGV.fetch(0)).sub(/^require "plist"$/, "")
             eval(source, binding, ARGV.fetch(0))
+            # The Fastfile's own helpers read the signing files and the archive, which a test does not have.
+            def distribution_profile = { "TeamIdentifier" => ["TEAM"], "Name" => "Profile" }
+            def write_distribution_entitlements(_) = ["Distribution.entitlements", {}]
+            def inspect_ipa(_) = [{ "Version" => "1.0" }, {}]
+            def record(title, values) = CALLS << "#{title}: #{values['Commit']}"
+            def require_values(*) = nil
+            def File.binwrite(*) = nil
             begin
-              LANES.fetch(ARGV.fetch(1).to_sym).call({})
+              LANES.fetch(ARGV.fetch(1).to_sym).call({ build_number: "1", hostname: "study.example.org", group: "Internal" })
             rescue RuntimeError => error
               CALLS << error.message
             end
             puts JSON.generate(CALLS)
         """
-        upload = ["ensure_git_status_clean", "app_store_connect_api_key", "upload_to_app_store"]
+        result = subprocess.run(["ruby", "-e", harness, str(ROOT / "TroveiOS/fastlane/Fastfile"), lane], capture_output=True, text=True,
+                                env={"PATH": os.environ["PATH"], "CHANGE": change, "APP_STORE_CONNECT_API_KEY_ID": "key",
+                                     "APP_STORE_CONNECT_ISSUER_ID": "issuer", "APP_STORE_CONNECT_API_KEY_BASE64": "content"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_uploads_require_a_working_tree_that_stays_clean(self) -> None:
+        check, dirty = "ensure_git_status_clean", "Git repository is dirty"
+        sign_in = ["app_store_connect_api_key"]
+        listing = [check, *sign_in, "get_version_number", check, "upload_to_app_store"]
         for lane in ("upload_metadata", "upload_store_screenshots"):
-            for dirty, calls in (("0", upload), ("1", ["ensure_git_status_clean", "Git repository is dirty"])):
-                with self.subTest(lane=lane, dirty=dirty):
-                    result = subprocess.run(["ruby", "-e", harness, str(ROOT / "TroveiOS/fastlane/Fastfile"), lane], capture_output=True, text=True,
-                                            env={"PATH": os.environ["PATH"], "DIRTY": dirty, "APP_STORE_CONNECT_API_KEY_ID": "key",
-                                                 "APP_STORE_CONNECT_ISSUER_ID": "issuer", "APP_STORE_CONNECT_API_KEY_BASE64": "content"})
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), calls)
+            with self.subTest(lane=lane):
+                self.assertEqual(self.fastlane_calls(lane), listing)
+                # Changes made before the first check, during the sign-in or while the version is read stop the upload.
+                self.assertEqual(self.fastlane_calls(lane, "start"), [check, dirty])
+                self.assertEqual(self.fastlane_calls(lane, "app_store_connect_api_key"), [check, *sign_in, "get_version_number", check, dirty])
+                self.assertEqual(self.fastlane_calls(lane, "get_version_number"), [check, *sign_in, "get_version_number", check, dirty])
+        build = ["update_code_signing_settings", "build_app"]
+        self.assertEqual(self.fastlane_calls("deploy"),
+                         [check, *sign_in, check, *build, "Signed Build: commit", check, "upload_to_testflight", "stopped after the upload"])
+        # A change during the sign-in and group lookup stops the archive, and a change during the build stops the upload.
+        self.assertEqual(self.fastlane_calls("deploy", "start"), [check, dirty])
+        self.assertEqual(self.fastlane_calls("deploy", "app_store_connect_api_key"), [check, *sign_in, check, dirty])
+        self.assertEqual(self.fastlane_calls("deploy", "build_app"), [check, *sign_in, check, *build, "Signed Build: commit", check, dirty])
+        # A rehearsal archives local changes and names them in its record.
+        self.assertEqual(self.fastlane_calls("archive"), [*build, "Signed Build: commit"])
+        self.assertEqual(self.fastlane_calls("archive", "start"), [*build, "Signed Build: commit with local changes"])
 
     def test_the_hostname_is_a_dns_name_in_the_workflow_and_the_archive_lane(self) -> None:
         step = next(step for step in self.jobs["gate"]["steps"] if step.get("id") == "configuration")

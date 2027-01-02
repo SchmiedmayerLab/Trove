@@ -194,9 +194,12 @@ end
 def update_listing(**options)
   ensure_git_status_clean
   sign_in_to_app_store_connect
+  version = get_version_number(xcodeproj: PROJECT, target: "Trove")
+  # The upload reads the files when it runs, so the tree is checked again right before it.
+  ensure_git_status_clean
   upload_to_app_store(
     app_identifier: APP_IDENTIFIER,
-    app_version: get_version_number(xcodeproj: PROJECT, target: "Trove"),
+    app_version: version,
     metadata_path: File.expand_path("metadata", __dir__),
     screenshots_path: SCREENSHOTS_DIRECTORY,
     skip_binary_upload: true,
@@ -220,7 +223,12 @@ platform :ios do
     hostname = required_option(options, :hostname, HOSTNAME_FORMAT)
     sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
     commit = sh("git", "rev-parse", "HEAD", log: false).strip
-    commit += " with local changes" unless sh("git", "status", "--porcelain", log: false).strip.empty?
+    # A rehearsal may archive local changes and names them. A build for upload must contain only the commit.
+    if options[:for_upload]
+      ensure_git_status_clean
+    elsif !sh("git", "status", "--porcelain", log: false).strip.empty?
+      commit += " with local changes"
+    end
     profile = distribution_profile
     entitlements_path, entitlements = write_distribution_entitlements(profile)
 
@@ -309,7 +317,9 @@ platform :ios do
     group = app.get_beta_groups.find { |candidate| candidate.name == group_name }
     UI.user_error!("#{group_name} is not an internal TestFlight group of the app.") unless group&.is_internal_group
 
-    build = archive(options)
+    build = archive(options.merge(for_upload: true))
+    # The tree can change during the build, so it is checked again right before the upload.
+    ensure_git_status_clean
     upload_to_testflight(
       app_identifier: APP_IDENTIFIER,
       ipa: build[:ipa],
