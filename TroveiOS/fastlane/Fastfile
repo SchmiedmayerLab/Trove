@@ -223,7 +223,7 @@ platform :ios do
     hostname = required_option(options, :hostname, HOSTNAME_FORMAT)
     sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
     commit = sh("git", "rev-parse", "HEAD", log: false).strip
-    # A rehearsal may archive local changes and names them. A build for upload must contain only the commit.
+    # A rehearsal may archive local changes, and its record says that the checkout was dirty. A build for upload must contain only the commit.
     if options[:for_upload]
       ensure_git_status_clean
     elsif !sh("git", "status", "--porcelain", log: false).strip.empty?
@@ -232,6 +232,8 @@ platform :ios do
     profile = distribution_profile
     entitlements_path, entitlements = write_distribution_entitlements(profile)
 
+    # Each archive has its own output, so another archive cannot replace the inspected IPA before the upload reads it.
+    output_directory = Dir.mktmpdir("archive-#{build_number}-", BUILD_DIRECTORY)
     project_file = File.join(PROJECT, "project.pbxproj")
     original_project = File.binread(project_file)
     begin
@@ -245,11 +247,12 @@ platform :ios do
         profile_name: profile["Name"],
         entitlements_file_path: entitlements_path
       )
+      signed_project = File.binread(project_file)
       build_app(
         project: PROJECT,
         scheme: "Trove",
         configuration: "Release",
-        output_directory: BUILD_DIRECTORY,
+        output_directory: output_directory,
         output_name: "Trove.ipa",
         derived_data_path: ".derivedData",
         skip_profile_detection: true,
@@ -265,11 +268,14 @@ platform :ios do
           testFlightInternalTestingOnly: true
         }
       )
+      # Restoring the project would hide a change that another process made during the build, so such a change stops the lane.
+      UI.user_error!("The Xcode project changed during the build.") unless File.binread(project_file) == signed_project
     ensure
       File.binwrite(project_file, original_project)
     end
 
-    ipa = lane_context[SharedValues::IPA_OUTPUT_PATH]
+    ipa = File.join(output_directory, "Trove.ipa")
+    UI.user_error!("The archive did not export #{ipa}.") unless lane_context[SharedValues::IPA_OUTPUT_PATH] == ipa
     facts, signed_entitlements = inspect_ipa(ipa)
     record("Signed Build", { "Commit" => commit, "Distribution" => "Internal testing only", **facts })
     require_values(facts, build_number, hostname)

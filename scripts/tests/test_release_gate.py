@@ -119,6 +119,30 @@ class ReleaseGateTests(unittest.TestCase):
                     GATE.verify_checks({"A", "B"}, pages, COMMIT)
                 self.assertEqual(isinstance(failure.exception, GATE.PendingChecks), invalid["app"]["slug"] == "other")
 
+    def test_every_finished_conclusion_except_success_fails(self) -> None:
+        for conclusion in ("failure", "cancelled", "skipped", "neutral", "timed_out", "action_required", "stale", "startup_failure"):
+            with self.subTest(conclusion=conclusion), self.assertRaisesRegex(ValueError, "^Required checks without success on this commit: A$") as failure:
+                GATE.verify_checks({"A"}, [page(1, run("A", conclusion=conclusion))], COMMIT)
+            self.assertNotIsInstance(failure.exception, GATE.PendingChecks)
+
+    def test_a_run_of_another_app_never_decides_a_check(self) -> None:
+        # Another app reports a newer run under the same name. Only the GitHub Actions run counts, in either order and over two pages.
+        for eligible, foreign, expected in (("failure", "success", "^Required checks without success on this commit: A$"),
+                                            (None, "success", "^Required checks that have not finished: A$"), ("success", "failure", None)):
+            runs = [run("A", 10, eligible), run("A", 20, foreign, app="other")]
+            for pages in ([page(2, *runs)], [page(2, *reversed(runs))], [page(2, runs[0]), page(2, runs[1])], [page(2, runs[1]), page(2, runs[0])]):
+                with self.subTest(eligible=eligible, foreign=foreign, pages=pages):
+                    if expected is None:
+                        GATE.verify_checks({"A"}, pages, COMMIT)
+                        continue
+                    with self.assertRaisesRegex(ValueError, expected) as failure:
+                        GATE.verify_checks({"A"}, pages, COMMIT)
+                    self.assertEqual(isinstance(failure.exception, GATE.PendingChecks), eligible is None)
+        # A run of the same name on another commit fails the gate, also beside a valid run.
+        for pages in ([page(2, run("A", 10), run("A", 20, commit="b" * 40))], [page(2, run("A", 20, commit="b" * 40)), page(2, run("A", 10))]):
+            with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, "^Check runs belong to another commit$"):
+                GATE.verify_checks({"A"}, pages, COMMIT)
+
     def test_only_an_unfinished_check_can_still_pass(self) -> None:
         for runs, pending in (([], True), ([run("B")], True), ([run("A", conclusion=None), run("B")], True),
                               ([run("A", conclusion="failure"), run("B", conclusion=None)], False), ([run("A", conclusion="cancelled")], False)):
@@ -436,6 +460,13 @@ class DistributionWorkflowTests(unittest.TestCase):
         self.assertEqual((status, output), (0, "ready=true\n"), log)
         self.assertIn("Release gate waits: The list of check runs is incomplete", log)
 
+    def test_the_gate_ends_on_a_finished_check_without_success(self) -> None:
+        for conclusion in ("skipped", "neutral", "timed_out", "action_required"):
+            with self.subTest(conclusion=conclusion):
+                status, output, log, _ = self.run_gate({"checks": [page(1, run("A", conclusion=conclusion))]})
+                self.assertEqual((status, output), (1, ""), log)
+                self.assertIn("Release gate failed: Required checks without success on this commit: A", log)
+
     def test_a_push_ends_without_an_upload_when_its_checks_fail(self) -> None:
         # Passing checks never ask for the newest commit, which would fail here.
         self.assertEqual(self.run_gate({}, event="push")[:2], (0, "ready=true\n"))
@@ -452,6 +483,7 @@ class DistributionWorkflowTests(unittest.TestCase):
         """Runs a lane of the Fastfile with fastlane's actions and Apple's services replaced by recorders.
 
         The working tree is clean until the recorded action named by `change` runs, and dirty from then on, or from the start.
+        With `project`, the build changes the Xcode project, and restoring the project afterwards leaves Git clean.
         """
         harness = """
             require "json"
@@ -485,13 +517,21 @@ class DistributionWorkflowTests(unittest.TestCase):
               raise "Git repository is dirty" if $dirty
             end
             def sh(*arguments, **) = arguments[1] == "status" ? ($dirty ? " M Trove/App.swift" : "") : "commit"
-            def lane_context = { ipa: "Trove.ipa" }
+            $project = "original"
+            def lane_context = { ipa: $ipa }
             def app_store_connect_api_key(**) = call("app_store_connect_api_key")
             def get_version_number(**) = call("get_version_number", "1.0")
-            def update_code_signing_settings(**) = call("update_code_signing_settings")
-            def build_app(**) = call("build_app")
+            def update_code_signing_settings(**)
+              $project = "signed"
+              call("update_code_signing_settings")
+            end
+            def build_app(output_directory:, output_name:, **)
+              $project = "changed" if ENV.fetch("CHANGE") == "project"
+              $ipa = File.join(output_directory, output_name)
+              call("build_app")
+            end
             def upload_to_app_store(**) = call("upload_to_app_store")
-            def upload_to_testflight(**) = call("upload_to_testflight")
+            def upload_to_testflight(ipa:, **) = call("upload_to_testflight #{ipa.delete_prefix(BUILD_DIRECTORY)}")
             source = File.read(ARGV.fetch(0)).sub(/^require "plist"$/, "")
             eval(source, binding, ARGV.fetch(0))
             # The Fastfile's own helpers read the signing files and the archive, which a test does not have.
@@ -500,7 +540,9 @@ class DistributionWorkflowTests(unittest.TestCase):
             def inspect_ipa(_) = [{ "Version" => "1.0" }, {}]
             def record(title, values) = CALLS << "#{title}: #{values['Commit']}"
             def require_values(*) = nil
-            def File.binwrite(*) = nil
+            def Dir.mktmpdir(prefix, directory) = "#{directory}/#{prefix}unique"
+            def File.binread(_) = $project
+            def File.binwrite(_, contents) = ($project = contents)
             begin
               LANES.fetch(ARGV.fetch(1).to_sym).call({ build_number: "1", hostname: "study.example.org", group: "Internal" })
             rescue RuntimeError => error
@@ -526,12 +568,15 @@ class DistributionWorkflowTests(unittest.TestCase):
                 self.assertEqual(self.fastlane_calls(lane, "app_store_connect_api_key"), [check, *sign_in, "get_version_number", check, dirty])
                 self.assertEqual(self.fastlane_calls(lane, "get_version_number"), [check, *sign_in, "get_version_number", check, dirty])
         build = ["update_code_signing_settings", "build_app"]
-        self.assertEqual(self.fastlane_calls("deploy"),
-                         [check, *sign_in, check, *build, "Signed Build: commit", check, "upload_to_testflight", "stopped after the upload"])
+        # The upload reads exactly the IPA of this archive.
+        self.assertEqual(self.fastlane_calls("deploy"), [check, *sign_in, check, *build, "Signed Build: commit", check,
+                                                         "upload_to_testflight /archive-1-unique/Trove.ipa", "stopped after the upload"])
         # A change during the sign-in and group lookup stops the archive, and a change during the build stops the upload.
         self.assertEqual(self.fastlane_calls("deploy", "start"), [check, dirty])
         self.assertEqual(self.fastlane_calls("deploy", "app_store_connect_api_key"), [check, *sign_in, check, dirty])
         self.assertEqual(self.fastlane_calls("deploy", "build_app"), [check, *sign_in, check, *build, "Signed Build: commit", check, dirty])
+        # A change to the project during the build is refused before the restore would hide it from Git.
+        self.assertEqual(self.fastlane_calls("deploy", "project"), [check, *sign_in, check, *build, "The Xcode project changed during the build."])
         # A rehearsal archives local changes and names them in its record.
         self.assertEqual(self.fastlane_calls("archive"), [*build, "Signed Build: commit"])
         self.assertEqual(self.fastlane_calls("archive", "start"), [*build, "Signed Build: commit with local changes"])
