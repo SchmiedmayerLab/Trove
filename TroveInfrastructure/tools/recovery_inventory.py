@@ -29,6 +29,7 @@ import tempfile
 from urllib.parse import unquote_to_bytes
 
 import archive_generation
+import repeated_reads
 
 
 PAGE_SIZE = 1000
@@ -41,6 +42,10 @@ WRAPPER_VARIABLES = {
 
 class Refusal(ValueError):
     """The target or inventory could not be established safely."""
+
+
+class Unanswered(Refusal):
+    """AWS did not answer a read. The message names only the operation."""
 
 
 @dataclass(frozen=True, order=True)
@@ -167,17 +172,19 @@ def _aws(region: str, service: str, operation: str, request: dict | None = None)
                "--no-cli-auto-prompt", "--no-paginate", service, operation]
     try:
         if request is None:
-            result = subprocess.run(command, stdin=subprocess.DEVNULL,
-                                    capture_output=True, encoding="utf-8", timeout=120, check=False)
+            result = repeated_reads.run(command, stdin=subprocess.DEVNULL,
+                                        capture_output=True, encoding="utf-8", timeout=120, check=False)
         else:
             # The AWS CLI parses this parameter more than once. Nonseekable
             # stdin and inherited descriptor paths do not work on macOS.
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="trove-inventory-") as payload:
                 json.dump(request, payload)
                 payload.flush()
-                result = subprocess.run(command + ["--cli-input-json", "file://" + payload.name],
-                                        stdin=subprocess.DEVNULL, capture_output=True,
-                                        encoding="utf-8", timeout=120, check=False)
+                result = repeated_reads.run(command + ["--cli-input-json", "file://" + payload.name],
+                                            stdin=subprocess.DEVNULL, capture_output=True,
+                                            encoding="utf-8", timeout=120, check=False)
+    except repeated_reads.Unanswered as error:
+        raise Unanswered(str(error)) from None
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise Refusal(f"AWS {operation} could not complete") from None
     _require(result.returncode == 0, f"AWS {operation} failed")
@@ -445,6 +452,22 @@ def collect(environment: str, bucket: str, expected_account: str) -> BackupInven
                            _versions(target), _uploads(target))
 
 
+def _require_empty(target, names):
+    for name in names.values():
+        # Include the bare key and any suffix collision, not only descendants.
+        prefix = f"databases/{name}"
+        _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
+                 and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
+                 "Archive target contains a version, marker or multipart upload")
+
+
+def require_empty_archives(environment, bucket, account, generation):
+    """No database has ever written an archive of this generation."""
+    target = _target(environment, bucket, account)
+    _validate_target(target)
+    _require_empty(target, archive_generation.names(generation))
+
+
 def fresh_archive_generation(environment, bucket, expected_account, generation, *, cluster_data_dir=None):
     """Read prerequisite evidence while the canonical runtime and cluster are stopped and fenced.
 
@@ -476,8 +499,8 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
                      and type(current.get("serial")) is int and current["serial"] >= 0,
                      "Unknown infrastructure state identity")
             outputs = {name: item["value"] for name, item in current["outputs"].items()}
-            archive_generation.validate(generation, environment, outputs["recovery_policy"])
-            archive_generation.validate(outputs.get("archive_generation"), environment, outputs["recovery_policy"])
+            archive_generation.validate(generation, outputs["recovery_policy"])
+            archive_generation.names(outputs.get("archive_generation"))
             _require(outputs.get("archive_generation") != generation and outputs.get("runtime_enabled") is False
                      and outputs.get("runtime_access_fenced") is True and not outputs.get("cluster_name")
                      and type(outputs.get("certificate_secret_arn")) is str and bool(outputs["certificate_secret_arn"]),
@@ -517,12 +540,7 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
 
         def empty_targets():
             _validate_target(target)
-            for name in names.values():
-                # Include the bare key and any suffix collision, not only descendants.
-                prefix = f"databases/{name}"
-                _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
-                         and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
-                         "Archive target contains a version, marker or multipart upload")
+            _require_empty(target, names)
 
         # Match the local saved-plan lock. The environment-wide exclusion still
         # belongs to the operator, since other checkouts can use the same backend.
@@ -537,6 +555,8 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
             _require(stopped() == before, "Stopped runtime or provisioning fence changed")
         return {"empty_archive_prefixes": len(names),
                 "observation_digest": "sha256:" + runtime.digest_json({"generation": generation, "archive_names": names, "evidence": before})}
+    except Unanswered:
+        raise
     except Exception:
         raise Refusal("Could not verify fresh archive targets under the stopped provisioning fence") from None
 

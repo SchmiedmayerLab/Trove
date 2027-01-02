@@ -40,12 +40,12 @@ override_data {
       keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-keycloak-db-backup"
       artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-artifact-backup"
       artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-artifact-cleanup"
+      backup_alert_role_arn             = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-backup-alert"
+      backup_alert_topic_arn            = "arn:aws:sns:eu-central-1:111122223333:trove-tlsrehearsal-spend-reports"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
       load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
-      kubernetes_service_ip             = "172.20.0.1"
-      kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
       sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
       secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
@@ -54,15 +54,17 @@ override_data {
       database_operator_role_arn        = "arn:aws:iam::111122223333:role/trove-tlsrehearsal-database-operator"
       inference_provider_key_secret     = "inference-provider-key"
       inference_platform_namespace      = "trove-tlsrehearsal-inference-platform"
+      archive_generation                = "20000000-0000-4000-8000-000000000002"
       tags                              = { Project = "Trove", Environment = "tlsrehearsal" }
     }
   }
 }
 
 variables {
-  state_bucket     = "trove-tlsrehearsal-tofu-state-111122223333"
-  region           = "eu-central-1"
-  initial_revision = "1111111111111111111111111111111111111111"
+  state_bucket       = "trove-tlsrehearsal-tofu-state-111122223333"
+  region             = "eu-central-1"
+  initial_revision   = "1111111111111111111111111111111111111111"
+  archive_generation = "20000000-0000-4000-8000-000000000002"
 }
 
 run "rehearsal_patches_both_root_applications" {
@@ -84,7 +86,7 @@ run "rehearsal_patches_both_root_applications" {
   }
   assert {
     condition = (
-      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.public_access == "true" &&
       terraform_data.site_values.input.apps_overlay == "aws-dev" &&
       length(data.aws_secretsmanager_secret.certificate) == 0 &&
       length(data.kubernetes_resource.certificate_candidate) == 0

@@ -93,6 +93,8 @@ struct CertificatePublisher: Sendable {
         case invalidConfiguration
         case invalidIdentity
         case uncertainHistory
+        /// The reads of the stored versions still disagreed, or lacked the effect of a write, when the wait ended.
+        case unsettledHistory
         case conflict
         case unconfirmed
         case refusedRedirect

@@ -7,7 +7,7 @@
 # SPDX-License-Identifier: MIT
 #
 # Runs OpenTofu in a working copy as the provisioning role of TROVE_ENVIRONMENT (default dev):
-#   ./tofu-operator.sh DIRECTORY [--setup|--policy-change --desired-policy JSON|--cluster-teardown] [PEER_OPTION DIRECTORY] plan|apply|output ...
+#   ./tofu-operator.sh DIRECTORY [--setup|--policy-change --desired-policy JSON|--cluster-teardown|--close-public-access] [PEER_OPTION DIRECTORY] plan|apply|output ...
 # The session lasts one hour.
 
 set -euo pipefail
@@ -48,6 +48,14 @@ case "${1:-}" in
     MODE=cluster-teardown
     shift
     ;;
+  --close-public-access)
+    if [ "$DIRECTORY" != "$CLUSTER_ROOT" ]; then
+      echo "Closing public access requires the AWS cluster configuration." >&2
+      exit 1
+    fi
+    VERIFIER_ARGS=(--close-public-access)
+    shift
+    ;;
 esac
 case "${1:-}" in
   --infrastructure-data-dir|--cluster-data-dir)
@@ -62,7 +70,7 @@ case "${1:-}" in
     shift 2
     ;;
 esac
-if [[ "$MODE" != runtime && "$MODE" != cluster ]] && [ "${1:-}" != plan ] && [ "${1:-}" != apply ]; then
+if [[ ("$MODE" != runtime && "$MODE" != cluster) || ${#VERIFIER_ARGS[@]} -gt 0 ]] && [ "${1:-}" != plan ] && [ "${1:-}" != apply ]; then
   echo "The selected validation mode requires a plan or saved-plan apply." >&2
   exit 1
 fi

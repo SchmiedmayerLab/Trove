@@ -28,6 +28,71 @@ verify_swift_diagnostics() {
     fi
 }
 
+# Sets build_system_args and coverage_tool for the pinned Swift toolchain.
+prepare_swift() {
+    require_tool swift
+    require_tool awk
+    require_tool tee
+    require_tool python3
+    require_tool mktemp
+    swift_version="$(swift --version)"
+    echo "$swift_version"
+    if [[ ! "$swift_version" =~ Swift\ version\ 6\.4(\.[0-9]+)?[[:space:]] ]]; then
+        echo "CI parity requires Swift 6.4.x; run with the pinned workflow container/toolchain." >&2
+        exit 1
+    fi
+    build_system_args=(--build-system swiftbuild)
+    if [[ "$(uname -s)" == Darwin ]]; then
+        require_tool xcrun
+        coverage_tool=(xcrun llvm-cov)
+    else
+        # Swift 6.4 SwiftBuild includes Apple-only conditional dependencies on Linux.
+        # Keep the pinned toolchain and use its supported native backend there.
+        build_system_args=(--build-system native)
+        require_tool llvm-cov
+        coverage_tool=(llvm-cov)
+        # Both packages exercise the client journal, including receiver recovery tests.
+        require_tool pkg-config
+        if ! pkg-config --exists sqlite3; then
+            echo "The client delivery journal requires SQLite development files (Ubuntu: libsqlite3-dev)." >&2
+            exit 1
+        fi
+        pkg-config --modversion sqlite3
+    fi
+    "${coverage_tool[@]}" --version
+}
+
+require_full_validator_inputs() {
+    for variable in TROVE_TEST_VALIDATOR_ASSETS TROVE_TEST_LIFECYCLE_CORPUS TROVE_TEST_POSTGRES_PORT TROVE_TEST_S3_PORT FHIR_VALIDATOR_URL FHIR_VALIDATOR_IDENTITY TROVE_TEST_CLI_PATH TROVE_TEST_DIRECTORY_LDAPS_PORT TROVE_TEST_DIRECTORY_LDAP_PORT TROVE_TEST_DIRECTORY_CA_FILE; do
+        [[ -n "${!variable:-}" ]] || { echo "Full validation requires $variable." >&2; exit 2; }
+    done
+}
+
+# Builds the tests of the package in the working directory and sets build_args.
+build_swift_tests() {
+    mkdir -p .build/verification
+    # Bound compiler fan-out consistently on hosted runners and larger local hosts.
+    # This changes build concurrency, not which tests execute.
+    build_args=("${build_system_args[@]}" --force-resolved-versions --enable-code-coverage --jobs 4)
+    # Compiler macros execute inside a read-only sandbox. Their own process
+    # profiles are not application test coverage. Build all instrumented test
+    # products first; only discard host-tool profiles during this build step.
+    LLVM_PROFILE_FILE=/dev/null swift build --build-tests "${build_args[@]}" 2>&1 | tee .build/verification/build.log
+    verify_swift_diagnostics .build/verification/build.log
+}
+
+# Writes the line coverage of a profile for the test binaries listed in a file.
+export_swift_coverage() {
+    coverage_objects=()
+    while IFS= read -r test_binary; do
+        coverage_objects+=(--object "$test_binary")
+    done < "$2"
+    "${coverage_tool[@]}" export "${coverage_objects[@]}" \
+        --instr-profile="$1" --format=lcov > .build/verification/raw.lcov
+    awk -v source_root="$repository_root/" -f "$repository_root/scripts/line-coverage.awk" \
+        .build/verification/raw.lcov > .build/verification/coverage.lcov
+}
+
 case "${1:-}" in
     swift)
         package="${2:-}"
@@ -39,54 +104,15 @@ case "${1:-}" in
             echo "Coverage artifact must be an .lcov filename, not a path." >&2
             exit 2
         fi
-        require_tool swift
-        require_tool awk
-        require_tool tee
-        require_tool python3
-        require_tool mktemp
         report_args=()
         if [[ "${TROVE_REQUIRE_FULL_VALIDATOR:-0}" == 1 ]]; then
             [[ "$package" == TroveServer ]] || { echo "Full validation requires TroveServer." >&2; exit 2; }
-            for variable in TROVE_TEST_VALIDATOR_ASSETS TROVE_TEST_LIFECYCLE_CORPUS TROVE_TEST_POSTGRES_PORT TROVE_TEST_S3_PORT FHIR_VALIDATOR_URL FHIR_VALIDATOR_IDENTITY TROVE_TEST_CLI_PATH TROVE_TEST_DIRECTORY_LDAPS_PORT TROVE_TEST_DIRECTORY_LDAP_PORT TROVE_TEST_DIRECTORY_CA_FILE; do
-                [[ -n "${!variable:-}" ]] || { echo "Full validation requires $variable." >&2; exit 2; }
-            done
+            require_full_validator_inputs
             report_args+=(--require-full-validator)
         fi
-        swift_version="$(swift --version)"
-        echo "$swift_version"
-        if [[ ! "$swift_version" =~ Swift\ version\ 6\.4(\.[0-9]+)?[[:space:]] ]]; then
-            echo "CI parity requires Swift 6.4.x; run with the pinned workflow container/toolchain." >&2
-            exit 1
-        fi
-        build_system_args=(--build-system swiftbuild)
-        if [[ "$(uname -s)" == Darwin ]]; then
-            require_tool xcrun
-            coverage_tool=(xcrun llvm-cov)
-        else
-            # Swift 6.4 SwiftBuild includes Apple-only conditional dependencies on Linux.
-            # Keep the pinned toolchain and use its supported native backend there.
-            build_system_args=(--build-system native)
-            require_tool llvm-cov
-            coverage_tool=(llvm-cov)
-            # Both packages exercise the client journal, including receiver recovery tests.
-            require_tool pkg-config
-            if ! pkg-config --exists sqlite3; then
-                echo "The client delivery journal requires SQLite development files (Ubuntu: libsqlite3-dev)." >&2
-                exit 1
-            fi
-            pkg-config --modversion sqlite3
-        fi
-        "${coverage_tool[@]}" --version
+        prepare_swift
         cd "$package"
-        mkdir -p .build/verification
-        # Bound compiler fan-out consistently on hosted runners and larger local hosts.
-        # This changes build concurrency, not which tests execute.
-        build_args=("${build_system_args[@]}" --force-resolved-versions --enable-code-coverage --jobs 4)
-        # Compiler macros execute inside a read-only sandbox. Their own process
-        # profiles are not application test coverage. Build all instrumented test
-        # products first; only discard host-tool profiles during this build step.
-        LLVM_PROFILE_FILE=/dev/null swift build --build-tests "${build_args[@]}" 2>&1 | tee .build/verification/build.log
-        verify_swift_diagnostics .build/verification/build.log
+        build_swift_tests
         test_args=("${build_args[@]}")
         if [[ "$package" == TroveServer ]]; then
             # Test applications own isolated databases. Keep suite scheduling bounded
@@ -116,17 +142,61 @@ case "${1:-}" in
             echo "Expected exactly one coverage profile; refusing ambiguous or missing coverage." >&2
             exit 1
         fi
-        coverage_objects=()
-        while IFS= read -r test_binary; do
-            coverage_objects+=(--object "$test_binary")
-        done < "$execution_reports/coverage-objects.txt"
-        "${coverage_tool[@]}" export "${coverage_objects[@]}" \
-            --instr-profile="${profiles[0]}" --format=lcov > .build/verification/raw.lcov
-        awk -v source_root="$repository_root/" -f "$repository_root/scripts/line-coverage.awk" \
-            .build/verification/raw.lcov > .build/verification/coverage.lcov
+        export_swift_coverage "${profiles[0]}" "$execution_reports/coverage-objects.txt"
         if [[ -n "${3:-}" ]]; then
             cp .build/verification/coverage.lcov "$3"
         fi
+        ;;
+    server-test-build)
+        # Builds the server tests once and records what the shards run on other machines.
+        prepare_swift
+        cd TroveServer
+        build_swift_tests
+        swift package describe --type json > .build/verification/package.json
+        LLVM_PROFILE_FILE=/dev/null swift test list --skip-build "${build_system_args[@]}" --force-resolved-versions \
+            > .build/verification/tests.txt
+        python3 "$repository_root/scripts/server-test-shards.py" filter .build/verification/tests.txt --shard 1 --shards 1 > /dev/null
+        ;;
+    server-test-shard)
+        # Runs one shard of the tests that server-test-build built at the same path.
+        if [[ ! "${2:-}" =~ ^[1-9][0-9]*$ || ! "${3:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Expected the shard and the number of shards." >&2
+            exit 2
+        fi
+        [[ "$(uname -s)" == Linux ]] || { echo "Server test shards run on Linux." >&2; exit 2; }
+        require_full_validator_inputs
+        prepare_swift
+        require_tool llvm-profdata
+        cd TroveServer
+        binary_path="$(swift build "${build_system_args[@]}" --force-resolved-versions --show-bin-path)"
+        execution_reports="$(mktemp -d "$PWD/.build/verification/execution.XXXXXX")"
+        test_filter="$(python3 "$repository_root/scripts/server-test-shards.py" filter .build/verification/tests.txt --shard "$2" --shards "$3")"
+        # Run the test binary as SwiftPM does. SwiftPM itself would need every dependency's
+        # checkout to load the package, and the tests of one shard run serially like the full suite.
+        mkdir "$execution_reports/profiles"
+        NO_COLOR=1 LLVM_PROFILE_FILE="$execution_reports/profiles/%m.%p.profraw" \
+            "$binary_path/TroveServerPackageTests.xctest" --testing-library swift-testing --no-parallel \
+            --filter "$test_filter" --xunit-output "$execution_reports/tests-swift-testing.xml" 2>&1 | tee .build/verification/test.log
+        verify_swift_diagnostics .build/verification/test.log
+        python3 "$repository_root/scripts/check-swift-test-report.py" "$execution_reports/tests-swift-testing.xml" \
+            --package-description .build/verification/package.json --binary-path "$binary_path" \
+            > "$execution_reports/coverage-objects.txt"
+        llvm-profdata merge -sparse "$execution_reports"/profiles/*.profraw -o "$execution_reports/tests.profdata"
+        rm -r "$execution_reports/profiles"
+        export_swift_coverage "$execution_reports/tests.profdata" "$execution_reports/coverage-objects.txt"
+        ;;
+    server-test-report)
+        # Requires that the shards together ran every built test exactly once, then merges their coverage.
+        if [[ ! -d "${2:-}" || ! -f "${3:-}" || ! -f "${4:-}" || -z "${5:-}" ]]; then
+            echo "Expected the directory of shard results, the test list, the package description and the coverage output." >&2
+            exit 2
+        fi
+        require_tool python3
+        require_tool awk
+        python3 scripts/check-swift-test-report.py "$2"/*/execution.*/tests-swift-testing.xml \
+            --expected-tests "$3" --package-description "$4" --require-full-validator
+        python3 scripts/server-test-shards.py merge-coverage "$2"/*/coverage.lcov > "$5"
+        awk -f scripts/line-coverage.awk "$5" > /dev/null
         ;;
     web)
         require_tool node
@@ -206,13 +276,14 @@ case "${1:-}" in
         shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh TroveServer/tools/test-directory/start.sh TroveServer/tools/test-directory/run.sh
         shellcheck TroveWeb/docker-entrypoint.sh
         shellcheck TroveInfrastructure/aws/account/*.sh TroveInfrastructure/tools/platform-check/*.sh
+        shellcheck TroveInfrastructure/validator/paired_physical_restore.sh TroveInfrastructure/validator/realm_physical_restore.sh
         python3 -B -m unittest discover -s scripts/tests -v
         python3 -B -m unittest discover -s TroveServer/Benchmarks -v
         python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -v
         python3 -B -m unittest discover -s TroveInfrastructure/validator -p 'test_*.py' -v
         ;;
     *)
-        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|authoring-worker <image-tag>|validator-pin|validator-contract [--write]}" >&2
+        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|server-test-build|server-test-shard <shard> <shards>|server-test-report <results> <tests> <package-description> <coverage.lcov>|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|authoring-worker <image-tag>|validator-pin|validator-contract [--write]}" >&2
         exit 2
         ;;
 esac

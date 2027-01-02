@@ -31,6 +31,27 @@ configs:
       if obj.status == nil or obj.status.sync == nil or obj.status.sync.status ~= "Synced" then
         return hs
       end
+      -- After a new source, the status describes the previous one until Argo CD compares again. Argo CD omits empty fields there.
+      local function same(a, b)
+        if a == "" or a == false then a = nil end
+        if b == "" or b == false then b = nil end
+        if a == nil then a, b = b, a end
+        if type(a) ~= "table" then return a == b end
+        if b == nil then b = {} end
+        if type(b) ~= "table" then return false end
+        for key, value in pairs(a) do
+          if not same(value, b[key]) then return false end
+        end
+        for key, value in pairs(b) do
+          if a[key] == nil and not same(value, nil) then return false end
+        end
+        return true
+      end
+      local compared = obj.status.sync.comparedTo or {}
+      if not same(obj.spec.source, compared.source) or not same(obj.spec.sources, compared.sources) then
+        hs.message = "Waiting for the comparison with the current source"
+        return hs
+      end
       if obj.status.operationState ~= nil then
         local phase = obj.status.operationState.phase
         if phase == "Running" then
@@ -84,8 +105,19 @@ configs:
         end
       end
       return hs
+    # A running cluster whose WAL archiving fails or whose last base backup
+    # failed keeps its phase, so the rule also reads these two conditions.
     resource.customizations.health.postgresql.cnpg.io_Cluster: |
       hs = {}
+      if obj.status ~= nil and obj.status.conditions ~= nil then
+        for _, condition in ipairs(obj.status.conditions) do
+          if condition.type == "ContinuousArchiving" and condition.status == "False" then
+            return {status = "Degraded", message = condition.message or "WAL archiving fails"}
+          elseif condition.type == "LastBackupSucceeded" and condition.reason == "LastBackupFailed" then
+            return {status = "Degraded", message = condition.message or "The last backup failed"}
+          end
+        end
+      end
       if obj.status ~= nil then
         if obj.status.phase == "Cluster in healthy state" then
           hs.status = "Healthy"

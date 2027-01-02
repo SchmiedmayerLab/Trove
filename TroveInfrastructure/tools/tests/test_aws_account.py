@@ -552,9 +552,13 @@ class TemplateTest(unittest.TestCase):
         for pattern in deny["NotAction"]:
             self.assertRegex(pattern, r"^(iam:(Get|List)\*|logs:(Describe\*|Get\*|FilterLogEvents))$")
         protected = deny["Resource"]
+        # Roles may only publish to the report topic.
+        report = self.statement("Boundary", "ReportTopicPublishOnly")
+        report_topic = f"arn:aws:sns:{REGIONAL}trove-staging-spend-reports"
+        self.assertEqual((report["Effect"], report["NotAction"], report["Resource"]), ("Deny", "sns:Publish", report_topic))
 
         def covered(arn):
-            return any(fnmatch.fnmatchcase(arn, pattern) for pattern in protected)
+            return arn == report_topic or any(fnmatch.fnmatchcase(arn, pattern) for pattern in protected)
 
         kinds = {"AWS::IAM::Role": "RoleName", "AWS::IAM::User": "UserName", "AWS::IAM::ManagedPolicy": "ManagedPolicyName"}
         for name, resource in self.resources.items():
@@ -568,6 +572,7 @@ class TemplateTest(unittest.TestCase):
                 self.assertTrue(covered(f"arn:aws:lambda:{REGIONAL}function:{properties['FunctionName']}"), name)
             elif resource["Type"] == "AWS::Logs::LogGroup":
                 self.assertTrue(covered(f"arn:aws:logs:{REGIONAL}log-group:{properties['LogGroupName']}:*"), name)
+        self.assertFalse(any(fnmatch.fnmatchcase(report_topic, pattern) for pattern in protected))
         self.assertTrue(covered(f"{IAM}oidc-provider/token.actions.githubusercontent.com"))
         self.assertTrue(covered(f"arn:aws:cloudformation:{REGIONAL}stack/trove-staging-account-setup/abc"))
         # Roles the deployer creates are not caught by the deny.
@@ -580,7 +585,12 @@ class TemplateTest(unittest.TestCase):
                        "sts:AssumeRole", "lambda:InvokeFunction", "lambda:GetFunction", "lambda:UpdateFunctionCode",
                        "sns:Publish", "cloudformation:UpdateStack", "budgets:ModifyBudget",
                        "route53:DeleteHostedZone", "route53:CreateHostedZone"):
-            self.assertFalse(any(permits(s["Action"], action) for s in allowed), action)
+            self.assertFalse(any(permits(s["Action"], action) for s in allowed if s.get("Sid") != "PublishReports"), action)
+        # The only message that roles may send goes to the report topic, whose subscriber is the alert address.
+        self.assertEqual(self.statement("Boundary", "PublishReports"), {
+            "Sid": "PublishReports", "Effect": "Allow", "Action": "sns:Publish",
+            "Resource": f"arn:aws:sns:{REGIONAL}trove-staging-spend-reports"})
+        self.assertEqual(self.resources["ReportTopic"]["Properties"]["TopicName"], "trove-staging-spend-reports")
         linked = self.statement("Boundary", "ServiceLinkedRoles")
         self.assertEqual(linked["Action"], "iam:CreateServiceLinkedRole")
         self.assertEqual(sorted(linked["Condition"]["StringEquals"]["iam:AWSServiceName"]),
@@ -978,7 +988,7 @@ class ScriptTest(unittest.TestCase):
                 target.write_bytes(path.read_bytes())
                 target.chmod(path.stat().st_mode)
         self.certificate = self.work / "certificate.pem"
-        self.environment = {key: value for key, value in os.environ.items() if not key.startswith("AWS_")}
+        self.environment = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "TROVE_"))}
         self.environment.update(PATH=f"{self.work}/bin:{os.environ['PATH']}", KEYCHAIN=f"{self.work}/keychain",
                                 RUN=f"{self.work}/run", TMPDIR=f"{self.work}/tmp")
         located = subprocess.run(["bash", "-c", "command -v security aws"], env=self.environment, capture_output=True, text=True)
@@ -1104,7 +1114,8 @@ class ScriptTest(unittest.TestCase):
                     del returned[-1]["ThresholdType"]
                     absolute = dict(selector, ThresholdType="ABSOLUTE_VALUE")
                     respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(absolute)}",
-                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"})
+                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"}
+                            if len(returned) % 2 else {})  # AWS Budgets gives both answers
                 respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(selector)}", {"Subscribers": n["Subscribers"]})
             respond(f"budgets describe-notifications-for-budget {args}", {"Notifications": returned})
         function = f"arn:aws:lambda:{REGIONAL}function:{prefix}-spend-limit"

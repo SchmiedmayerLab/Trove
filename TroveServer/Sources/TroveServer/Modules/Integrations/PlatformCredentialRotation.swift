@@ -14,6 +14,8 @@ struct PlatformCredentialRotation: Sendable {
         let credentialID: UUID
         let versionID: UUID
         let target: IntegrationCredentialRepository.Target
+        /// The credential whose key a new version carries. The version records it, so later steps do not need it.
+        var carriedFrom: UUID?
 
         func requestBinding(resource: String, expectedVersionID: UUID?) throws -> Data {
             try JSONEncoder().encode([
@@ -136,10 +138,13 @@ extension PlatformCredentialRotation {
             guard try await ManagedCredentialVault.Reference.sameARN(ownedSecretARN(binding.credentialID, on: sql), ownedARN) else {
                 throw IntegrationCredentialRepository.Failure.unavailable
             }
+            // The serving login may not write the column, so only the schema owner records a carried key.
+            let carriedColumn: SQLQueryString = binding.carriedFrom == nil ? "" : ", carried_from_credential_id"
+            let carriedValue: SQLQueryString = if let source = binding.carriedFrom { ", \(bind: source)" } else { "" }
             try await sql.raw("""
-                INSERT INTO integration_credential_versions (id, credential_id, secret_resource, state, key_id, credential_mac)
+                INSERT INTO integration_credential_versions (id, credential_id, secret_resource, state, key_id, credential_mac\(carriedColumn))
                 VALUES (\(bind: binding.versionID), \(bind: binding.credentialID), \(bind: vault.resource.name), 'dispatching',
-                    \(bind: tag.keyID), \(bind: tag.code))
+                    \(bind: tag.keyID), \(bind: tag.code)\(carriedValue))
                 """)
                 .run()
             return true
@@ -167,6 +172,17 @@ extension PlatformCredentialRotation {
             }
             try await Self.activate(binding, expectedVersionID: expectedVersionID, on: sql, transaction: transaction, authorize: authorize)
             return binding.versionID
+        }
+    }
+
+    /// Locates the version that a first write created. The request is handed over under the locks of each later step.
+    func locateFirstWrite(_ binding: Binding) async throws -> ManagedCredentialVault.Reference? {
+        guard !database.inTransaction else { throw IntegrationCredentialRepository.Failure.unavailable }
+        return try await vault.locateFirstWrite(binding.versionID) { submit in
+            try await authorized(binding) { _, _, authorize in
+                _ = try authorize()
+                try submit()
+            }
         }
     }
 
@@ -260,6 +276,9 @@ extension PlatformCredentialRotation {
             try Task.checkCancellation()
             return try await database.transaction { transaction in
                 try await lockReviewedTarget(binding.target, transaction)
+                try await IntegrationCredentialRepository.lockCarriedSource(
+                    binding.carriedFrom, versionID: binding.versionID, on: transaction
+                )
                 let sql = try await IntegrationCredentialRepository.lockPlatformCredential(
                     binding.credentialID, target: binding.target, on: transaction
                 )

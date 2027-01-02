@@ -49,6 +49,10 @@ initial_revision = "0123456789abcdef0123456789abcdef01234567"
 
 # Set true only after verifying the serving pair and marking its registration ready.
 # certificate_serving_ready = true
+
+# Set true only after the databases were reconciled and verified and the setup command opened the site.
+# public_access = true
+
 # Supply the independently verified candidate.json revision, four image digests
 # and validator identity. The live root, infrastructure and publisher must match.
 # certificate_candidate = {

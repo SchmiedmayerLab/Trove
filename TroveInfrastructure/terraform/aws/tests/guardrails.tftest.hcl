@@ -85,6 +85,7 @@ variables {
   certificate_publisher_generation = "generation-1"
   dns_zone_name                    = "trove.example.org"
   api_allowed_cidrs                = ["198.51.100.0/24"]
+  archive_generation               = "20000000-0000-4000-8000-000000000002"
 }
 
 # Plan other environments before the dev fixture creates synthetic state.
@@ -135,6 +136,18 @@ run "staging_uses_a_configured_bounded_window" {
     condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 21
     error_message = "Staging must use the configured bounded recovery window."
   }
+
+  assert {
+    condition = (
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 7 &&
+      output.secret_recovery_window_days == 7 && !aws_s3_bucket.backups.force_destroy &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
+      aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled"
+    )
+    error_message = "Bounded environments keep backup versions, and deleted keys stay recoverable for a week."
+  }
 }
 
 run "production_defaults_to_bounded_recovery" {
@@ -155,41 +168,49 @@ run "production_defaults_to_bounded_recovery" {
   }
 }
 
-run "bounded_dev_archive_generation_is_preserved_in_the_state_output" {
+run "bounded_recovery_records_its_archive_generation" {
   command = plan
-  variables {
-    archive_generation = "20000000-0000-0000-0000-000000000002"
-  }
 
   assert {
     condition = (
-      output.archive_generation == var.archive_generation &&
+      output.archive_generation == var.archive_generation && output.archive_generation != null &&
       output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
     )
-    error_message = "A bounded development generation must persist the configured archive identity without changing retention."
+    error_message = "Bounded recovery records the configured archive generation in the state."
   }
 }
 
-run "archive_generation_requires_bounded_dev" {
+run "bounded_recovery_requires_an_archive_generation" {
   command = plan
   variables {
-    archive_generation = "20000000-0000-0000-0000-000000000002"
-    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   expect_failures = [var.archive_generation]
 }
 
-run "archive_generation_refused_outside_dev" {
+run "archive_generation_is_a_lowercase_uuid" {
   command = plan
   variables {
-    environment        = "staging"
-    archive_generation = "20000000-0000-0000-0000-000000000002"
+    archive_generation = "AAAAAAAA-0000-4000-8000-000000000002"
   }
 
-  override_data {
-    target = data.aws_secretsmanager_secret.certificate[0]
-    values = { tags = { Environment = "staging", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  expect_failures = [var.archive_generation]
+}
+
+run "archive_generation_is_not_the_all_zero_uuid" {
+  command = plan
+  variables {
+    archive_generation = "00000000-0000-0000-0000-000000000000"
+  }
+
+  expect_failures = [var.archive_generation]
+}
+
+run "disposable_recovery_refuses_an_archive_generation" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "disposable" }
   }
 
   expect_failures = [var.archive_generation]
@@ -198,8 +219,9 @@ run "archive_generation_refused_outside_dev" {
 run "disposable_staging_is_invalid" {
   command = plan
   variables {
-    environment     = "staging"
-    recovery_policy = { mode = "disposable" }
+    environment        = "staging"
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   override_data {
@@ -213,8 +235,9 @@ run "disposable_staging_is_invalid" {
 run "disposable_production_is_invalid" {
   command = plan
   variables {
-    environment     = "prod"
-    recovery_policy = { mode = "disposable" }
+    environment        = "prod"
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   override_data {
@@ -614,11 +637,47 @@ run "development" {
   }
 
   assert {
+    condition = (
+      local.workloads["backup-alert"].service_account == "trove:trove-backup-alert" &&
+      local.workloads["backup-alert"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["backup-alert"].policy).Statement == [
+        { Effect = "Allow", Action = "sns:Publish", Resource = "arn:aws:sns:us-west-2:111122223333:trove-dev-spend-reports" },
+      ] &&
+      aws_iam_role.workload["backup-alert"].name == "trove-dev-backup-alert" &&
+      aws_iam_role.workload["backup-alert"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary &&
+      output.backup_alert_topic_arn == "arn:aws:sns:us-west-2:111122223333:trove-dev-spend-reports"
+    )
+    error_message = "The backup alert role trusts its CronJob's service account and may only publish to the report topic of the account stack."
+  }
+
+  assert {
+    condition = (
+      local.workloads["trove-db-side-restore"].service_account == "trove:trove-db-side" &&
+      local.workloads["trove-db-side-restore"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["trove-db-side-restore"].policy).Statement == [
+        {
+          Effect    = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-backups-example",
+          Condition = { StringLikeIfExists = { "s3:prefix" = ["databases/trove-db*"] } }
+        },
+        { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::trove-dev-backups-example/databases/trove-db*" },
+      ] &&
+      one([
+        for condition in data.aws_iam_policy_document.workload_trust["trove-db-side-restore"].statement[0].condition :
+        condition.values if endswith(condition.variable, ":sub")
+      ]) == tolist(["system:serviceaccount:trove:trove-db-side"]) &&
+      aws_iam_role.workload["trove-db-side-restore"].name == "trove-dev-trove-db-side-restore" &&
+      aws_iam_role.workload["trove-db-side-restore"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary
+    )
+    error_message = "The side restore role trusts only the side cluster's service account and may only read the archives of the Trove database."
+  }
+
+  assert {
     condition = alltrue([
       for name, policy in aws_iam_role_policy.workload :
-      !strcontains(policy.policy, "trove-dev-backups-example") if !contains(local.backup_workloads, name)
+      !strcontains(policy.policy, "trove-dev-backups-example")
+      if !contains(local.backup_workloads, name) && name != "trove-db-side-restore"
     ])
-    error_message = "No role except the backup roles, the server role included, has access to the backup bucket."
+    error_message = "No role except the backup roles and the side restore role, the server role included, has access to the backup bucket."
   }
 
   assert {
@@ -747,7 +806,6 @@ run "development" {
       output.load_balancer_addresses == ["198.51.100.10", "198.51.100.10"],
       output.secret_reader_identity != null,
       output.credentials_command == "aws eks update-kubeconfig --region us-west-2 --name trove-dev --alias trove-dev",
-      output.kubernetes_service_ip == "172.20.0.1",
       output.hostname == "dev.trove.example.org",
       output.port_forward_command == null,
       output.backup_bucket == "trove-dev-backups-example",
@@ -756,6 +814,7 @@ run "development" {
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
       output.artifact_cleanup_role_arn != null,
+      output.backup_alert_role_arn != null,
       output.source_identity_keyring_secret == "source-identity-keyring",
       output.account_id == "111122223333",
       output.database_operator_role_arn != null,
@@ -976,7 +1035,8 @@ run "disposable_dev_retains_existing_storage_and_keys" {
   }
 
   variables {
-    recovery_policy = { mode = "disposable" }
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   assert {
@@ -991,12 +1051,32 @@ run "disposable_dev_retains_existing_storage_and_keys" {
     )
     error_message = "Disposable mode changes the recovery policy while keeping the existing versioned backup bucket and key resources."
   }
+
+  assert {
+    condition = (
+      length(aws_secretsmanager_secret.deployment) == 10 && output.secret_recovery_window_days == 0 &&
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 0 &&
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      aws_s3_bucket_policy.backups.bucket == output.backup_bucket && aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
+    )
+    error_message = "Disposable mode keeps the deletion window of the keys, and only the provisioning role may delete earlier backup copies."
+  }
 }
 
 run "disposable_with_a_window_is_invalid" {
   command = plan
   variables {
-    recovery_policy = { mode = "disposable", window_days = 7 }
+    recovery_policy    = { mode = "disposable", window_days = 7 }
+    archive_generation = null
   }
   expect_failures = [var.recovery_policy]
 }
@@ -1280,7 +1360,7 @@ run "runtime_off_retains_environment" {
         aws_lambda_function.deploy, aws_eks_access_entry.deploy_function,
         data.aws_availability_zones.available, data.aws_iam_policy_document.s3_endpoint,
         data.aws_iam_policy_document.cluster_trust, data.aws_iam_policy_document.node_trust,
-        data.aws_network_interfaces.api, data.aws_route53_zone.this, data.archive_file.deploy_function,
+        data.aws_route53_zone.this, data.archive_file.deploy_function,
         data.aws_iam_policy_document.deploy_function_trust,
       ] : resource == null
     ])
@@ -1296,7 +1376,7 @@ run "runtime_off_retains_environment" {
         aws_iam_role_policy.workload, aws_iam_role.session_manager, aws_iam_role_policy_attachment.session_manager,
         aws_iam_instance_profile.session_manager, aws_security_group.session_manager, aws_vpc_security_group_egress_rule.session_manager,
         aws_vpc_security_group_ingress_rule.api_from_session_manager, aws_instance.session_manager,
-        data.aws_network_interface.api, data.aws_network_interface.storage_endpoint, data.aws_iam_policy_document.workload_trust,
+        data.aws_network_interface.storage_endpoint, data.aws_iam_policy_document.workload_trust,
         data.aws_ssm_parameter.session_manager_ami,
       ] : length(collection) == 0
     ])
@@ -1308,12 +1388,13 @@ run "runtime_off_retains_environment" {
       !output.runtime_enabled && output.runtime_access_fenced && alltrue([
         for value in [
           output.cluster_name, output.cluster_endpoint, output.load_balancer_addresses, output.secret_reader_identity,
-          output.credentials_command, output.vpc_id, output.kubernetes_service_ip, output.kubernetes_api_private_ips,
+          output.credentials_command, output.vpc_id,
           output.storage_endpoint_ips, output.secrets_manager_endpoint_ips, output.load_balancer_subnet_ids,
           output.load_balancer_allocation_ids, output.load_balancer_controller_role_arn, output.hostname, output.server_role_arn,
           output.hosted_zone_id, output.cert_manager_role_arn, output.deployment_group, output.session_manager_instance_id,
           output.port_forward_command, output.trove_db_backup_role_arn, output.keycloak_db_backup_role_arn,
           output.artifact_backup_role_arn, output.artifact_cleanup_role_arn, output.database_operator_role_arn,
+          output.backup_alert_role_arn,
         ] : value == null
       ]) &&
       output.artifact_bucket == "trove-dev-artifacts-example" && output.backup_bucket == "trove-dev-backups-example" &&
@@ -1349,6 +1430,59 @@ run "runtime_off_retains_environment" {
       aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
     )
     error_message = "The original bucket safeguards, provisioning-only write fences and all eleven secret containers remain managed during runtime removal."
+  }
+}
+
+run "disposable_runtime_off_retains_backups_and_keys" {
+  command = plan
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+    recovery_policy       = { mode = "disposable" }
+    archive_generation    = null
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = (
+      !output.runtime_enabled && output.recovery_policy.mode == "disposable" &&
+      !aws_s3_bucket.backups.force_destroy && output.backup_bucket == "trove-dev-backups-example" &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
+      length(aws_secretsmanager_secret.deployment) == 10 &&
+      aws_secretsmanager_secret.deployment["source-identity-keyring"].name == "source-identity-keyring" &&
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      aws_s3_bucket_policy.backups.bucket == output.backup_bucket && aws_s3_bucket_versioning.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
+      one(data.aws_iam_policy_document.backups.statement[1].principals).type == "*" &&
+      toset(one(data.aws_iam_policy_document.backups.statement[1].principals).identifiers) == toset(["*"])
+    )
+    error_message = "Removing a disposable runtime keeps the backup copies and the keys until their separate retirement."
   }
 }
 

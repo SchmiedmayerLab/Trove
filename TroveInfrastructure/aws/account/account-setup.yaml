@@ -238,8 +238,19 @@ Resources:
               - !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
               - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/trove-${Environment}-spend-limit*
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-spend-limit*
-              - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:trove-${Environment}-spend-*
+              - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:trove-${Environment}-spend-stage-*
               - !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/trove-${Environment}-account-setup/*
+          # The stack also created the report topic. Roles may only publish to
+          # it, as the role of the trove-backup-alert CronJob does when a backup
+          # check fails.
+          - Sid: ReportTopicPublishOnly
+            Effect: Deny
+            NotAction: sns:Publish
+            Resource: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:trove-${Environment}-spend-reports
+          - Sid: PublishReports
+            Effect: Allow
+            Action: sns:Publish
+            Resource: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:trove-${Environment}-spend-reports
           - Sid: NoRoleAssumption
             Effect: Deny
             Action:

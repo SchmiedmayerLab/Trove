@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: MIT
 #
 
-"""Require nonempty, successful execution in a Swift Testing xUnit report."""
+"""Require nonempty, successful execution in one or more Swift Testing xUnit reports."""
 
 from pathlib import Path
 import argparse
@@ -74,15 +74,19 @@ def verify_suite(suite: ET.Element) -> tuple[int, int]:
     return executed, skipped
 
 
-def verify(path: Path, expected_targets: set[str] | None = None, *, require_full_validator: bool = False) -> tuple[int, int]:
-    root = ET.parse(path).getroot()
-    if root.tag != "testsuites" or not len(root) or any(suite.tag != "testsuite" for suite in root):
+def verify(path: Path | list[Path], expected_targets: set[str] | None = None, *, require_full_validator: bool = False,
+           expected_tests: set[str] | None = None) -> tuple[int, int]:
+    roots = [ET.parse(report).getroot() for report in ([path] if isinstance(path, Path) else path)]
+    if any(root.tag != "testsuites" or not len(root) or any(suite.tag != "testsuite" for suite in root) for root in roots):
         raise ValueError("Expected Swift Testing results suites")
-    totals = [verify_suite(suite) for suite in root]
-    cases = [case for suite in root for case in suite]
+    suites = [suite for root in roots for suite in root]
+    totals = [verify_suite(suite) for suite in suites]
+    cases = [case for suite in suites for case in suite]
     identities = [(case.get("classname"), case.get("name")) for case in cases]
     if len(set(identities)) != len(identities):
         raise ValueError("Duplicate test identities across result suites")
+    if expected_tests is not None and (difference := sorted(expected_tests ^ {f"{suite}.{name}" for suite, name in identities})):
+        raise ValueError(f"The reports and the built tests differ in {len(difference)} tests: " + ", ".join(difference[:20]))
     if require_full_validator:
         executed = {(case.get("classname"), case.get("name")) for case in cases if case.find("skipped") is None}
         if missing := FULL_VALIDATOR_TESTS - executed:
@@ -125,24 +129,29 @@ def coverage_objects(directory: Path, package: str, targets: set[str]) -> list[P
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
+    parser.add_argument("reports", type=Path, nargs="+")
     parser.add_argument("--package-description", type=Path)
     parser.add_argument("--binary-path", type=Path)
+    parser.add_argument("--expected-tests", type=Path, help="`swift test list` output that the reports must match exactly")
     parser.add_argument("--require-full-validator", action="store_true")
     arguments = parser.parse_args()
-    if bool(arguments.package_description) != bool(arguments.binary_path):
-        parser.error("Package description and binary path must be supplied together")
+    if arguments.binary_path and not arguments.package_description:
+        parser.error("The binary path requires the package description")
     try:
         package, targets = package_targets(arguments.package_description) if arguments.package_description else (None, None)
-        executed, skipped = verify(arguments.report, targets, require_full_validator=arguments.require_full_validator)
-        if package is not None and targets is not None:
+        # The list separates nested suites and the test with slashes, the report uses periods.
+        expected_tests = ({line.replace("/", ".") for line in arguments.expected_tests.read_text().splitlines()}
+                          if arguments.expected_tests else None)
+        executed, skipped = verify(arguments.reports, targets, require_full_validator=arguments.require_full_validator,
+                                   expected_tests=expected_tests)
+        if arguments.binary_path and package is not None and targets is not None:
             for binary in coverage_objects(arguments.binary_path, package, targets):
                 print(binary)
     except (OSError, ET.ParseError, ValueError, KeyError, TypeError) as error:
         print(f"Swift test execution check failed: {error}", file=sys.stderr)
         return 1
     print(f"Swift Testing execution verified: {executed} executed, {skipped} skipped",
-          file=sys.stderr if arguments.package_description else sys.stdout)
+          file=sys.stderr if arguments.binary_path else sys.stdout)
     return 0
 
 

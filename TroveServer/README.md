@@ -66,11 +66,35 @@ The `provision-inference` command applies the deployment's
 It creates the initial teams first, so a deployment's operator step does it before the server
 starts.
 
+The `restore reconcile` command prepares a new or restored database for service. It runs with the
+operator login after `migrate --yes`, while the server and the artifact cleanup are stopped, and requires
+`TROVE_DATABASE_GENERATION`. In one transaction it cancels every authoring job that is not applied and
+erases its document, with one audit event per job; settles every open inference reservation as uncertain,
+which charges it like an open one; and stores the configured generation in `database_generation` with one
+`restore.reconciled` audit event that names the generation and both counts. With `--operator` and `--records`
+this event also names, as its initiator, the AWS role session that ran the recovery or reset, and the SHA-256
+digests of the operator's records. The [recovery tool](../TroveInfrastructure/AWS.md#archive-generations) passes
+both. Pass both or neither; without them the event names only the command. It changes nothing when the
+database already holds that generation. Otherwise it refuses to run while the serving or the cleanup login
+is connected to the database. Its last line names the generation and both counts.
+
 When the connection drops or the server stops during an authoring request or a connection check, its
 outcome is unknown. Its full reservation counts against the daily token allowance on the UTC day of the
 reservation, and also on the next day when it was reserved in the last hour of the day. An unknown
 connection check blocks further checks of its allowance for ten minutes. Many dropped requests can still
 use up one day's allowance.
+
+`TROVE_DATABASE_GENERATION` is a lowercase UUID that names the data the deployment serves. With it, the
+server and `cleanup-artifacts` refuse to start on a database that holds another generation or none, and
+`GET /api/v0/health/ready` answers `503` in that case or while the database does not answer within two
+seconds. Requests share one such read, and the server reuses its answer for five seconds. Without
+the variable the check is off; every command that uses the database refuses an empty, malformed or all-zero
+value. `GET /api/v0/health` reports only that the process serves.
+
+The check runs only at start and in the readiness route. A server that keeps running while its database is
+restored by other means answers `503` there, but its background workers continue. Stop the server and the
+artifact cleanup before any restore. The check does not detect a restore that keeps the configured
+generation.
 
 The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `development`. It gives an enabled
 account of the researcher realm a membership with
@@ -459,10 +483,14 @@ an administrator rotated carries over and the source is not read again. A creden
 held a key, such as an unconfirmed one that an administrator revoked, is skipped, and without an
 earlier key the source is read. When an administrator revoked the credential that held the key,
 the command creates none for the new generation, reports it, and a platform administrator
-registers one. The read holds the earlier credential, and after the write the command checks it
-again: a revocation in between revokes the new credential. A rotation cannot come in between,
-because the earlier generation is no longer registered. Once a credential has an active or retired version or is revoked, later runs leave it
-unchanged; platform administrators rotate and revoke it like any platform credential.
+registers one. The version records the credential that its key was carried from. Revoking that
+credential, at any time, also revokes every credential whose current version still carries its key,
+with one audit event each, and refuses a carry that is still running. A key that was imported from
+the source or that an administrator rotated since stays. A key that a person enters counts as a new
+key in every route, also when it equals an earlier one, so a key that was entered again by hand is
+not found. To withdraw a key itself, revoke it at the provider as well. A rotation cannot come in between, because
+the earlier generation is no longer registered. Once a credential has an active or retired version
+or is revoked, later runs leave it unchanged; platform administrators rotate and revoke it like any platform credential.
 
 The command assigns the credential to each route team that exists, except a team whose latest
 assignment of a credential of any generation of the route is revoked. It selects the route as the
@@ -482,8 +510,10 @@ fails, the sync runs it again, and the next run writes again. When the response
 to a first write is lost, the next run locates the version that the attempt created by its
 request identifier, verifies it and activates it, which AWS Secrets Manager supports. When the
 vault cannot locate it, as with Google Secret Manager or when the attempt created no version,
-the command reports the credential as unconfirmed: a platform administrator revokes it and
-registers a credential with the provider's key.
+the command looks once more after 30 seconds, when no other run can still be writing it, and then
+reports the credential as unconfirmed: a platform administrator revokes it and
+registers a credential with the provider's key. A lookup that the secret store refuses leaves
+the write pending and fails the command, so the next run looks again.
 
 ## Directory Lookup
 
@@ -1252,7 +1282,7 @@ the client journal; the shared entry point checks this before compiling.
 
 ### Required full-validator CI lane
 
-The real-store job in `swift-package.yml` runs the full server suite with the
+The real-store jobs in `swift-package.yml` run the full server suite in shards with the
 checksum-pinned offline validator and the separately pinned receiver lifecycle
 corpus. `TROVE_REQUIRE_FULL_VALIDATOR=1` requires the nine named clinical test groups
 and the three Questionnaire groups to execute; missing or skipped groups fail

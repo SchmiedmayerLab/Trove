@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 from cryptography import x509
@@ -19,6 +18,16 @@ from cryptography.x509.verification import Store
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
 from certificate_publisher_identity import ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy
+import repeated_reads
+
+
+def read(command, message):
+    try:
+        result = repeated_reads.repeat(command, lambda: repeated_reads.limited(command, timeout=30))
+    except repeated_reads.Unanswered as error:
+        raise Refused(str(error)) from None
+    require(result.returncode == 0, message)
+    return json.loads(result.stdout)
 
 
 class Reader:
@@ -58,10 +67,7 @@ class Reader:
         return registration
 
     def _read(self, *arguments):
-        result = subprocess.run(["aws", "--region", self.region, "--output", "json", *arguments],
-                                capture_output=True, timeout=30, check=False)
-        require(result.returncode == 0, "Operator read failed.")
-        return json.loads(result.stdout)
+        return read(["aws", "--region", self.region, "--output", "json", *arguments], "Operator read failed.")
 
     def get_secret_value(self, *, SecretId, VersionId, VersionStage):
         return self._read("secretsmanager", "get-secret-value", "--secret-id", SecretId,
@@ -70,10 +76,7 @@ class Reader:
 
 def cluster_get(kind, name):
     namespace = [] if kind == "namespace" else ["-n", "trove"]
-    result = subprocess.run(["kubectl", "get", kind, name, *namespace, "-o", "json"],
-                            capture_output=True, timeout=30, check=False)
-    require(result.returncode == 0, "Cluster read failed.")
-    return json.loads(result.stdout)
+    return read(["kubectl", "get", kind, name, *namespace, "-o", "json"], "Cluster read failed.")
 
 
 def serving_identity(secret, registration, version, *, legacy):
@@ -185,9 +188,9 @@ def main():
         fingerprint = verify(store, args.version, stored_only=args.stored_only, legacy_migration=args.legacy_migration,
                              cluster_uid_pin=args.cluster_uid, publisher_role_id=args.publisher_role_id)
     except Refused as error:
-        sys.exit(str(error))
+        sys.exit(f"Refused: {error}")
     except Exception:
-        sys.exit("Could not verify the certificate. Check operator access, trust roots and deployment state.")
+        sys.exit("Refused: Could not verify the certificate. Check operator access, trust roots and deployment state.")
     scope = "Stored certificate" if args.stored_only else "Matching stored and serving certificates"
     print(f"{scope}, version {args.version}, leaf SHA-256 {fingerprint}")
 

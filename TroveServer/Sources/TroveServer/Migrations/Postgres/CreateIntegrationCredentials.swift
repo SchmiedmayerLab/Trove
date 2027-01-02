@@ -23,8 +23,6 @@ struct CreateIntegrationCredentials: AsyncMigration {
         .map { String(repeating: "[0-9a-fA-F]", count: $0) }
         .joined(separator: "-")
 
-    private static let rotationTrigger = "integration_credential_rotation"
-
     private static let retirementReplacement: SQLQueryString = """
         SELECT replacement.id FROM integration_credential_versions AS replacement
         JOIN integration_credentials AS credential ON credential.id = replacement.credential_id
@@ -88,6 +86,7 @@ struct CreateIntegrationCredentials: AsyncMigration {
                 update: """
                     NEW.id = OLD.id AND NEW.credential_id = OLD.credential_id AND NEW.secret_resource = OLD.secret_resource
                         AND NEW.key_id IS NOT DISTINCT FROM OLD.key_id AND NEW.credential_mac IS NOT DISTINCT FROM OLD.credential_mac
+                        AND NEW.carried_from_credential_id IS NOT DISTINCT FROM OLD.carried_from_credential_id
                         AND (OLD.secret_version IS NULL OR (
                             NEW.secret_version IS NOT DISTINCT FROM OLD.secret_version AND NEW.secret_arn IS NOT DISTINCT FROM OLD.secret_arn
                         ))
@@ -194,6 +193,7 @@ struct CreateIntegrationCredentials: AsyncMigration {
                 retirement_audit_id UUID UNIQUE REFERENCES audit_events(id) ON DELETE RESTRICT,
                 key_id TEXT CHECK (length(key_id) BETWEEN 1 AND 64),
                 credential_mac \(binary) CHECK (credential_mac IS NULL OR (\(exactMAC))),
+                carried_from_credential_id \(credentialKey) REFERENCES integration_credentials(id) ON DELETE RESTRICT,
                 UNIQUE (secret_resource, secret_version),
                 CHECK ((key_id IS NULL) = (credential_mac IS NULL)),
                 CHECK ((state IN ('dispatching', 'aborted', 'uncertain')) = (secret_version IS NULL)),
@@ -220,6 +220,10 @@ struct CreateIntegrationCredentials: AsyncMigration {
             """
             CREATE UNIQUE INDEX integration_credential_pending_version
                 ON integration_credential_versions(credential_id) WHERE state IN ('dispatching', 'uncertain', 'confirmed')
+            """,
+            """
+            CREATE INDEX integration_credential_carried_version
+                ON integration_credential_versions(carried_from_credential_id) WHERE carried_from_credential_id IS NOT NULL
             """,
             """
             CREATE UNIQUE INDEX integration_credential_active_assignment
@@ -257,17 +261,6 @@ struct CreateIntegrationCredentials: AsyncMigration {
         )
         """
     }
-
-    private static func assignmentAudit(id: SQLQueryString, action: AuditEvent.Action) -> SQLQueryString {
-        """
-        EXISTS (
-            SELECT 1 FROM audit_events AS audit
-            WHERE audit.id = \(id) AND audit.scope_kind = 'platform' AND audit.outcome = 'succeeded'
-                AND audit.action = \(literal: action.rawValue) AND audit.target_id = NEW.id
-                AND audit.target_version = lower(CAST(NEW.credential_id AS TEXT)) || '/' || lower(CAST(NEW.group_id AS TEXT))
-        )
-        """
-    }
 }
 
 
@@ -284,6 +277,8 @@ extension CreateIntegrationCredentials {
         ELSE NULL END
         """
 
+    private static let rotationTrigger = "integration_credential_rotation"
+
     private static let postgresRotation: SQLQueryString = """
         IF TG_WHEN = 'AFTER' THEN
             IF NEW.state = 'retired' THEN
@@ -295,6 +290,17 @@ extension CreateIntegrationCredentials {
             RETURN NULL;
         END IF;
         """
+
+    private static func assignmentAudit(id: SQLQueryString, action: AuditEvent.Action) -> SQLQueryString {
+        """
+        EXISTS (
+            SELECT 1 FROM audit_events AS audit
+            WHERE audit.id = \(id) AND audit.scope_kind = 'platform' AND audit.outcome = 'succeeded'
+                AND audit.action = \(literal: action.rawValue) AND audit.target_id = NEW.id
+                AND audit.target_version = lower(CAST(NEW.credential_id AS TEXT)) || '/' || lower(CAST(NEW.group_id AS TEXT))
+        )
+        """
+    }
 
     private static func installPostgres(_ guardRule: Guard, on sql: any SQLDatabase) async throws {
         let table = guardRule.table

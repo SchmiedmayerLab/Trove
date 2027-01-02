@@ -54,7 +54,7 @@ export const ConfirmActionDialog = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-md"
+        className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto wrap-anywhere"
         onOpenAutoFocus={() => {
           // Focus has not moved into the dialog yet.
           if (document.activeElement instanceof HTMLElement)

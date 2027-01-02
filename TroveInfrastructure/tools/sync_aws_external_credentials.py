@@ -20,6 +20,8 @@ import subprocess
 import sys
 import uuid
 
+import repeated_reads
+
 
 DESTINATIONS = {"identity": ("identity-provider-credentials", "clientSecret"),
                 "inference": ("inference-provider-key", None),
@@ -38,7 +40,9 @@ def require(condition, message):
 
 def run(arguments, *, stdin=None):
     try:
-        result = subprocess.run(arguments, input=stdin, capture_output=True, text=True, timeout=60, check=False)
+        result = repeated_reads.run(arguments, input=stdin, capture_output=True, text=True, timeout=60, check=False)
+    except repeated_reads.Unanswered as error:
+        raise Refused(str(error)) from None
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(f"{arguments[0]} command unavailable") from None
     require(result.returncode == 0, f"{arguments[0]} command failed")
@@ -176,7 +180,6 @@ class Store:
         return arn, None, ()
 
     def initialize(self, kind, desired, expected_arn):
-        name = DESTINATIONS[kind][0]
         arn, current, pending = self.state(kind, desired)
         require(arn == expected_arn, "External credential store changed during setup")
         if current:

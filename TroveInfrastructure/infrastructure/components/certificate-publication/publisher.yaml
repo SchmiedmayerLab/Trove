@@ -70,13 +70,28 @@ spec:
       app: trove-certificate-publisher
   policyTypes: [Egress]
   egress:
-    # Kubernetes API, regional STS and Secrets Manager private endpoints.
+    # Regional STS and Secrets Manager private endpoints.
     - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
       ports: [{protocol: TCP, port: 443}]
     - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
       ports: [{protocol: TCP, port: 443}]
-    - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
-      ports: [{protocol: TCP, port: 443}]
+---
+# The Kubernetes API, as ../../aws/api-egress.yaml explains.
+apiVersion: crd.projectcalico.org/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-certificate-publisher-api-egress
+  namespace: trove
+spec:
+  tier: default
+  selector: app == 'trove-certificate-publisher'
+  types: [Egress]
+  egress:
+    - action: Allow
+      destination:
+        services:
+          name: kubernetes
+          namespace: default
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -99,7 +114,8 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: 110
+      # The publisher waits up to 600 seconds for Secrets Manager to settle after a write (CertificateSettlingBudget.limit).
+      activeDeadlineSeconds: 720
       template:
         metadata:
           labels:

@@ -11,6 +11,7 @@ import re
 import sys
 from pathlib import Path
 
+from certificate_publisher_identity import JOB_DEADLINE
 from set_aws_revision import CANDIDATE, candidate, digest
 
 
@@ -68,7 +69,11 @@ def first_use_job(cronjob: dict, server_digest: str, generation: str, name: str,
             spec.get("completionMode", "NonIndexed") != "NonIndexed" or
             any(spec.get(key) is not None for key in ("backoffLimitPerIndex", "maxFailedIndexes", "podFailurePolicy", "successPolicy"))):
         raise ValueError("The first-use Job must permit exactly one completion without retries.")
+    if spec.get("activeDeadlineSeconds") != JOB_DEADLINE:
+        raise ValueError(f"The first-use Job must end after {JOB_DEADLINE} seconds.")
     pod = spec["template"]["spec"]
+    if "activeDeadlineSeconds" in pod:
+        raise ValueError(f"The publisher Pod must have no deadline of its own, so only the Job's {JOB_DEADLINE} seconds end it.")
     containers = pod.get("containers", [])
     if (pod.get("serviceAccountName") != "trove-certificate-publisher" or pod.get("restartPolicy") != "Never" or
             pod.get("initContainers") or len(containers) != 1 or
@@ -112,7 +117,7 @@ def main() -> None:
                             jobs=json.loads(args.jobs.read_text()), pods=json.loads(args.pods.read_text()),
                             service_account=json.loads(args.service_account.read_text()), publisher_role_arn=args.publisher_role_arn)
     except (argparse.ArgumentTypeError, IndexError, KeyError, OSError, TypeError, ValueError):
-        sys.exit("Could not prepare first-use Job from the verified suspended publisher and candidate.")
+        sys.exit("Refused: Could not prepare first-use Job from the verified suspended publisher and candidate.")
     print(json.dumps(job, indent=2, sort_keys=True))
 
 

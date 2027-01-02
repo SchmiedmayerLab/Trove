@@ -19,6 +19,16 @@ on:
         required: false
         type: string
         default: ''
+      skip-earlier:
+        description: End without deploying, instead of failing, when a later commit is already deployed.
+        required: false
+        type: boolean
+        default: false
+      tag-object:
+        description: Object ID of the verified release tag, set for a release. The release deploys only while its tag still names this object.
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -65,17 +75,17 @@ jobs:
         env:
           SOURCE_REVISION: ${{ inputs.revision || github.sha }}
           TROVE_HOSTNAME: ${{ vars.TROVE_HOSTNAME }}
-          # Pushes run in parallel; one whose newer successor deployed first is skipped. A manual
-          # run for an earlier commit fails and names the operator step instead.
-          PUSH_EVENT: ${{ github.event_name == 'push' }}
+          # Pushes to main run in parallel; one whose newer successor deployed first is skipped. A manual
+          # run or a release for an earlier commit fails and names the operator step instead.
+          SKIP_EARLIER: ${{ inputs.skip-earlier }}
         run: |
-          skip=()
-          if [[ "$PUSH_EVENT" == true ]]; then skip=(--skip-earlier); fi
+          options=()
+          if [[ "$SKIP_EARLIER" == true ]]; then options+=(--skip-earlier); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
-            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${skip[@]}"
+            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${options[@]}"
       - name: Check the deployment role configuration
-        if: steps.plan.outputs.action == 'deploy'
+        if: steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''
         env:
           AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -89,12 +99,24 @@ jobs:
             exit 1
           fi
       - name: Obtain the deployment role
-        if: steps.plan.outputs.action == 'deploy'
+        if: steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           mask-aws-account-id: true
+      - name: Require the verified release tag
+        # The approval can take days, so the tag is read again right before the deployment.
+        if: inputs.tag-object != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ inputs.tag-object }}
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)"
+          if [[ "$current" != "$TAG_OBJECT" ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME changed after its verification."
+            exit 1
+          fi
       - name: Invoke the deployment function
         if: steps.plan.outputs.action == 'deploy'
         env:
@@ -110,3 +132,11 @@ jobs:
         run: |
           python3 -B TroveInfrastructure/tools/deploy_candidate.py verify --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME"
+      - name: Confirm the images of the release
+        # The instance reports only its commit, which another candidate with other digests can share.
+        if: inputs.tag-object != ''
+        env:
+          DEPLOY_FUNCTION: trove-${{ inputs.environment }}-deploy
+        run: |
+          python3 -B TroveInfrastructure/tools/deploy_candidate.py confirm --function "$DEPLOY_FUNCTION" \
+            --request "$RUNNER_TEMP/request.json"

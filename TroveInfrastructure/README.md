@@ -430,6 +430,8 @@ The settings, the password and what a deployment needs from its institution are 
 
 ### Local Kubernetes
 
+Dev bootstrap configures the kind nodes to pull Docker Hub images by digest from `mirror.gcr.io`, with Docker Hub as the fallback.
+
 #### Existing Kind Clusters
 
 The kind configuration binds the Kubernetes API and both ingress ports to `127.0.0.1`.

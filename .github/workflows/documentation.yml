@@ -5,7 +5,7 @@ name: Documentation
 
 # Pull requests and main pushes only build and check the site. The latest stable release
 # whose commit is on main deploys the documentation of its tag; a manual run on that tag
-# redeploys it.
+# redeploys it. The Release workflow calls this workflow for a release that it created.
 on:
   pull_request:
     paths: ["docs/**", "documentation/**", "zensical.toml", ".github/workflows/documentation.yml"]
@@ -15,6 +15,7 @@ on:
   release:
     types: [released]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -33,7 +34,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Require the latest stable release of a commit on main
-        if: startsWith(github.ref, 'refs/tags/') && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -57,13 +58,13 @@ jobs:
           python documentation/check_site.py
           python -m unittest discover -s documentation -p 'test_*.py'
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        if: startsWith(github.ref, 'refs/tags/') && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           path: site
 
   deploy:
     name: Publish Documentation
-    if: startsWith(github.ref, 'refs/tags/') && (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+    if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -232,10 +232,16 @@ class CIPathTests(unittest.TestCase):
                 self.assertEqual(self.selected(path), {"web", "infrastructure"})
 
     def test_recovered_artifact_query_selects_the_postgres_job(self) -> None:
-        for path in ("recovery_artifacts.py", "recovery_artifacts.sql", "recovery_inventory.py",
+        for path in ("archive_generation.py", "recovery_artifacts.py", "recovery_artifacts.sql", "recovery_inventory.py",
                      "tests/test_recovery_artifact_sql.py"):
             with self.subTest(path=path):
                 self.assertEqual(self.selected("TroveInfrastructure/tools/" + path), {"server", "infrastructure"})
+
+    def test_database_operator_client_selects_the_postgres_job(self) -> None:
+        for path in ("apps/base/server/configmap.yaml", "database-operator/grant-runtime.sh", "database-operator/grant-runtime.sql",
+                     "database-operator/job.yaml", "tools/tests/test_database_operator_transport.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected("TroveInfrastructure/" + path), {"server", "infrastructure"})
 
     def test_each_reusable_workflow_selects_its_owner(self) -> None:
         cases = {

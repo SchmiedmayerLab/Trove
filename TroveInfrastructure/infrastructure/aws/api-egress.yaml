@@ -1,0 +1,34 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The database pods, Traefik and the backup alert reach the Kubernetes API. The component
+# ../components/certificate-publication admits its publisher the same way.
+# EKS replaces the private addresses of its API at any time. A Calico rule with
+# a Service follows the addresses and the port of its EndpointSlice, which a
+# Kubernetes NetworkPolicy cannot express. The rule sees a connection after
+# kube-proxy has translated the Service address, so it admits only the endpoints.
+#
+# Calico evaluates this policy together with the Kubernetes NetworkPolicies of
+# the namespace: a connection that any of them allows passes, and
+# default-deny-egress still drops the rest.
+#
+# Without the Calico API server, policies are written in the API group that
+# argocd-apps/aws/calico.yaml selects for Calico's storage. Nothing fills in
+# the types there, so they are explicit.
+apiVersion: crd.projectcalico.org/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kubernetes-api-egress
+  namespace: trove
+spec:
+  tier: default
+  selector: >-
+    has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-backup-alert'
+  types: [Egress]
+  egress:
+    - action: Allow
+      destination:
+        services:
+          name: kubernetes
+          namespace: default

@@ -188,6 +188,15 @@ class OpenTofuContractTests(unittest.TestCase):
             "stale_publisher_image_refuses_activation": {'data.kubernetes_resource.certificate_candidate["publisher"]'},
             "stale_publisher_service_account_refuses_activation": {'data.kubernetes_resource.certificate_candidate["service_account"]'},
             "stale_non_server_digest_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
+            # These runs replace the synchronized Applications with those of a held restore, or of one that is not held.
+            **dict.fromkeys((
+                "a_held_restore_accepts_the_candidate_out_of_sync",
+                "a_held_restore_at_another_revision_is_refused",
+                "a_held_restore_whose_last_sync_deployed_another_revision_is_refused",
+                "a_hold_outside_a_restore_is_refused",
+                "an_out_of_sync_root_without_a_hold_is_refused",
+                "a_held_root_with_a_synchronizing_child_is_refused",
+            ), {f'data.kubernetes_resource.certificate_candidate["{name}"]' for name in ("root", "infrastructure")}),
         }
         for path in (TERRAFORM / "aws-cluster/tests").glob("*.tftest.hcl"):
             text = path.read_text()

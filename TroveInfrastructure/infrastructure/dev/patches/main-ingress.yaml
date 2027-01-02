@@ -24,7 +24,7 @@ spec:
       middlewares:
         - name: security-headers
     - kind: Rule
-      match: Host(`localhost`) && PathPrefix(`/api`)
+      match: Host(`localhost`) && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)
       priority: 2
       services:
         - name: trove-server-service

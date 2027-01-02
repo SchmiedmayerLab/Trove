@@ -145,6 +145,7 @@ struct AuditEvent: Sendable {
         case teamDirectorySearched = "team.directory.searched"
         case studyAccessGranted = "study.access.granted"
         case studyAccessRevoked = "study.access.revoked"
+        case restoreReconciled = "restore.reconciled"
 
         var scopeKind: Scope.Kind {
             switch self {
@@ -158,7 +159,7 @@ struct AuditEvent: Sendable {
                  .teamDirectorySearched: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
-                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .restoreReconciled: .platform
             case .providerRegistrationChanged: .providerRegistration
             case .providerRegistrationDisclosure, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted,
                  .providerConnectionDisconnected, .providerRefreshDispatched, .providerCredentialRotated,
@@ -195,7 +196,7 @@ struct AuditEvent: Sendable {
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
-                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .restoreReconciled: false
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
                  .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded,
                  .teamDirectorySearched, .studyAccessGranted, .studyAccessRevoked: false
@@ -288,6 +289,8 @@ extension AuditEvent {
         case .inferencePlatformDefaultChanged: 242
         // The previous and new name and icon of a team as JSON: two names of 100 scalars, escaped, and two icons.
         case .teamSettingsChanged: 2048
+        // Two counts, and the names and digests of up to eight operator records.
+        case .restoreReconciled: 1024
         default: 128
         }
         let actors = [context.actor] + (context.initiator.map { [$0] } ?? [])

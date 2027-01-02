@@ -4,7 +4,11 @@
 
 """Check the rendered deployment contract, not just individual YAML fragments."""
 
+import contextlib
+import copy
+import datetime
 import hashlib
+import io
 import json
 from ipaddress import ip_network
 import os
@@ -12,12 +16,23 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-import textwrap
 import unittest
+import unittest.mock
+import urllib.error
 import urllib.parse
 
+from lupa import lua51
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import archive_generation  # noqa: E402
+import bootstrap_aws_certificate  # noqa: E402
+import recover_aws_environment  # noqa: E402
+import run_aws_procedure  # noqa: E402
+import set_aws_revision  # noqa: E402
+import setup_aws_environment  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +41,33 @@ RUNTIME = "trove-postgres-runtime-credentials"
 CLEANUP = "trove-postgres-cleanup-credentials"
 EXTENSION_IMAGE = (r"^ghcr\.io/schmiedmayerlab/trove-timescaledb-oss:2\.32\.3-18-sha-[0-9a-f]{40}-\d+-\d+"
                    r"@sha256:[0-9a-f]{64}$")
+
+
+# Stands in for the AWS CLI of the artifact copy job. The backup bucket keeps every version of an object, and any
+# command or option other than the ones below, such as a deletion, fails.
+BACKUP_AWS = """\
+#!{python}
+import json, os, sys
+path, arguments = os.environ["STORE"], sys.argv[1:]
+store = json.load(open(path))
+if arguments == ["secretsmanager", "describe-secret", "--secret-id", "source-identity-keyring", "--query",
+                 "{{Name: Name, VersionIdsToStages: VersionIdsToStages}}", "--output", "json"]:
+    print(json.dumps({{"Name": "source-identity-keyring", "VersionIdsToStages": store["keyring"]}}))
+elif arguments[:2] == ["s3", "cp"] and arguments[4:] == ["--only-show-errors"]:
+    key = arguments[3].removeprefix("s3://backups/")
+    store["backups"].setdefault(key, []).append(open(arguments[2]).read())
+elif arguments == ["s3", "sync", "s3://artifacts", "s3://backups/artifacts", "--copy-props", "metadata-directive",
+                   "--no-progress", "--only-show-errors"]:
+    if store["sync_fails"]:
+        sys.exit(1)
+    for key, content in store["artifacts"].items():
+        versions = store["backups"].setdefault("artifacts/" + key, [])
+        if versions[-1:] != [content]:
+            versions.append(content)
+else:
+    sys.exit("Unexpected command: " + " ".join(arguments))
+json.dump(store, open(path, "w"))
+"""
 
 
 def named(documents, kind, name):
@@ -95,9 +137,11 @@ def render_source(tree, source):
 SITE_VALUES = {
     "infrastructure_overlay": "aws-dev",
     "recovery_mode": "bounded",
-    "archive_generation": "",
+    "archive_generation": "20000000-0000-4000-8000-000000000002",
+    "trove_db_recovery_source": "",
+    "keycloak_db_recovery_source": "",
     "apps_overlay": "aws-dev",
-    "consumers_ready": "true",
+    "public_access": "true",
     "certificate_publisher_suspended": "false",
     "hostname": "test.trove.example.net",
     "region": "eu-central-1",
@@ -118,10 +162,11 @@ SITE_VALUES = {
     "keycloak_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup",
     "artifact_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-backup",
     "artifact_cleanup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup",
+    "backup_alert_role_arn": "arn:aws:iam::111122223333:role/trove-test-backup-alert",
+    "backup_alert_topic_arn": "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports",
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
-    "api_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("172.20.0.1", "10.20.32.10")]),
     "load_balancer_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("16.0.0.10", "16.0.0.11")]),
     "storage_endpoint_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.32.{host}/32"}} for host in (20, 21, 22, 23)]),
     "sts_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.{subnet}.21/32"}} for subnet in (32, 64)]),
@@ -145,6 +190,15 @@ SITE_VALUES = {
     "directory_port": "636",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
+# The Pod spec fields of the artifact copy. Others, such as a scheduler, node, topology, runtime class or priority, need review.
+COPY_POD_FIELDS = {"serviceAccountName", "restartPolicy", "enableServiceLinks", "securityContext", "volumes", "containers"}
+# The fields of the copy container. Others, such as environment sources, probes or ports, need review.
+COPY_CONTAINER_FIELDS = {"name", "image", "command", "env", "securityContext", "resources", "volumeMounts"}
+# The copy runs as nobody and reads the web identity token as that group.
+COPY_POD_SECURITY = {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534,
+                     "seccompProfile": {"type": "RuntimeDefault"}}
+COPY_SECURITY = {"readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+COPY_RESOURCES = {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
@@ -174,18 +228,13 @@ SITE_TEMPLATE = ROOT / "terraform/aws-cluster/site-patches.yaml.tftpl"
 
 
 def site_patches(values):
-    """Render the site template's nested recovery conditions and plain interpolations."""
-    template, generation_count = re.subn(
-        r'^%\{ if archive_generation != "" }\n(.*?)^%\{ endif }\n',
-        lambda match: match[1] if values["archive_generation"] else "",
-        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
-    )
-    template, count = re.subn(
-        r'^%\{ if recovery_mode == "bounded" }\n(.*?)^%\{ endif }\n',
-        lambda match: match[1] if values["recovery_mode"] == "bounded" else "",
-        template, flags=re.MULTILINE | re.DOTALL,
-    )
-    if generation_count != 1 or count != 1 or "%{" in template:
+    """Render the site template's nested conditions, innermost first, and its plain interpolations."""
+    condition = re.compile(r'^%\{ if ([a-z_]+) (==|!=) "([a-z]*)" }\n((?:(?!%\{).*\n)*)%\{ endif }\n', re.MULTILINE)
+    template, count = SITE_TEMPLATE.read_text(), 1
+    while count:
+        template, count = condition.subn(
+            lambda match: match[4] if (values[match[1]] == match[3]) == (match[2] == "==") else "", template)
+    if "%{" in template:
         raise AssertionError("Unexpected site template conditions")
     return yaml.safe_load(re.sub(r"\$\{([a-z_]+)\}", lambda match: values[match.group(1)], template))
 
@@ -538,6 +587,35 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(api_rules, [{"to": [{"ipBlock": {"cidr": "192.0.2.1/32"}}],
                                              "ports": [{"protocol": "TCP", "port": 6443}]}])
 
+    def test_aws_admits_the_kubernetes_api_by_its_service(self):
+        documents = self.rendered["infrastructure", "aws"]
+        policy = named(documents, "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual(policy["metadata"]["namespace"], "trove")
+        # One egress rule for one Service, without an address, a port or a second destination.
+        self.assertEqual(policy["spec"], {
+            "tier": "default",
+            "selector": "has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-backup-alert'",
+            "types": ["Egress"],
+            "egress": [{"action": "Allow", "destination": {"services": {"name": "kubernetes", "namespace": "default"}}}],
+        })
+        # Calico reads the policy only from the API group that its operator uses.
+        operator = named(self.rendered["argocd-apps", "aws"], "Application", "calico")["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(operator["tigeraOperator"]["env"], [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
+        self.assertEqual(policy["apiVersion"], "crd.projectcalico.org/v1")
+        self.assertIs(operator["apiServer"]["enabled"], False)
+        # No Kubernetes NetworkPolicy keeps an address of the API, for these pods or others.
+        self.assertNotIn(("networking.k8s.io/v1", "allow-cnpg-to-k8s-api"),
+                         {(item["apiVersion"], item["metadata"]["name"]) for item in documents if item["kind"] == "NetworkPolicy"})
+        traefik = named(documents, "NetworkPolicy", "allow-traefik-egress")["spec"]["egress"]
+        self.assertEqual([(peer, rule["ports"]) for rule in traefik for peer in rule["to"]], [
+            ({"podSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["trove-server", "trove-web"]}]}},
+             [{"protocol": "TCP", "port": 8080}]),
+            ({"podSelector": {"matchLabels": {"app": "keycloak"}}}, [{"protocol": "TCP", "port": 8443}])])
+        for environment in ("aws", "dev", "prod"):
+            groups = {(item["apiVersion"], item["metadata"]["name"]) for item in self.rendered["infrastructure", environment]
+                      if item["kind"] == "NetworkPolicy" and item["apiVersion"] != "networking.k8s.io/v1"}
+            self.assertEqual(groups, {(policy["apiVersion"], policy["metadata"]["name"])} if environment == "aws" else set())
+
     def test_local_and_ci_object_stores_bound_collection_slots_and_disable_telemetry(self):
         storage = named(self.rendered["infrastructure", "dev"], "StatefulSet", "seaweedfs")
         arguments = storage["spec"]["template"]["spec"]["containers"][0]["args"]
@@ -796,6 +874,32 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(undigested_images([pod, {"imageName": "postgres:18"}, {"reference": "registry/name"}]),
                          ["ghcr.io/schmiedmayerlab/trove-server:main", "postgres:18", "registry/name"])
 
+    def test_staging_and_production_sites_reference_images_only_by_digest(self):
+        for environment, hostname in (("staging", "staging.trove.example.net"), ("production", "trove.example.net")):
+            values = {name: value.replace("trove-test", f"trove-{environment}") for name, value in SITE_VALUES.items()}
+            values.update(infrastructure_overlay="aws", apps_overlay="aws", hostname=hostname, cluster_name=f"trove-{environment}",
+                          certificate_environment=environment,
+                          default_tags=json.dumps({"Environment": environment, "Project": "Trove"}))
+            annotations = deployment_annotations()
+            root, _, children = render_site(values, annotations)
+            with self.subTest(environment=environment):
+                self.assertEqual(set(children), {"infrastructure", "apps"})
+                for documents in (root, *children.values()):
+                    self.assertEqual(undigested_images(documents), [])
+                self.assertEqual(named(children["apps"], "ConfigMap", "trove-server-config")["data"]["KEYCLOAK_URL"],
+                                 f"https://{hostname}/auth")
+                rendered = json.dumps(children)
+                for name, repository in set_aws_revision.CANDIDATE.items():
+                    self.assertIn(f"{repository[1]}@{annotations[f'troveplatform.org/{name}-digest']}", rendered)
+        # An overlay that selects an image by tag is found in the same rendering.
+        with tempfile.TemporaryDirectory() as directory:
+            overlay = copy_tree(directory) / "apps/aws"
+            kustomization = yaml.safe_load((overlay / "kustomization.yaml").read_text())
+            kustomization["images"] = [{"name": image["name"], "newTag": "main"} for image in kustomization["images"]]
+            (overlay / "kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+            self.assertEqual(set(undigested_images(render(overlay))),
+                             {f"{repository}:main" for _, repository in set_aws_revision.CANDIDATE.values()})
+
     def test_aws_validator_and_extractor_keep_the_compose_restrictions(self):
         apps, infrastructure = self.rendered["apps", "aws"], self.rendered["infrastructure", "aws"]
         compose = {**yaml.safe_load((ROOT / "validator/compose.yaml").read_text())["services"],
@@ -894,42 +998,6 @@ class DeploymentContractTests(unittest.TestCase):
                     if selects:
                         self.assertEqual(policy["spec"].get("egress", []), [])
 
-    def test_documented_cluster_replacement_recovers_and_archives_under_a_new_name(self):
-        procedure = (ROOT / "AWS.md").read_text()
-        section = procedure[procedure.index("### Replacing a Cluster"):]
-        block = re.search(r"```yaml\n(.*?)```", section, re.DOTALL).group(1)
-        entry, = yaml.safe_load(textwrap.dedent(block))
-        patch = yaml.safe_load(entry["patch"])
-        cluster = patch["metadata"]["name"]
-        with tempfile.TemporaryDirectory() as directory:
-            tree = copy_tree(directory)
-            path = tree / "infrastructure/aws/kustomization.yaml"
-            kustomization = yaml.safe_load(path.read_text())
-            plugin = next(index for index, item in enumerate(kustomization["patches"]) if "/spec/plugins" in item.get("patch", ""))
-            for position, expected in ((len(kustomization["patches"]), patch["spec"]["plugins"][0]["parameters"]["serverName"]),
-                                       (plugin, None)):
-                with self.subTest(position=position):
-                    changed = {**kustomization, "patches": kustomization["patches"][:position] + [entry]
-                               + kustomization["patches"][position:]}
-                    path.write_text(yaml.safe_dump(changed))
-                    spec = named(render(tree / "infrastructure/aws-dev"), "Cluster", cluster)["spec"]
-                    server = spec["plugins"][0]["parameters"].get("serverName")
-                    if expected is None:
-                        # Before the plugin patch, the new server name is lost, as AWS.md warns.
-                        self.assertIsNone(server)
-                        continue
-                    # Following the base plugin patch preserves the reviewed recovery configuration.
-                    self.assertEqual(server, expected)
-                    self.assertNotEqual(server, cluster)
-                    self.assertTrue(server.startswith(cluster))
-                    self.assertEqual(spec["bootstrap"], {"recovery": {"source": "origin"}})
-                    origin, = spec["externalClusters"]
-                    self.assertEqual(origin["plugin"]["parameters"], {"barmanObjectName": "trove-backup", "serverName": cluster})
-                    self.assertTrue(spec["plugins"][0]["isWALArchiver"])
-        self.assertIn("The archive patch must follow the base plugin patch.", section)
-        self.assertIn("requires an independently verified version-aware restore, a stopped predecessor and an approved new archive binding.", section)
-        self.assertIn("Ordinary cluster setup and candidate deployment remain blocked while the runtime is fenced.", section)
-
     def test_aws_backs_up_both_databases_and_the_artifacts_to_the_backup_bucket(self):
         infrastructure = self.rendered["infrastructure", "aws"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -943,7 +1011,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(policy["policyTypes"], ["Egress"])
         self.assertEqual(policy["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
         backup_label = policy["podSelector"]["matchLabels"]
-        schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
+        self.assert_backup_schedules(infrastructure)
         roles = set()
         for cluster in ("trove-db", "keycloak-db"):
             with self.subTest(cluster=cluster):
@@ -957,11 +1025,7 @@ class DeploymentContractTests(unittest.TestCase):
                 roles.add(spec["serviceAccountTemplate"]["metadata"]["annotations"]["eks.amazonaws.com/role-arn"])
                 # CloudNativePG names the service account after the cluster, which the role trusts.
                 self.assertIn(f'service_account = "trove:{cluster}"', identities)
-                self.assertEqual(schedules[cluster]["method"], "plugin")
-                self.assertEqual(schedules[cluster]["pluginConfiguration"], {"name": "barman-cloud.cloudnative-pg.io"})
-                self.assertEqual(len(schedules[cluster]["schedule"].split()), 6)
         self.assertEqual(len(roles), 2)
-        self.assertEqual(set(schedules), {"trove-db", "keycloak-db"})
 
         # The plugin runs next to the operator, after cert-manager and before the clusters.
         plugin = named(applications, "Application", "barman-cloud-plugin")
@@ -1010,6 +1074,331 @@ class DeploymentContractTests(unittest.TestCase):
             if document["kind"] in ("Deployment", "StatefulSet", "Job"):
                 self.assertNotIn("troveplatform.org/backup", document["spec"]["template"]["metadata"].get("labels", {}))
 
+    def assert_backup_schedules(self, infrastructure):
+        """Both databases take a base backup when they are created and every day, and the artifacts are copied every day."""
+        schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
+        # CloudNativePG schedules start with the seconds.
+        self.assertEqual(schedules, {cluster: {
+            "schedule": schedule, "immediate": True, "backupOwnerReference": "self", "cluster": {"name": cluster},
+            "method": "plugin", "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"},
+        } for cluster, schedule in (("trove-db", "0 0 3 * * *"), ("keycloak-db", "0 15 3 * * *"))})
+        job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
+        self.assertEqual((job["schedule"], job["timeZone"]), ("0 4 * * *", "Etc/UTC"))
+        # Without a starting deadline, the controller starts a missed run late. A deadline of zero would skip every missed run.
+        self.assertNotIn("startingDeadlineSeconds", job)
+        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
+        # Each Job starts one copy, as Kubernetes defaults both fields.
+        self.assertTrue(all(type(value) is int and value == 1 for value in (
+            job["jobTemplate"]["spec"].get("parallelism", 1), job["jobTemplate"]["spec"].get("completions", 1))))
+        # Kubernetes' own Job controller runs the Jobs. Trove installs no other, so a Job that names one would never start.
+        self.assertEqual(job["jobTemplate"]["spec"].get("managedBy", "kubernetes.io/job-controller"), "kubernetes.io/job-controller")
+        # The Pod sets no field that chooses its scheduler, node, topology, runtime class or priority. Any such field can
+        # name something that no node or installed controller provides, and the Pod would never start.
+        pod = job["jobTemplate"]["spec"]["template"]["spec"]
+        self.assertLessEqual(set(pod), COPY_POD_FIELDS)
+        # The Job retries a failed copy in a new Pod, so its Pod never restarts, and a run has the reviewed hour.
+        self.assertEqual((pod.get("restartPolicy"), job["jobTemplate"]["spec"].get("activeDeadlineSeconds")), ("Never", 3600))
+        # The container inherits the Pod's settings. A root UID under runAsNonRoot, for example, keeps it from starting.
+        self.assertEqual(pod.get("securityContext"), COPY_POD_SECURITY)
+        # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
+        self.assertEqual([container.get("resources") for container in pod["containers"]], [COPY_RESOURCES])
+        # Literal environment values only: a Secret or ConfigMap that does not exist would keep the container from starting.
+        for container in pod["containers"]:
+            self.assertEqual(set(container), COPY_CONTAINER_FIELDS)
+            self.assertTrue(all(set(entry) == {"name", "value"} for entry in container["env"]), container["env"])
+            self.assertEqual(container["securityContext"], COPY_SECURITY)
+        # Its only volume is a bounded scratch directory on the node. A claim or another source can name nothing that exists.
+        self.assertEqual(pod["volumes"], [{"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}])
+        self.assertEqual([container.get("volumeMounts") for container in pod["containers"]], [[{"name": "tmp", "mountPath": "/tmp"}]])
+
+    def test_aws_backup_schedule_check_refuses_a_job_that_would_not_start(self):
+        infrastructure = self.rendered["infrastructure", "aws"]
+        rendered = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
+        self.assertNotIn("managedBy", rendered)
+        self.assertEqual(set(rendered["template"]["spec"]), COPY_POD_FIELDS)
+        for change, accepted in (({"managedBy": "kubernetes.io/job-controller"}, True),
+                                 ({"managedBy": "example.org/uninstalled-controller"}, False),
+                                 ({"parallelism": 0}, False), ({"completions": 0}, False),
+                                 ({"template": {"schedulerName": "example.org/uninstalled-scheduler"}}, False),
+                                 ({"template": {"schedulingGates": [{"name": "example.org/approval"}]}}, False),
+                                 ({"template": {"nodeName": "nonexistent-backup-node"}}, False),
+                                 ({"template": {"nodeSelector": {"example.org/backup": "true"}}}, False),
+                                 ({"template": {"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
+                                     "nodeSelectorTerms": [{"matchExpressions": [
+                                         {"key": "example.org/backup", "operator": "Exists"}]}]}}}}}, False),
+                                 ({"template": {"topologySpreadConstraints": [{
+                                     "maxSkew": 1, "topologyKey": "example.org/nonexistent-backup-zone",
+                                     "whenUnsatisfiable": "DoNotSchedule",
+                                     "labelSelector": {"matchLabels": {"app": "trove-artifact-backup"}}}]}}, False),
+                                 ({"template": {"runtimeClassName": "example-uninstalled-runtime"}}, False),
+                                 ({"template": {"priorityClassName": "example-missing-priority"}}, False),
+                                 ({"resources": {"example.org/backup-device": "1"}}, False),
+                                 ({"container": {"envFrom": [{"secretRef": {"name": "nonexistent-backup-configuration"}}]}}, False),
+                                 ({"container": {"env": [{"name": "TOKEN", "valueFrom": {"secretKeyRef": {
+                                     "name": "nonexistent-backup-configuration", "key": "token"}}}]}}, False),
+                                 ({"container": {"securityContext": {"runAsUser": 0}}}, False),
+                                 ({"pod_security": {"runAsUser": 0}}, False),
+                                 ({"cronjob": {"startingDeadlineSeconds": 0}}, False),
+                                 ({"template": {"restartPolicy": "Always"}}, False), ({"activeDeadlineSeconds": 60}, False),
+                                 ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
+                                     "claimName": "nonexistent-backup-storage"}}]}}, False)):
+            with self.subTest(change=change):
+                documents = copy.deepcopy(infrastructure)
+                spec = named(documents, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]
+                if "template" in change:
+                    spec["template"]["spec"].update(change["template"])
+                elif "container" in change:
+                    container = spec["template"]["spec"]["containers"][0]
+                    for field, value in change["container"].items():
+                        container[field] = container.get(field, []) + value if isinstance(value, list) else container.get(field, {}) | value
+                elif "cronjob" in change:
+                    named(documents, "CronJob", "trove-artifact-backup")["spec"].update(change["cronjob"])
+                elif "pod_security" in change:
+                    spec["template"]["spec"]["securityContext"] |= change["pod_security"]
+                elif "resources" in change:
+                    # Added to the requests and limits of the copy container.
+                    for section in ("requests", "limits"):
+                        spec["template"]["spec"]["containers"][0]["resources"][section].update(change["resources"])
+                else:
+                    spec.update(change)
+                if accepted:
+                    self.assert_backup_schedules(documents)
+                else:
+                    with self.assertRaises(AssertionError):
+                        self.assert_backup_schedules(documents)
+
+    def test_aws_artifact_backup_keeps_deleted_artifacts_and_every_keyring_record(self):
+        """Run the copy job's script against stand-in buckets: what the server deletes stays in the backup bucket."""
+        job = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-artifact-backup")["spec"]
+        self.assertFalse(job.get("suspend", False) or job["jobTemplate"]["spec"].get("suspend", False))
+        container, = job["jobTemplate"]["spec"]["template"]["spec"]["containers"]
+        with tempfile.TemporaryDirectory(prefix="trove-artifact-backup-") as directory:
+            root = Path(directory)
+            store = root / "store.json"
+            (root / "aws").write_text(BACKUP_AWS.format(python=sys.executable))
+            (root / "aws").chmod(0o755)
+            script = container["command"][2]
+            self.assertIn("/tmp/keyring-versions.json", script)
+            script = script.replace("/tmp/", f"{directory}/")
+
+            def run(artifacts, keyring, sync_fails=False):
+                state = json.loads(store.read_text()) if store.exists() else {"backups": {}}
+                store.write_text(json.dumps({**state, "artifacts": artifacts, "keyring": keyring, "sync_fails": sync_fails}))
+                result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30, env={
+                    "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "STORE": str(store),
+                    "ARTIFACT_BUCKET": "artifacts", "BACKUP_BUCKET": "backups", "KEYRING_SECRET": "source-identity-keyring"})
+                backups = json.loads(store.read_text())["backups"]
+                records = [json.loads(version)["VersionIdsToStages"] for key, versions in sorted(backups.items())
+                           if key.startswith("keyring-versions/") for version in versions]
+                return result, {key: value for key, value in backups.items() if key.startswith("artifacts/")}, records
+
+            first, second = {"version-1": ["AWSCURRENT"]}, {"version-1": ["AWSPREVIOUS"], "version-2": ["AWSCURRENT"]}
+            result, copies, records = run({"consent": "a", "response": "b"}, first)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first])
+            # The server deleted one artifact and the keyring was rotated.
+            result, copies, records = run({"response": "b"}, second)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first, second])
+            # A failed copy fails the job, but not before the keyring is recorded.
+            result, copies, records = run({}, second, sync_fails=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(copies, {"artifacts/consent": ["a"], "artifacts/response": ["b"]})
+            self.assertEqual(records, [first, second, second])
+
+    def test_aws_backup_alert_reads_only_the_backup_state_and_only_publishes_to_the_report_topic(self):
+        infrastructure = self.rendered["infrastructure", "aws"]
+        cron = named(infrastructure, "CronJob", "trove-backup-alert")["spec"]
+        copy_job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
+        # Once a day, after the artifact copy has ended or reached its deadline.
+        self.assertEqual((cron["schedule"], cron["timeZone"], cron["concurrencyPolicy"]), ("0 6 * * *", "Etc/UTC", "Forbid"))
+        copy_end = int(copy_job["schedule"].split()[1]) + copy_job["jobTemplate"]["spec"]["activeDeadlineSeconds"] / 3600
+        self.assertLess(copy_end, int(cron["schedule"].split()[1]))
+        self.assertFalse(cron.get("suspend", False))
+        pod = cron["jobTemplate"]["spec"]["template"]
+        spec = pod["spec"]
+        self.assertEqual(pod["metadata"]["labels"], {"app": "trove-backup-alert"})
+        self.assertEqual((spec["serviceAccountName"], spec["automountServiceAccountToken"], spec["restartPolicy"]),
+                         ("trove-backup-alert", True, "Never"))
+        self.assertEqual(spec["securityContext"], COPY_POD_SECURITY)
+        check, = spec["containers"]
+        self.assertEqual(check["image"], copy_job["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"])
+        self.assertEqual(check["command"][:3], ["/usr/bin/python3", "-I", "-c"])
+        self.assertEqual((check["securityContext"], check["resources"]), (COPY_SECURITY, COPY_RESOURCES))
+        self.assertTrue(all(set(entry) == {"name", "value"} for entry in check["env"]))
+        account = named(infrastructure, "ServiceAccount", "trove-backup-alert")
+        self.assertIs(account["automountServiceAccountToken"], False)
+        # Lists the Backups, Clusters and Jobs of trove, nothing else.
+        role = named(infrastructure, "Role", "trove-backup-alert")
+        self.assertEqual(role["metadata"]["namespace"], "trove")
+        self.assertEqual(role["rules"], [
+            {"apiGroups": ["postgresql.cnpg.io"], "resources": ["backups", "clusters"], "verbs": ["list"]},
+            {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["list"]}])
+        binding = named(infrastructure, "RoleBinding", "trove-backup-alert")
+        self.assertEqual((binding["roleRef"], binding["subjects"]), (
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "trove-backup-alert"},
+            [{"kind": "ServiceAccount", "name": "trove-backup-alert", "namespace": "trove"}]))
+        self.assertFalse([item for item in infrastructure if item["kind"] in ("ClusterRoleBinding", "RoleBinding") and
+                          any(subject.get("name") == "trove-backup-alert" for subject in item.get("subjects", [])) and
+                          item["metadata"]["name"] != "trove-backup-alert"])
+        # STS through its interface endpoint, without the S3 endpoint, and SNS through the NAT gateway on 443 only. The
+        # Kubernetes API through the Calico policy of the database pods.
+        policy = named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]
+        self.assertEqual((policy["podSelector"], policy["policyTypes"]), ({"matchLabels": pod["metadata"]["labels"]}, ["Egress"]))
+        self.assertEqual(policy["egress"], [{
+            "to": [{"ipBlock": {"cidr": f"203.0.113.{host}/32"}} for host in (30, 31)], "ports": [{"protocol": "TCP", "port": 443}]}, {
+            "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
+                "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}],
+            "ports": [{"protocol": "TCP", "port": 443}]}])
+        self.assertIn("app == 'trove-backup-alert'", named(infrastructure, "NetworkPolicy", "allow-kubernetes-api-egress")["spec"]["selector"])
+        self.assertNotIn("troveplatform.org/backup", pod["metadata"]["labels"])
+        # Its role may only publish, to the one topic that the account stack creates and whose subscriber is the alert address.
+        identities = (ROOT / "terraform/aws/identities.tf").read_text()
+        self.assertIn('service_account = "trove:trove-backup-alert"', identities)
+        policy = re.search(r"(?ms)^    backup-alert = jsonencode\(\{\n(.*?)^    \}\)$", identities)[1]
+        self.assertEqual(re.findall(r"(Effect|Action|Resource) += (.*)", policy), [
+            ("Effect", '"Allow"'), ("Action", '"sns:Publish"'), ("Resource", "local.backup_alert_topic_arn")])
+        self.assertIn('backup_alert_topic_arn = "arn:aws:sns:${var.region}:${local.account_id}:${local.name}-spend-reports"', identities)
+        self.assertIn("TopicName: !Sub trove-${Environment}-spend-reports", (ROOT / "aws/account/account-setup.yaml").read_text())
+
+    def backup_alert(self):
+        """The backup alert's script with stand-ins for the Kubernetes reads and the AWS CLI."""
+        container, = named(self.rendered["infrastructure", "aws"], "CronJob", "trove-backup-alert")["spec"]["jobTemplate"][
+            "spec"]["template"]["spec"]["containers"]
+        script = {"__name__": "backup_alert"}
+        exec(compile(container["command"][3], "backup-alert", "exec"), script)
+        return script
+
+    def test_aws_backup_alert_sends_one_message_when_a_backup_failed_or_is_stale(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def stamp(hours):
+            return (now - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def backup(name, cluster, created, phase, stopped=None):
+            return {"metadata": {"name": name, "creationTimestamp": stamp(created)},
+                    "spec": {"cluster": {"name": cluster}, "method": "plugin",
+                             "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"}},
+                    "status": {"phase": phase, **({"stoppedAt": stamp(stopped)} if stopped is not None else {})}}
+
+        def job(name, created, condition):
+            return {"metadata": {"name": name, "creationTimestamp": stamp(created),
+                                 "ownerReferences": [{"kind": "CronJob", "name": "trove-artifact-backup"}]},
+                    "status": {"conditions": [{"type": condition, "status": "True"}]}}
+
+        def healthy():
+            return {"clusters": [{"metadata": {"name": name, "creationTimestamp": stamp(100)}} for name in ("trove-db", "keycloak-db")],
+                    "backups": [backup("trove-db-1", "trove-db", 3, "completed", 2.9), backup("keycloak-db-1", "keycloak-db", 2.8, "completed", 2.7)],
+                    "jobs": [job("trove-artifact-backup-1", 26, "Failed"), job("trove-artifact-backup-2", 2, "Complete")]}
+
+        def run(state, publish_fails=False):
+            script, calls = self.backup_alert(), []
+
+            def items(path):
+                if isinstance(state, Exception):
+                    raise state
+                return state[path.rsplit("/", 1)[1]]
+
+            def publish(arguments, check=False):
+                # Like subprocess.run: a failed command raises only with check.
+                calls.append(arguments)
+                if publish_fails and check:
+                    raise subprocess.CalledProcessError(255, arguments)
+
+            script["items"] = items
+            script["subprocess"] = type("Stand-in", (), {"run": staticmethod(publish)})
+            with unittest.mock.patch.dict(os.environ, {"TOPIC_ARN": "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                script["main"]()
+            return calls
+
+        self.assertEqual(run(healthy()), [])
+        # A completed backup from the last 26 hours is enough while a newer one runs, and so is a backup that still runs.
+        state = healthy()
+        state["backups"].append(backup("trove-db-2", "trove-db", 1, "running"))
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 1, "running")
+        self.assertEqual(run(state), [])
+        cases = []
+        state = healthy()
+        state["backups"].append(backup("trove-db-2", "trove-db", 1, "failed"))
+        cases.append((state, ["The newest base backup of the database trove-db, trove-db-2, failed."]))
+        state = healthy()
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 30, "completed", 29)
+        cases.append((state, ["The database keycloak-db has no base backup that ended in the last 26 hours."]))
+        state = healthy()
+        state["backups"][1] = backup("keycloak-db-1", "keycloak-db", 27, "running")
+        cases.append((state, ["The database keycloak-db has no base backup that ended in the last 26 hours."]))
+        state = healthy()
+        state["jobs"].append(job("trove-artifact-backup-3", 1, "Failed"))
+        cases.append((state, ["The newest artifact copy, trove-artifact-backup-3, failed."]))
+        state = healthy()
+        del state["clusters"][0]
+        cases.append((state, ["The database trove-db does not exist."]))
+        state = healthy()
+        state["backups"] = [backup("keycloak-db-1", "keycloak-db", 2.8, "walArchivingFailing")]
+        state["jobs"].append(job("trove-artifact-backup-3", 1, "Failed"))
+        cases.append((state, ["The database trove-db has no base backup that ended in the last 26 hours.",
+                              "The newest base backup of the database keycloak-db, keycloak-db-1, failed.",
+                              "The newest artifact copy, trove-artifact-backup-3, failed."]))
+        cases.append((urllib.error.URLError("refused"), ["The backup check could not read the backup state: <urlopen error refused>"]))
+        for state, problems in cases:
+            with self.subTest(problems=problems):
+                call, = run(state)
+                self.assertEqual(call, [
+                    "aws", "sns", "publish", "--region", "eu-central-1",
+                    "--topic-arn", "arn:aws:sns:eu-central-1:111122223333:trove-test-spend-reports",
+                    "--subject", "Backup check failed in trove-test",
+                    "--message", "\n".join(problems + ["", "AWS.md, Backups, describes how to inspect the backups and repeat one."]),
+                    "--query", "MessageId", "--output", "text"])
+        # A message that cannot be sent fails the job, which tries again.
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(cases[0][0], publish_fails=True)
+
+    def test_aws_backup_alert_judges_base_backups_like_the_runtime_observer(self):
+        """Without archive generation labels, the alert and archive_generation.backup_state accept the same backups."""
+        now = datetime.datetime(2026, 6, 1, 6, tzinfo=datetime.timezone.utc)
+        script = self.backup_alert()
+        cluster = {"metadata": {"name": "trove-db", "creationTimestamp": "2026-05-01T00:00:00Z"}}
+
+        def backup(name, created, phase, stopped=None, **spec):
+            return {"metadata": {"name": name, "creationTimestamp": created},
+                    "spec": {"cluster": {"name": "trove-db"}, "method": "plugin",
+                             "pluginConfiguration": {"name": "barman-cloud.cloudnative-pg.io"}, **spec},
+                    "status": {"phase": phase, **({"stoppedAt": stopped} if stopped else {})}}
+
+        cases = {
+            "none": [],
+            "current": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z")],
+            "stale": [backup("a", "2026-05-31T03:00:00Z", "completed", "2026-05-31T03:05:00Z")],
+            "just within 26 hours": [backup("a", "2026-05-31T04:00:00Z", "completed", "2026-05-31T04:00:00Z")],
+            "newest failed": [backup("a", "2026-05-31T03:00:00Z", "completed", "2026-05-31T03:05:00Z"),
+                              backup("b", "2026-06-01T03:00:00Z", "failed")],
+            "unknown phase": [backup("b", "2026-06-01T03:00:00Z", "walArchivingFailing")],
+            "failed among the newest": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z"),
+                                        backup("b", "2026-06-01T03:00:00Z", "failed")],
+            "older failure": [backup("a", "2026-05-31T03:00:00Z", "failed"),
+                              backup("b", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z")],
+            "running": [backup("a", "2026-06-01T03:00:00Z", "running")],
+            "running too long": [backup("a", "2026-05-31T03:00:00Z", "running")],
+            "running after a recent one": [backup("a", "2026-05-31T05:00:00Z", "completed", "2026-05-31T05:05:00Z"),
+                                           backup("b", "2026-06-01T03:00:00Z", "started")],
+            "other method": [backup("a", "2026-06-01T03:00:00Z", "completed", "2026-06-01T03:05:00Z", method="volumeSnapshot")],
+            "earlier cluster": [backup("a", "2026-04-30T03:00:00Z", "completed", "2026-04-30T03:05:00Z")],
+        }
+        for name, backups in cases.items():
+            with self.subTest(case=name):
+                try:
+                    archive_generation.backup_state(cluster, backups, None, now)
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                self.assertEqual(script["database_problem"]("trove-db", [cluster], backups, now) is None, accepted)
+        self.assertEqual(script["LIMIT"], archive_generation.BACKUP_AGE_LIMIT)
+        self.assertEqual(script["UNFINISHED"], archive_generation.UNFINISHED_BACKUP_PHASES)
+        self.assertEqual(script["PLUGIN"], {"name": archive_generation.PLUGIN})
+
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -1025,6 +1414,72 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/prod/traefik-values.yaml",
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
+
+    def test_a_database_is_degraded_while_archiving_or_its_last_backup_fails(self):
+        values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
+        rule = values["configs"]["cm"]["resource.customizations.health.postgresql.cnpg.io_Cluster"]
+        runtime = lua51.LuaRuntime()
+        check = runtime.eval(f"function(obj)\n{rule}\nend")
+        def health(*conditions, phase="Cluster in healthy state"):
+            status = {"phase": phase, "conditions": list(conditions)}
+            return check(runtime.table_from({"status": status}, recursive=True)).status
+        archiving = {"type": "ContinuousArchiving", "status": "True", "reason": "ContinuousArchivingSuccess"}
+        succeeded = {"type": "LastBackupSucceeded", "status": "True", "reason": "LastBackupSucceeded"}
+        self.assertEqual(health(), "Healthy")
+        self.assertEqual(health(archiving, succeeded), "Healthy")
+        # A backup that is starting is not a failure.
+        self.assertEqual(health(archiving, succeeded | {"status": "False", "reason": "BackupStarted"}), "Healthy")
+        self.assertEqual(health(archiving | {"status": "False", "reason": "ContinuousArchivingFailing"}, succeeded), "Degraded")
+        self.assertEqual(health(archiving, succeeded | {"status": "False", "reason": "LastBackupFailed"}), "Degraded")
+        self.assertEqual(health(archiving, succeeded, phase="Setting up primary"), "Progressing")
+        self.assertEqual(health(archiving, succeeded, phase="Not enough disk space"), "Degraded")
+
+    def test_a_child_is_healthy_only_for_its_current_source(self):
+        values = yaml.safe_load((ROOT / "bootstrap/helm-values/base.yaml").read_text())
+        rule = values["configs"]["cm"]["resource.customizations.health.argoproj.io_Application"]
+        runtime = lua51.LuaRuntime()
+        check = runtime.eval(f"function(obj)\n{rule}\nend")
+        def health(application):
+            return check(runtime.table_from(application, recursive=True)).status
+        def changes(value):
+            """Every copy of the source with one scalar changed."""
+            for key, item in list(value.items() if isinstance(value, dict) else enumerate(value)):
+                if isinstance(item, (dict, list)):
+                    for changed in changes(item):
+                        value[key] = changed
+                        yield value
+                else:
+                    value[key] = not item if isinstance(item, bool) else f"{item}-changed"
+                    yield value
+                value[key] = item
+        for application in applications_of(self.rendered["argocd-apps", "aws"]):
+            field = "sources" if "sources" in application["spec"] else "source"
+            application["status"] = {"health": {"status": "Healthy"}, "operationState": {"phase": "Succeeded"}, "sync": {
+                "status": "Synced", "comparedTo": {field: set_aws_revision.without_empty(application["spec"][field])}}}
+            if field == "sources":
+                application["status"]["sync"]["comparedTo"]["source"] = {"repoURL": ""}
+            with self.subTest(application=application["metadata"]["name"]):
+                self.assertEqual(health(application), "Healthy")
+                # The root applied another source, and the status still describes the previous one.
+                for changed in changes(copy.deepcopy(application["spec"][field])):
+                    current = {**application, "spec": {**application["spec"], field: changed}}
+                    self.assertEqual(health(current), "Progressing")
+                for status, expected in (({"operationState": {"phase": "Running"}}, "Progressing"),
+                                         ({"operationState": {"phase": "Failed"}}, "Degraded"),
+                                         ({"health": {"status": "Degraded"}}, "Degraded"),
+                                         ({"sync": {"status": "Synced"}}, "Progressing"),
+                                         ({"sync": {**application["status"]["sync"], "status": "OutOfSync"}}, "Progressing")):
+                    self.assertEqual(health({**application, "status": {**application["status"], **status}}), expected)
+        for source, compared, expected in (
+            ({"path": "a", "kustomize": {"images": [], "namePrefix": ""}, "directory": {"recurse": False}}, {"path": "a"}, "Healthy"),
+            ({"path": "a"}, {"path": "a", "kustomize": {"images": ["b"]}}, "Progressing"),
+            ({"path": "a", "kustomize": {"images": ["b"]}}, {"path": "a", "kustomize": {"images": ["b", "c"]}}, "Progressing"),
+            ({"path": "a", "kustomize": {"images": ["b"]}}, {"path": "a", "kustomize": "b"}, "Progressing"),
+        ):
+            with self.subTest(source=source, compared=compared):
+                self.assertEqual(health({"spec": {"source": source}, "status": {
+                    "health": {"status": "Healthy"}, "sync": {"status": "Synced", "comparedTo": {"source": compared}}}}), expected)
+        self.assertEqual(health({"spec": {"source": {"path": "a"}}}), "Progressing")
 
     def test_aws_installs_the_cluster_components_the_overlays_need(self):
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -1097,7 +1552,7 @@ class DeploymentContractTests(unittest.TestCase):
                     if generation != "disabled":
                         components.append("../components/certificate-issuance")
                     components.append("../components/consumers-closed")
-                    values = {**SITE_VALUES, "infrastructure_overlay": overlay, "apps_overlay": "closed", "consumers_ready": "false",
+                    values = {**SITE_VALUES, "infrastructure_overlay": overlay, "apps_overlay": "closed", "public_access": "false",
                               "certificate_publisher_suspended": "true", "certificate_generation": generation,
                               "infrastructure_components": json.dumps(components), "apps_components": "[]"}
                     _, applications, children = render_site(values, deployment_annotations())
@@ -1122,6 +1577,27 @@ class DeploymentContractTests(unittest.TestCase):
                     self.assertFalse(traefik["deployment"]["enabled"])
                     for forbidden in ("trove-main-tls-restore", "trove-main-tls-save", "PushSecret"):
                         self.assertNotIn(forbidden, json.dumps(infra))
+
+    def test_internal_consumers_run_without_a_public_route_and_without_the_server(self):
+        for overlay in ("aws", "aws-dev"):
+            with self.subTest(overlay=overlay):
+                values = {**SITE_VALUES, "infrastructure_overlay": overlay, "apps_overlay": overlay, "public_access": "false",
+                          "infrastructure_components": json.dumps(["../components/certificate-publication", "../components/consumers-internal"]),
+                          "apps_components": json.dumps(["../components/consumers-internal"])}
+                _, applications, children = render_site(values, deployment_annotations())
+                infra, apps = children["infrastructure"], children["apps"]
+                self.assertFalse([item for item in infra + apps if item["kind"] in ("Ingress", "IngressRoute") or
+                                  item["metadata"]["name"] == "keycloak-config-cli" and item["kind"] == "Job"])
+                self.assertFalse([item for item in infra + apps if item["kind"] == "Service" and
+                                  item["spec"].get("type", "ClusterIP") != "ClusterIP"])
+                self.assertEqual(named(infra, "Deployment", "keycloak")["spec"].get("replicas", 1), 1)
+                self.assertEqual(named(apps, "Deployment", "trove-server")["spec"]["replicas"], 0)
+                self.assertTrue(named(apps, "CronJob", "trove-artifact-cleanup")["spec"]["suspend"])
+                # The restore tool reads these.
+                self.assertIn("TROVE_DATABASE_GENERATION", named(apps, "ConfigMap", "trove-server-config")["data"])
+                named(apps, "Job", "trove-database-operator")
+                traefik = named(applications, "Application", "traefik")["spec"]["sources"][0]["helm"]["valuesObject"]
+                self.assertEqual((traefik["service"]["enabled"], traefik["deployment"]["enabled"]), (False, False))
 
     def test_registered_trusted_certificate_publication(self):
         for environment in ("dev", "staging", "prod"):
@@ -1167,6 +1643,19 @@ class DeploymentContractTests(unittest.TestCase):
                 cron = named(infra, "CronJob", "trove-certificate-publisher")["spec"]
                 self.assertEqual(cron["concurrencyPolicy"], "Forbid")
                 self.assertIs(cron["suspend"], False)
+                self.assertEqual((cron["schedule"], cron["startingDeadlineSeconds"]), ("*/2 * * * *", 60))
+                # Beside the longest wait for Secrets Manager, a run has two minutes for its start and its work.
+                settling = int(re.search(r"static let limit = Duration\.seconds\((\d+)\)", (
+                    ROOT.parent / "TroveServer/Sources/TroveServer/Core/CertificateSettlingBudget.swift").read_text()).group(1))
+                deadline = cron["jobTemplate"]["spec"]["activeDeadlineSeconds"]
+                self.assertEqual((cron["jobTemplate"]["spec"]["backoffLimit"], deadline), (0, settling + 120))
+                self.assertEqual(setup_aws_environment.publisher.JOB_DEADLINE, deadline)
+                # Only the Job's deadline ends a run.
+                self.assertNotIn("activeDeadlineSeconds", cron["jobTemplate"]["spec"]["template"]["spec"])
+                self.assertGreater(setup_aws_environment.PUBLISHER_LIMIT, deadline)
+                self.assertGreater(setup_aws_environment.SETTLE_LIMIT, deadline)
+                # The first run after a site opens starts at the next even minute.
+                self.assertGreater(run_aws_procedure.PUBLICATION_LIMIT, deadline + 120)
                 pod = cron["jobTemplate"]["spec"]["template"]["spec"]
                 self.assertEqual(pod["serviceAccountName"], "trove-certificate-publisher")
                 container, = pod["containers"]
@@ -1191,7 +1680,14 @@ class DeploymentContractTests(unittest.TestCase):
                 }}])
                 peers = named(infra, "NetworkPolicy", "allow-certificate-publisher-egress")["spec"]["egress"]
                 self.assertEqual([rule["to"] for rule in peers], [json.loads(values[key]) for key in
-                                 ("api_peers", "sts_peers", "secrets_manager_peers")])
+                                 ("sts_peers", "secrets_manager_peers")])
+                # The publisher brings its own access to the Kubernetes API, equal to that of the other workloads except for the pods.
+                shared, own = (named(infra, "NetworkPolicy", name) for name in
+                               ("allow-kubernetes-api-egress", "allow-certificate-publisher-api-egress"))
+                self.assertEqual({key: own[key] for key in ("apiVersion", "spec")}, {
+                    "apiVersion": shared["apiVersion"], "spec": shared["spec"] | {"selector": "app == 'trove-certificate-publisher'"}})
+                self.assertEqual(own["metadata"]["namespace"], "trove")
+                self.assertNotIn("trove-certificate-publisher", shared["spec"]["selector"])
                 for route in ("trove-ingress", "auth-ingress"):
                     self.assertEqual(named(infra, "IngressRoute", route)["spec"]["tls"]["secretName"], "trove-main-tls-secret")
                 for workload in ("trove-server", "trove-web", "keycloak"):
@@ -1362,21 +1858,55 @@ class DeploymentContractTests(unittest.TestCase):
                 # Only revisions and digests differ; chart versions stay as committed.
                 self.assertEqual(after, before)
 
-    def test_archive_generation_renders_only_the_two_barman_names(self):
-        generation = "12345678-1234-4234-8234-123456789abc"
-        _, _, legacy = render_site(SITE_VALUES, deployment_annotations())
-        _, _, named_archives = render_site(SITE_VALUES | {"archive_generation": generation}, deployment_annotations())
+    def test_a_recovery_bootstrap_replaces_only_the_named_databases_origin(self):
+        clusters = {"trove-db": ("trove", "trove-postgres-credentials"), "keycloak-db": ("keycloak", "keycloak-postgres-credentials")}
+        _, _, empty = render_site(SITE_VALUES, deployment_annotations())
+        for restored in (["trove-db"], ["keycloak-db"], list(clusters)):
+            with self.subTest(restored=restored):
+                values = SITE_VALUES | {"infrastructure_components": json.dumps([f"../components/{name}-recovery" for name in restored])}
+                values |= {name.replace("-", "_") + "_recovery_source": f"{name}-source" for name in restored}
+                _, _, layers = render_site(values, deployment_annotations())
+                for name, (database, secret) in clusters.items():
+                    current = named(layers["infrastructure"], "Cluster", name)
+                    previous = copy.deepcopy(named(empty["infrastructure"], "Cluster", name))
+                    if name in restored:
+                        previous["spec"]["bootstrap"] = {"recovery": {"source": "origin", "database": database,
+                                                                      "owner": database, "secret": {"name": secret}}}
+                        previous["spec"]["externalClusters"] = [{"name": "origin", "plugin": {
+                            "name": "barman-cloud.cloudnative-pg.io",
+                            "parameters": {"barmanObjectName": "trove-backup", "serverName": f"{name}-source"}}}]
+                        # The restore tool creates the Cluster as the root renders it later, so Argo CD changes nothing.
+                        self.assertEqual(recover_aws_environment.recovery_cluster(
+                            named(empty["infrastructure"], "Cluster", name), f"{name}-source"), current)
+                    self.assertEqual(current, previous)
+
+    def test_archive_generation_names_the_archives_and_the_database_generation(self):
+        generation = SITE_VALUES["archive_generation"]
+        _, _, legacy = render_site(SITE_VALUES | {"archive_generation": ""}, deployment_annotations())
+        _, _, named_archives = render_site(SITE_VALUES, deployment_annotations())
         for database in ("trove-db", "keycloak-db"):
             previous = named(legacy["infrastructure"], "Cluster", database)
             current = named(named_archives["infrastructure"], "Cluster", database)
             parameters = current["spec"]["plugins"][0]["parameters"]
             self.assertEqual(parameters.pop("serverName"), f"{database}-{generation}")
             self.assertEqual(current, previous)
+        # The server and the artifact cleanup read the same value, and the server's pods follow it.
+        self.assertNotIn("TROVE_DATABASE_GENERATION", json.dumps(legacy))
+        apps = named_archives["apps"]
+        self.assertEqual(named(apps, "ConfigMap", "trove-server-config")["data"].pop("TROVE_DATABASE_GENERATION"), generation)
+        reference = {"name": "TROVE_DATABASE_GENERATION", "valueFrom": {"configMapKeyRef": {
+            "name": "trove-server-config", "key": "TROVE_DATABASE_GENERATION"}}}
+        server = named(apps, "Deployment", "trove-server")["spec"]["template"]
+        self.assertEqual(server["metadata"]["annotations"].pop("troveplatform.org/database-generation"), generation)
+        cleanup = named(apps, "CronJob", "trove-artifact-cleanup")["spec"]["jobTemplate"]["spec"]["template"]
+        for template, name in ((server, "trove-server-container"), (cleanup, "cleanup-artifacts")):
+            container = next(item for item in template["spec"]["containers"] if item["name"] == name)
+            container["env"].remove(reference)
         self.assertEqual(named_archives, legacy)
 
     def test_aws_site_values_and_a_deployment_leave_no_placeholder(self):
         template = SITE_TEMPLATE.read_text()
-        variables = set(re.findall(r"\$\{([a-z_]+)\}", template)) | set(re.findall(r"%\{ if ([a-z_]+) ==", template))
+        variables = set(re.findall(r"\$\{([a-z_]+)\}", template)) | set(re.findall(r"%\{ if ([a-z_]+) [=!]=", template))
         site = (ROOT / "terraform/aws-cluster/site.tf").read_text()
         supplied = set(re.findall(r"^    ([a-z_]+) += ", site[site.index("site_values = {"):], re.MULTILINE))
         self.assertEqual(variables, set(SITE_VALUES))
@@ -1403,7 +1933,9 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(application["spec"]["project"], root["spec"]["project"])
         self.assertEqual(named(applications, "Application", "infrastructure")["spec"]["source"]["path"],
                          "TroveInfrastructure/infrastructure/aws-dev")
-        self.assertEqual(named(infrastructure, "Cluster", "trove-db")["spec"]["storage"]["size"], "10Gi")
+        # The development volumes have reached these sizes, and a volume does not shrink.
+        self.assertEqual({name: named(infrastructure, "Cluster", name)["spec"]["storage"]["size"]
+                          for name in ("trove-db", "keycloak-db")}, {"trove-db": "10Gi", "keycloak-db": "20Gi"})
         self.assertEqual(named(apps, "Deployment", "trove-server")["spec"]["replicas"], 1)
         host = SITE_VALUES["hostname"]
         self.assertNotIn("trove-main-tls-cert", {item["metadata"]["name"] for item in infrastructure})
@@ -1422,10 +1954,7 @@ class DeploymentContractTests(unittest.TestCase):
         key = re.fullmatch(r"metadata\.annotations\['(.+)'\]", identity["valueFrom"]["fieldRef"]["fieldPath"]).group(1)
         self.assertEqual(pod["metadata"]["annotations"][key], f"sha256:{'c' * 64}")
         peers = {name: named(infrastructure, "NetworkPolicy", name)["spec"]["egress"][index]["to"] for name, index in (
-            ("allow-cnpg-to-k8s-api", 0), ("allow-traefik-egress", 2), ("allow-server-to-keycloak-egress", 0),
-            ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}
-        self.assertEqual(peers["allow-cnpg-to-k8s-api"], json.loads(SITE_VALUES["api_peers"]))
-        self.assertEqual(peers["allow-traefik-egress"], json.loads(SITE_VALUES["api_peers"]))
+            ("allow-server-to-keycloak-egress", 0), ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}
         self.assertEqual(peers["allow-server-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-config-cli-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-server-to-aws-storage"], json.loads(SITE_VALUES["storage_endpoint_peers"]))
@@ -1448,6 +1977,14 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"] != "HOME"},
                          {"ARTIFACT_BUCKET": SITE_VALUES["artifact_bucket"], "BACKUP_BUCKET": SITE_VALUES["backup_bucket"],
                           "KEYRING_SECRET": SITE_VALUES["keyring_secret"]})
+        # The backup alert publishes with its own role to the report topic, and reaches STS through its endpoint.
+        self.assertEqual(named(infrastructure, "ServiceAccount", "trove-backup-alert")["metadata"]["annotations"][
+            "eks.amazonaws.com/role-arn"], SITE_VALUES["backup_alert_role_arn"])
+        check, = named(infrastructure, "CronJob", "trove-backup-alert")["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"]
+        self.assertEqual({entry["name"]: entry["value"] for entry in check["env"] if entry["name"] != "HOME"},
+                         {"TOPIC_ARN": SITE_VALUES["backup_alert_topic_arn"]})
+        self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]["egress"][0]["to"],
+                         json.loads(SITE_VALUES["sts_peers"]))
         annotations = values["service"]["annotations"]
         self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
                          SITE_VALUES["load_balancer_subnets"])
@@ -1463,6 +2000,8 @@ class DeploymentContractTests(unittest.TestCase):
             ("ServiceAccount", "trove-artifact-backup"), ("CronJob", "trove-artifact-backup"),
             ("NetworkPolicy", "allow-backup-to-aws-storage"),
             ("NetworkPolicy", "allow-artifact-backup-to-secrets-manager"),
+            ("ServiceAccount", "trove-backup-alert"), ("Role", "trove-backup-alert"), ("RoleBinding", "trove-backup-alert"),
+            ("CronJob", "trove-backup-alert"), ("NetworkPolicy", "allow-backup-alert-egress"),
         }
         configured = {**IDENTITY_PROVIDER_SITE_VALUES,
                       "infrastructure_components": json.dumps(["../components/identity-provider", "../components/staging-certificate"])}
@@ -1476,8 +2015,10 @@ class DeploymentContractTests(unittest.TestCase):
                 bounded_children = render_site(bounded, deployment_annotations())[2]
                 root, applications, disposable_children = render_site(disposable, deployment_annotations())
                 self.assertEqual(bounded_children["apps"], disposable_children["apps"])
+                self.assert_operator_verifies_the_database(bounded_children["apps"])
                 infrastructure = bounded_children["infrastructure"]
                 self.assertNotIn("retentionPolicy", named(infrastructure, "ObjectStore", "trove-backup")["spec"])
+                self.assert_backup_schedules(infrastructure)
                 expected = []
                 removed = set()
                 for document in infrastructure:
@@ -1491,6 +2032,12 @@ class DeploymentContractTests(unittest.TestCase):
                     expected.append(document)
                 self.assertEqual(removed, backup_resources)
                 self.assertEqual(disposable_children["infrastructure"], expected)
+                # Deleting a database keeps its volume in both modes, and the deployment takes and expires no volume snapshots.
+                for documents in (infrastructure, disposable_children["infrastructure"]):
+                    self.assertEqual(named(documents, "StorageClass", "trove-ebs")["reclaimPolicy"], "Retain")
+                    self.assertEqual({item["spec"]["storage"]["storageClass"] for item in documents if item["kind"] == "Cluster"},
+                                     {"trove-ebs"})
+                    self.assertFalse([item["kind"] for item in documents if item["kind"].startswith("VolumeSnapshot")])
                 self.assertFalse(any(item["kind"] in ("ScheduledBackup", "ObjectStore")
                                      for item in disposable_children["infrastructure"]))
                 patches = named(applications, "Application", "infrastructure")["spec"]["source"]["kustomize"]["patches"]
@@ -1519,6 +2066,7 @@ class DeploymentContractTests(unittest.TestCase):
                   "inference_routes_digest": hashlib.sha256(routes.encode()).hexdigest()}
         apps = render_site(values, deployment_annotations())[2]["apps"]
         self.assertLessEqual(component, {(item["kind"], item["metadata"]["name"]) for item in apps})
+        self.assert_operator_verifies_the_database(apps)
         provider, = named(apps, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"]
         self.assertEqual(provider, {"to": json.loads(values["inference_provider_peers"]), "ports": [{"protocol": "TCP", "port": 443}]})
         narrowed = render_site({**values, "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "192.0.2.0/24"}}]),
@@ -1878,8 +2426,36 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertGreaterEqual(int(parameters["controller.sync.timeout.seconds"]), 4 * 3600)
         operator = [item for item in yaml.safe_load_all(
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
-        image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
-        self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        container, = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"]
+        self.assertRegex(container["image"], r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        # The operator receives the API group of the policy for the Kubernetes API.
+        policy = named(self.rendered["infrastructure", "aws"], "NetworkPolicy", "allow-kubernetes-api-egress")
+        self.assertEqual([entry for entry in container["env"] if entry["name"] == "CALICO_API_GROUP"],
+                         [{"name": "CALICO_API_GROUP", "value": policy["apiVersion"]}])
+
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
+                         "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
+    def test_the_controller_pause_stops_no_webhook_that_infrastructure_needs(self):
+        # Argo CD compares and applies infrastructure while the controllers are stopped. Without the server of a webhook with
+        # the policy Fail, the API server refuses the kinds that the webhook covers.
+        groups = {item["apiVersion"].rpartition("/")[0] for item in self.rendered["infrastructure", "aws"]}
+        for chart, namespace in (("cert-manager", "cert-manager"), ("external-secrets-operator", "external-secrets")):
+            controllers, kept, _ = bootstrap_aws_certificate.LEGACY_OPERATORS[namespace]
+            documents = [item for item in yaml.safe_load_all(
+                (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / f"{chart}.yaml").read_text()) if item]
+            deployments = [item for item in documents if item["kind"] == "Deployment"]
+            self.assertEqual({item["metadata"]["name"] for item in deployments}, {*controllers, kept})
+            serving = set()
+            for webhook in [webhook for item in documents if item["kind"].endswith("WebhookConfiguration") for webhook in item["webhooks"]]:
+                if webhook.get("failurePolicy") == "Ignore" or not any(
+                        group in groups or group == "*" for rule in webhook["rules"] for group in rule["apiGroups"]):
+                    continue
+                selector = named(documents, "Service", webhook["clientConfig"]["service"]["name"])["spec"]["selector"]
+                servers = {item["metadata"]["name"] for item in deployments
+                           if selects({"matchLabels": selector}, item["spec"]["template"]["metadata"]["labels"])}
+                self.assertTrue(servers, webhook["name"])
+                serving |= servers
+            self.assertEqual(serving, {kept}, chart)
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
@@ -2047,8 +2623,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         for environment, names in expected.items():
             with self.subTest(environment=environment):
+                # The Calico policy for the Kubernetes API has its own test.
                 policies = [document for document in self.rendered["infrastructure", environment]
-                            if document["kind"] == "NetworkPolicy"]
+                            if document["kind"] == "NetworkPolicy" and document["apiVersion"] == "networking.k8s.io/v1"]
                 egress = {policy["metadata"]["name"]: policy["spec"] for policy in policies
                           if "Egress" in policy["spec"]["policyTypes"] and selects(policy["spec"]["podSelector"], cleanup)}
                 self.assertEqual(set(egress) - {"default-deny-egress"}, names)
@@ -2191,11 +2768,43 @@ class DeploymentContractTests(unittest.TestCase):
                     })
         config = named(self.rendered["apps", "prod"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(config["TLS_CA_FILE"], "/run/secrets/database/ca.crt")
-        job = named(self.rendered["apps", "prod"], "Job", "trove-database-operator")["spec"]["template"]["spec"]
-        for container, variable in ((job["initContainers"][0], "TLS_CA_FILE"),
-                                    (job["containers"][0], "PGSSLROOTCERT")):
-                self.assertEqual(next(item["value"] for item in container["env"] if item["name"] == variable),
-                             "/run/secrets/database/ca.crt")
+
+    def assert_operator_verifies_the_database(self, apps):
+        """Every client of the operator Job requires a certificate of the database's own authority for its host name."""
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        # The server's client leaves out TLS only in development. psql verifies the server only in this mode, which
+        # test_database_operator_transport.py checks against PostgreSQL.
+        self.assertEqual((config["APP_ENVIRONMENT"], config["PGSSLMODE"]), ("production", "verify-full"))
+        pod = named(apps, "Job", "trove-database-operator")["spec"]["template"]["spec"]
+        self.assertEqual([item["secret"] for item in pod["volumes"] if item["name"] == "database-ca"],
+                         [{"secretName": "trove-db-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}])
+        # A command, a script or a connection string that sets TLS would override the environment.
+        source, = [item["configMap"]["name"] for item in pod["volumes"] if item["name"] == "operator"]
+        scripts = {name: (ROOT / "database-operator" / name).read_text() for name in ("grant-runtime.sh", "grant-runtime.sql")}
+        self.assertEqual(named(apps, "ConfigMap", source)["data"], scripts)
+        self.assertNotRegex("".join(scripts.values()), r"(?i)pgssl|sslmode|sslrootcert")
+        grant = ["bash", "/operator/grant-runtime.sh"]
+        commands = {"initialize-schema": ["./TroveServer", "migrate", "--yes"], "grant-runtime": grant, "grant-cleanup": grant,
+                    "provision-inference": ["./TroveServer", "provision-inference"]}
+        for container in pod["initContainers"] + pod["containers"]:
+            with self.subTest(container=container["name"]):
+                self.assertEqual(container["command"], commands[container["name"]])
+                self.assertNotIn("args", container)
+                self.assertIn({"name": "database-ca", "mountPath": "/run/secrets/database", "readOnly": True},
+                              container["volumeMounts"])
+                mode, authority = (("PGSSLMODE", "PGSSLROOTCERT") if container["name"].startswith("grant-")
+                                   else ("APP_ENVIRONMENT", "TLS_CA_FILE"))
+                self.assertEqual([item for item in container["env"] if item["name"] == mode], [
+                    {"name": mode, "valueFrom": {"configMapKeyRef": {"name": "trove-server-config", "key": mode}}}])
+                self.assertEqual([item for item in container["env"] if item["name"] == authority],
+                                 [{"name": authority, "value": "/run/secrets/database/ca.crt"}])
+
+    def test_database_operator_verifies_the_database_in_every_production_overlay(self):
+        # The AWS site tests check the overlays with their site values and the inference component.
+        for site, apps in (("prod", self.rendered["apps", "prod"]), ("aws", self.rendered["apps", "aws"]),
+                           ("gke", render(ROOT / "apps/gke"))):
+            with self.subTest(site=site):
+                self.assert_operator_verifies_the_database(apps)
 
     def test_production_database_has_matching_pinned_engine_and_extension(self):
         documents = self.rendered["infrastructure", "prod"]
@@ -2369,7 +2978,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(mount, {"name": "serving-identity", "mountPath": "/run/secrets/https", "readOnly": True})
         for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
             self.assertEqual(container[probe]["httpGet"], {
-                "path": "/api/v0/health", "port": 8080, "scheme": "HTTPS",
+                "path": "/api/v0/health/ready" if probe == "readinessProbe" else "/api/v0/health", "port": 8080, "scheme": "HTTPS",
             })
         config = named(documents, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(config["TLS_CERTIFICATE_FILE"], "/run/secrets/https/tls.crt")

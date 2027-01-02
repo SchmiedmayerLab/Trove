@@ -48,6 +48,8 @@ struct InferenceUnknownOutcomeTests {
         Charge(reserved: -3601, expected: 0),
         Charge(reserved: -86_400, expected: 0),
         // The settlement time of an uncertain attempt does not matter.
+        Charge(reserved: -3600, settled: 5, outcome: "uncertain", expected: 1000),
+        Charge(reserved: -3601, settled: 5, outcome: "uncertain", expected: 0),
         Charge(reserved: -3600, settled: -5, outcome: "uncertain", input: 1500, expected: 1500),
         Charge(reserved: -3601, settled: 5, outcome: "uncertain", input: 1500, expected: 0),
         Charge(reserved: -10, settled: -5, outcome: "uncertain", input: 1500, expected: 1500),
@@ -68,6 +70,8 @@ struct InferenceUnknownOutcomeTests {
         Charge(reserved: 0, expected: 128),
         Charge(reserved: -3600, expected: 128),
         Charge(reserved: -3601, expected: 0),
+        Charge(reserved: -3600, settled: 5, outcome: "uncertain", expected: 128),
+        Charge(reserved: -3601, settled: 5, outcome: "uncertain", expected: 0),
         Charge(reserved: -3600, settled: -5, outcome: "uncertain", input: 160, expected: 160),
         Charge(reserved: -3601, settled: 5, outcome: "uncertain", input: 160, expected: 0),
         Charge(reserved: -10, settled: -5, outcome: "uncertain", input: 160, expected: 160),
@@ -87,6 +91,8 @@ struct InferenceUnknownOutcomeTests {
     @Test(arguments: [
         Block(reserved: -600, blocks: true),
         Block(reserved: -601, blocks: false),
+        Block(reserved: -600, settled: -300, result: "uncertain", blocks: true),
+        Block(reserved: -601, settled: 0, result: "uncertain", blocks: false),
         Block(reserved: -600, settled: -300, result: "uncertain", input: 160, blocks: true),
         Block(reserved: -601, settled: 0, result: "uncertain", input: 160, blocks: false),
         Block(reserved: -70, settled: -60, result: "passed", input: 12, output: 1, blocks: true),

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -168,9 +169,18 @@ class Checkpoint:
             return result.stdout
 
     def sql(self, statement, database=None):
-        return self.run(["docker", "exec", "-i", "--env", "PGPASSWORD=trove_test", self.pg_container,
-                         "psql", "-X", "-h", "127.0.0.1", "-U", "trove_test", "-d", database or self.name,
-                         "-v", "ON_ERROR_STOP=1", "-Atq"], data=statement.encode()).decode().strip()
+        log = self.evidence / "commands.log"
+        written = log.stat().st_size if log.exists() else 0
+        try:
+            return self.run(["docker", "exec", "-i", "--env", "PGPASSWORD=trove_test", self.pg_container,
+                             "psql", "-X", "-h", "127.0.0.1", "-U", "trove_test", "-d", database or self.name,
+                             "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-Atq"], data=statement.encode()).decode().strip()
+        except RuntimeError as error:
+            with log.open("rb") as output:
+                output.seek(written)
+                state = re.search(rb"^ERROR:  ([0-9A-Z]{5}):", output.read(), re.MULTILINE)
+            error.sqlstate = state[1].decode() if state else None  # For a refusal that must not quote the error.
+            raise
 
     def start(self, command, env, log):
         with (self.evidence / log).open("wb") as output:

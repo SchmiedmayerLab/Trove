@@ -64,6 +64,8 @@ extension InferenceConnectionService {
         let defaultRevision: UUID
         let expectedSequence: Int64
         let eligible: Bool
+        /// A credential that must be unrevoked when the change commits.
+        var credentialID: UUID?
     }
 
     private static func recordDefaultEligibility(
@@ -135,6 +137,7 @@ extension InferenceConnectionService {
             guard currentSettings != nil, try await InferenceRouteRegistration.matches(routeID, route, on: sql) else {
                 throw Failure.policyChanged
             }
+            try await Self.requireUnrevoked(request.credentialID, routeID: routeID, route: route, on: transaction)
             return try await Self.recordDefaultEligibility(request, actor: actor, access: access, on: transaction, sql: sql)
         }
     }

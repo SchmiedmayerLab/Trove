@@ -40,6 +40,13 @@ DASHBOARD_PATH = "/"
 OPENID_CONFIGURATION_PATHS = tuple(f"/auth/realms/{realm}/.well-known/openid-configuration" for realm in ("trove", "trove-researchers"))
 # Sources of the database schema: the server's migrations and the schema Job.
 SCHEMA_PATHS = ("TroveServer/Sources/TroveServer/Migrations", "TroveInfrastructure/database-operator")
+# Sources of the Argo CD release, its project and the root Application, which only an apply of terraform/aws-cluster
+# delivers. Of CHART_VERSION_PATH it reads one line, the version of the Argo CD chart.
+CLUSTER_ROOT_PATHS = tuple(f"TroveInfrastructure/{path}" for path in (
+    "terraform/aws-cluster/site-patches.yaml.tftpl", "terraform/aws-cluster/site.tf", "terraform/aws-cluster/argocd.tf",
+    "argocd-apps/aws/root-app.yaml", "argocd-apps/aws/project.yaml",
+    "bootstrap/helm-values/base.yaml", "bootstrap/helm-values/aws.yaml"))
+CHART_VERSION_PATH = "TroveInfrastructure/tools/setup.py"
 TIMEOUT = 15
 
 FIRST_DEPLOYMENT = ("The instance does not report its revision at {url}. "
@@ -47,12 +54,19 @@ FIRST_DEPLOYMENT = ("The instance does not report its revision at {url}. "
 EARLIER_COMMIT = ("{revision} is an ancestor of the deployed commit {deployed}. Returning to an earlier commit is the "
                   "operator command under Revision and Image Digests in TroveInfrastructure/AWS.md.")
 SCHEMA_CHANGE = ("The database schema differs between the deployed commit {deployed} and {revision} in {paths}. "
-                 "Reset the development database with tools/reset_aws_database.py as described under "
+                 "Reset the development environment with tools/run_aws_procedure.py as described under "
                  "Development Database Reset in TroveInfrastructure/AWS.md, then run the deployment again.")
+CLUSTER_ROOT_CHANGE = ("The cluster configuration differs between the deployed commit {deployed} and {revision} in {paths}. "
+                       "The deployment function does not deliver it. Follow Changed Cluster Configuration in "
+                       "TroveInfrastructure/AWS.md.")
 
 
 class Stop(Exception):
     """The deployment stops; the message names what to do."""
+
+
+class Unfinished(Stop):
+    """The function found these digests, but their sync has not completed."""
 
 
 def get(url: str) -> bytes:
@@ -112,6 +126,10 @@ def deployed_revision(base_url: str, attempts: int, interval: float) -> str:
     raise Stop(FIRST_DEPLOYMENT.format(url=base_url + REVISION_PATH))
 
 
+def changed_files(deployed: str, revision: str, paths: tuple[str, ...], *options: str) -> list[str]:
+    return git("diff", "--name-only", "--no-renames", *options, deployed, revision, "--", *paths).stdout.splitlines()
+
+
 def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15,
          skip_earlier: bool = False) -> tuple[str, dict]:
     """Return ("deploy", request), ("verify", request) or ("skip", request), or raise Stop.
@@ -128,7 +146,7 @@ def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, i
     if not has_commit(revision):
         raise Stop(f"{revision} is not in this checkout.")
     if not has_commit(deployed) and git("fetch", "--no-tags", "--quiet", "origin", deployed, check=False).returncode != 0:
-        raise Stop(f"The deployed commit {deployed} cannot be fetched, so its schema cannot be compared. "
+        raise Stop(f"The deployed commit {deployed} cannot be fetched, so its schema and cluster configuration cannot be compared. "
                    "Deploy with the operator command under Revision and Image Digests in TroveInfrastructure/AWS.md.")
     if git("merge-base", "--is-ancestor", revision, deployed, check=False).returncode == 0:
         if skip_earlier:
@@ -136,9 +154,15 @@ def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, i
                   f"{revision} is its ancestor and is not deployed.")
             return "skip", request
         raise Stop(EARLIER_COMMIT.format(revision=revision, deployed=deployed))
-    changed = git("diff", "--name-only", deployed, revision, "--", *SCHEMA_PATHS).stdout.split()
-    if changed:
-        raise Stop(SCHEMA_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(SCHEMA_PATHS)))
+    reasons = []
+    if changed_files(deployed, revision, SCHEMA_PATHS):
+        reasons.append(SCHEMA_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(SCHEMA_PATHS)))
+    cluster = (changed_files(deployed, revision, CLUSTER_ROOT_PATHS) +
+               changed_files(deployed, revision, (CHART_VERSION_PATH,), "-G^ARGOCD_CHART_VERSION ="))
+    if cluster:
+        reasons.append(CLUSTER_ROOT_CHANGE.format(deployed=deployed, revision=revision, paths=", ".join(cluster)))
+    if reasons:
+        raise Stop(" ".join(reasons))
     print(f"Deploying {revision} over {deployed}.")
     return "deploy", request
 
@@ -163,11 +187,31 @@ def invoke(function: str, request: dict) -> dict:
         answer = json.loads(output.read_text() or "null")
     if status.get("FunctionError"):
         message = answer.get("errorMessage") if isinstance(answer, dict) else answer
-        raise Stop(f"The deployment function refused or failed: {message}")
+        unfinished = isinstance(answer, dict) and answer.get("errorType") == "Unfinished"
+        raise (Unfinished if unfinished else Stop)(f"The deployment function refused or failed: {message}")
     if not isinstance(answer, dict) or answer.get("revision") != request["revision"]:
         raise Stop(f"The deployment function returned an unexpected result: {answer}")
+    if request.get("confirmOnly"):
+        print(f"The deployment function confirmed the images of {answer['revision']}.")
+        return answer
     print(f"The deployment function set {answer['revision']} (previously {answer.get('previousRevision')}).")
     return answer
+
+
+def confirm(function: str, request: dict, timeout: float, interval: float = 30) -> None:
+    """Wait until the function confirms that the environment has completed the sync of these digests.
+
+    The instance reports only its commit, which another candidate with other digests can share.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            invoke(function, {**request, "confirmOnly": True})
+            return
+        except Unfinished:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(interval)
 
 
 def verify(revision: str, base_url: str, timeout: float, interval: float = 15) -> None:
@@ -211,9 +255,11 @@ def main() -> None:
     commands.choices["plan"].add_argument("--skip-earlier", action="store_true",
                                           help="skip, instead of refusing, a commit that is an ancestor of the deployed one")
     commands.choices["verify"].add_argument("--timeout", type=float, default=1800)
-    invoke_command = commands.add_parser("invoke")
-    invoke_command.add_argument("--function", required=True)
-    invoke_command.add_argument("--request", required=True)
+    for name in ("invoke", "confirm"):
+        command = commands.add_parser(name)
+        command.add_argument("--function", required=True)
+        command.add_argument("--request", required=True)
+    commands.choices["confirm"].add_argument("--timeout", type=float, default=900)
     arguments = parser.parse_args()
     base_url = f"https://{arguments.hostname}" if "hostname" in arguments else None
     if base_url is not None and re.fullmatch(r"[a-z0-9.-]+", arguments.hostname) is None:
@@ -227,6 +273,8 @@ def main() -> None:
                 output.write(f"action={action}\n")
         elif arguments.command == "invoke":
             invoke(arguments.function, json.loads(Path(arguments.request).read_text()))
+        elif arguments.command == "confirm":
+            confirm(arguments.function, json.loads(Path(arguments.request).read_text()), arguments.timeout)
         else:
             verify(arguments.revision, base_url, arguments.timeout)
     except Stop as error:

@@ -35,13 +35,35 @@ variable "overlay" {
 }
 
 variable "archive_generation" {
-  description = "Exact applied archive generation. Null preserves the implicit legacy database server names."
+  description = "Applied archive generation of the infrastructure. Null exactly when recovery is disposable."
   type        = string
   default     = null
 
   validation {
-    condition     = var.archive_generation == null ? true : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
-    error_message = "Archive generation must be a canonical lowercase UUID."
+    condition = var.archive_generation == null ? true : (
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation)) &&
+      var.archive_generation != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "Archive generation must be a canonical lowercase UUID other than the all-zero one."
+  }
+}
+
+variable "recovery_bootstrap" {
+  description = "After a restore, the databases created from the archive of an earlier generation. A null source_archive_generation names the archives without a generation. Null for databases that started empty."
+  type = object({
+    source_archive_generation = optional(string)
+    clusters                  = set(string)
+  })
+  default = null
+
+  validation {
+    condition = var.recovery_bootstrap == null ? true : (
+      length(var.recovery_bootstrap.clusters) > 0 &&
+      length(setsubtract(var.recovery_bootstrap.clusters, ["trove-db", "keycloak-db"])) == 0 &&
+      (var.recovery_bootstrap.source_archive_generation == null ? true :
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.recovery_bootstrap.source_archive_generation)))
+    )
+    error_message = "The recovery bootstrap names trove-db, keycloak-db or both, and its source generation as a canonical lowercase UUID."
   }
 }
 
@@ -176,6 +198,13 @@ variable "certificate_generation" {
 
 variable "certificate_serving_ready" {
   description = "Open trusted consumer traffic and unsuspend renewal after the operator verifies the ready registration and serving pair."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "public_access" {
+  description = "Open the consumers to the public and start the server. While false, a ready site runs Keycloak and holds the server configuration without a public route, so the operator can restore, reconcile and verify the databases."
   type        = bool
   default     = false
   nullable    = false

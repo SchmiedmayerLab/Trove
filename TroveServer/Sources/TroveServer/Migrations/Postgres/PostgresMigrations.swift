@@ -13,6 +13,7 @@ import Vapor
 /// Creates the current schema in a fresh primary database (`.psql`).
 /// Development schema changes require recreating the database, not upgrading old rows.
 func configurePostgresMigrations(for app: Application, taskObservationFinalization: Bool) {
+    app.migrations.add(CreateDatabaseGeneration())
     app.migrations.add(CreateGroups())
     // Team memberships and invitations, the people recorded at sign-in, and study grants to members.
     app.migrations.add(CreateTeamMemberships())

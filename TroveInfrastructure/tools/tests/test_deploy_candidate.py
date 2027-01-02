@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import deploy_candidate  # noqa: E402
 import set_aws_revision  # noqa: E402
+
+REPOSITORY = Path(__file__).resolve().parents[3]
 
 
 class Instance(http.server.ThreadingHTTPServer):
@@ -113,11 +116,11 @@ class DeployCandidateTests(unittest.TestCase):
         os.chdir(repository)
         self.addCleanup(os.chdir, previous)
 
-    def plan(self, revision, served):
+    def plan(self, revision, served, **options):
         with instance() as server:
             server.revisions = [served] if served else []
             return deploy_candidate.plan(candidate(self.directory.name, revision), revision, server.url,
-                                         attempts=2, interval=0.01)
+                                         attempts=2, interval=0.01, **options)
 
     def test_deploys_a_descendant_or_a_diverged_commit_without_a_schema_change(self):
         action, request = self.plan(self.later, self.main)
@@ -160,8 +163,53 @@ class DeployCandidateTests(unittest.TestCase):
     def test_stops_on_a_schema_difference(self):
         for revision, deployed in ((self.schema, self.later), (self.operator, self.feature), (self.schema, self.operator)):
             with self.subTest(revision=revision, deployed=deployed):
-                with self.assertRaisesRegex(deploy_candidate.Stop, "reset_aws_database.py"):
+                with self.assertRaisesRegex(deploy_candidate.Stop, "run_aws_procedure.py"):
                     self.plan(revision, deployed)
+
+    def test_stops_on_a_change_that_only_the_cluster_configuration_delivers(self):
+        template = "TroveInfrastructure/terraform/aws-cluster/site-patches.yaml.tftpl"
+        first = commit(Path.cwd(), template, "patch: one")
+        unchanged = commit(Path.cwd(), "TroveInfrastructure/apps/base/feature.yaml", "other")
+        changed = commit(Path.cwd(), template, "patch: two")
+        # An unchanged template and the deployed commit itself need no operator.
+        self.assertEqual(self.plan(unchanged, first)[0], "deploy")
+        self.assertEqual(self.plan(changed, changed)[0], "verify")
+        for options in ({}, {"skip_earlier": True}):
+            with self.subTest(options=options), \
+                    self.assertRaisesRegex(deploy_candidate.Stop, f"{template}.*Changed Cluster Configuration in"):
+                self.plan(changed, unchanged, **options)
+        # A change that is undone again is not one.
+        self.assertEqual(self.plan(commit(Path.cwd(), template, "patch: one"), unchanged)[0], "deploy")
+        for path in deploy_candidate.CLUSTER_ROOT_PATHS:
+            deployed = git(Path.cwd(), "rev-parse", "HEAD")
+            with self.subTest(path=path), self.assertRaisesRegex(deploy_candidate.Stop, path):
+                self.plan(commit(Path.cwd(), path, "changed"), deployed)
+        # Both reasons are named, because the operator needs both steps.
+        deployed = git(Path.cwd(), "rev-parse", "HEAD")
+        commit(Path.cwd(), template, "patch: three")
+        both = commit(Path.cwd(), "TroveInfrastructure/database-operator/job.yaml", "both")
+        with self.assertRaisesRegex(deploy_candidate.Stop, "run_aws_procedure.py.*Changed Cluster Configuration"):
+            self.plan(both, deployed)
+
+    def test_of_the_setup_tool_only_the_chart_version_counts(self):
+        path = deploy_candidate.CHART_VERSION_PATH
+        deployed = commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.0.0"\nother = 1\n')
+        self.assertEqual(self.plan(commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.0.0"\nother = 2\n'), deployed)[0], "deploy")
+        with self.assertRaisesRegex(deploy_candidate.Stop, path):
+            self.plan(commit(Path.cwd(), path, 'ARGOCD_CHART_VERSION = "1.1.0"\nother = 2\n'), deployed)
+
+    def test_the_checked_paths_are_the_files_that_the_cluster_configuration_embeds(self):
+        directory = REPOSITORY / "TroveInfrastructure/terraform/aws-cluster"
+        embedded, readers = set(), set()
+        for source in directory.glob("*.tf"):
+            calls = re.findall(r'\b(?:templatefile|file[a-z0-9]*)\(\s*("[^"]+")?', source.read_text())
+            for call in calls:
+                path = call.strip('"').replace("${local.repository}", str(directory / "../..")).replace("${path.module}", str(directory))
+                self.assertTrue(Path(path).is_file(), f"{source.name} embeds an unknown file: {call}")
+                embedded.add(str(Path(path).resolve().relative_to(REPOSITORY)))
+                readers.add(str(source.relative_to(REPOSITORY)))
+        self.assertEqual(embedded | readers, {*deploy_candidate.CLUSTER_ROOT_PATHS, deploy_candidate.CHART_VERSION_PATH})
+        self.assertRegex((REPOSITORY / deploy_candidate.CHART_VERSION_PATH).read_text(), r"(?m)^ARGOCD_CHART_VERSION =")
 
     def test_stops_when_the_instance_does_not_report_its_revision(self):
         with self.assertRaisesRegex(deploy_candidate.Stop, "does not report its revision.*Revision and Image Digests"):
@@ -211,14 +259,20 @@ class DeployCandidateTests(unittest.TestCase):
 FAKE_AWS = textwrap.dedent("""\
     #!{python}
     import json, os, sys
-    with open(os.environ["FAKE_AWS_LOG"], "a") as log:
-        log.write(json.dumps({{"arguments": sys.argv[1:], "attempts": os.environ.get("AWS_MAX_ATTEMPTS")}}) + "\\n")
     behavior = os.environ["FAKE_AWS_BEHAVIOR"]
+    if behavior == "unfinished" and len(open(os.environ["FAKE_AWS_LOG"]).readlines()) == 2:
+        behavior = "deployed"
+    with open(os.environ["FAKE_AWS_LOG"], "a") as log:
+        request = json.load(open(sys.argv[sys.argv.index("--payload") + 1].removeprefix("fileb://")))
+        log.write(json.dumps({{"arguments": sys.argv[1:], "attempts": os.environ.get("AWS_MAX_ATTEMPTS"), "payload": request}}) + "\\n")
     if behavior == "throttled":
         sys.exit("An error occurred (TooManyRequestsException): Rate Exceeded.")
-    request = json.load(open(sys.argv[sys.argv.index("--payload") + 1].removeprefix("fileb://")))
     if behavior == "refused":
         json.dump({{"errorMessage": "The web digest: placeholder.", "errorType": "Refused"}}, open(sys.argv[-1], "w"))
+        print(json.dumps({{"StatusCode": 200, "FunctionError": "Unhandled"}}))
+    elif behavior == "unfinished":
+        assert request["confirmOnly"] is True
+        json.dump({{"errorMessage": "The sync has not completed.", "errorType": "Unfinished"}}, open(sys.argv[-1], "w"))
         print(json.dumps({{"StatusCode": 200, "FunctionError": "Unhandled"}}))
     else:
         json.dump({{"previousRevision": "1" * 40, "revision": request["revision"]}}, open(sys.argv[-1], "w"))
@@ -227,20 +281,40 @@ FAKE_AWS = textwrap.dedent("""\
 
 
 class InvokeTests(unittest.TestCase):
-    def invoke(self, behavior):
+    # Distinct digests, so a request that loses or swaps one is found.
+    REQUEST = {"revision": "2" * 40, "validatorIdentity": "sha256:" + "9" * 64,
+               "images": {component: {"repository": repository, "digest": "sha256:" + str(index) * 64}
+                          for index, (component, repository) in enumerate(set_aws_revision.CANDIDATE.values(), 3)}}
+
+    @staticmethod
+    def fake_aws(directory, behavior):
+        """The environment that puts the fake aws first on the path, and its log."""
+        aws = Path(directory) / "aws"
+        aws.write_text(FAKE_AWS.format(python=sys.executable))
+        aws.chmod(0o755)
+        log = Path(directory) / "log"
+        log.touch()
+        return {"PATH": f"{directory}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(log), "FAKE_AWS_BEHAVIOR": behavior}, log
+
+    def command(self, behavior, *arguments):
+        """Run the command line as the Deploy workflow does and return its process and the calls of aws."""
         with tempfile.TemporaryDirectory() as directory:
-            aws = Path(directory) / "aws"
-            aws.write_text(FAKE_AWS.format(python=sys.executable))
-            aws.chmod(0o755)
-            log = Path(directory) / "log"
-            log.touch()
-            environment = {"PATH": f"{directory}:{os.environ['PATH']}", "FAKE_AWS_LOG": str(log),
-                           "FAKE_AWS_BEHAVIOR": behavior}
-            request = {"revision": "2" * 40, "images": {}}
+            environment, log = self.fake_aws(directory, behavior)
+            request = Path(directory) / "request.json"
+            request.write_text(json.dumps(self.REQUEST))
+            process = subprocess.run(
+                [sys.executable, "-B", str(Path(deploy_candidate.__file__)), *arguments, "--function", "trove-dev-deploy",
+                 "--request", str(request)], env={**os.environ, **environment}, capture_output=True, text=True, timeout=60)
+            return process, [json.loads(line) for line in log.read_text().splitlines()]
+
+    def invoke(self, behavior, call=deploy_candidate.invoke):
+        with tempfile.TemporaryDirectory() as directory:
+            environment, log = self.fake_aws(directory, behavior)
+            request = json.loads(json.dumps(self.REQUEST))
             original = dict(os.environ)
             os.environ.update(environment)
             try:
-                return deploy_candidate.invoke("trove-dev-deploy", request), [
+                return call("trove-dev-deploy", request), [
                     json.loads(line) for line in log.read_text().splitlines()]
             except deploy_candidate.Stop as error:
                 return error, [json.loads(line) for line in log.read_text().splitlines()]
@@ -255,6 +329,37 @@ class InvokeTests(unittest.TestCase):
         arguments = calls[0]["arguments"]
         self.assertEqual(arguments[:4], ["lambda", "invoke", "--function-name", "trove-dev-deploy"])
         self.assertEqual(calls[0]["attempts"], "1")
+        self.assertEqual(calls[0]["payload"], self.REQUEST)
+
+    def test_waits_a_bounded_time_for_the_confirmation_of_the_images(self):
+        def confirm(timeout):
+            return lambda function, request: deploy_candidate.confirm(function, request, timeout, interval=0.01)
+        result, calls = self.invoke("unfinished", confirm(60))
+        self.assertIsNone(result)
+        # Every question carries the complete request of the release.
+        self.assertEqual([call["payload"] for call in calls], [self.REQUEST | {"confirmOnly": True}] * 3)
+        result, calls = self.invoke("unfinished", confirm(0))
+        self.assertIn("The sync has not completed.", str(result))
+        self.assertEqual(len(calls), 1)
+        # Any other refusal ends the wait, for example other digests.
+        result, calls = self.invoke("refused", confirm(60))
+        self.assertIn("The web digest: placeholder.", str(result))
+        self.assertEqual(len(calls), 1)
+
+    def test_the_command_fails_on_a_refusal_and_after_the_wait(self):
+        # The workflow step fails only through the exit status of the process.
+        process, calls = self.command("deployed", "confirm", "--timeout", "0")
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual([call["payload"] for call in calls], [self.REQUEST | {"confirmOnly": True}])
+        for behavior, arguments, message in (("unfinished", ("confirm", "--timeout", "0"), "The sync has not completed."),
+                                             ("refused", ("confirm", "--timeout", "60"), "The web digest: placeholder."),
+                                             ("refused", ("invoke",), "The web digest: placeholder."),
+                                             ("throttled", ("invoke",), "Budget Controls")):
+            with self.subTest(behavior=behavior, command=arguments[0]):
+                process, calls = self.command(behavior, *arguments)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertIn(message, process.stderr)
+                self.assertEqual(len(calls), 1)
 
     def test_reports_a_refusal_and_a_blocked_function(self):
         result, _ = self.invoke("refused")

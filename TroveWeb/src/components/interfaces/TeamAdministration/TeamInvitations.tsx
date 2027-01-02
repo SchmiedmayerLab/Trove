@@ -66,7 +66,7 @@ export const TeamInvitations = ({
                   className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3"
                 >
                   <div className="min-w-0 flex-1 basis-48">
-                    <div className="text-text truncate text-sm" dir="auto">
+                    <div className="text-text text-sm" dir="auto">
                       {invitation.identity}
                     </div>
                     <div className="text-text-tertiary text-sm">

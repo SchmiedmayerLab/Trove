@@ -38,10 +38,12 @@ locals {
     data.aws_secretsmanager_secret.certificate[0].tags.ServingBootstrap == "ready", false
   ))
 
+  # The TLS rehearsal has no databases to verify before its consumers become public.
+  public_access = local.consumers_ready && (var.staging_certificate || var.public_access)
+  internal      = local.consumers_ready && !local.public_access
+
   peers = {
     for name, addresses in {
-      # The Kubernetes Service address and the private EKS API addresses.
-      api              = concat([local.infrastructure.kubernetes_service_ip], local.infrastructure.kubernetes_api_private_ips)
       load_balancer    = local.infrastructure.load_balancer_addresses
       storage_endpoint = local.infrastructure.storage_endpoint_ips
       secrets_manager  = local.infrastructure.secrets_manager_endpoint_ips
@@ -53,8 +55,10 @@ locals {
     infrastructure_overlay            = local.infrastructure_overlay
     recovery_mode                     = local.recovery_mode
     archive_generation                = var.archive_generation == null ? "" : var.archive_generation
+    trove_db_recovery_source          = lookup(local.recovery_sources, "trove-db", "")
+    keycloak_db_recovery_source       = lookup(local.recovery_sources, "keycloak-db", "")
     apps_overlay                      = local.consumers_ready ? var.overlay : "closed"
-    consumers_ready                   = tostring(local.consumers_ready)
+    public_access                     = tostring(local.public_access)
     certificate_publisher_suspended   = tostring(!local.consumers_ready || !local.certificate_active)
     hostname                          = local.infrastructure.hostname
     region                            = local.infrastructure.region
@@ -75,10 +79,11 @@ locals {
     keycloak_db_backup_role_arn       = local.infrastructure.keycloak_db_backup_role_arn
     artifact_backup_role_arn          = local.infrastructure.artifact_backup_role_arn
     artifact_cleanup_role_arn         = local.infrastructure.artifact_cleanup_role_arn
+    backup_alert_role_arn             = local.infrastructure.backup_alert_role_arn
+    backup_alert_topic_arn            = local.infrastructure.backup_alert_topic_arn
     load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
     load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
     default_tags                      = jsonencode(local.infrastructure.tags)
-    api_peers                         = local.peers.api
     load_balancer_peers               = local.peers.load_balancer
     storage_endpoint_peers            = local.peers.storage_endpoint
     secrets_manager_peers             = local.peers.secrets_manager
@@ -91,6 +96,8 @@ locals {
       !var.staging_certificate ? ["../components/certificate-publication"] : [],
       local.certificate_active ? ["../components/certificate-issuance"] : [],
       !local.consumers_ready ? ["../components/consumers-closed"] : [],
+      local.internal ? ["../components/consumers-internal"] : [],
+      [for cluster in ["trove-db", "keycloak-db"] : "../components/${cluster}-recovery" if contains(keys(local.recovery_sources), cluster)],
     ))
     identity_provider_settings = jsonencode(local.identity_provider_settings)
     # Settings of the server's team invitations; an empty value counts as unset.
@@ -103,6 +110,7 @@ locals {
     apps_components = jsonencode(local.consumers_ready ? concat(
       module.inference_provider.configured ? ["../components/inference-provider"] : [],
       var.staging_certificate ? ["../components/staging-certificate"] : [],
+      local.internal ? ["../components/consumers-internal"] : [],
     ) : [])
     inference_provider_settings = jsonencode(module.inference_provider.settings)
     database_operator_role_arn  = local.infrastructure.database_operator_role_arn
@@ -117,6 +125,15 @@ locals {
     directory_settings_digest = sha256(jsonencode(module.directory.server_settings))
     directory_port            = module.directory.port
   }
+
+  # The archive each restored database was created from.
+  recovery_sources = {
+    for cluster in try(var.recovery_bootstrap.clusters, []) :
+    cluster => join("-", compact([cluster, var.recovery_bootstrap.source_archive_generation]))
+  }
+
+  # These values are empty when the site has none.
+  optional_site_values = ["archive_generation", "trove_db_recovery_source", "keycloak_db_recovery_source"]
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
   encoded_site_values = [
@@ -250,9 +267,14 @@ resource "terraform_data" "site_values" {
     precondition {
       condition = (
         var.archive_generation == try(local.infrastructure.archive_generation, null) &&
-        (var.archive_generation == null || (local.recovery_mode == "bounded" && local.infrastructure.tags.Environment == "dev"))
+        (var.archive_generation != null) == (local.recovery_mode == "bounded")
       )
-      error_message = "The archive generation must match the independently applied bounded dev archive binding."
+      error_message = "Bounded recovery requires the archive generation that the infrastructure applied; disposable recovery has none."
+    }
+
+    precondition {
+      condition     = var.recovery_bootstrap == null ? true : var.archive_generation != null && var.archive_generation != var.recovery_bootstrap.source_archive_generation
+      error_message = "A restored database archives under another generation than the one it was restored from."
     }
 
     precondition {
@@ -266,7 +288,7 @@ resource "terraform_data" "site_values" {
 
     precondition {
       condition     = !local.certificate_active || local.certificate_candidate_matches
-      error_message = "Certificate activation requires the independently selected immutable candidate to match the synchronized root, infrastructure Application, and rendered publisher image. Stage the closed root first."
+      error_message = "Certificate activation requires the independently selected immutable candidate to match the synchronized root, infrastructure Application, and rendered publisher image. During a restore, the held root and infrastructure Application must have completed their last sync with that candidate. Stage the closed root first."
     }
 
     precondition {
@@ -292,19 +314,18 @@ resource "terraform_data" "site_values" {
     precondition {
       condition = alltrue([
         for name, value in local.site_values :
-        contains(local.encoded_site_values, name) || (name == "archive_generation" && value == "") || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
+        contains(local.encoded_site_values, name) || (contains(local.optional_site_values, name) && value == "") || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
       ])
       error_message = "A site value contains characters outside its expected set."
     }
 
     precondition {
       condition = (
-        length(local.infrastructure.kubernetes_api_private_ips) > 0 &&
         length(local.infrastructure.storage_endpoint_ips) > 0 &&
         length(local.infrastructure.secrets_manager_endpoint_ips) > 0 &&
         length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
       )
-      error_message = "The ../aws outputs lack the API or endpoint addresses; review and apply a saved refresh-only plan there first."
+      error_message = "The ../aws outputs lack the endpoint or load balancer addresses; review and apply a saved refresh-only plan there first."
     }
   }
 }

@@ -14,7 +14,7 @@ extension Environment {
     var isServing: Bool {
         let commands = [
             "migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name, TaskObservationDrainCommand.name,
-            SeedTeamMembershipCommand.name, ProvisionInferenceCommand.name
+            SeedTeamMembershipCommand.name, ProvisionInferenceCommand.name, RestoreCommand.name
         ]
         return !commands.contains(commandInput.arguments.first ?? "serve")
     }
@@ -27,12 +27,17 @@ extension Environment {
         commandInput.arguments.first == TaskObservationDrainCommand.name
     }
 
+    /// Every command except the serving process. `reverse-retraction` runs with the serving configuration, so `isServing` includes it.
+    var isOperatorCommand: Bool {
+        !isServing || commandInput.arguments.first == ReverseRetractionCommand.name
+    }
+
     var isDatabaseMigration: Bool {
         ["migrate", "revert"].contains(commandInput.arguments.first ?? "serve")
     }
 
     /// The operator commands that run with the schema owner's login instead of the restricted runtime login.
     var usesSchemaOwnerLogin: Bool {
-        isDatabaseMigration || commandInput.arguments.first == ProvisionInferenceCommand.name
+        isDatabaseMigration || [ProvisionInferenceCommand.name, RestoreCommand.name].contains(commandInput.arguments.first ?? "serve")
     }
 }

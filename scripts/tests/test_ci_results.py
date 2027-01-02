@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
@@ -214,6 +215,7 @@ class CIResultTests(unittest.TestCase):
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
         self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
         self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}",
+                                          "skip-earlier": "${{ github.event_name == 'push' }}",
                                           "evidence-artifact-id": "${{ needs.publish-images.outputs.evidence-artifact-id }}"})
         self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
 
@@ -230,14 +232,33 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(guard["env"], {"EVIDENCE_ARTIFACT_ID": "${{ inputs.evidence-artifact-id }}"})
         self.assertIn('=~ ^[0-9]+$ ]]', guard["run"])
         plan = next(step for step in steps if step.get("id") == "plan")
-        self.assertEqual(plan["env"]["PUSH_EVENT"], "${{ github.event_name == 'push' }}")
-        self.assertIn("skip=(--skip-earlier)", plan["run"])
+        self.assertEqual(plan["env"]["SKIP_EARLIER"], "${{ inputs.skip-earlier }}")
+        self.assertIn("options+=(--skip-earlier)", plan["run"])
         self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
+        # Nothing runs between the comparison of the release tag and the deployment.
+        invoke = next(step for step in steps if "deploy_candidate.py invoke" in step.get("run", ""))
+        tag = steps[steps.index(invoke) - 1]
+        self.assertEqual(tag["if"], "inputs.tag-object != ''")
+        self.assertEqual(tag["env"]["TAG_OBJECT"], "${{ inputs.tag-object }}")
+        self.assertIn('"$current" != "$TAG_OBJECT"', tag["run"])
         self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
         self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
         role_check = steps[steps.index(credentials) - 1]
-        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy' || inputs.tag-object != ''")
+        # Every release ends with the confirmation of its images, also when the instance already served the commit.
+        self.assertEqual(invoke["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertIn("deploy_candidate.py verify", steps[-2]["run"])
+        # The complete step, so an allowed failure, such as continue-on-error or an added "|| true", or another request is found.
+        self.assertIn('--request "$RUNNER_TEMP/request.json" --output', plan["run"])
+        self.assertEqual({key: value for key, value in steps[-1].items() if key != "name"}, {
+            "if": "inputs.tag-object != ''",
+            "env": {"DEPLOY_FUNCTION": "trove-${{ inputs.environment }}-deploy"},
+            "run": 'python3 -B TroveInfrastructure/tools/deploy_candidate.py confirm --function "$DEPLOY_FUNCTION" \\\n'
+                   '  --request "$RUNNER_TEMP/request.json"\n'})
+        self.assertNotIn("continue-on-error", job)
+        self.assertFalse([step for step in steps if "continue-on-error" in step])
+        self.assertNotIn("defaults", yaml.safe_load(source))
         self.assertEqual(role_check["if"], credentials["if"])
         self.assertEqual(role_check["env"], {
             "AWS_DEPLOY_ROLE_ARN": credentials["with"]["role-to-assume"],
@@ -294,7 +315,7 @@ class CIResultTests(unittest.TestCase):
 
     def test_linux_workflow_installs_the_execution_verifier_runtime(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())
-        for name in ("test", "postgres"):
+        for name in ("test", "real-store-build", "postgres"):
             with self.subTest(job=name):
                 commands = "\n".join(step.get("run", "") for step in workflow["jobs"][name]["steps"])
                 installs = [line for line in commands.splitlines() if "apt-get install" in line]
@@ -309,11 +330,53 @@ class CIResultTests(unittest.TestCase):
         for required in ("--include-lifecycle-corpus", "--env TROVE_REQUIRE_FULL_VALIDATOR=1",
                          "--env TROVE_TEST_VALIDATOR_ASSETS=", "--env TROVE_TEST_LIFECYCLE_CORPUS=",
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
-                         "--product trove", "export TROVE_TEST_CLI_PATH",
+                         "--env TROVE_TEST_CLI_PATH=", "bash scripts/check server-test-shard",
                          "TROVE_RECOVERY_POSTGRES_DOCKER=1", "-p test_recovery_artifact_sql.py",
+                         "TROVE_OPERATOR_POSTGRES_DOCKER=1", "-p test_database_operator_transport.py",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
+        logs = {"test_offline_validator.py": "offline-validator", "test_recovery_artifact_sql.py": "artifact-query",
+                "test_database_operator_transport.py": "operator-transport"}
+        job = workflow["jobs"]["postgres"]
+        self.assertIn(1, job["strategy"]["matrix"]["shard"])
+        self.assertNotIn("continue-on-error", job)
+        for pattern, log in logs.items():
+            with self.subTest(tests=pattern):
+                step = next(step for step in steps if f"-p {pattern} -v" in step.get("run", ""))
+                # Each check runs on the first shard, and its failure fails the job.
+                self.assertEqual(step["if"], "matrix.shard == 1")
+                self.assertEqual(step["shell"], "bash")
+                self.assertNotIn("continue-on-error", step)
+                run = step["run"]
+                # Complete lines, so a comment or an added "|| true" is found.
+                lines = [line.strip() for line in run.splitlines()]
+                self.assertEqual(lines[0], "set -euo pipefail")
+                self.assertTrue(lines[-4].endswith(f'-p {pattern} -v 2>&1 | tee "$RUNNER_TEMP/{log}.log"'), lines[-4])
+                self.assertTrue(lines[-3].startswith("#"), lines[-3])
+                self.assertEqual(lines[-2:], [f"""grep -qE '^Ran [1-9][0-9]* test' "$RUNNER_TEMP/{log}.log\"""",
+                                              f"""if grep -q 'skipped' "$RUNNER_TEMP/{log}.log"; then exit 1; fi"""])
+                # The step as the runner executes it, with stand-ins for python3 and docker that print a test result.
+                for output, status, expected in (("Ran 3 tests in 0.1s\n\nOK", 0, 0),
+                                                 ("Ran 3 tests in 0.1s\n\nFAILED (failures=1)", 1, 1),
+                                                 ("Ran 3 tests in 0.1s\n\nOK (skipped=1)", 0, 1),
+                                                 ("Ran 0 tests in 0.0s\n\nNO TESTS RAN", 0, 1)):
+                    with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+                        for name in ("python3", "docker"):
+                            stand_in = Path(directory) / name
+                            stand_in.write_text('#!/bin/bash\nprintf \'%b\\n\' "$RESULT" >&2\nexit "$STATUS"\n')
+                            stand_in.chmod(0o755)
+                        (Path(directory) / "step.sh").write_text(run)
+                        result = subprocess.run(
+                            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(Path(directory) / "step.sh")],
+                            env={"PATH": f"{directory}:/usr/bin:/bin", "RUNNER_TEMP": directory, "GITHUB_WORKSPACE": directory,
+                                 "FHIR_VALIDATOR_IMAGE": "sha256:" + "0" * 64, "RESULT": output, "STATUS": str(status)},
+                            capture_output=True, text=True)
+                        self.assertEqual(result.returncode != 0, bool(expected), result.stderr)
+        self.assertEqual(commands.count("unittest discover"), len(logs))
+        build = "\n".join(step.get("run", "") for step in workflow["jobs"]["real-store-build"]["steps"])
+        self.assertIn("--product trove", build)
+        self.assertIn("bash scripts/check server-test-build", build)
         cleanup = steps[-1]
         self.assertEqual(cleanup["if"], "always()")
         self.assertIn('"$VALIDATOR_CONTAINER"', cleanup["run"])

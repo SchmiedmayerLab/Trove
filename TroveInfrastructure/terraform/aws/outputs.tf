@@ -50,16 +50,6 @@ output "vpc_id" {
   value       = var.runtime_enabled ? aws_vpc.this.id : null
 }
 
-output "kubernetes_service_ip" {
-  description = "Address of the kubernetes.default Service."
-  value       = var.runtime_enabled ? cidrhost(local.service_cidr, 1) : null
-}
-
-output "kubernetes_api_private_ips" {
-  description = "Private addresses of the EKS API in the cluster subnets. Empty until the first plan after the cluster exists."
-  value       = var.runtime_enabled ? sort([for interface in data.aws_network_interface.api : interface.private_ip]) : null
-}
-
 output "storage_endpoint_ips" {
   description = "Private addresses of the S3 and STS interface endpoints."
   value       = var.runtime_enabled ? sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")]) : null
@@ -152,7 +142,7 @@ output "recovery_policy" {
 }
 
 output "archive_generation" {
-  description = "Persistent approved database archive generation, independent of the runtime lifetime."
+  description = "Generation of the database archives and their data, independent of the runtime lifetime."
   value       = var.archive_generation
 }
 
@@ -171,6 +161,11 @@ output "keycloak_db_backup_role_arn" {
   value       = var.runtime_enabled ? aws_iam_role.workload["keycloak-db-backup"].arn : null
 }
 
+output "trove_db_side_restore_role_arn" {
+  description = "Role of the trove-db-side cluster's service account, which reads the database archives."
+  value       = var.runtime_enabled ? aws_iam_role.workload["trove-db-side-restore"].arn : null
+}
+
 output "artifact_backup_role_arn" {
   description = "Role of the trove-artifact-backup service account that copies the artifacts."
   value       = var.runtime_enabled ? aws_iam_role.workload["artifact-backup"].arn : null
@@ -179,6 +174,16 @@ output "artifact_backup_role_arn" {
 output "artifact_cleanup_role_arn" {
   description = "Role of the trove-artifact-cleanup service account that deletes expired artifacts."
   value       = var.runtime_enabled ? aws_iam_role.workload["artifact-cleanup"].arn : null
+}
+
+output "backup_alert_role_arn" {
+  description = "Role of the trove-backup-alert service account that reports failed backups."
+  value       = var.runtime_enabled ? aws_iam_role.workload["backup-alert"].arn : null
+}
+
+output "backup_alert_topic_arn" {
+  description = "Report topic of the account stack, to which the backup alert publishes."
+  value       = local.backup_alert_topic_arn
 }
 
 output "account_id" {

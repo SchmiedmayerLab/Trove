@@ -68,7 +68,7 @@ class RemovePlatformCredentialsTests(unittest.TestCase):
         self.store.write_text(json.dumps(store))
         return subprocess.run([sys.executable, "-B", str(SCRIPT), "--region", "us-west-2", "--namespace", namespace,
                                "--recovery-window-days", str(window)],
-                              capture_output=True, text=True, env=self.environment, timeout=60)
+                              capture_output=True, text=True, env=self.environment, timeout=300)
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]

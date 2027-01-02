@@ -92,14 +92,15 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
         manifest = json.loads((self.root / REFRESH.MANIFEST).read_text())["runtimeImages"]
         self.assertEqual(manifest["base"], f"{REFRESH.BASE}@{DIGEST}")
         for path in REFRESH.IMAGES:
-            self.assertIn(f"FROM {manifest['base']}", (self.root / path).read_text())
+            prefix = "image=" if path == REFRESH.TEST_DIRECTORY else "FROM "
+            self.assertIn(prefix + manifest["base"], (self.root / path).read_text())
         self.assertEqual(manifest["packages"], [f"{name}=9-{name}-r1" for name in self.names])
         self.assertEqual(REFRESH.pins(runtime), {name: f"9-{name}-r1" for name in self.names})
 
     def test_refresh_without_newer_versions_changes_nothing(self):
         runtime = (self.root / REFRESH.RUNTIME).read_text()
         current = REFRESH.BASE_PATTERN.search(runtime).group(0)
-        for path in (REFRESH.SERVER, REFRESH.AUTHORING, REFRESH.WEB):
+        for path in (REFRESH.SERVER, REFRESH.AUTHORING, REFRESH.WEB, REFRESH.TEST_DIRECTORY):
             image = self.root / path
             image.write_text(REFRESH.BASE_PATTERN.sub(current, image.read_text()))
         current = current.split("@")[1]
@@ -107,6 +108,11 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
         versions = {name: [version] for name, version in REFRESH.pins(before[REFRESH.RUNTIME]).items()}
         self.assertEqual(REFRESH.refresh(self.root, current, [versions]), [])
         self.assertEqual(before, {path: (self.root / path).read_text() for path in before})
+
+    def test_refresh_covers_every_pinned_wolfi_base(self):
+        pinned = subprocess.run(["git", "grep", "-lF", REFRESH.BASE + "@sha256:"], cwd=ROOT,
+                                capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(sorted(map(Path, pinned)), sorted((*REFRESH.IMAGES, REFRESH.MANIFEST)))
 
     def test_workflow_commits_every_rewritten_file(self):
         workflow = (ROOT / ".github/workflows/wolfi-runtime-refresh.yml").read_text()
@@ -143,6 +149,7 @@ class WolfiDispatchTests(unittest.TestCase):
                             "TroveInfrastructure/validator/manifest.json",
                             "TroveInfrastructure/validator/runtime/Dockerfile",
                             "TroveServer/Dockerfile",
+                            "TroveServer/tools/test-directory/start.sh",
                             "TroveWeb/Dockerfile"
                         ]' >/dev/null
                         printf '%040d\n' 3

@@ -60,6 +60,12 @@ def sha(value: object, prefix: str = "") -> str:
     return value
 
 
+def clean_source(value: object, revision: str) -> dict[str, object]:
+    if not isinstance(value, dict) or value.get("clean") is not True or value.get("revision") != revision:
+        raise ValueError("Artifacts are not from the clean expected source")
+    return {"revision": revision, "clean": True, "treeSHA256": sha(value.get("treeSHA256"))}
+
+
 def source_context(root: Path) -> dict[str, object]:
     revision = command("git", "rev-parse", "HEAD", cwd=root)
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
@@ -177,10 +183,7 @@ def verify(directory: Path, component: str, architecture: str, revision: str, ru
         raise ValueError("Unsupported artifact manifest")
     if artifact.get("component") != component or artifact.get("architecture") != architecture:
         raise ValueError("Missing or misplaced component/platform")
-    source = artifact.get("source")
-    if not isinstance(source, dict) or source.get("clean") is not True or source.get("revision") != revision:
-        raise ValueError("Artifacts are not from the clean expected source")
-    sha(source.get("treeSHA256"))
+    clean_source(artifact.get("source"), revision)
     if artifact.get("run") != run or artifact.get("attempt") != attempt:
         raise ValueError("Artifact is not from this verification attempt")
     identity = sha(artifact.get("image"), "sha256:")
@@ -208,7 +211,8 @@ def verify_set(root: Path, revision: str, run: str, attempt: str,
     if len({json.dumps(artifact["source"], sort_keys=True) for artifact in artifacts.values()}) != 1:
         raise ValueError("Architectures were built from different source trees")
     plan: dict[str, object] = {
-        "sourceRevision": revision, "run": run, "attempt": attempt, "tag": f"sha-{revision}-{run}-{attempt}",
+        "sourceRevision": revision, "source": artifacts[components[0], ARCHITECTURES[0]]["source"],
+        "run": run, "attempt": attempt, "tag": f"sha-{revision}-{run}-{attempt}",
         "repositories": {component: CANDIDATE_REPOSITORIES[component] for component in components},
         "images": {component: {arch: artifacts[component, arch]["image"] for arch in ARCHITECTURES}
                    for component in components}}
@@ -231,10 +235,10 @@ def identified_reviewer(entry: object) -> bool:
     return (isinstance(identity, int) and not isinstance(identity, bool)) or (isinstance(name, str) and name.strip() != "")
 
 
-def approval_environment(path: Path, branch_policies: Path | None = None) -> None:
+def approval_environment(path: Path, branch_policies: Path | None = None, name: str = ENVIRONMENT) -> None:
     environment = object_file(path)
-    if environment.get("name") != ENVIRONMENT:
-        raise ValueError("Unexpected publication environment")
+    if environment.get("name") != name:
+        raise ValueError("Unexpected environment")
     rules = environment.get("protection_rules")
     if not isinstance(rules, list) or not any(
         isinstance(rule, dict) and rule.get("type") == "required_reviewers"
@@ -309,8 +313,9 @@ def registry_result(plan: Path, directory: Path, components: tuple[str, ...] = C
             raise ValueError("Combined manifest changed the tested image/provenance descriptors")
         published[component] = {"repository": CANDIDATE_REPOSITORIES[component], "digest": sha(merged.get("digest"), "sha256:"),
                                  "platforms": {architecture: platforms[architecture] for architecture in ARCHITECTURES}}
-    result: dict[str, object] = {"schemaVersion": 1, "sourceRevision": revision, "run": run, "attempt": attempt,
-                                 "tag": verified["tag"], "images": published}
+    result: dict[str, object] = {"schemaVersion": 1, "sourceRevision": revision,
+                                 "source": clean_source(verified.get("source"), revision), "run": run,
+                                 "attempt": attempt, "tag": verified["tag"], "images": published}
     if "validator" in components:
         result["validatorIdentity"] = sha(verified.get("validatorIdentity"), "sha256:")
     return result

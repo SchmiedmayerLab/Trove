@@ -212,6 +212,27 @@ class SetRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
+    def test_refuses_while_a_restore_holds_sync(self):
+        app = application()
+        app["spec"]["syncPolicy"] = {"automated": {"prune": True, "selfHeal": True, "enabled": False}}
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("held off by a restore", result.stderr)
+        self.assertFalse([call for call in calls if call[0] == "patch"])
+        # A failed sync of the same source is not restarted while held either.
+        app = application(REVISION)
+        app["spec"]["source"] = self.wanted()
+        app["spec"]["syncPolicy"] = {"automated": {"enabled": False}}
+        app["status"]["operationState"] = {"phase": "Failed", "operation": {"sync": {"source": self.wanted()}}}
+        root = type("Root", (), {"get": lambda self: app, "patch": lambda self, body: self.patches.append(body),
+                                 "patches": []})()
+        sys.path.insert(0, str(SCRIPT.parent))
+        import set_aws_revision as revision
+
+        with self.assertRaises(revision.Held):
+            revision.wait_for_operation(root, REVISION, 0)
+        self.assertEqual(root.patches, [])
+
     def test_keeps_an_operation_whose_source_matches_or_is_unknown(self):
         # Argo CD's copy drops empty values that the stored spec may hold.
         app = application(REVISION)

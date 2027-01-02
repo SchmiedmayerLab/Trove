@@ -58,16 +58,17 @@ variable "recovery_policy" {
 }
 
 variable "archive_generation" {
-  description = "Persistent archive generation approved in a separate bounded dev recovery transition. Null preserves legacy names."
+  description = "Generation of the database archives and of the data they hold, as a lowercase UUID. Required exactly when recovery is bounded. A reset or restore takes a new one."
   type        = string
   default     = null
 
   validation {
-    condition = var.archive_generation == null ? true : (
-      var.environment == "dev" && var.recovery_policy.mode == "bounded" &&
-      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
+    condition = var.archive_generation == null ? var.recovery_policy.mode == "disposable" : (
+      var.recovery_policy.mode == "bounded" &&
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation)) &&
+      var.archive_generation != "00000000-0000-0000-0000-000000000000"
     )
-    error_message = "An archive generation requires a canonical lowercase UUID and bounded dev recovery."
+    error_message = "Bounded recovery requires an archive generation as a canonical lowercase UUID other than the all-zero one; disposable recovery has none."
   }
 }
 

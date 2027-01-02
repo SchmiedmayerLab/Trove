@@ -32,20 +32,36 @@ locals {
   certificate_infrastructure  = try(data.kubernetes_resource.certificate_candidate["infrastructure"].object, null)
   certificate_publisher       = try(data.kubernetes_resource.certificate_candidate["publisher"].object, null)
   certificate_service_account = try(data.kubernetes_resource.certificate_candidate["service_account"].object, null)
-  certificate_candidate_matches = local.certificate_candidate_required ? try(
+
+  # tools/recover_aws_environment.py holds a restore this way: the root with automated.enabled = false and its children
+  # without automated sync. The restored databases then differ from the root until sync is released, so this hold accepts
+  # Applications that are out of sync when their last completed sync deployed the candidate.
+  certificate_restore_held = (
+    var.recovery_bootstrap != null &&
+    try(local.certificate_root.spec.syncPolicy.automated.enabled == false, false) &&
+    try(local.certificate_infrastructure.spec.syncPolicy.automated, null) == null
+  )
+  certificate_candidate_synchronized = local.certificate_candidate_required ? alltrue([
+    for application in [local.certificate_root, local.certificate_infrastructure] :
+    try(application.status.sync.revision == var.certificate_candidate.revision, false) && (
+      try(application.status.sync.status == "Synced", false) ||
+      local.certificate_restore_held && try(
+        application.status.sync.status == "OutOfSync" &&
+        reverse(application.status.history)[0].revision == var.certificate_candidate.revision,
+        false
+      )
+    )
+  ]) : false
+  certificate_candidate_matches = local.certificate_candidate_required ? local.certificate_candidate_synchronized && try(
     local.certificate_root.spec.source.repoURL == local.root.spec.source.repoURL &&
     local.certificate_root.spec.source.path == local.root.spec.source.path &&
     local.certificate_root.spec.source.targetRevision == var.certificate_candidate.revision &&
-    local.certificate_root.status.sync.status == "Synced" &&
-    local.certificate_root.status.sync.revision == var.certificate_candidate.revision &&
     alltrue([for key, value in local.certificate_candidate_annotations :
       local.certificate_root.spec.source.kustomize.commonAnnotations[key] == value
     ]) &&
     local.certificate_infrastructure.spec.source.repoURL == local.root.spec.source.repoURL &&
     local.certificate_infrastructure.spec.source.path == "TroveInfrastructure/infrastructure/${local.infrastructure_overlay}" &&
     local.certificate_infrastructure.spec.source.targetRevision == var.certificate_candidate.revision &&
-    local.certificate_infrastructure.status.sync.status == "Synced" &&
-    local.certificate_infrastructure.status.sync.revision == var.certificate_candidate.revision &&
     tolist(local.certificate_infrastructure.spec.source.kustomize.images) == tolist([local.certificate_candidate_image]) &&
     local.certificate_service_account.apiVersion == "v1" &&
     local.certificate_service_account.kind == "ServiceAccount" &&

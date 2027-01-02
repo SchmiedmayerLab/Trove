@@ -6,7 +6,7 @@
 """Plan and apply individual stages of an AWS environment using the provisioning role."""
 
 import argparse
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import base64
 import fcntl
 import hashlib
@@ -23,6 +23,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -30,6 +31,8 @@ from urllib.parse import urlsplit
 import uuid
 
 import certificate_publisher_identity as publisher
+import deploy_function
+import repeated_reads
 import set_aws_revision
 import archive_generation
 import write_aws_secrets
@@ -39,14 +42,31 @@ INFRA = TOOLS.parent
 REPO = INFRA.parent
 OPERATOR = INFRA / "aws/account/aws-operator.sh"
 RUNTIME_CHECK = TOOLS / "check_aws_environment_runtime.py"
+# Seconds that the check after an apply waits for the cluster to settle, and between two observations. The longest sync of
+# the root on the development environment took 873 s, the first one with all operators; later ones took up to 110 s, and
+# Keycloak 121 s to become ready. The limit leaves time for a retried sync, and one stage stays within the one-hour role
+# session that each plan and apply obtains.
+SETTLE_LIMIT = 1200
+SETTLE_INTERVAL = 15
+# Seconds for one observation and for one Kubernetes request, so that a lost connection cannot hold the wait. The public
+# site takes about 75 commands and 32 registry requests, and a command took up to 2 s against the development environment.
+OBSERVATION_LIMIT = 420
+REQUEST_TIMEOUT = 30
+# A publisher Job takes until its deadline only after a renewal. A running base backup has the same time to end.
+PUBLISHER_LIMIT = publisher.JOB_DEADLINE + 60
+# Seconds that the controllers have to stop before the registration of the certificate, and to run again after it.
+PAUSE_LIMIT = 300
 RUNTIME_PLAN = TOOLS / "verify_aws_runtime_plan.py"
 GLOBAL_ROOT = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".trove-operator"
 LAMBDA_ARCHIVE = ".terraform/deploy-function.zip"
 GITHUB_STAGES = ("github", "github-initial-setup")
 CLOSED_STAGES = ("cluster-closed", "candidate-staging", "certificate-registration", "certificate-issuance",
                  "certificate-first-use", "certificate-ready")
+# The same approval finishes an interrupted apply of these stages.
+RESUMABLE = ("certificate-registration", "certificate-issuance", "cluster")
 CLUSTER_STAGES = ("argocd", *CLOSED_STAGES, "cluster", "deployment")
 CERTIFICATE_BOOTSTRAP_STAGES = ("certificate-registration", "certificate-ready")
+CERTIFICATE_VERSION = r"[a-zA-Z0-9-]{32,64}"
 UID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 STAGES = ("infrastructure", "refresh", "credentials", "external-credentials", *CLUSTER_STAGES, *GITHUB_STAGES)
 ROOTS = {"infrastructure": "aws", "refresh": "aws", "argocd": "aws-cluster", "cluster-closed": "aws-cluster",
@@ -54,7 +74,7 @@ ROOTS = {"infrastructure": "aws", "refresh": "aws", "argocd": "aws-cluster", "cl
 STATE_KEYS = {"aws": "aws/terraform.tfstate", "aws-cluster": "aws-cluster/terraform.tfstate"}
 SITE_FIELDS = {
     "overlay", "staging_certificate", "identity_provider", "team_invitation_domains", "initial_teams",
-    "inference_provider", "directory", "archive_generation",
+    "inference_provider", "directory", "archive_generation", "recovery_bootstrap",
 }
 EXTERNAL_KINDS = {"identity": "identity_provider", "inference": "inference_provider", "directory": "directory"}
 PROVIDERS = {
@@ -76,13 +96,83 @@ PROVIDERS = {
 }
 
 
+# Marks the reason of one of our own tools among the lines of its standard error.
+REFUSED = "Refused: "
+# The same for the plan verifier, verify_aws_runtime_plan.py.
+PLAN_REJECTED = "AWS infrastructure plan rejected: "
+# The fixed texts of set_aws_revision.py, without the output of kubectl that it repeats. That file is also part of the
+# deployment function, so a change for a marker would change the infrastructure.
+REVISION_REFUSED = re.compile(r"Failed: (?:kubectl \w+ failed|could not terminate .*|No sync of .*|Automated sync of root-aws is held off "
+                              r"by a restore until it opens; no revision is deployed and no sync is started\.)|Not every child received .*")
+# How the output of kubectl or the operator wrapper starts, and what is shown for it.
+CLUSTER_FAILURES = (
+    ("error: You must be logged in to the server", "The API server answered Unauthorized."),
+    ("Error from server", "The API server answered with an error."),
+    ("(?:Unable to connect to the server|error): .*(?:[Tt]imeout|deadline exceeded)|kubectl [a-z]+ did not answer", "The API server did not answer in time."),
+    ("Unable to connect to the server|The connection to the server", "The API server cannot be reached."),
+    ("The provisioning role could not be assumed", "The provisioning role could not be assumed."),
+    ("The Keychain holds no ", "The Keychain holds no operator key."),
+)
+TRACEBACK = "Traceback (most recent call last)"
+INVALID = "Invalid configuration, evidence or operator command result."
+
+
 class Stop(RuntimeError):
-    pass
+    code = 1
+
+
+class Settling(Stop):
+    """A state that can still become the required one. Only this refusal is observed again after an apply."""
+    code = 75
+
+
+class Conflict(Settling):
+    """The API server refused a change, because the object changed after it was read."""
+
+
+class Running(Settling):
+    """A job that ends by itself runs. This refusal is also observed again before an apply."""
+    code = 76
+
+
+class Publishing(Running):
+    """The scheduled certificate publisher runs."""
+
+
+class CommandFailed(Stop):
+    """The diagnostic may include configuration or secret material. Only what refusals() returns may be shown."""
+
+    def __init__(self, message, returncode, diagnostic):
+        super().__init__(message)
+        self.returncode, self.diagnostic = returncode, diagnostic
 
 
 def require(condition, message):
     if not condition:
         raise Stop(message)
+
+
+def refusals(diagnostic):
+    """The reasons that one of our own tools marked. Everything else, such as a traceback, can contain values."""
+    lines = (diagnostic or b"").decode(errors="replace").splitlines()
+    if any(TRACEBACK in line for line in lines):
+        return []
+    marked = [line.removeprefix(REFUSED) for line in lines if line.startswith((REFUSED, PLAN_REJECTED))]
+    return marked + [found[0] for line in lines if (found := REVISION_REFUSED.match(line))]
+
+
+def cluster_reason(diagnostic):
+    """Why kubectl or the operator wrapper failed, without their text, which can repeat configuration and what was sent."""
+    text = (diagnostic or b"").decode(errors="replace")
+    if status := re.search(r"^Error from server \(([A-Za-z]+)\)", text, re.MULTILINE):
+        return f"The API server answered {status[1]}."
+    return next((reason for pattern, reason in CLUSTER_FAILURES if re.search(f"^(?:{pattern})", text, re.MULTILINE)), "")
+
+
+def without_traceback(diagnostic):
+    """What a tool reported before an unexpected error. The traceback and everything after it can contain values."""
+    lines = diagnostic.splitlines()
+    return "\n".join(lines[:next((number for number, line in enumerate(lines) if TRACEBACK in line), None)]).strip()
 
 
 def sha(data):
@@ -153,7 +243,7 @@ def validate_resume_intent(stage, intent):
     if stage == "certificate-ready":
         pattern = r"ready:[0-9a-f]{64}"
     require(stage in CERTIFICATE_BOOTSTRAP_STAGES and matches(intent, pattern),
-            "Resume requires the exact pending bootstrap intent for this stage; replacement is blocked.")
+            "Resume requires the exact pending bootstrap intent for this stage.")
 
 
 def outside(path):
@@ -163,10 +253,28 @@ def outside(path):
 
 
 def exclusive_file(path, data):
-    with path.open("xb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
+    """Create the file with its complete content or not at all."""
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    try:
+        with temporary.open("xb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def replace_file(path, data):
+    """Replace the file with complete content or leave it as it is."""
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+    exclusive_file(temporary, data)
+    os.replace(temporary, path)
 
 
 @contextmanager
@@ -187,6 +295,21 @@ def private_directory(path):
     return path
 
 
+def settled_history(versions):
+    """Require that the certificate store has at most one current and one previous version and no outstanding publication."""
+    labels = [label for stages in versions.values() for label in stages]
+    require(len(set(labels)) == len(labels) and set(labels) <= {"AWSCURRENT", "AWSPREVIOUS"} and
+            all(matches(version, CERTIFICATE_VERSION) and len(stages) <= 1 for version, stages in versions.items()),
+            "Reconcile ambiguous certificate history or an outstanding publication.")
+
+
+def activation_certificate(certificate, registration):
+    """What an activation record pins: the certificate of the descriptor and the targets of the live registration."""
+    return {"arn": certificate["store_arn"], "generation": certificate["generation"],
+            "version": certificate["current_version"], "leaf_sha256": certificate["leaf_sha256"],
+            "cluster_uid": registration["tags"]["ClusterUID"], "serving_secret_uid": registration["tags"]["ServingSecretUID"]}
+
+
 class Environment:
     def __init__(self, descriptor):
         self.path = outside(descriptor)
@@ -196,7 +319,7 @@ class Environment:
                            "hostname", "github_repository", "api_access", "api_allowed_cidrs", "configuration_revision",
                            "credential_mode",
                            "candidate", "candidate_sha256", "cost", "site", "external_credentials", "runtime_lifecycle", "certificate",
-                           "custody_evidence", "recovery_policy"}, {"github_protection", "oidc_discovery", "activation_evidence"})
+                           "custody_evidence", "recovery_policy"}, {"github_protection", "oidc_discovery", "activation_evidence", "database_evidence"})
         d = self.data
         require(type(d["schema_version"]) is int and d["schema_version"] == 1, "Unsupported descriptor version.")
         require(matches(d["account"], r"[0-9]{12}") and matches(d["environment"], r"[a-z][a-z0-9]{1,15}") and
@@ -248,6 +371,8 @@ class Environment:
         self.add_evidence("custody", d["custody_evidence"])
         if d.get("activation_evidence"):
             self.add_evidence("activation", d["activation_evidence"])
+        if d.get("database_evidence"):
+            self.add_evidence("databases", d["database_evidence"])
         certificate = d["certificate"]
         fields(certificate, {"store_arn", "generation", "source", "trust_roots"},
                {"current_version", "leaf_sha256", "first_use_job", "first_use_job_uid", "server_platform_record",
@@ -283,12 +408,17 @@ class Environment:
         site = d["site"]
         fields(site, {"overlay", "staging_certificate", "identity_provider"}, SITE_FIELDS)
         try:
-            archive_generation.validate(site.get("archive_generation"), d["environment"], policy)
+            archive_generation.validate(site.get("archive_generation"), policy)
         except ValueError as error:
             raise Stop(str(error)) from None
-        if site.get("archive_generation") is not None:
-            require(d["credential_mode"] == "adopt" and certificate["source"] == "retained",
-                    "Named archive generations require retained credential and certificate custody.")
+        bootstrap = site.get("recovery_bootstrap")
+        if bootstrap is not None:
+            fields(bootstrap, {"clusters"}, {"clusters", "source_archive_generation"})
+            source, clusters = bootstrap.get("source_archive_generation"), bootstrap["clusters"]
+            require(site.get("archive_generation") is not None and source != site["archive_generation"] and
+                    (source is None or matches(source, archive_generation.GENERATION_PATTERN)) and
+                    clusters in (["trove-db"], ["keycloak-db"], ["trove-db", "keycloak-db"]),
+                    "A recovery bootstrap names trove-db, keycloak-db or both, and another archive generation than the site's.")
         require(site["overlay"] in ("aws", "aws-dev") and site["staging_certificate"] is False and
                 d["environment"] != "tlsrehearsal", "Use the trusted issuer for setup; TLS rehearsal has a separate procedure.")
         require(d["environment"] == "dev" or site["identity_provider"] is not None, "Institutional SSO is required.")
@@ -423,13 +553,14 @@ class Environment:
         if "activation" in self.evidence_files:
             path, _ = self.evidence("activation")
             activation = read_object(path.read_bytes())
-            fields(activation, {"schema_version", *site, "authorization", "candidate_sha256", "custody_evidence_sha256",
-                                "certificate", "data_authority"})
+            fields(activation, {"schema_version", *site, "authorization", "archive_generation", "candidate_sha256",
+                                "custody_evidence_sha256", "certificate", "data_authority"})
             require(type(activation["schema_version"]) is int and activation["schema_version"] == 1 and
                     all(activation[key] == value for key, value in site.items()) and
                     activation["authorization"] == "activate-consumers" and
+                    activation["archive_generation"] == self.data["site"].get("archive_generation") and
                     activation["candidate_sha256"] == self.data["candidate_sha256"] and
-                    activation["custody_evidence_sha256"] == custody_digest, "Activation record differs from the site, candidate or custody.")
+                    activation["custody_evidence_sha256"] == custody_digest, "Activation record differs from the site, archive generation, candidate or custody.")
             pin = activation["certificate"]
             fields(pin, {"arn", "generation", "version", "leaf_sha256", "cluster_uid", "serving_secret_uid"})
             require(pin["arn"] == self.certificate["store_arn"] and pin["generation"] == self.certificate["generation"] and
@@ -439,10 +570,26 @@ class Environment:
                         for key in ("cluster_uid", "serving_secret_uid")), "Activation must pin the verified certificate and both target UIDs.")
             authority = activation["data_authority"]
             fields(authority, {"mode", "proof"})
-            require(authority["mode"] == ("fresh-empty" if mode == "initialize" else "retained-restored"),
+            # A reset or restore of an initialized environment keeps its custody mode; retained custody has no first setup.
+            require(authority["mode"] in (("fresh-empty", "retained-restored") if mode == "initialize" else ("retained-restored",)),
                     "Activation data authority differs from custody mode.")
             self.add_evidence("data_authority_proof", authority["proof"])
             self.activation_record = activation
+
+    def require_known_databases(self):
+        """Keycloak creates its tables when it starts. After that nothing can prove that the databases were new."""
+        if self.activation_record is not None or self.data["site"].get("recovery_bootstrap") is not None:
+            return
+        require("databases" in self.evidence_files,
+                "Before Keycloak starts, run recover_aws_environment.py verify, which proves that the databases are empty. "
+                "Add its record as database_evidence to the descriptor. After a reset, add the reset's inventory record.")
+        record = read_object(self.evidence("databases")[0].read_bytes())
+        reset = record.get("kind") == "new-generation"
+        names = ("account", "environment", "region") if reset else ("account", "environment", "region", "hostname")
+        require(all(record.get(name) == self.data[name] for name in names) and
+                record.get("archive_generation") == self.data["site"].get("archive_generation") and
+                (record.get("deleted") if reset else record.get("mode") in ("fresh-empty", "retained-restored")),
+                "The database evidence belongs to another site or archive generation, or shows no completed verification or reset.")
 
     def certificate_candidate(self):
         return {"revision": self.revision, "server_digest": self.digests["server"], "web_digest": self.digests["web"],
@@ -452,6 +599,23 @@ class Environment:
     def ledger(self):
         private_directory(GLOBAL_ROOT)
         return private_directory(GLOBAL_ROOT / f"{self.account}-{self.name}")
+
+    @property
+    def earlier_site_values(self):
+        return self.work / "earlier-site-values.json"
+
+    @property
+    def last_cluster_apply(self):
+        return self.ledger() / "last-cluster-apply"
+
+    def begin_cluster_apply(self, plan, record_id=None):
+        """Keep the approval of this apply, and the site values that the root still shows if it ends before it changes the root."""
+        replace_file(self.last_cluster_apply, encode({"record_id": record_id}))
+        before, _ = site_values_change(plan)
+        if before is not None:
+            path = self.earlier_site_values
+            known = json.loads(path.read_bytes()) if path.exists() else []
+            replace_file(path, encode(([item for item in known if item != before] + [before])[-8:]))
 
     def oidc_registration(self):
         identity = self.data["site"]["identity_provider"]
@@ -479,7 +643,8 @@ class Environment:
                     initial_revision=self.revision, kubernetes_api_url="https://127.0.0.1:8443" if self.private_api else None,
                     certificate_generation=self.certificate["generation"] if stage in ("certificate-issuance", "cluster") else None,
                     certificate_candidate=self.certificate_candidate() if stage in ("certificate-issuance", "cluster") else None,
-                    certificate_serving_ready=stage == "cluster", **({"archive_generation": None} | d["site"]))
+                    certificate_serving_ready=stage == "cluster", public_access=stage == "cluster" and self.activation_record is not None,
+                    **({"archive_generation": None} | d["site"]))
 
     def binding(self):
         require(self.path.read_bytes() == self.descriptor_bytes and self.candidate_path.read_bytes() == self.candidate_bytes and
@@ -507,12 +672,29 @@ class Commands:
         self.env.update(TF_IN_AUTOMATION="1", TF_INPUT="0", TF_WORKSPACE="default",
                         TF_CLI_CONFIG_FILE=os.devnull, AWS_PAGER="")
 
-    def run(self, *args, env=None, foreground=False, stdin=None):
-        result = subprocess.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
-                                capture_output=not foreground, check=False)
+    def run(self, *args, env=None, foreground=False, stdin=None, timeout=None):
+        # Our own tools are named by their file, everything else by the command and its first argument.
+        script = next((Path(arg).name for arg in args[1:] if args[0] == sys.executable and arg.endswith(".py")), None)
+        name = script or f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''}"
+        if args[0] == "kubectl" and not any(arg.startswith("--request-timeout") for arg in args):
+            args = (args[0], f"--request-timeout={REQUEST_TIMEOUT}s", *args[1:])
+        try:
+            result = repeated_reads.run(args, cwd=REPO, env=self.env if env is None else env, input=stdin,
+                                        capture_output=not foreground, check=False, timeout=timeout)
+        except repeated_reads.Unanswered as error:
+            raise Settling(str(error)) from None
+        except subprocess.TimeoutExpired:
+            raise Settling(f"{name} did not finish within {timeout} seconds.") from None
         if result.returncode != 0:
-            # The raw diagnostic may include configuration or secret material.
-            raise Stop(f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed (exit {result.returncode}).")
+            message = f"{name} failed (exit {result.returncode})."
+            if args[0] == "kubectl":
+                # Also a refusal, because access can settle during a setup. An observation must still pass completely.
+                reason = cluster_reason(result.stderr)
+                kind = Conflict if reason == "The API server answered Conflict." else Settling
+                raise kind(f"{message} {reason}".strip())
+            # Only our own tools mark a reason that is safe to show. The output of any other program stays hidden.
+            reasons = refusals(result.stderr) if args[0] == sys.executable else []
+            raise CommandFailed(" ".join([message, *reasons]), result.returncode, result.stderr)
         return result.stdout
 
     def aws(self, *args, stdin=None):
@@ -646,7 +828,7 @@ class Commands:
             # still needs explicit termination and verification.
             pass
 
-    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None):
+    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None, open_public_access=False, close_public_access=False):
         # Invoke exactly the operator verifier used by tofu-operator.sh, in the
         # same already authenticated provisioning session and backend directory.
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
@@ -654,9 +836,19 @@ class Commands:
             "--mode", "cluster", "--infrastructure-data-dir", str(self.environment.work / "data-aws")]
         if action == "apply":
             options.extend(["--approved-receipt-sha256", receipt_sha256])
-        return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
-                        "--operator", action, "--configuration", str(INFRA / "terraform" / root),
-                        "--plan-file", str(plan), *args, env=env)
+        if open_public_access:
+            options.append("--open-public-access")
+        if close_public_access:
+            options.append("--close-public-access")
+        if root == "aws-cluster" and self.environment.earlier_site_values.exists():
+            options.extend(["--earlier-site-values", str(self.environment.earlier_site_values)])
+        try:
+            return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
+                            "--operator", action, "--configuration", str(INFRA / "terraform" / root),
+                            "--plan-file", str(plan), *args, env=env)
+        except CommandFailed as error:
+            reasons = tofu_reasons((error.diagnostic or b"").decode(errors="replace"))
+            raise Stop("\n".join((f"OpenTofu {action} of {root} failed (exit {error.returncode}).", *reasons))) from None
 
     def tofu(self, root, *args):
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
@@ -668,6 +860,8 @@ ROOT_COMPUTED_FIELDS = {
     "spec.source.kustomize.commonAnnotations",
 }
 INITIAL_REVISION = "terraform_data.initial_revision"
+# Terraform records the time of every apply here, so each plan of an active site changes it.
+ACTIVATION_REFRESH = "terraform_data.certificate_activation_refresh"
 
 
 def normalize_source(value):
@@ -678,6 +872,85 @@ def normalize_source(value):
     if isinstance(value, list):
         return [normalize_source(item) for item in value]
     return value
+
+
+def unpaused_spec(spec, live=None):
+    """The normalized spec of an Application without what a pause changes.
+
+    A pause sets `enabled` of the automated sync, and the reset removes the automated sync. Its other settings are compared
+    unless the live spec has none.
+    """
+    policy, live = dict(spec.get("syncPolicy") or {}), ((spec if live is None else live).get("syncPolicy") or {}).get("automated")
+    automated = policy.pop("automated", None)
+    # The provider returns a removed policy as an object whose members are all null. An empty object turns sync on.
+    if automated and (live == {} or normalize_source(live)):
+        policy["automated"] = {key: value for key, value in automated.items() if key != "enabled"}
+    return normalize_source({**spec, "syncPolicy": policy})
+
+
+def sources(value):
+    return value.get("sources") or value.get("source")
+
+
+def synchronizes_spec(app):
+    """Whether the last sync used the current source. One that names no source counts."""
+    if not app["spec"].get("sources"):
+        return set_aws_revision.operation_source(app) is None or set_aws_revision.uses_spec(app)
+    state = app["status"]["operationState"]
+    used = sources((state.get("operation") or {}).get("sync") or {}) or sources(state.get("syncResult") or {})
+    return not used or set_aws_revision.without_empty(used) == set_aws_revision.without_empty(app["spec"]["sources"])
+
+
+def given_up_sync(app):
+    """How the last sync of the current source ended when it failed and Argo CD does not retry it, otherwise None."""
+    status = app.get("status", {})
+    # The operation stays while Argo CD retries. A failure of an earlier source says nothing about the current one.
+    if app.get("operation"):
+        return None
+    state = status.get("operationState") or {}
+    if state.get("phase") in ("Failed", "Error") and synchronizes_spec(app) and not ended_repetition(app):
+        return state["phase"]
+    # The condition belongs to the source that Argo CD compared last.
+    current = compared_spec(app)
+    # With any other message Argo CD could not start the sync, for example because the API server did not answer. It tries
+    # again, and until then the Application is out of sync.
+    return next((c["type"] for c in status.get("conditions") or [] if current and c["type"] == "SyncError" and
+                 (not c.get("message") or c["message"].startswith(("Failed last sync attempt to ", "Skipping sync attempt to ")))), None)
+
+
+def compared_spec(app):
+    """Whether the sync status describes the current source."""
+    compared = sources(app.get("status", {}).get("sync", {}).get("comparedTo", {}))
+    return compared is None or normalize_source(compared) == normalize_source(sources(app["spec"]))
+
+
+def ended_repetition(app):
+    """Someone ended the last sync, for example a reset or a restore, after an earlier one of the same source had completed.
+
+    The history holds only completed syncs. Without one the hooks of the source, such as the realm import, may not have
+    run. Argo CD adds to the message when a sync failed before it was ended, or when its own time limit ended it.
+    """
+    status = app["status"]
+    history = status.get("history") or []
+    return (status["operationState"].get("message") == "Operation terminated" and bool(history) and
+            set_aws_revision.without_empty(sources(history[-1])) == set_aws_revision.without_empty(sources(app["spec"])))
+
+
+def given_up_syncs(apps):
+    """The Applications whose sync Argo CD gave up, the root last, because it fails with its children.
+
+    Until the root has synchronized a child, the child has the source from before the change, whose failure says nothing.
+    That holds also when the root itself failed.
+    """
+    failed = {name: app for name, app in sorted(apps.items(), key=lambda entry: entry[0] == "root-aws") if given_up_sync(app)}
+    root = apps.get("root-aws")
+    if not root:
+        return failed
+    sync = root.get("status", {}).get("sync", {})
+    current = {item["name"] for item in root.get("status", {}).get("resources") or []
+               if item["kind"] == "Application" and item.get("status") == "Synced"}
+    return {name: app for name, app in failed.items()
+            if app is root or compared_spec(root) and (sync.get("status") == "Synced" or name in current)}
 
 
 def root_source(document):
@@ -815,6 +1088,89 @@ def verify_root_change(change, initial, live):
             "The cluster plan would change deployment-owned root source, revision or annotations.")
 
 
+def root_changes(plan):
+    """The fields of the root Application that the plan changes, in its configuration or on the live object.
+
+    Its patches follow from the site values. On the live object a deployment sets the revision and the annotations, and a
+    pause turns automated sync off.
+    """
+    patches = ("spec", "source", "kustomize", "patches")
+    live = {patches, ("spec", "source", "targetRevision"), ("spec", "source", "kustomize", "commonAnnotations")}
+
+    def fields(before, after, expected, path=()):
+        if path in expected or before == after:
+            return []
+        if all(value is None or isinstance(value, dict) for value in (before, after)):
+            before, after = before or {}, after or {}
+            return [name for key in before.keys() | after.keys() for name in fields(before.get(key), after.get(key), expected, (*path, key))]
+        return [".".join(path)]
+
+    changes = [item["change"] for item in plan.get("resource_changes", []) if item["address"] == "kubernetes_manifest.root" and
+               item["change"]["actions"] == ["update"]]
+    return sorted({name for change in changes for name in (
+        *fields(*(normalize_source(change[key]["manifest"]) for key in ("before", "after")), {patches}),
+        *fields(*({"spec": unpaused_spec(value["spec"], change["before"]["object"]["spec"])}
+                  for value in (change["before"]["object"], change["after"]["manifest"])), live))})
+
+
+def tofu_reasons(diagnostic):
+    """What the plan verifier and OpenTofu reported, without the excerpts of sources and values around an error."""
+    from check_aws_environment_runtime import redacted_lines
+    reasons, block, lock, shown, boxed = [], [], False, False, False
+
+    def redact():
+        # The name of a credential and its value can stand in different lines.
+        reasons.extend("  " + line for line in redacted_lines("\n".join(block)) if line)
+        block.clear()
+
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", diagnostic).splitlines():
+        if line.startswith(PLAN_REJECTED):
+            redact()
+            reasons.append(line)
+            continue
+        text = re.sub(r"^[╷│╵]\s?", "", line).rstrip()
+        # With colors a frame marks the lines of an error. Without them everything after its first line belongs to it.
+        if text.startswith("Error:"):
+            shown, boxed = True, line.startswith("│")
+        elif boxed and not line.startswith("│"):
+            shown = False
+        if not shown or not text or re.match(r"\s*(?:[├│╵]|\d+:|on .* line \d+)", text):
+            continue
+        lock |= "state lock" in text
+        # The title is no YAML, although it begins like it.
+        title = text.startswith("Error:")
+        if title:
+            redact()
+        # The identifier of a lock looks like a credential, and removing the lock needs it.
+        if re.fullmatch(r"\s*ID:\s+[0-9a-f-]{36}", text):
+            redact()
+            reasons.append("  " + text.strip())
+        else:
+            block.append(text)
+        if title:
+            redact()
+    redact()
+    if lock:
+        reasons.append("An interrupted OpenTofu run can leave its lock. When no other operation runs, remove exactly this lock "
+                       "with tofu force-unlock. It is never removed automatically.")
+    return reasons if len(reasons) <= 20 else reasons[:19] + reasons[-1:]
+
+
+def site_values_change(plan):
+    """The rendered site values before and after a cluster plan."""
+    for item in plan.get("resource_changes", []):
+        if item["address"] == "terraform_data.site_values":
+            return [(item["change"].get(key) or {}).get("input") for key in ("before", "after")]
+    return None, None
+
+
+def site_value_changes(plan):
+    """The rendered site values that a cluster plan changes, as [before, after] by name."""
+    before, after = (values or {} for values in site_values_change(plan))
+    return {name: [before.get(name), after.get(name)] for name in sorted(before.keys() | after.keys())
+            if before.get(name) != after.get(name)}
+
+
 def safe_plan(plan, stage, *, revision=None, live_root=None, certificate_inputs=None):
     require(isinstance(plan, dict) and plan.get("errored") is not True and
             (plan.get("complete") is not False or stage == "argocd") and not plan.get("deferred_changes"), "Incomplete or errored OpenTofu plan.")
@@ -868,10 +1224,11 @@ def safe_plan(plan, stage, *, revision=None, live_root=None, certificate_inputs=
 
 
 class Setup:
-    def __init__(self, environment, commands, resume_intent=None):
+    def __init__(self, environment, commands, resume_intent=None, clock=time):
         self.e = environment
         self.c = commands
         self.resume_intent = resume_intent
+        self.clock = clock
         self.publisher = None
 
     def source(self):
@@ -962,7 +1319,7 @@ class Setup:
         require(bool(values.get("session_manager_instance_id")) == e.private_api, "The API access mode differs from the descriptor.")
         if refreshed:
             require(all(values.get(name) for name in
-                        ("kubernetes_api_private_ips", "storage_endpoint_ips", "secrets_manager_endpoint_ips")),
+                        ("storage_endpoint_ips", "secrets_manager_endpoint_ips")),
                     "Refresh infrastructure outputs before cluster bootstrap.")
         return values
 
@@ -1029,7 +1386,7 @@ class Setup:
                   "users": [{"name": e.role, "user": {"exec": {"apiVersion": "client.authentication.k8s.io/v1beta1",
                             "command": "aws", "args": ["eks", "get-token", "--region", e.region,
                                                         "--cluster-name", e.cluster, "--output", "json"]}}}]}
-        path.write_bytes(encode(config))
+        replace_file(path, encode(config))
         if check:
             self.ready(path)
         return path
@@ -1049,6 +1406,7 @@ class Setup:
         else:
             require(states["aws"] is not None, "Existing EKS cluster has no verified infrastructure state.")
             path = self.kubeconfig(self.outputs(refreshed=stage not in ("infrastructure", "refresh")), check=not self.e.private_api)
+        self.require_no_open_pause(path)
         require(self.state_objects() == states, "Infrastructure state changed during API connection verification.")
         return path
 
@@ -1439,6 +1797,16 @@ class Setup:
 
     def runtime_check(self, stage, kubeconfig=None, *, phase="prepare", first_use_job_uid=None):
         """Run the independently reviewed read-only runtime check and bind concrete live evidence."""
+        if phase == "prepare":
+            return self.checked_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
+        try:
+            return self.checked_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
+        except (Stop, OSError, ValueError, LookupError, TypeError) as error:
+            reason = str(error) if isinstance(error, Stop) else INVALID
+            raise Stop(reason + ("\n" if "\n" in reason else " ") + f"The change of {stage} is applied; AWS.md, Planning and "
+                       "Applying, describes how to complete the stage.") from error
+
+    def checked_runtime(self, stage, kubeconfig, *, phase, first_use_job_uid):
         require(not self.e.data["runtime_lifecycle"]["runtime_access_fenced"],
                 "Ordinary setup is blocked by the runtime access fence; independent closed recovery is required.")
         if kubeconfig and stage not in CLUSTER_STAGES and self.e.private_api:
@@ -1455,11 +1823,45 @@ class Setup:
         return self.observe_runtime(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
 
     def observe_runtime(self, stage, kubeconfig, *, phase, first_use_job_uid):
+        """Observe until the check passes, a refusal is final or the limit is reached.
+
+        After an apply every state that can still settle is observed again. Before one, only a running publisher or base backup is."""
+        waits, limit = (Settling, SETTLE_LIMIT) if phase == "verify" else (Running, PUBLISHER_LIMIT)
+        start, shown = self.clock.monotonic(), None
+        while True:
+            try:
+                return self.runtime_observation(stage, kubeconfig, phase=phase, first_use_job_uid=first_use_job_uid)
+            except waits as error:
+                elapsed = self.clock.monotonic() - start
+                if elapsed >= limit:
+                    raise Stop(f"{stage} did not settle within {limit // 60} minutes. Last reason: {error}") from None
+                # The report of a failed sync appears once and stays short while it is the same.
+                reason = str(error)
+                print(f"Waiting for {stage}, {elapsed:.0f} of {limit} s: {reason.splitlines()[0] if reason == shown else reason}", flush=True)
+                shown = reason
+                self.clock.sleep(min(SETTLE_INTERVAL, limit - elapsed))
+
+    def observer(self, stage, phase, *args):
+        """Run the reviewed observer and return its evidence. Its refusals keep their kind."""
         require(RUNTIME_CHECK.is_file() and not RUNTIME_CHECK.is_symlink(),
                 "TLS registration and runtime fencing integration is unavailable; stop before activation.")
         self.c.run("git", "ls-files", "--error-unmatch", "--", str(RUNTIME_CHECK))
         self.e.binding()
-        args = ["--descriptor", str(self.e.path), "--stage", stage, "--phase", phase]
+        try:
+            answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), "--descriptor", str(self.e.path), "--stage", stage,
+                                            "--phase", phase, *args, timeout=OBSERVATION_LIMIT))
+        except CommandFailed as error:
+            kind = {kind.code: kind for kind in (Stop, Settling, Running)}.get(error.returncode, Stop)
+            raise kind("\n".join(refusals(error.diagnostic)) or str(error)) from None
+        expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
+                    "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
+                    "candidate_sha256": self.e.data["candidate_sha256"]}
+        require(set(answer) == set(expected) | {"evidence"} and all(answer.get(key) == value and
+                type(answer[key]) is type(value) for key, value in expected.items()), "Runtime check identity differs.")
+        return answer["evidence"]
+
+    def runtime_observation(self, stage, kubeconfig, *, phase, first_use_job_uid):
+        args = []
         submitted = stage == "certificate-first-use" and phase == "verify"
         require(matches(first_use_job_uid, UID) if submitted else first_use_job_uid is None,
                 "First-use verification requires the exact submitted Job UID.")
@@ -1476,18 +1878,13 @@ class Setup:
             args.extend(("--kubeconfig", str(kubeconfig)))
         elif kubeconfig:
             require(kubeconfig == self.e.work / "kubeconfig.json", "Unexpected scoped kubeconfig for runtime observation.")
-        answer = read_object(self.c.run(sys.executable, str(RUNTIME_CHECK), *args))
-        expected = {"schema_version": 2, "account": self.e.account, "environment": self.e.name,
-                    "region": self.e.region, "hostname": self.e.data["hostname"], "stage": stage, "phase": phase,
-                    "candidate_sha256": self.e.data["candidate_sha256"]}
-        require(set(answer) == set(expected) | {"evidence"} and all(answer.get(key) == value and
-                type(answer[key]) is type(value) for key, value in expected.items()), "Runtime check identity differs.")
-        evidence = answer["evidence"]
+        evidence = self.observer(stage, phase, *args)
         required = {"states", "runtime_lifecycle", "certificate"}
         if stage in ("credentials", *CLOSED_STAGES, "cluster", "deployment"):
             required.add("custody_evidence_sha256")
         if stage in ("cluster", "deployment"):
-            required.add("activation_evidence_sha256")
+            if stage == "deployment" or self.e.activation_record is not None:
+                required.add("activation_evidence_sha256")
             if self.e.data["recovery_policy"]["mode"] == "bounded":
                 required.add("barman_sha256")
                 require(matches(evidence.get("barman_sha256"), r"[0-9a-f]{64}"), "Missing Barman observation digest.")
@@ -1524,9 +1921,15 @@ class Setup:
             if "root_uid" in evidence:
                 root = self.live_root(kubeconfig)
                 require(evidence["root_uid"] == (root["metadata"]["uid"] if root else None), "Runtime check root UID changed.")
-            gates = {"ready"} if stage == "deployment" or stage == "cluster" and phase == "verify" else (
-                {"closed", "ready"} if stage == "cluster" else {"closed"})
-            require(evidence["consumer_gate"] in gates, "The consumer gate is not in the required state.")
+            gates = {"ready"} if stage == "deployment" else {"closed"}
+            if stage == "cluster":
+                # Without activation evidence the consumers open internally, where the databases are reconciled and verified.
+                public = self.e.activation_record is not None
+                disposable = self.e.data["recovery_policy"]["mode"] == "disposable"
+                gates = ({"ready"} if public else {"internal"}) if phase == "verify" else (
+                    {"internal"} | ({"ready"} if public else set()) | ({"closed"} if disposable or not public else set()))
+            require(evidence["consumer_gate"] in gates, "The consumer gate is not in the required state. The first cluster stage "
+                    "runs without activation evidence and opens no public access; the next one requires the evidence.")
             if stage == "certificate-issuance":
                 registration = self.certificate_registration(kubeconfig)
                 require(registration == evidence["certificate"], "Certificate registration changed during issuance verification.")
@@ -1539,35 +1942,151 @@ class Setup:
         self.c.run("git", "ls-files", "--error-unmatch", "--", str(path))
         return path
 
+    def verified_leaf(self, version, kubeconfig=None, *target):
+        """The leaf fingerprint of this current version. With a kubeconfig, the serving Secret and the registration match it too."""
+        roots, _ = self.e.evidence("trust_roots")
+        tool = self.checked_tool("verify_aws_certificate.py")
+        env = self.c.env
+        if kubeconfig:
+            env = dict(env, KUBECONFIG=str(kubeconfig))
+            target = target or ("--publisher-role-id", self.publisher_id())
+        else:
+            target = ("--stored-only",)
+        result = self.c.run(sys.executable, "-B", str(tool), "--environment", self.e.name, "--arn", self.e.certificate["store_arn"],
+                            "--version", version, "--hostname", self.e.data["hostname"], "--trust-roots", str(roots), *target,
+                            env=env).decode().strip()
+        scope = "Matching stored and serving certificates" if kubeconfig else "Stored certificate"
+        prefix = f"{scope}, version {version}, leaf SHA-256 "
+        leaf = result.removeprefix(prefix)
+        require(result.startswith(prefix) and matches(leaf, r"[0-9a-f]{64}"), "Certificate verification differs from approved evidence.")
+        return leaf
+
     def verify_certificate(self, kubeconfig=None, *, legacy=False):
         certificate = self.e.certificate
         require(not legacy or kubeconfig is not None, "Legacy migration requires the pinned serving target.")
         version, leaf = certificate.get("current_version"), certificate.get("leaf_sha256")
         require(version and leaf and self.certificate_state()["current"] == version,
                 "Independently verified current certificate version and fingerprint are pending.")
-        roots, _ = self.e.evidence("trust_roots")
-        tool = self.checked_tool("verify_aws_certificate.py")
-        args = ["--environment", self.e.name, "--arn", certificate["store_arn"], "--version", version,
-                "--hostname", self.e.data["hostname"], "--trust-roots", str(roots)]
-        env = self.c.env
-        if kubeconfig:
-            env = dict(env, KUBECONFIG=str(kubeconfig))
-            if legacy:
-                uid = certificate.get("legacy_cluster_uid")
-                require(uid and uid == self.cluster_uid(kubeconfig) and
-                        certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
-                        "Legacy migration cluster or serving Secret UID differs.")
-                args.extend(("--legacy-migration", "--cluster-uid", uid))
-            else:
-                args.extend(("--publisher-role-id", self.publisher_id()))
-        else:
-            args.append("--stored-only")
-        result = self.c.run(sys.executable, "-B", str(tool), *args, env=env).decode().strip()
-        scope = "Matching stored and serving certificates" if kubeconfig else "Stored certificate"
-        require(result == f"{scope}, version {version}, leaf SHA-256 {leaf}", "Certificate verification differs from approved evidence.")
+        target = ()
+        if legacy:
+            uid = certificate.get("legacy_cluster_uid")
+            require(uid and uid == self.cluster_uid(kubeconfig) and
+                    certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
+                    "Legacy migration cluster or serving Secret UID differs.")
+            target = ("--legacy-migration", "--cluster-uid", uid)
+        require(self.verified_leaf(version, kubeconfig, *target) == leaf, "Certificate verification differs from approved evidence.")
         if legacy:
             require(uid == self.cluster_uid(kubeconfig) and certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
                     "Legacy migration target changed during verification.")
+
+    def require_no_unfinished_reset(self, advice):
+        unfinished = [path.parent.name for path in self.e.work.glob("reset-*/procedure.json") if not read_object(path.read_bytes()).get("finished")]
+        require(not unfinished, "A reset is unfinished: " + ", ".join(unfinished) + ". " + advice)
+
+    def record(self, data, path, activation, approval, done):
+        """Review a descriptor change with its new activation record, or write both after the approval of exactly this change.
+
+        The earlier record stays, so that an interrupted command leaves the descriptor valid. An existing record is never replaced;
+        one with exactly these bytes is what an interrupted command left."""
+        e = self.e
+        if activation is not None:
+            def identical():
+                return not path.is_symlink() and path.is_file() and path.read_bytes() == activation
+            different = f"{path} exists with another content. Inspect it, and move it away before you repeat the command."
+            require(not os.path.lexists(path) or identical(), different)
+            data = data | {"activation_evidence": {"path": os.path.relpath(path, e.path.parent), "sha256": sha(activation)}}
+            for name in ("path", "sha256"):
+                print(f"activation_evidence.{name}: {e.data['activation_evidence'][name]} -> {data['activation_evidence'][name]}")
+        descriptor = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+        digest = sha(encode({"before": e.binding(), "descriptor": sha(descriptor)}))
+        if approval is None:
+            print(f"The descriptor and the activation evidence are unchanged. To write this change, repeat the command with\n  --approve {digest}")
+            return
+        require(approval == digest, "The approval does not match this change. Repeat the command without --approve to review it.")
+        if activation is not None:
+            try:
+                exclusive_file(path, activation)
+            except FileExistsError:
+                require(identical(), different)
+        replace_file(e.path, descriptor)
+        Environment(e.path)
+        print(done)
+
+    def record_renewal(self, approval=None):
+        """Name the renewed certificate in the descriptor and its activation record. AWS and the cluster stay unchanged."""
+        e, old = self.e, self.e.certificate
+        self.require_no_unfinished_reset("AWS.md, Renewal During a Reset, describes how to continue.")
+        kubeconfig = self.kubeconfig(self.outputs())
+        state = self.certificate_state()
+        require(state["current"], "The certificate store holds no current version.")
+        require(state["tags"].get("ActiveGeneration") == old["generation"], "The registration names another generation than the descriptor.")
+        former = e.activation_record["certificate"] if e.activation_record is not None else None
+        require(former is None or all(activation_certificate(old, state)[key] == former[key] for key in ("cluster_uid", "serving_secret_uid")),
+                "The registration names another cluster or serving Secret than the activation record, so this is not a renewal.")
+        settled_history(state["versions"])
+        # The verifier compares the registration, both live UIDs, the serving Secret and its annotations with this version.
+        leaf = self.verified_leaf(state["current"], kubeconfig)
+        require(self.certificate_state() == state, "The certificate store changed during the verification. Repeat the command.")
+        certificate = old | {"current_version": state["current"], "leaf_sha256": leaf}
+        if certificate == old:
+            print("The descriptor names the current certificate. Nothing to record.")
+            return
+        require(state["current"] != old.get("current_version"),
+                "The current version is the pinned one, but its certificate has another fingerprint. A stored version never changes, "
+                "so the descriptor or the store is wrong.")
+        previous = next((version for version, labels in state["versions"].items() if "AWSPREVIOUS" in labels), None)
+        require(previous is not None and previous == old.get("current_version"),
+                f"The previous version of the store is {previous or 'missing'}, but the descriptor names {old.get('current_version')}. "
+                "Only the renewal that directly follows the pinned version can be recorded.")
+        for name in ("current_version", "leaf_sha256"):
+            print(f"certificate.{name}: {old.get(name)} -> {certificate[name]}")
+        activation, path = None, None
+        if e.activation_record is not None:
+            activation = encode(e.activation_record | {"certificate": activation_certificate(certificate, state)})
+            path = e.evidence("activation")[0].with_name(f"activation-{state['current']}.json")
+        self.record(e.data | {"certificate": certificate}, path, activation, approval, "The descriptor names the renewed certificate.")
+
+    def record_deployment(self, candidate, approval=None):
+        """Name the candidate that a deployment brought to the site in the descriptor and its activation record. AWS and the cluster stay unchanged."""
+        e, old = self.e, self.e.certificate
+        self.require_no_unfinished_reset("The reset records its candidate itself.")
+        require(e.activation_record is not None, "The descriptor has no activation evidence. A deployment is recorded only after the activation.")
+        candidate = candidate.resolve()
+        digest = sha(candidate.read_bytes())
+        if digest == e.data["candidate_sha256"]:
+            print("The descriptor names this candidate. Nothing to record.")
+            return
+        data = e.data | {"candidate": os.path.relpath(candidate, e.path.parent), "candidate_sha256": digest}
+        if old["source"] == "first-use":
+            # The evidence of the first publication belongs to the candidate that ran it. The certificate stays registered.
+            data["certificate"] = {key: old[key] for key in ("store_arn", "generation", "trust_roots", "current_version", "leaf_sha256")} | {
+                "source": "retained"}
+        # The complete validation of a descriptor, without the activation record, which is written only after the approval.
+        trial = e.path.with_name(f".{e.path.name}.{uuid.uuid4().hex}")
+        try:
+            exclusive_file(trial, encode({key: value for key, value in data.items() if key != "activation_evidence"}))
+            running = Setup(Environment(trial), self.c)
+        finally:
+            trial.unlink(missing_ok=True)
+        running.source()
+        root = self.live_root(self.kubeconfig(self.outputs()))
+        running.candidate_matches(root)
+        # The evidence of a finished deployment that the release workflow requires: the compared and operated source is the candidate,
+        # the sync succeeded at its revision, and the root with its children is synced and healthy.
+        try:
+            deploy_function.confirm(root, set_aws_revision.patch(running.e.revision, running.e.digests, running.e.validator))
+        except (deploy_function.Refused, set_aws_revision.Held):
+            raise Stop("Argo CD has not synchronized root-aws with this candidate. "
+                       "Repeat the command after the deployment has finished.") from None
+        activation = encode(e.activation_record | {"candidate_sha256": digest})
+        print(f"Revision of the candidate: {e.revision} -> {running.e.revision}")
+        for name in ("candidate", "candidate_sha256"):
+            print(f"{name}: {e.data[name]} -> {data[name]}")
+        if data["certificate"] != old:
+            print("certificate.source: first-use -> retained, without " + ", ".join(sorted(old.keys() - data["certificate"].keys())))
+            print(f"The completed Job {old['first_use_job']} runs the earlier candidate. Delete it before the next stage.")
+        path = e.evidence("activation")[0].with_name(f"activation-{sha(activation)}.json")
+        self.record(data, path, activation, approval, "The descriptor names the running candidate.")
 
     def serving_uid(self, kubeconfig):
         uid = self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "secret", "trove-main-tls-secret",
@@ -1718,7 +2237,7 @@ class Setup:
                 all(state["tags"].get(key) == value for key, value in expected.items()) and
                 bootstrap in (("ready",) if ready else ("empty", "ready")),
                 "The independent generation, both live UIDs and confirmed bootstrap intent must match.")
-        if ready:
+        if ready and self.e.activation_record is not None:
             self.e.evidence("activation")
             pin = self.e.activation_record["certificate"]
             require(pin["cluster_uid"] == uid and pin["serving_secret_uid"] == serving_uid and
@@ -1824,6 +2343,209 @@ class Setup:
         if approval:
             require(result["plan_sha256"] == approval, "Certificate bootstrap approval differs.")
         return result
+
+    def require_registered(self, stage, kubeconfig):
+        registered = self.certificate_registration(kubeconfig)
+        expected = "empty" if stage == "certificate-registration" and self.e.certificate["source"] == "first-use" else "ready"
+        require(registered["tags"]["ServingBootstrap"] == expected,
+                "The independent bootstrap transition is incomplete; reconcile before activation.")
+
+    def pause_path(self, kubeconfig):
+        """What the registration found before it paused the controllers of this cluster. The file exists while they are paused."""
+        return self.e.work / f"registration-pause-{self.cluster_uid(kubeconfig)}.json"
+
+    def controllers(self, kubeconfig):
+        """The state that the pause changes, and what keeps the controllers from being stopped or from running."""
+        import bootstrap_aws_certificate as bootstrap
+        import check_aws_environment_runtime as observer
+
+        def items(path):
+            found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw", path))["items"]
+            return {item["metadata"]["name"]: item for item in found}
+
+        apps = items("/apis/argoproj.io/v1alpha1/namespaces/argocd/applications")
+        missing = [name for name in bootstrap.PAUSED_APPLICATIONS if name not in apps]
+        require(not missing, "Missing Applications: " + ", ".join(missing))
+        state = {"automated": {name: (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
+                               for name in bootstrap.PAUSED_APPLICATIONS}, "replicas": {}}
+        syncing = [f"The Application {name} still synchronizes." for name in bootstrap.PAUSED_APPLICATIONS if apps[name].get("operation") or
+                   (apps[name].get("status", {}).get("operationState") or {}).get("phase") in ("Running", "Terminating")]
+        running, unavailable = [f"Automated sync of {name} is not held." for name, policy in state["automated"].items()
+                                if policy is None or policy.get("enabled") is not False], []
+        for name in ("root-aws", "infrastructure"):
+            status = apps[name].get("status", {})
+            if status.get("sync", {}).get("status") != "Synced":
+                causes = [observer.redacted(f"{c['type']}: {c.get('message')}") for c in status.get("conditions") or []]
+                running.append(" ".join((f"The Application {name} is {status.get('sync', {}).get('status')}, not Synced.", *causes)))
+        for namespace, (controllers, webhook, account) in bootstrap.LEGACY_OPERATORS.items():
+            deployments = items(f"/apis/apps/v1/namespaces/{namespace}/deployments")
+            require(deployments.keys() == {*controllers, webhook}, f"Expected exactly the Deployments {', '.join((*controllers, webhook))} "
+                    f"in {namespace}, found {', '.join(sorted(deployments)) or 'none'}.")
+            for name, item in deployments.items():
+                wanted, status = item["spec"].get("replicas", 1), item.get("status", {})
+                if name != webhook:
+                    state["replicas"][f"{namespace}/{name}"] = wanted
+                    if wanted:
+                        running.append(f"The controller {name} is set to {wanted} replicas.")
+                    if status.get("replicas"):
+                        running.append(f"The controller {name} still has {status['replicas']} replicas.")
+                if status.get("observedGeneration") != item["metadata"].get("generation") or status.get("availableReplicas", 0) < max(wanted, 1):
+                    causes = [observer.redacted(c.get("message") or c["type"]) for c in status.get("conditions") or [] if c["status"] == "False"]
+                    unavailable.append(" ".join((f"The Deployment {name} has {status.get('availableReplicas', 0)} available replicas.", *causes)))
+                    if name == webhook:
+                        running.append(" ".join((f"The admission webhook {name} must run and is not available.", *causes)))
+            for name, pod in items(f"/api/v1/namespaces/{namespace}/pods").items():
+                if pod.get("status", {}).get("phase") not in ("Succeeded", "Failed") and pod["spec"].get("serviceAccountName") != account:
+                    since = pod["metadata"].get("deletionTimestamp")
+                    running.append(f"The pod {name} still exists{f', terminating since {since}' if since else ''}.")
+        return state, {"syncing": syncing, "running": syncing + running, "unavailable": unavailable}
+
+    def pausable_controllers(self, kubeconfig):
+        """The state to which the pause returns. One that is already paused would be taken for the ordinary one."""
+        state, _ = self.controllers(kubeconfig)
+        off = [name for name, policy in state["automated"].items() if policy is None or policy.get("enabled") is False]
+        require(not off, f"Automated sync is off for {', '.join(off)}, as during a reset or a restore. Turn it on before the registration.")
+        stopped = [name for name, replicas in state["replicas"].items() if not replicas]
+        require(not stopped, f"These controllers are already stopped: {', '.join(stopped)}. Start them before the registration.")
+        return state
+
+    def wait_for_controllers(self, blockers, failure):
+        start = self.clock.monotonic()
+        while True:
+            try:
+                reasons = blockers()
+            except Settling as error:
+                reasons = [str(error)]
+            if not reasons:
+                return
+            elapsed = self.clock.monotonic() - start
+            require(elapsed < PAUSE_LIMIT, f"{failure} within {PAUSE_LIMIT // 60} minutes. {' '.join(reasons)}")
+            print(f"Waiting for the controllers, {elapsed:.0f} of {PAUSE_LIMIT} s: {reasons[0]}", flush=True)
+            self.clock.sleep(SETTLE_INTERVAL)
+
+    def hold_sync(self, kubeconfig, name, enabled):
+        # The object `automated` stays: without it a child differs from Git, and the root is no longer Synced.
+        self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "patch", "application", name, "--namespace", "argocd", "--type", "merge",
+                   f"--field-manager={set_aws_revision.FIELD_MANAGER}",
+                   "--patch", json.dumps({"spec": {"syncPolicy": {"automated": {"enabled": enabled}}}}))
+
+    def scale_controller(self, kubeconfig, controller, replicas):
+        namespace, name = controller.split("/")
+        self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "scale", "deployment", name, "--namespace", namespace, f"--replicas={replicas}")
+
+    @contextmanager
+    def paused_controllers(self, kubeconfig, before):
+        """Stop what writes certificates and Secrets, and start it again however the registration ends."""
+        import bootstrap_aws_certificate as bootstrap
+        path = self.pause_path(kubeconfig)
+        require(self.pausable_controllers(kubeconfig) == before,
+                "The controllers or their automated sync changed after the last check. Nothing was paused or registered; plan again.")
+        exclusive_file(path, encode(before))
+        try:
+            print("Holding automated sync and stopping the controllers of cert-manager and External Secrets.", flush=True)
+            for name in bootstrap.PAUSED_APPLICATIONS:
+                self.hold_sync(kubeconfig, name, False)
+            # A sync that is still running would start the controllers again, or fail without them.
+            self.wait_for_controllers(lambda: self.controllers(kubeconfig)[1]["syncing"], "The running syncs did not end")
+            for name in before["replicas"]:
+                self.scale_controller(kubeconfig, name, 0)
+            self.wait_for_controllers(lambda: self.controllers(kubeconfig)[1]["running"], "The controllers did not stop")
+            yield
+        except BaseException as error:
+            try:
+                self.resume_controllers(kubeconfig, path)
+            except (Stop, OSError, ValueError, LookupError, TypeError) as failed:
+                raise Stop("\n".join(str(item) if isinstance(item, Stop) else INVALID for item in (error, failed))) from error
+            raise
+        self.resume_controllers(kubeconfig, path, interrupted=False)
+
+    def resume_controllers(self, kubeconfig, path=None, interrupted=True):
+        """End the pause, also one that an interrupted call left open."""
+        path = path or self.pause_path(kubeconfig)
+        if not path.exists():
+            return
+        before, written, confirmed, start = read_object(path.read_bytes()), {}, False, self.clock.monotonic()
+
+        def write(name, command, value):
+            command(kubeconfig, name, value)
+            written[name] = written.get(name, 0) + 1
+
+        def remaining():
+            nonlocal confirmed
+            # A write of an interrupted pause can arrive as long as its request can live.
+            early = interrupted and self.clock.monotonic() - start <= REQUEST_TIMEOUT
+            state, blockers = self.controllers(kubeconfig)
+            changed = [name for name, value in state["automated"].items() if value not in (
+                           before["automated"][name], before["automated"][name] | {"enabled": False})] + \
+                      [name for name, value in state["replicas"].items() if value not in (before["replicas"][name], 0)]
+            stopped = [name for name, value in state["replicas"].items() if value != before["replicas"][name]]
+            held = [name for name in reversed(state["automated"]) if state["automated"][name] != before["automated"][name]]
+            # A write of the pause can still arrive after its command was interrupted, but only once.
+            changed += [name for name in stopped + held if name not in changed and written.get(name, 0) > 1]
+            require(not changed, f"Something else changed {', '.join(changed)} during the pause of the certificate registration, so the "
+                    "restore stopped. Restore the former state, or delete its file if the present state is intended.")
+            for name in stopped:
+                write(name, self.scale_controller, before["replicas"][name])
+            # The root comes last, so that it shows a pause that is still open.
+            for name in held:
+                write(name, self.hold_sync, before["automated"][name].get("enabled"))
+            reasons = [f"{name} is not as before the pause." for name in stopped + held] or blockers["unavailable"]
+            confirmed, again = not reasons, early or not confirmed
+            return reasons or (["The former state is checked once more."] if again else [])
+
+        try:
+            self.wait_for_controllers(remaining, "The controllers did not run again")
+        except Stop as error:
+            raise Stop(f"{error}\nThe pause of the certificate registration is still open. Correct the cause and repeat the command. "
+                       f"{path} holds the former state.") from error
+        path.unlink()
+        print("The controllers run again, and automated sync is as before.", flush=True)
+
+    def require_no_open_pause(self, kubeconfig):
+        # Without any record no cluster is asked. The record of a removed cluster says nothing about its successor.
+        require(kubeconfig is None or not any(self.e.work.glob("registration-pause-*.json")) or not self.pause_path(kubeconfig).exists(),
+                "An interrupted certificate-registration left the controllers of cert-manager and External Secrets paused. "
+                "Plan certificate-registration, which starts them again.")
+
+    def require_approved_site(self, metadata, kubeconfig):
+        """The site is still where the registration was approved, so that a repeated approval starts nothing of a later stage."""
+        import check_aws_environment_runtime as observer
+        marker = observer.resource(read_object(self.c.tofu("aws-cluster", "state", "pull")), "terraform_data", "certificate_activation", 0)
+        require(marker is not None, "The closed root Application is not applied. Nothing was started.")
+        applied = marker["input"]
+        require(applied["generation"] is None and applied["ready"] is False,
+                f"The site is already in the stage {'cluster' if applied['ready'] else 'certificate-issuance'}, after the approved registration. "
+                "Nothing was started. Continue with that stage.")
+        approved, root = metadata["prerequisites"], self.live_root(kubeconfig)
+        require(root is not None and self.state_objects() == approved["states"] and self.cluster_uid(kubeconfig) == approved["cluster_uid"] and
+                {"uid": root["metadata"]["uid"], "source": root_source(root)} == approved["root"],
+                "The state, cluster or root Application changed since the approval. The certificate issuance is still closed. Nothing was "
+                "started; plan certificate-registration again.")
+        self.require_applied_root(root)
+
+    def require_released_lock(self):
+        """The helper confirms the registration before it releases its lock."""
+        import bootstrap_aws_certificate as bootstrap
+        found = self.c.aws("s3api", "list-object-versions", "--bucket", self.e.bucket, "--prefix", bootstrap.LOCK_KEY,
+                           "--expected-bucket-owner", self.e.account)
+        require(not any(item["Key"] == bootstrap.LOCK_KEY and item["IsLatest"] for item in found.get("Versions", [])),
+                "The registration is confirmed and the controllers run again, but the registration lock remains. Remove it as AWS.md, "
+                "Registration Lock, describes, and repeat this apply command.")
+
+    def finish_registration(self, stage, record, metadata):
+        """Complete a registration of this approval that was interrupted after it was confirmed. Without that, only end its pause."""
+        kubeconfig = self.kubeconfig(self.outputs())
+        self.require_approved_site(metadata, kubeconfig)
+        self.resume_controllers(kubeconfig)
+        intent = self.certificate_state()["tags"].get("BootstrapIntent")
+        require(intent and intent.startswith("registered:"), "The interrupted registration was not confirmed. The controllers are not paused. "
+                "Reconcile the registration lock and plan the stage again" + (f" with --resume-intent {intent}." if intent else "."))
+        self.require_registered(stage, kubeconfig)
+        self.require_released_lock()
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
     def publisher_inventory(self, kubeconfig):
         def inventory(path, version, kind):
@@ -1950,8 +2672,19 @@ class Setup:
             self.observe_keyrings(versions)
             return versions
         kubeconfig = self.kubeconfig(values)
+        if stage == "certificate-registration":
+            self.resume_controllers(kubeconfig)
+        else:
+            self.require_no_open_pause(kubeconfig)
         if stage in CLUSTER_STAGES:
             self.runtime_evidence = self.runtime_check(stage, kubeconfig)
+            if stage == "cluster" and self.runtime_evidence["consumer_gate"] == "closed":
+                self.e.require_known_databases()
+        self.stage_requirements(stage, kubeconfig)
+        return kubeconfig
+
+    def stage_requirements(self, stage, kubeconfig):
+        """The candidate, registration and credentials that a stage of the cluster needs."""
         if stage in (*CLOSED_STAGES, "cluster", "deployment"):
             if stage not in ("cluster-closed", "candidate-staging"):
                 self.candidate_matches(self.live_root(kubeconfig))
@@ -1969,7 +2702,9 @@ class Setup:
                                                     if self.e.data["site"].get(provider) is not None]
             require(all(value["current"] for value in self.credential_versions(names).values()),
                     "Required credentials are missing; complete provider sync.")
-        return kubeconfig
+
+    def opens(self, stage):
+        return stage == "cluster" and self.e.activation_record is not None
 
     def setup_check(self, stage):
         # The helpers' default mode reports only names, missing settings and match status.
@@ -1998,20 +2733,24 @@ class Setup:
             arguments = ("plan", "-input=false", "-lock-timeout=60s", "-no-color",
                          f"-var-file={variables}", f"-out={plan}", *options)
             self.runtime_verifier_available()
-            self.c.verified_tofu(root, "plan", plan, *arguments)
+            self.c.verified_tofu(root, "plan", plan, *arguments, open_public_access=self.opens(stage))
             receipt = plan.with_suffix(".tfplan.trove-receipt").read_bytes()
             metadata["receipt_sha256"] = sha(receipt)
             raw = self.c.tofu(root, "show", "-json", str(plan))
             document = read_object(raw)
             live = self.live_root(before) if stage in ("cluster-closed", "certificate-issuance", "cluster") else None
             certificate_inputs = {key: self.e.variables(root, stage)[key]
-                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")} if root == "aws-cluster" else None
+                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready",
+                                              "public_access")} if root == "aws-cluster" else None
             metadata["changes"] = safe_plan(document, stage, revision=self.e.revision, live_root=live,
                                           certificate_inputs=certificate_inputs)
             if stage == "argocd":
                 metadata["initial_revision"] = initial_revision_change(document, stage, self.e.revision, None)
             if root == "aws":
                 self.runtime_plan(raw, stage)
+            else:
+                metadata["site_values"] = site_value_changes(document)
+                metadata["root_changes"] = root_changes(document)
             if stage == "infrastructure":
                 metadata["archive_sha256"] = self.reviewed_archive(document, record)
             metadata["plan_sha256"] = sha(plan.read_bytes())
@@ -2025,6 +2764,11 @@ class Setup:
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
             prepared = self.certificate_bootstrap(stage, before)
             metadata["bootstrap_approval"] = prepared["plan_sha256"]
+            if stage == "certificate-registration" and prepared["actions"]:
+                metadata["controller_pause"] = self.pausable_controllers(before)
+                prepared = {**prepared, "controller_pause": {**metadata["controller_pause"], "action":
+                    "Hold automated sync of these Applications and stop these controllers for the registration, then restore the "
+                    "values shown here, also after a failure. The admission webhooks keep running."}}
             review = encode(prepared)
         elif stage == "certificate-first-use":
             manifest, metadata["service_account_sha256"] = self.first_use_manifest(before, record)
@@ -2074,6 +2818,9 @@ class Setup:
               f"identity custody: {self.e.data['credential_mode']}; certificate: {self.e.certificate['source']}")
         if stage == "infrastructure":
             print("Institutional OIDC registration:", json.dumps(self.e.oidc_registration(), sort_keys=True))
+        if "controller_pause" in metadata:
+            print("The apply holds automated sync of", ", ".join(metadata["controller_pause"]["automated"]), "and stops",
+                  ", ".join(metadata["controller_pause"]["replicas"]), "for the registration, then restores both.")
         print(f"Estimate: USD {self.e.data['cost']['daily_usd']}/day, {self.e.data['cost']['monthly_usd']}/month; "
               f"budget USD {self.e.data['cost']['monthly_budget_usd']}/month. {self.e.data['cost']['basis']}")
         if stage != "deployment":
@@ -2093,16 +2840,203 @@ class Setup:
         used = ledger / f"used-{identifier}"
         require(issued.is_file() and read_object(issued.read_bytes()) == {"approval": approval, "path": str(record.resolve())},
                 "Approval was not issued for this exact record.")
-        require(not used.exists(), "This approval was already used; plan again.")
         require(all(metadata.get(key) == value for key, value in dict(self.e.binding(), stage=stage).items()),
-                "The approved descriptor, candidate, configuration or stage changed.")
+                "The approved descriptor, candidate, configuration or stage changed; plan again.")
         require(metadata.get("resume_intent") == self.resume_intent, "The approved bootstrap resume intent changed; plan again.")
         require(sha((record / "review.txt").read_bytes()) == metadata["review_sha256"], "Review changed since planning.")
-        require(not (record / "apply-started").exists(), "This approval was already used; plan again.")
+        if used.exists() or (record / "apply-started").exists():
+            applied = self.applied_path(metadata)
+            # The approval of a resumable stage also finishes an apply that ended before everything was applied.
+            consumed = applied if applied.exists() or stage not in RESUMABLE else used
+            require(used.is_file() and consumed.is_file() and not (record / "apply-completed").exists() and
+                    read_object(consumed.read_bytes())["approval"] == approval, "This approval was already used; plan again.")
         return metadata, used
+
+    def applied_path(self, metadata):
+        return self.e.ledger() / f"applied-{metadata['record_id']}"
+
+    def applied_state(self, kubeconfig):
+        """What identifies the applied change: nothing of it may differ when the stage is completed later."""
+        root = self.live_root(kubeconfig)
+        return {"states": self.state_objects(), "cluster_uid": self.cluster_uid(kubeconfig),
+                "credentials": self.credential_versions((*write_aws_secrets.NAMES, *self.external_names())),
+                "root": None if root is None else {"uid": root["metadata"]["uid"], "spec_sha256": sha(encode(normalize_source(root["spec"])))}}
+
+    def record_applied(self, metadata, approval, kubeconfig):
+        """Allow the same approval to complete the stage. Without this record the stage needs another plan."""
+        try:
+            exclusive_file(self.applied_path(metadata), encode({"approval": approval, "state": self.applied_state(kubeconfig)}))
+        except (Stop, OSError, ValueError, LookupError, TypeError) as error:
+            print("The applied state could not be recorded. If the stage does not settle, " +
+                  ("repeat this apply command" if metadata["stage"] in RESUMABLE else "plan it again") +
+                  f": {error if isinstance(error, Stop) else INVALID}", flush=True)
+            return
+        print("The change is applied. If the stage does not settle, correct the cause and repeat this apply command to complete it.", flush=True)
+
+    def require_applied_root(self, root):
+        """The live root is the applied one."""
+        import check_aws_environment_runtime as observer
+        saved = observer.resource(read_object(self.c.tofu("aws-cluster", "state", "pull")), "kubernetes_manifest", "root")
+        require(root is not None and saved is not None, "The root Application is not applied.")
+        return observer.require_applied_root(self, root, saved)
+
+    def rendered_specs(self, root):
+        """The spec of each Application that the root renders. Argo CD adds the patches and annotations of the root to its overlay."""
+        try:
+            import yaml
+        except ImportError:
+            raise Stop("The Python environment has no PyYAML, which a restart of a failed sync needs.") from None
+        source = root["spec"]["source"]
+        with tempfile.TemporaryDirectory() as directory:
+            archive = self.c.run("git", "archive", "--format=tar", f"{source['targetRevision']}:TroveInfrastructure/argocd-apps")
+            with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+                files.extractall(directory, filter="data")
+            overlay = Path(directory) / Path(source["path"]).name
+            configuration = yaml.safe_load((overlay / "kustomization.yaml").read_text())
+            configuration["patches"] = [*configuration.get("patches", []), *source["kustomize"]["patches"]]
+            configuration["commonAnnotations"] = {**configuration.get("commonAnnotations", {}), **source["kustomize"].get("commonAnnotations", {})}
+            (overlay / "kustomization.yaml").write_bytes(encode(configuration))
+            rendered = yaml.safe_load_all(self.c.run("kubectl", "kustomize", str(overlay)))
+            return {item["metadata"]["name"]: unpaused_spec(item["spec"]) for item in rendered if item and item["kind"] == "Application"}
+
+    def restart_given_up_syncs(self, kubeconfig):
+        """Sync each Application again whose sync Argo CD gave up, if its spec is the one that the applied root names."""
+        kubectl = ("kubectl", "--kubeconfig", str(kubeconfig))
+        for _ in range(3):
+            found = read_object(self.c.run(*kubectl, "get", "--raw", "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"))
+            apps = {app["metadata"]["name"]: app for app in found["items"]}
+            failed = given_up_syncs(apps)
+            if not failed:
+                return
+            root = apps.get("root-aws")
+            self.require_applied_root(root)
+            for name in apps.keys() & {"root-aws", *failed}:
+                automated = (apps[name]["spec"].get("syncPolicy") or {}).get("automated")
+                require(automated is not None and automated.get("enabled") is not False,
+                        f"Automated sync of {name} is off, as during a reset or a restore. No sync was started.")
+            # The spec also holds the destination, the project and the policy of the sync.
+            expected, changed = self.rendered_specs(root) | {"root-aws": unpaused_spec(root["spec"])}, []
+            for name, app in failed.items():
+                spec, rendered = unpaused_spec(app["spec"]), expected.get(name, {})
+                if differing := sorted(key for key in spec.keys() | rendered.keys() if spec.get(key) != rendered.get(key)):
+                    changed.append(f"{name} ({', '.join(differing)})")
+            require(not changed, "The live spec differs from the one that the applied root Application names: " + ", ".join(changed) +
+                    ". No sync was started. Correct the Application first.")
+            for name, app in failed.items():
+                spec = app["spec"]
+                body = set_aws_revision.restart({**app, "spec": {"source": None, **spec}})
+                if spec.get("sources"):
+                    del body["operation"]["sync"]["source"]
+                    body["operation"]["sync"].update(sources=spec["sources"], revisions=[source["targetRevision"] for source in spec["sources"]])
+                try:
+                    self.c.run(*kubectl, "patch", "application", name, "--namespace", "argocd", "--type", "merge",
+                               f"--field-manager={set_aws_revision.FIELD_MANAGER}", "--patch", json.dumps(body))
+                except Conflict:
+                    # The Application changed after it was read. Read it again. Any other failure can have taken effect.
+                    continue
+                print(f"Started the sync of the Application {name} again.", flush=True)
+        raise Stop("A sync that Argo CD gave up could not be started again.")
+
+    def complete(self, stage, record, metadata):
+        """Finish the observation of a change that this approval already applied. OpenTofu does not run again."""
+        kubeconfig = self.kubeconfig(self.outputs())
+        state = self.applied_state(kubeconfig)
+        approved = metadata["prerequisites"]
+        require(encode(state) == encode(read_object(self.applied_path(metadata).read_bytes())["state"]) and
+                all(encode(state[key]) == encode(approved[key]) for key in ("cluster_uid", "credentials") if key in approved),
+                "The state, cluster, credentials or root Application changed after the apply; plan again.")
+        if self.opens(stage):
+            self.require_reviewed_databases(kubeconfig, metadata["runtime_evidence"])
+        print(f"The change of {stage} is already applied. Completing the stage without another change.", flush=True)
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
+
+    def require_reviewed_databases(self, kubeconfig, approved):
+        """The live databases are those of the activation record. With bounded recovery, the observer's inspection of both
+        archives passes again and finds the archive identity of the approval."""
+        proof, _ = self.e.evidence("data_authority_proof")
+        found = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "--raw",
+                                       "/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters"))
+        meta = found.get("metadata") or {}
+        require(found.get("kind") == "ClusterList" and not meta.get("continue") and not meta.get("remainingItemCount"),
+                "Expected a complete ClusterList.")
+        try:
+            archive_generation.require_data_authority(
+                read_object(proof.read_bytes()), {key: self.e.data[key] for key in archive_generation.SITE},
+                self.e.data["site"].get("archive_generation"), self.e.activation_record["data_authority"]["mode"],
+                {cluster["metadata"]["name"]: cluster for cluster in found["items"]})
+        except ValueError as error:
+            raise Stop(str(error)) from None
+        if self.e.data["recovery_policy"]["mode"] == "bounded":
+            try:
+                evidence = self.observer("cluster", "archive", "--kubeconfig", str(kubeconfig))
+            except Running as error:
+                raise Running(f"{error} Repeat the command once it has ended.") from None
+            require(set(evidence) == {"barman_sha256"} and evidence["barman_sha256"] == approved["barman_sha256"],
+                    "The archive configuration or identity changed since the approval; plan again.")
+
+    def resume(self, stage, record, metadata):
+        """Finish an apply of this approval that ended before OpenTofu had applied everything.
+
+        The state can then name site values that the root does not have. A new plan of the stage refuses that, because the
+        live root contradicts the state. The approval still covers what is left of its own changes.
+        """
+        last = self.e.last_cluster_apply
+        require(last.is_file() and read_object(last.read_bytes())["record_id"] == metadata["record_id"],
+                "This approval is not the last recorded apply of the cluster; plan again.")
+        kubeconfig = self.kubeconfig(self.outputs())
+        self.stage_requirements(stage, kubeconfig)
+        binding, approved = self.stage_binding(stage, kubeconfig), metadata["prerequisites"]
+        live = self.live_root(kubeconfig)
+        variables = self.e.variables("aws-cluster", stage)
+        require(encode(binding["states"]["aws"]) == encode(approved["states"]["aws"]) and
+                all(encode(binding.get(key)) == encode(approved.get(key)) for key in (
+                    "infrastructure", "credentials", "certificate", "registration", "cluster_uid")) and
+                live["metadata"]["uid"] == metadata["runtime_evidence"].get("root_uid", live["metadata"]["uid"]) and
+                (record / "site.tfvars.json").read_bytes() == encode(variables),
+                "The infrastructure, cluster, credentials or certificate changed since the approval; plan again.")
+        print(f"The apply of {stage} was interrupted. Planning what is left of the approved changes.", flush=True)
+        self.runtime_verifier_available()
+        plan = record / "resumed.tfplan"
+        self.c.verified_tofu("aws-cluster", "plan", plan, "plan", "-input=false", "-lock-timeout=60s", "-no-color",
+                             f"-var-file={record / 'site.tfvars.json'}", f"-out={plan}", open_public_access=self.opens(stage))
+        document = read_object(self.c.tofu("aws-cluster", "show", "-json", str(plan)))
+        changes = safe_plan(document, stage, revision=self.e.revision, live_root=live, certificate_inputs={
+            key: variables[key] for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready", "public_access")})
+        # safe_plan compares the drift of the root with the live Application.
+        known = metadata["changes"] + [{"section": "resource_drift", "address": "kubernetes_manifest.root", "actions": ["update"]}]
+        require(all(change in known for change in changes) and
+                all(metadata["site_values"].get(name) == values for name, values in site_value_changes(document).items()) and
+                set(root_changes(document)) <= set(metadata["root_changes"]),
+                "What is left differs from the approved changes; plan again.")
+        if self.opens(stage):
+            # Right before the change, because a backup can fail, or the WAL archiving stop, while the plan runs.
+            self.require_reviewed_databases(kubeconfig, metadata["runtime_evidence"])
+        if all(change["address"] == ACTIVATION_REFRESH or change["actions"] == ["read"] for change in changes):
+            # Only the record of the apply is missing. The refresh stores a time in every apply and changes nothing else.
+            self.require_applied_root(live)
+            print("Everything approved is applied. Completing the stage without another change.", flush=True)
+        else:
+            self.e.begin_cluster_apply(document, metadata["record_id"])
+            self.c.verified_tofu("aws-cluster", "apply", plan, receipt_sha256=sha(plan.with_suffix(".tfplan.trove-receipt").read_bytes()),
+                                 open_public_access=self.opens(stage))
+        self.record_applied(metadata, sha((record / "approval.json").read_bytes()), kubeconfig)
+        self.restart_given_up_syncs(kubeconfig)
+        self.runtime_check(stage, kubeconfig, phase="verify")
+        (record / "apply-completed").touch(exist_ok=False)
+        print(f"Completed {stage}. Plan the next stage with fresh outputs.")
 
     def apply(self, stage, record, approval):
         metadata, used = self.approval(stage, record, approval)
+        if used.exists():
+            if stage == "certificate-registration":
+                self.finish_registration(stage, record, metadata)
+                return
+            self.require_no_open_pause(self.kubeconfig(self.outputs()))
+            (self.complete if self.applied_path(metadata).exists() else self.resume)(stage, record, metadata)
+            return
         before = self.prerequisites(stage)
         require(self.stage_binding(stage, before) == metadata["prerequisites"],
                 "State, cluster identity or credential versions changed; plan again.")
@@ -2118,7 +3052,8 @@ class Setup:
             document = read_object(raw)
             live = self.live_root(before) if stage in ("cluster-closed", "certificate-issuance", "cluster") else None
             certificate_inputs = {key: self.e.variables(root, stage)[key]
-                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")} if root == "aws-cluster" else None
+                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready",
+                                              "public_access")} if root == "aws-cluster" else None
             require(safe_plan(document, stage, revision=self.e.revision, live_root=live, certificate_inputs=certificate_inputs) == metadata["changes"],
                     "Saved plan actions changed.")
             if root == "aws":
@@ -2134,6 +3069,8 @@ class Setup:
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
             require(self.certificate_bootstrap(stage, before)["plan_sha256"] == metadata["bootstrap_approval"],
                     "Certificate bootstrap evidence changed; plan again.")
+            require("controller_pause" not in metadata or self.pausable_controllers(before) == metadata["controller_pause"],
+                    "The controllers or their automated sync changed; plan again.")
         elif stage == "certificate-first-use":
             require((record / "first-use-job.json").read_bytes() == (record / "review.txt").read_bytes(),
                     "First-use Job manifest changed; plan again.")
@@ -2162,7 +3099,9 @@ class Setup:
             if stage == "infrastructure":
                 require(self.reviewed_archive(document, record, restore=True) == metadata["archive_sha256"],
                         "Reviewed archive changed immediately before apply.")
-            self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"])
+            if root == "aws-cluster":
+                self.e.begin_cluster_apply(document, metadata["record_id"])
+            self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"], open_public_access=self.opens(stage))
             if stage in ("infrastructure", "refresh"):
                 self.outputs(refreshed=stage == "refresh")
             elif stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
@@ -2172,6 +3111,7 @@ class Setup:
                     revisions = [item["values"] for item in resources if item["address"] == INITIAL_REVISION]
                     require(len(revisions) == 1 and revisions[0].get("input") == revisions[0].get("output") ==
                             metadata["initial_revision"], "The initial revision was not persisted by the bootstrap.")
+                self.record_applied(metadata, approval, before)
                 self.runtime_check(stage, before, phase="verify")
         elif stage == "candidate-staging":
             arguments = ["--revision", self.e.revision]
@@ -2181,14 +3121,14 @@ class Setup:
             self.c.run(sys.executable, "-B", str(TOOLS / "set_aws_revision.py"), *arguments,
                        env=dict(self.c.env, KUBECONFIG=str(before)))
             self.candidate_matches(self.live_root(before))
+            self.record_applied(metadata, approval, before)
             self.runtime_check(stage, before, phase="verify")
         elif stage in CERTIFICATE_BOOTSTRAP_STAGES:
-            self.certificate_bootstrap(stage, before, metadata["bootstrap_approval"],
-                                       legacy_receipt=metadata["prerequisites"].get("legacy_migration"))
-            registered = self.certificate_registration(before)
-            expected = "empty" if stage == "certificate-registration" and self.e.certificate["source"] == "first-use" else "ready"
-            require(registered["tags"]["ServingBootstrap"] == expected,
-                    "The independent bootstrap transition is incomplete; reconcile before activation.")
+            pause = metadata.get("controller_pause")
+            with self.paused_controllers(before, pause) if pause else nullcontext():
+                self.certificate_bootstrap(stage, before, metadata["bootstrap_approval"],
+                                           legacy_receipt=metadata["prerequisites"].get("legacy_migration"))
+            self.require_registered(stage, before)
             self.runtime_check(stage, before, phase="verify")
         elif stage == "certificate-first-use":
             manifest, account_sha = self.first_use_manifest(before, record)
@@ -2219,7 +3159,23 @@ class Setup:
 
 def invoke_stage(environment, *arguments):
     command = [sys.executable, str(Path(__file__).resolve()), str(environment.path), *map(str, arguments)]
-    require(subprocess.call(command) == 0, f"{arguments[0]} stage stopped.")
+    process, interrupted = subprocess.Popen(command), False
+    while True:
+        try:
+            status = process.wait()
+            break
+        except KeyboardInterrupt:
+            # Ctrl-C reaches the stage as well. It still starts paused controllers again, for which it needs the tunnel.
+            interrupted = True
+            print("Waiting until the stage has ended.", flush=True)
+    if interrupted:
+        raise KeyboardInterrupt
+    require(status == 0, f"{arguments[0]} stage stopped.")
+
+
+def require_terminal(environment, action):
+    """Outside dev a person enters the approval of a deletion or an opening. The check is for a terminal, not for who types."""
+    require(environment == "dev" or sys.stdin.isatty(), f"Outside dev, enter the approval of {action} at a terminal.")
 
 
 def approve_interactively(message, approval):
@@ -2298,16 +3254,21 @@ def interactive_run(environment, from_stage=None, resume_intent=None):
             for name in later:
                 if name in pending:
                     stage(name, apply=name != "deployment")
+                    if name == "cluster" and environment.activation_record is None:
+                        print("The consumers run without public access. Reconcile and verify the databases, add the activation "
+                              "evidence, then use run --from-stage cluster.")
+                        return
     print("Setup stages completed. The candidate deployment plan is ready for the separate promotion procedure.")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("descriptor", type=Path)
-    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc"))
+    parser.add_argument("action", choices=("plan", "apply", "connect", "run", "oidc", "record-renewal", "record-deployment"))
     parser.add_argument("stage", nargs="?", choices=STAGES)
     parser.add_argument("--record", type=Path)
     parser.add_argument("--approve")
+    parser.add_argument("--candidate", type=Path, help="Published candidate.json of the deployment to record.")
     parser.add_argument("--ready-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--from-stage", choices=STAGES, help="Resume interactive setup at this stage.")
     parser.add_argument("--resume-intent", help="Exact pending certificate bootstrap intent after independent lock reconciliation.")
@@ -2319,6 +3280,8 @@ def main(argv=None):
         if args.action not in ("plan", "apply", "run"):
             parser.error("--resume-intent is only for certificate bootstrap plan, apply or run --from-stage")
         validate_resume_intent(args.from_stage if args.action == "run" else args.stage, args.resume_intent)
+    if (args.candidate is None) == (args.action == "record-deployment"):
+        parser.error("record-deployment requires --candidate, and no other action takes it")
     if args.action == "apply":
         if not (args.stage and args.record and matches(args.approve, r"[0-9a-f]{64}")) or args.ready_file:
             parser.error("apply requires a stage, --record and the exact --approve hash")
@@ -2326,8 +3289,8 @@ def main(argv=None):
     elif args.action == "plan":
         if not args.stage or args.approve or args.ready_file:
             parser.error("plan requires a stage and may specify a new record")
-    elif args.stage or args.record or args.approve or (args.ready_file and args.action != "connect"):
-        parser.error("connect and run take no stage or approval")
+    elif args.stage or args.record or (args.approve and args.action not in ("record-renewal", "record-deployment")) or (args.ready_file and args.action != "connect"):
+        parser.error("connect, run, record-renewal and record-deployment take no stage, and only the last two take an approval")
     os.umask(0o077)
     environment = Environment(args.descriptor)
     if args.action == "oidc":
@@ -2335,6 +3298,8 @@ def main(argv=None):
         return 0
     require(not environment.data["runtime_lifecycle"]["runtime_access_fenced"],
             "Ordinary setup is blocked by the runtime access fence; independent closed recovery is required.")
+    if args.action == "apply" and args.stage == "cluster" and environment.activation_record is not None:
+        require_terminal(environment.name, "public access")
     if args.action == "run":
         require(not args.operator_session, "Run refreshes the provisioning role for each stage.")
         interactive_run(environment, args.from_stage, args.resume_intent)
@@ -2352,8 +3317,12 @@ def main(argv=None):
     with lock_file(ledger / "operator.lock"), lock_file(checkout_lock):
         setup.source()
         setup.preflight()
-        if args.action == "connect":
+        if args.action in ("connect", "record-renewal", "record-deployment"):
             setup.initialize()
+            if args.action == "record-renewal":
+                setup.record_renewal(args.approve)
+            elif args.action == "record-deployment":
+                setup.record_deployment(args.candidate, args.approve)
         else:
             if args.action == "apply":
                 record = args.record.resolve()
@@ -2386,6 +3355,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (Stop, OSError, ValueError, KeyError, TypeError, argparse.ArgumentTypeError, EOFError) as error:
-        sys.exit(str(error) if isinstance(error, Stop) else "Invalid configuration, evidence or operator command result.")
+        sys.exit(str(error) if isinstance(error, Stop) else INVALID)
     except KeyboardInterrupt:
         sys.exit("Operator stopped setup.")

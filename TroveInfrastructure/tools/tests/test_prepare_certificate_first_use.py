@@ -39,7 +39,7 @@ def publisher():
     return {"apiVersion": "batch/v1", "kind": "CronJob", "metadata": {
         "name": "trove-certificate-publisher", "namespace": "trove", "resourceVersion": "123"},
         "spec": {"suspend": True, "schedule": "*/2 * * * *", "jobTemplate": {"spec": {
-            "backoffLimit": 0, "template": {"metadata": {"labels": {"app": "trove-certificate-publisher"}}, "spec": {
+            "backoffLimit": 0, "activeDeadlineSeconds": 720, "template": {"metadata": {"labels": {"app": "trove-certificate-publisher"}}, "spec": {
                 "serviceAccountName": "trove-certificate-publisher", "restartPolicy": "Never", "containers": [{
                     "name": "publish-certificate", "image": f"ghcr.io/schmiedmayerlab/trove-server@{DIGEST}",
                     "command": ["./TroveServer", "publish-certificate"], "imagePullPolicy": "Always",
@@ -136,6 +136,24 @@ class PrepareCertificateFirstUseTests(unittest.TestCase):
         result = self.prepare(cronjob)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
+
+    def test_the_job_keeps_the_deadline_of_the_publisher(self):
+        self.assertEqual(json.loads(self.prepare(publisher()).stdout)["spec"]["activeDeadlineSeconds"], 720)
+        for deadline in (None, 300, 721):
+            with self.subTest(deadline=deadline):
+                cronjob = publisher()
+                cronjob["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"] = deadline
+                result = self.prepare(cronjob)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+        # A Pod deadline ends the publisher before the Job's.
+        for deadline in (300, 720):
+            with self.subTest(pod_deadline=deadline):
+                cronjob = publisher()
+                cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["activeDeadlineSeconds"] = deadline
+                result = self.prepare(cronjob)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
 
     def test_refuses_previous_publication_attempts_and_incomplete_inventory(self):
         template = publisher()["spec"]["jobTemplate"]["spec"]["template"]

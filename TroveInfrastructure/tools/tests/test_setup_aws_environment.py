@@ -13,17 +13,23 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bootstrap_aws_certificate
 import prepare_certificate_first_use
 import setup_aws_environment as operator
+from test_archive_generation import archive_snapshot
 
 
+RUN, POPEN = subprocess.run, subprocess.Popen
 ACCOUNT = "123456789012"
 REGION = "us-west-2"
 REVISION = "1" * 40
@@ -89,7 +95,8 @@ def descriptor(candidate_path):
                             "trust_roots": evidence_file(directory, "roots.pem"), "first_use_job": "first-use-example"},
             "candidate_sha256": operator.sha(candidate_path.read_bytes()),
             "cost": {"daily_usd": 10, "monthly_usd": 305, "monthly_budget_usd": 500, "basis": "Reviewed estimate"},
-            "site": {"overlay": "aws-dev", "staging_certificate": False, "identity_provider": None},
+            "site": {"overlay": "aws-dev", "staging_certificate": False, "identity_provider": None,
+                     "archive_generation": "20000000-0000-4000-8000-000000000002"},
             "external_credentials": {"sources": {}}}
 
 
@@ -149,6 +156,7 @@ class FakeCommands:
         self.root = None
         self.initial_revision = REVISION
         self.certificate_version = None
+        self.certificate_history = {}  # the versions beside the current one
         self.certificate_tags = {"Environment": environment.name, "Hostname": HOST, "managed-by": "external-secrets"}
         self.verified_calls = []
         self.cluster_created_at = "2026-01-01T00:00:00Z"
@@ -162,7 +170,7 @@ class FakeCommands:
                        "certificate_publisher_role_arn": ROLE_ARN, "certificate_publisher_role_id": ROLE_ID,
                        "runtime_enabled": True, "runtime_access_fenced": False,
                        "cluster_endpoint": "https://api.example.test",
-                       "kubernetes_api_private_ips": ["192.0.2.2"], "storage_endpoint_ips": ["192.0.2.3"],
+                       "storage_endpoint_ips": ["192.0.2.3"],
                        "secrets_manager_endpoint_ips": ["192.0.2.4"],
                        "session_manager_instance_id": "i-test" if environment.private_api else None}
 
@@ -212,7 +220,7 @@ class FakeCommands:
             identifier = args[args.index("--secret-id") + 1]
             name = identifier.split(":secret:")[-1].removesuffix("-ABC123") if identifier.startswith("arn:") else identifier
             if name == operator.write_aws_secrets.CERTIFICATE:
-                history = {self.certificate_version: ["AWSCURRENT"]} if self.certificate_version else {}
+                history = {self.certificate_version: ["AWSCURRENT"]} | self.certificate_history if self.certificate_version else {}
                 if operation == "list-secret-version-ids":
                     return {"Versions": [{"VersionId": key, "VersionStages": value} for key, value in history.items()]}
                 return {"ARN": CERT_ARN, "Name": name, "Tags": [{"Key": key, "Value": value}
@@ -248,7 +256,7 @@ class FakeCommands:
             return {"InstanceInformationList": [{"InstanceId": "i-test", "PingStatus": "Online"}]}
         raise AssertionError(args)
 
-    def verified_tofu(self, root, action, path, *args, receipt_sha256=None):
+    def verified_tofu(self, root, action, path, *args, receipt_sha256=None, open_public_access=False):
         self.verified_calls.append((root, action))
         receipt = path.with_suffix(".tfplan.trove-receipt")
         if action == "plan":
@@ -309,6 +317,8 @@ class FakeCommands:
                 return SERVING_UID.encode()
             if "certificate" in args:
                 return b""
+            if args[-1].endswith("/namespaces/argocd/applications"):
+                return operator.encode({"items": []})
             if "application" in args:
                 return operator.encode(self.root) if self.root else b""
             return b"ok"
@@ -418,7 +428,8 @@ class SetupTests(unittest.TestCase):
         self.data["certificate"].update(current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT)
         self.data["activation_evidence"] = evidence_file(self.root, "activation.json", {
             "schema_version": 1, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
-            "authorization": "activate-consumers", "candidate_sha256": self.data["candidate_sha256"],
+            "authorization": "activate-consumers", "archive_generation": self.data["site"]["archive_generation"],
+            "candidate_sha256": self.data["candidate_sha256"],
             "custody_evidence_sha256": self.data["custody_evidence"]["sha256"],
             "certificate": {"arn": CERT_ARN, "generation": self.data["certificate"]["generation"],
                             "version": CERT_VERSION, "leaf_sha256": CERT_FINGERPRINT,
@@ -501,7 +512,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--raw=/readyz", next(call for call in self.c.calls[apply_index + 1:] if call[0] == "kubectl"))
 
     def test_requires_refreshed_outputs(self):
-        self.c.values["kubernetes_api_private_ips"] = []
+        self.c.values["storage_endpoint_ips"] = []
         with self.assertRaisesRegex(operator.Stop, "Refresh infrastructure outputs"):
             self.setup.plan("argocd", self.record)
 
@@ -562,6 +573,13 @@ class SetupTests(unittest.TestCase):
                 str(self.environment.work / "data-aws"), *(("--approved-receipt-sha256", "a" * 64) if action == "apply" else ()),
                 "--operator", action, "--configuration", str(operator.INFRA / "terraform/aws-cluster"),
                 "--plan-file", str(saved), *(("plan", f"-out={saved}") if action == "plan" else ())))
+
+    def test_only_a_cluster_stage_with_activation_evidence_authorizes_public_access(self):
+        commands = operator.Commands(self.environment)
+        with patch.object(commands, "run") as run:
+            for authorized in (False, True):
+                commands.verified_tofu("aws-cluster", "plan", self.record / "saved.tfplan", open_public_access=authorized)
+                self.assertEqual("--open-public-access" in run.call_args.args, authorized)
 
     def test_bootstrap_approval_rejects_reissued_receipt_for_same_plan(self):
         self.c.current_plan = plan(change(["create"], "helm_release.argocd"), initial_change(create=True))
@@ -1154,6 +1172,11 @@ class SetupTests(unittest.TestCase):
         with patch.object(operator.sys.stdin, "isatty", return_value=True), \
                 patch.object(operator, "invoke_stage", side_effect=invoke), patch.object(operator, "approve_interactively", side_effect=approve):
             operator.interactive_run(self.environment, "argocd")
+            # Without activation evidence the site stays internal, so the later stages wait.
+            self.assertEqual([call for call in calls if call[0] == "plan"][-1], ("plan", "cluster"))
+            calls.clear()
+            self.environment.activation_record = {}
+            operator.interactive_run(self.environment, "argocd")
         expected = ["argocd", "cluster-closed", "candidate-staging", "certificate-registration", "certificate-issuance",
                     "certificate-first-use", "certificate-ready", "cluster", "github"]
         self.assertEqual(calls, [item for name in expected for item in
@@ -1280,13 +1303,129 @@ class SetupTests(unittest.TestCase):
                 self.setup.apply("credentials", self.record, self.approval())
         self.assertTrue(all(not self.setup.custody_paths(name)[0].exists() for name in operator.write_aws_secrets.KEYRINGS))
 
+    def test_a_reset_of_an_initialized_environment_activates_reconciled_data(self):
+        self.ready_activation()
+        path = self.root / "activation.json"
+        activation = json.loads(path.read_bytes())
+        activation["data_authority"]["mode"] = "retained-restored"
+        self.data["activation_evidence"] = evidence_file(self.root, "activation.json", activation)
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.assertEqual(self.data["credential_mode"], "initialize")
+        self.assertIsNotNone(operator.Environment(self.descriptor).activation_record)
+
+    def test_documented_descriptor_is_valid(self):
+        guide = (Path(__file__).resolve().parents[2] / "AWS.md").read_text()
+        section = guide.split("\n## Operator Environment Setup\n", 1)[1]
+        documented = json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])
+
+        def fill(value, reviewed):
+            """Replaces only the uppercase placeholders with the values of this test's descriptor."""
+            if isinstance(value, dict):
+                return {key: fill(item, reviewed.get(key, {})) for key, item in value.items()}
+            return reviewed if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_/]+", value) else value
+
+        # The custody record binds the host name.
+        self.data = fill(documented, self.data) | {name: self.data[name] for name in ("dns_zone", "hostname")}
+        self.configure()
+        self.assertEqual(self.environment.data["recovery_policy"], documented["recovery_policy"])
+        del self.data["site"]["archive_generation"]
+        with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
+            self.configure()
+
+    def run_documented(self, *blocks, before="", after=""):
+        """Run commands of the guide in bash. Each wrapper prints its arguments and the backend and environment that it receives."""
+        account = self.root / "checkout/aws/account"
+        account.mkdir(parents=True, exist_ok=True)
+        for wrapper in ("tofu", "kubectl", "aws"):
+            path = account / f"{wrapper}-operator.sh"
+            path.write_text("#!/usr/bin/env bash\n[[ \"$*\" != *metadata.uid* ]] || { [[ \"$*\" == *kube-system* ]] && "
+                            f"printf %s {CLUSTER_UID} || printf %s {SERVING_UID}; exit; }}\n"
+                            f"echo \"{wrapper} [$*] $TROVE_ENVIRONMENT $TF_WORKSPACE $TF_DATA_DIR $KUBECONFIG\"\n")
+            path.chmod(0o755)
+        environment = {key: value for key, value in os.environ.items() if not key.startswith(("TF_", "TROVE_")) and key != "KUBECONFIG"}
+        # The other tests of this class start no process.
+        with patch.object(subprocess, "Popen", POPEN):
+            return RUN(["bash", "-euo", "pipefail", "-c", "\n".join((before, *blocks, after))], cwd=account, text=True,
+                       capture_output=True, check=True, env=environment | {"SITE": str(self.descriptor)}).stdout
+
+    def documented_block(self, heading, start):
+        section = (Path(__file__).resolve().parents[2] / "AWS.md").read_text().split(f"\n{heading}\n", 1)[1].split(f"\n{heading.split()[0]} ", 1)[0]
+        return next(block for block in map(textwrap.dedent, re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", section)) if block.startswith(start))
+
+    def test_documented_operator_shell_selects_the_backends_that_setup_initializes(self):
+        shell = self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT")
+        initialize = self.documented_block("### Operator Shell", "mkdir -p")
+        for name in ("dev", "staging", "production"):
+            self.descriptor.write_bytes(operator.encode(self.data | {"environment": name}))
+            work = self.root.resolve() / f"trove-{name}-operator"
+            infrastructure, cluster, kubeconfig = work / "data-aws", work / "data-aws-cluster", work / "kubeconfig.json"
+            answers = self.run_documented(shell, initialize, before="RECORDS=/records", after=(
+                "recover verify; echo $(output -raw backup_bucket); cluster plan -out=p; kubectl get nodes; aws sts get-caller-identity")).splitlines()
+            backend = (f"-backend-config=bucket=trove-{name}-tofu-state-{ACCOUNT} -backend-config=key=ROOT/terraform.tfstate "
+                       f"-backend-config=region={REGION} -backend-config=encrypt=true -backend-config=use_lockfile=true")
+            with self.subTest(environment=name):
+                self.assertEqual(answers, [
+                    f"tofu [../../terraform/aws init -lockfile=readonly {backend.replace('ROOT', 'aws')}] {name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws-cluster init -lockfile=readonly {backend.replace('ROOT', 'aws-cluster')}] {name} default {cluster} {kubeconfig}",
+                    f"kubectl [{kubeconfig} python3 ../../tools/recover_aws_environment.py --environment {name} --records /records verify] "
+                    f"{name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws output -raw backup_bucket] {name} default {infrastructure} {kubeconfig}",
+                    f"tofu [../../terraform/aws-cluster --infrastructure-data-dir {infrastructure} plan -out=p] {name} default {cluster} {kubeconfig}",
+                    f"kubectl [{kubeconfig} kubectl get nodes] {name} default {infrastructure} {kubeconfig}",
+                    f"aws [aws sts get-caller-identity] {name} default {infrastructure} {kubeconfig}"])
+                self.assertEqual(backend.replace("ROOT", "aws").split("=key=")[1].split()[0], operator.STATE_KEYS["aws"])
+
+    def test_documented_activation_record_of_a_rebuild_is_valid(self):
+        self.ready_activation()
+        path, records = self.root / "activation.json", self.root / "records"
+        reviewed = json.loads(path.read_bytes())
+        records.mkdir()
+        proof = evidence_file(records, "data-authority.json", {"mode": "retained-restored"})
+        reviewed["data_authority"] = {"mode": "retained-restored", "proof": proof | {"path": str(records / "data-authority.json")}}
+        self.run_documented(self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT"),
+                            self.documented_block("#### Rebuild Steps", "jq --arg cluster_uid"),
+                            before=f"RECORDS='{records}' WORK='{self.root}'")
+        self.assertEqual(json.loads(path.read_bytes()), reviewed)
+        self.data["activation_evidence"] = {"path": path.name, "sha256": operator.sha(path.read_bytes())}
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.assertEqual(operator.Environment(self.descriptor).activation_record, reviewed)
+
+    def test_documented_rebuild_files_and_retained_authorization(self):
+        records = self.root / "applied"
+        records.mkdir()
+        (records / "site.tfvars.json").write_bytes(operator.encode({"archive_generation": "former", "kept": 1}))
+        ended = self.root / "ended.json"
+        ended.write_bytes(operator.encode({"registration": {"ActiveGeneration": "former"}}))
+        self.run_documented(
+            self.documented_block("### Operator Shell", "export TROVE_ENVIRONMENT"),
+            self.documented_block("#### Rebuild Preparation", "jq --arg generation").replace("infra plan", ": infra plan"),
+            self.documented_block("#### Rebuild Steps", "jq -n --arg environment"),
+            before=(f"WORK='{self.root}' AWS_RECORD='{records}' CLUSTER_RECORD='{records}' CANDIDATE='{self.environment.candidate_path}' "
+                    f"SOURCE_GENERATION=served AWS_VARS='{self.root}/aws.json' CLUSTER_VARS='{self.root}/cluster.json' RECORD='{ended}' "
+                    f"CERTIFICATE_ARN={CERT_ARN} CERTIFICATE_VERSION={CERT_VERSION} CERTIFICATE_FINGERPRINT={CERT_FINGERPRINT}"))
+        self.assertEqual(json.loads((self.root / "aws.json").read_bytes()), {"archive_generation": "served", "kept": 1})
+        self.assertEqual(json.loads((self.root / "cluster.json").read_bytes()), {
+            "archive_generation": "served", "kept": 1, "certificate_serving_ready": True, "public_access": False,
+            "certificate_candidate": self.environment.certificate_candidate()})
+        authorization = json.loads((self.root / "retained-authorization.json").read_bytes())
+        outputs = {name: authorization.pop(name) for name in ("generation", "publisher_role_id")}
+        self.assertIn("output -raw certificate_publisher_generation", outputs["generation"])
+        self.assertIn("output -raw certificate_publisher_role_id", outputs["publisher_role_id"])
+        self.assertEqual(authorization, {
+            "environment": "dev", "account": ACCOUNT, "region": REGION, "hostname": HOST, "arn": CERT_ARN, "cluster_uid": CLUSTER_UID,
+            "version": CERT_VERSION, "fingerprint": CERT_FINGERPRINT, "authorization": "register-retained-unregistered-certificate",
+            "ended_registration": json.loads(ended.read_bytes())})
+
     def test_archive_generation_descriptor_pins_both_roots(self):
         generation = "12345678-1234-4234-8234-123456789abc"
-        self.assertIsNone(self.environment.variables("aws")["archive_generation"])
-        self.data["site"]["archive_generation"] = generation
+        # A first setup with fresh custody names its generation.
+        self.assertEqual(self.data["credential_mode"], "initialize")
+        self.assertEqual(self.environment.variables("aws")["archive_generation"], self.data["site"]["archive_generation"])
+        del self.data["site"]["archive_generation"]
         self.descriptor.write_bytes(operator.encode(self.data))
-        with self.assertRaisesRegex(operator.Stop, "retained credential and certificate custody"):
+        with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
             operator.Environment(self.descriptor)
+        self.data["site"]["archive_generation"] = generation
         self.data["credential_mode"] = "adopt"
         retained = {name: str(index + 1) * 32 for index, name in enumerate(operator.write_aws_secrets.KEYRINGS)}
         self.data["custody_evidence"] = custody_evidence(self.root, "adopt", retained)
@@ -1297,16 +1436,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(environment.variables("aws")["archive_generation"], generation)
         for stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
             self.assertEqual(environment.variables("aws-cluster", stage)["archive_generation"], generation)
-        for mode in ("fresh-empty", "retained-restored"):
+        for mode, named in (("fresh-empty", generation), ("retained-restored", "22345678-1234-4234-8234-123456789abc"),
+                            ("retained-restored", generation)):
             self.data["activation_evidence"] = evidence_file(self.root, "activation.json", {
                 "schema_version": 1, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
-                "authorization": "activate-consumers", "candidate_sha256": self.data["candidate_sha256"],
+                "authorization": "activate-consumers", "archive_generation": named,
+                "candidate_sha256": self.data["candidate_sha256"],
                 "custody_evidence_sha256": self.data["custody_evidence"]["sha256"],
                 "certificate": {"arn": CERT_ARN, "generation": self.data["certificate"]["generation"],
                                 "version": CERT_VERSION, "leaf_sha256": CERT_FINGERPRINT,
                                 "cluster_uid": CLUSTER_UID, "serving_secret_uid": SERVING_UID},
                 "data_authority": {"mode": mode, "proof": evidence_file(self.root, "data-proof.json")}})
             self.descriptor.write_bytes(operator.encode(self.data))
+            if named != generation:
+                with self.assertRaisesRegex(operator.Stop, "Activation record differs"):
+                    operator.Environment(self.descriptor)
+                continue
             if mode == "retained-restored":
                 self.assertEqual(operator.Environment(self.descriptor).activation_record["data_authority"]["mode"], mode)
                 continue
@@ -1324,6 +1469,23 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(operator.Stop):
             operator.Environment(self.descriptor)
 
+    def test_recovery_bootstrap_names_restored_databases_and_another_generation(self):
+        site, source = self.data["site"], "12345678-1234-4234-8234-123456789abc"
+        for bootstrap in ({"clusters": ["trove-db"]}, {"clusters": ["trove-db", "keycloak-db"], "source_archive_generation": source}):
+            site["recovery_bootstrap"] = bootstrap
+            self.descriptor.write_bytes(operator.encode(self.data))
+            environment = operator.Environment(self.descriptor)
+            self.assertEqual(environment.variables("aws-cluster", "cluster")["recovery_bootstrap"], bootstrap)
+            self.assertNotIn("recovery_bootstrap", environment.variables("aws"))
+        for bootstrap in ({}, {"clusters": []}, {"clusters": ["other-db"]}, {"clusters": ["trove-db", "trove-db"]},
+                          {"clusters": ["trove-db"], "source_archive_generation": site["archive_generation"]},
+                          {"clusters": ["trove-db"], "source_archive_generation": source.upper()},
+                          {"clusters": ["trove-db"], "target": "x"}):
+            site["recovery_bootstrap"] = bootstrap
+            self.descriptor.write_bytes(operator.encode(self.data))
+            with self.subTest(bootstrap=bootstrap), self.assertRaises(operator.Stop):
+                operator.Environment(self.descriptor)
+
     def test_closed_issuance_and_activation_variables_are_distinct(self):
         self.assertEqual(self.environment.variables("aws")["certificate_secret_arn"], CERT_ARN)
         closed = self.environment.variables("aws-cluster", "cluster-closed")
@@ -1336,6 +1498,89 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(issued["certificate_serving_ready"])
         self.assertEqual(active["certificate_candidate"], issued["certificate_candidate"])
         self.assertTrue(active["certificate_serving_ready"])
+        # Only activation evidence opens public access.
+        self.assertFalse(active["public_access"])
+        self.ready_activation()
+        for stage in operator.CLUSTER_STAGES:
+            self.assertEqual(self.environment.variables("aws-cluster", stage)["public_access"], stage == "cluster")
+            self.assertEqual(self.setup.opens(stage), stage == "cluster")
+
+    def test_keycloak_starts_only_after_the_databases_were_verified(self):
+        self.gate.stop()
+        kubeconfig = self.setup.kubeconfig(self.c.values)
+        reviewed = AssertionError("the databases are known")
+
+        def cluster_stage(gate="closed"):
+            """The message that stops the stage, or None when it goes on to the live root."""
+            with patch.object(operator.Setup, "runtime_check", return_value={"consumer_gate": gate}), \
+                    patch.object(self.setup, "outputs", return_value=self.c.values), \
+                    patch.object(self.setup, "kubeconfig", return_value=kubeconfig), \
+                    patch.object(self.setup, "live_root", side_effect=reviewed):
+                try:
+                    self.setup.prerequisites("cluster")
+                except operator.Stop as error:
+                    return str(error)
+                except AssertionError as error:
+                    self.assertIs(error, reviewed)
+
+        self.assertIn("recover_aws_environment.py verify", cluster_stage())
+        self.assertIsNone(cluster_stage("internal"))
+        generation = self.data["site"].get("archive_generation")
+        authority = {"account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
+                     "archive_generation": generation, "mode": "fresh-empty"}
+        reset = {"kind": "new-generation", "account": ACCOUNT, "environment": "dev", "region": REGION,
+                 "archive_generation": generation, "deleted": {"revision": REVISION}}
+        for record, valid in ((authority, True), (authority | {"mode": "retained-restored"}, True), (reset, True),
+                              (authority | {"mode": None}, False), (authority | {"hostname": "other.example.test"}, False),
+                              (authority | {"archive_generation": "another"}, False), (reset | {"deleted": None}, False),
+                              (reset | {"account": "999999999999"}, False)):
+            with self.subTest(record=record):
+                self.data["database_evidence"] = evidence_file(self.root, "databases.json", record)
+                self.descriptor.write_bytes(operator.encode(self.data))
+                self.environment = self.setup.e = operator.Environment(self.descriptor)
+                if valid:
+                    self.assertIsNone(cluster_stage())
+                else:
+                    self.assertIn("another site or archive generation", cluster_stage())
+        # A restored database is not new.
+        del self.environment.evidence_files["databases"]
+        with patch.dict(self.environment.data["site"], recovery_bootstrap={"clusters": ["trove-db", "keycloak-db"]}):
+            self.assertIsNone(cluster_stage())
+
+    def test_the_cluster_stage_passes_through_the_internal_gate(self):
+        self.gate.stop()
+        hook = self.root / "observer.py"
+        hook.touch()
+        kubeconfig = self.setup.kubeconfig(self.c.values)
+
+        def accepted(phase):
+            gates = []
+            for gate in ("closed", "internal", "ready"):
+                answer = {"schema_version": 2, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
+                          "stage": "cluster", "phase": phase, "candidate_sha256": self.data["candidate_sha256"], "evidence": {
+                              "states": self.setup.state_objects(), "certificate": self.setup.certificate_state(),
+                              "runtime_lifecycle": self.data["runtime_lifecycle"], "cluster_uid": CLUSTER_UID, "root_uid": "root-uid",
+                              "consumer_gate": gate, "custody_evidence_sha256": self.data["custody_evidence"]["sha256"]}}
+                if self.environment.data["recovery_policy"]["mode"] == "bounded":
+                    answer["evidence"]["barman_sha256"] = "a" * 64
+                if self.environment.activation_record is not None:
+                    answer["evidence"]["activation_evidence_sha256"] = self.data["activation_evidence"]["sha256"]
+                run = self.c.run
+                with patch.object(operator, "RUNTIME_CHECK", hook), patch.object(self.setup, "live_root", return_value={"metadata": {"uid": "root-uid"}}), \
+                        patch.object(self.c, "run", side_effect=lambda *args, **kwargs: operator.encode(answer) if str(hook) in args and
+                                     "--phase" in args else run(*args, **kwargs)):
+                    try:
+                        self.setup.runtime_check("cluster", kubeconfig, phase=phase)
+                        gates.append(gate)
+                    except operator.Stop as error:
+                        self.assertIn("consumer gate", str(error))
+            return gates
+
+        self.assertEqual((accepted("prepare"), accepted("verify")), (["closed", "internal"], ["internal"]))
+        self.ready_activation()
+        self.assertEqual((accepted("prepare"), accepted("verify")), (["internal", "ready"], ["ready"]))
+        with patch.dict(self.environment.data, recovery_policy={"mode": "disposable", "window_days": None}):
+            self.assertEqual((accepted("prepare"), accepted("verify")), (["closed", "internal", "ready"], ["ready"]))
 
     def test_publisher_generation_and_live_identity_must_match_applied_outputs(self):
         self.assertEqual(self.environment.variables("aws", "infrastructure")["certificate_publisher_generation"],
@@ -1368,6 +1613,357 @@ class SetupTests(unittest.TestCase):
             self.assertIn("--stored-only", stored)
             self.assertNotIn("--publisher-role-id", stored)
             self.assertEqual(registered[registered.index("--publisher-role-id") + 1], ROLE_ID)
+
+    def renewed(self, version="f" * 32, leaf="d" * 64):
+        """The state after a renewal: another current version, which the verifier confirms as the serving one."""
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", version)
+        self.c.certificate_history = {CERT_VERSION: ["AWSPREVIOUS"]} if version != CERT_VERSION else {}
+        run = self.c.run
+
+        def verifier(*args, **options):
+            if args[0] == sys.executable and Path(args[2]).name == "verify_aws_certificate.py":
+                self.c.calls.append(args)
+                self.assertEqual(options["env"]["KUBECONFIG"], str(self.environment.work / "kubeconfig.json"))
+                return f"Matching stored and serving certificates, version {args[args.index('--version') + 1]}, leaf SHA-256 {leaf}\n".encode()
+            return run(*args, **options)
+        self.enterContext(patch.object(self.c, "run", side_effect=verifier))
+        self.enterContext(patch.object(self.setup, "checked_tool", side_effect=lambda name: operator.TOOLS / name))
+        return version, leaf
+
+    def record_renewal(self, approval=None):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.setup.record_renewal(approval)
+        return output.getvalue()
+
+    def files(self):
+        return {path.name: path.read_bytes() for path in self.root.glob("*.json")}
+
+    def test_a_renewal_is_recorded_after_its_review_and_changes_only_the_certificate(self):
+        version, leaf = self.renewed()
+        before, data, record = self.files(), copy.deepcopy(self.data), json.loads((self.root / "activation.json").read_bytes())
+        review = self.record_renewal()
+        for change in (f"certificate.current_version: {CERT_VERSION} -> {version}", f"certificate.leaf_sha256: {CERT_FINGERPRINT} -> {leaf}",
+                       f"activation_evidence.path: activation.json -> activation-{version}.json"):
+            self.assertIn(change, review)
+        self.assertIn("The descriptor and the activation evidence are unchanged.", review)
+        self.assertEqual(self.files(), before)
+        self.record_renewal(re.search("--approve ([0-9a-f]{64})", review)[1])
+        after = self.files()
+        activation = after.pop(f"activation-{version}.json")
+        descriptor = json.loads(after.pop(self.descriptor.name))
+        del before[self.descriptor.name]
+        self.assertEqual(after, before)
+        self.assertEqual(json.loads(activation), record | {"certificate": record["certificate"] | {"version": version, "leaf_sha256": leaf}})
+        self.assertEqual(descriptor, data | {
+            "certificate": data["certificate"] | {"current_version": version, "leaf_sha256": leaf},
+            "activation_evidence": {"path": f"activation-{version}.json", "sha256": operator.sha(activation)}})
+        verifier = next(call for call in self.c.calls if str(call[2]).endswith("verify_aws_certificate.py"))
+        self.assertEqual(verifier[verifier.index("--publisher-role-id") + 1], ROLE_ID)
+        changing = {"put-secret-value", "update-secret-version-stage", "tag-resource", "apply", "patch", "create", "delete", "annotate", "replace"}
+        self.assertFalse([call for call in self.c.calls if changing.intersection(map(str, call))])
+        # The new descriptor passes the check that refused the renewed site, and a repetition changes nothing.
+        self.environment = self.c.e = operator.Environment(self.descriptor)
+        self.setup = operator.Setup(self.environment, self.c)
+        self.enterContext(patch.object(self.setup, "checked_tool", side_effect=lambda name: operator.TOOLS / name))
+        self.setup.certificate_registration(self.setup.kubeconfig(self.c.values), ready=True)
+        self.assertIn("Nothing to record", self.record_renewal())
+
+    def test_a_renewal_without_an_activation_record_changes_two_fields(self):
+        version, leaf = self.renewed()
+        del self.data["activation_evidence"]
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.setup.e = operator.Environment(self.descriptor)
+        self.record_renewal(re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1])
+        self.assertEqual(json.loads(self.descriptor.read_bytes()), self.data | {
+            "certificate": self.data["certificate"] | {"current_version": version, "leaf_sha256": leaf}})
+
+    def test_a_renewal_that_does_not_match_the_site_is_refused(self):
+        self.renewed()
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1]
+        before = self.files()
+        reset = self.environment.work / "reset-one"
+
+        def refused(reason, **options):
+            with self.assertRaisesRegex(operator.Stop, reason):
+                self.setup.record_renewal(options.get("approval", approval))
+            self.assertEqual(self.files(), before)
+        refused("does not match this change", approval="0" * 64)
+        with patch.dict(self.c.certificate_tags, ActiveGeneration="other"):
+            refused("another generation")
+        for tag in ("ClusterUID", "ServingSecretUID"):
+            with self.subTest(tag=tag), patch.dict(self.c.certificate_tags, {tag: "9" * 8 + "-9999-9999-9999-" + "9" * 12}):
+                refused("another cluster or serving Secret")
+        # The verifier refuses a serving Secret, registration, chain or hostname that does not match.
+        failure = operator.Stop("Refused: Serving Secret does not match the registered generation and version.")
+        with patch.object(self.setup, "verified_leaf", side_effect=failure):
+            refused("Serving Secret does not match")
+        with patch.object(self.c, "certificate_version", None):
+            refused("no current version")
+        with patch.object(self.setup, "certificate_state", side_effect=[self.setup.certificate_state(), {}]):
+            refused("changed during the verification")
+        for history, reason in (
+                ({}, "previous version of the store is missing"),
+                ({CERT_VERSION: []}, "previous version of the store is missing"),
+                ({"e" * 32: ["AWSPREVIOUS"], CERT_VERSION: []}, "directly follows the pinned version"),
+                ({CERT_VERSION: ["AWSPREVIOUS"], "e" * 32: ["TROVECANDIDATE"]}, "outstanding publication"),
+                ({CERT_VERSION: ["AWSPREVIOUS", "TROVECANDIDATE"]}, "outstanding publication")):
+            with self.subTest(history=history), patch.object(self.c, "certificate_history", history):
+                refused(reason)
+        reset.mkdir()
+        (reset / "procedure.json").write_text("{}")
+        refused("reset-one")
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        self.setup.record_renewal(approval)
+        self.assertNotEqual(self.files(), before)
+
+    def test_an_unchanged_version_is_no_renewal(self):
+        self.renewed(CERT_VERSION, CERT_FINGERPRINT)
+        before = self.files()
+        self.assertIn("Nothing to record", self.record_renewal())
+        for tag in ("ClusterUID", "ServingSecretUID"):
+            with self.subTest(tag=tag), patch.dict(self.c.certificate_tags, {tag: "9" * 8 + "-9999-9999-9999-" + "9" * 12}), \
+                    self.assertRaisesRegex(operator.Stop, "another cluster or serving Secret"):
+                self.record_renewal()
+        with patch.object(self.setup, "verified_leaf", return_value="d" * 64), \
+                self.assertRaisesRegex(operator.Stop, "another fingerprint"):
+            self.record_renewal()
+        self.assertEqual(self.files(), before)
+
+    def test_an_existing_activation_record_is_never_replaced(self):
+        version, _ = self.renewed()
+        path = self.root / f"activation-{version}.json"
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1]
+        path.write_bytes(b"{}")
+        before = self.files()
+        for given in (None, approval):
+            with self.subTest(approval=given), self.assertRaisesRegex(operator.Stop, "exists with another content"):
+                self.record_renewal(given)
+        self.assertEqual(self.files(), before)
+        path.unlink()
+        # Another writer creates the record after the first look at it.
+        create = operator.exclusive_file
+
+        def raced(target, data):
+            if target.name == path.name:
+                path.write_bytes(b"{}")
+            create(target, data)
+        with patch.object(operator, "exclusive_file", side_effect=raced), \
+                self.assertRaisesRegex(operator.Stop, "exists with another content"):
+            self.record_renewal(approval)
+        self.assertEqual(self.files(), before)
+        path.unlink()
+        # A command that ended between the two files is completed by its repetition. The scoped kubeconfig is still written.
+        replace = operator.replace_file
+
+        def interrupted(target, data):
+            if target.name == self.descriptor.name:
+                raise OSError("interrupted")
+            replace(target, data)
+        with patch.object(operator, "replace_file", side_effect=interrupted), self.assertRaisesRegex(OSError, "interrupted"):
+            self.record_renewal(approval)
+        record = path.read_bytes()
+        # A link is no record, even to identical content.
+        moved = path.with_name("moved.json")
+        path.rename(moved)
+        path.symlink_to(moved)
+        with self.assertRaisesRegex(operator.Stop, "exists with another content"):
+            self.record_renewal(approval)
+        path.unlink()
+        moved.rename(path)
+        self.record_renewal(approval)
+        self.assertEqual(path.read_bytes(), record)
+        self.assertEqual(json.loads(self.descriptor.read_bytes())["activation_evidence"],
+                         {"path": path.name, "sha256": operator.sha(record)})
+
+    def deployed(self, revision="b" * 40, digest="sha256:" + "4" * 64, name="candidate-next.json"):
+        """The state after a deployment: another candidate in the live root, which Argo CD has synchronized."""
+        document = candidate()
+        document.update(sourceRevision=revision, run="124", tag=f"sha-{revision}-124-1")
+        for image in document["images"].values():
+            image.update(digest=digest)
+        path = self.root / name
+        path.write_bytes(operator.encode(document))
+        source = operator.set_aws_revision.patch(*operator.set_aws_revision.candidate_values(document))["spec"]["source"]
+        self.c.root = root_document(revision, source["kustomize"]["commonAnnotations"])
+        spec = self.c.root["spec"]["source"]
+        self.c.root["status"] = {"sync": {"status": "Synced", "revision": revision, "comparedTo": {"source": copy.deepcopy(spec)}},
+                                 "health": {"status": "Healthy"}, "operationState": {
+                                     "phase": "Succeeded", "operation": {"sync": {"revision": revision, "source": copy.deepcopy(spec)}}}}
+        run = self.c.run
+
+        def git(*args, **options):
+            if args[0] == "git":
+                return {"rev-parse": CONFIG.encode(), "show": b"manifest"}.get(args[1], b"")
+            return run(*args, **options)
+        self.enterContext(patch.object(self.c, "run", side_effect=git))
+        return path
+
+    def record_deployment(self, path, approval=None):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.setup.record_deployment(path, approval)
+        return output.getvalue()
+
+    def reload(self):
+        self.environment = self.c.e = operator.Environment(self.descriptor)
+        self.setup = operator.Setup(self.environment, self.c)
+
+    def test_a_cluster_change_and_a_renewal_follow_an_automatic_deployment(self):
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", CERT_VERSION)
+        initial = self.environment.certificate_candidate()
+        path = self.deployed()
+        with self.assertRaisesRegex(operator.Stop, "does not select the reviewed immutable candidate"):
+            self.setup.candidate_matches(self.c.root)
+        before, data, record = self.files(), copy.deepcopy(self.data), json.loads((self.root / "activation.json").read_bytes())
+        review = self.record_deployment(path)
+        self.assertEqual(self.files(), before)
+        for change_line in (f"Revision of the candidate: {REVISION} -> {'b' * 40}", "candidate: candidate.json -> candidate-next.json",
+                            f"candidate_sha256: {data['candidate_sha256']} -> {operator.sha(path.read_bytes())}",
+                            "certificate.source: first-use -> retained, without first_use_job",
+                            "The completed Job first-use-example runs the earlier candidate. Delete it before the next stage."):
+            self.assertIn(change_line, review)
+        self.record_deployment(path, re.search("--approve ([0-9a-f]{64})", review)[1])
+        after = self.files()
+        descriptor = json.loads(after.pop(self.descriptor.name))
+        activation = after.pop(descriptor["activation_evidence"]["path"])
+        del before[self.descriptor.name]
+        self.assertEqual(after, before)
+        self.assertEqual(json.loads(activation), record | {"candidate_sha256": operator.sha(path.read_bytes())})
+        certificate = data["certificate"] | {"source": "retained"}
+        del certificate["first_use_job"]
+        self.assertEqual(descriptor, data | {
+            "candidate": path.name, "candidate_sha256": operator.sha(path.read_bytes()), "certificate": certificate,
+            "activation_evidence": {"path": f"activation-{operator.sha(activation)}.json", "sha256": operator.sha(activation)}})
+        changing = {"put-secret-value", "update-secret-version-stage", "tag-resource", "apply", "patch", "create", "delete", "annotate", "replace"}
+        self.assertFalse([call for call in self.c.calls if changing.intersection(map(str, call))])
+
+        # The next cluster stage keeps the live root and moves the activation marker to its candidate.
+        self.reload()
+        self.assertIn("Nothing to record", self.record_deployment(path))
+        live = self.c.root
+        patched = root_document()
+        patched["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site"}]
+        applied = copy.deepcopy(live)
+        applied["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site"}]
+        variables = self.environment.variables("aws-cluster", stage="cluster")
+        self.assertNotEqual(variables["certificate_candidate"], initial)
+        inputs = {name: variables[name] for name in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")}
+
+        def marked(candidate_value):
+            document = plan(initial_change(), root_change(["update"], live, applied, before_manifest=root_document(), after_manifest=patched), {
+                "address": "terraform_data.certificate_activation[0]", "type": "terraform_data", "change": {
+                    "actions": ["update"], "after_unknown": {}, "after": {"input": {
+                        "candidate": candidate_value, "generation": inputs["certificate_generation"], "ready": True}}}})
+            document["variables"] = {name: {"value": value} for name, value in inputs.items()}
+            return document
+        with self.assertRaisesRegex(operator.Stop, "activation marker differs"):
+            operator.safe_plan(marked(initial), "cluster", revision=self.environment.revision, live_root=live, certificate_inputs=inputs)
+        operator.safe_plan(marked(variables["certificate_candidate"]), "cluster", revision=self.environment.revision, live_root=live,
+                           certificate_inputs=inputs)
+
+        # The renewal keeps the recorded candidate.
+        version = self.c.certificate_version = "e" * 32
+        self.c.certificate_history = {CERT_VERSION: ["AWSPREVIOUS"]}
+        with patch.object(self.setup, "verified_leaf", return_value="d" * 64):
+            self.record_renewal(re.search("--approve ([0-9a-f]{64})", self.record_renewal())[1])
+        self.reload()
+        self.assertEqual(self.environment.revision, "b" * 40)
+        self.assertEqual(self.environment.activation_record["candidate_sha256"], operator.sha(path.read_bytes()))
+        self.assertEqual(self.environment.activation_record["certificate"]["version"], version)
+        self.setup.candidate_matches(self.c.root)
+
+    def test_only_the_recording_of_a_deployment_takes_a_candidate(self):
+        descriptor, path = str(self.descriptor), str(self.root / "candidate.json")
+        for arguments in (["record-deployment"], ["record-deployment", "cluster", "--candidate", path],
+                          ["record-renewal", "--candidate", path], ["plan", "cluster", "--candidate", path]):
+            with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                operator.main([descriptor, *arguments])
+            self.assertEqual(stopped.exception.code, 2)
+        with patch.object(operator, "Commands", return_value=self.c), patch.object(operator.Setup, "source"), \
+                patch.object(operator.Setup, "initialize"), patch.object(operator.Setup, "record_deployment") as record:
+            operator.main([descriptor, "record-deployment", "--candidate", path, "--approve", "a" * 64, "--operator-session"])
+        record.assert_called_once_with(Path(path), "a" * 64)
+
+    def test_a_deployment_that_does_not_run_is_not_recorded(self):
+        self.ready_activation()
+        self.certificate_registration_fixture("ready", CERT_VERSION)
+        path = self.deployed()
+        approval = re.search("--approve ([0-9a-f]{64})", self.record_deployment(path))[1]
+        before = self.files()
+
+        def refused(reason, candidate_path=path, approval=approval):
+            with self.assertRaisesRegex(operator.Stop, reason):
+                self.setup.record_deployment(candidate_path, approval)
+            self.assertEqual(self.files(), before)
+            self.assertFalse(list(self.root.glob(".environment.json.*")))
+        refused("does not match this change", approval="0" * 64)
+        source, sync = self.c.root["spec"]["source"], self.c.root["status"]["sync"]
+        annotations = source["kustomize"]["commonAnnotations"]
+        self.assertEqual(len(annotations), 6)
+        for name in annotations:
+            with self.subTest(name=name), patch.dict(annotations, {name: "sha256:" + "9" * 64}):
+                refused("does not select the reviewed immutable candidate")
+        with patch.dict(source, targetRevision=REVISION):
+            refused("does not select the reviewed immutable candidate")
+        for changed in ({"revision": REVISION}, {"revision": None}, {"status": "OutOfSync"}):
+            with self.subTest(changed=changed), patch.dict(sync, changed):
+                refused("has not synchronized")
+        with patch.dict(sync):
+            del sync["revision"]
+            refused("has not synchronized")
+        # Another candidate of the same commit whose digests Argo CD has not compared or synchronized yet: the status is the
+        # earlier candidate's.
+        # Both revisions stay; each of the four digests and the validator identity differs in turn.
+        state = self.c.root["status"]
+        identities = [name for name in annotations if name != "troveplatform.org/revision"]
+        self.assertEqual(len(identities), 5)
+        for name in identities:
+            earlier = copy.deepcopy(source)
+            earlier["kustomize"]["commonAnnotations"][name] = "sha256:" + "9" * 64
+            self.assertEqual(earlier["targetRevision"], "b" * 40)
+            for stale, where in (("compared", sync["comparedTo"]), ("operated", state["operationState"]["operation"]["sync"])):
+                with self.subTest(stale=stale, name=name), patch.dict(where, source=earlier):
+                    refused("has not synchronized")
+        for field, changed in (("operationState", {"phase": "Running"}), ("operationState", {"phase": "Failed"}),
+                               ("health", {"status": "Degraded"}), ("health", {"status": "Progressing"})):
+            with self.subTest(field=field, changed=changed), patch.dict(state[field], changed):
+                refused("has not synchronized")
+        with patch.dict(self.c.root["spec"], syncPolicy={"automated": {"enabled": False}}):
+            refused("has not synchronized")
+        with patch.dict(self.c.root, operation={}):
+            self.setup.record_deployment(path)
+        with patch.dict(self.c.root, operation={"sync": {}}):
+            refused("has not synchronized")
+        with patch.object(self.c, "root", None):
+            refused("does not select the reviewed immutable candidate")
+        document = json.loads(path.read_bytes())
+        for changed in ({"tag": "sha-other"}, {"validatorIdentity": "sha256:" + "9" * 64}):
+            other = self.root / "other.json"
+            other.write_bytes(operator.encode(document | changed))
+            before = self.files()
+            with self.subTest(changed=changed):
+                refused("publication run identity|validator identity differs", other)
+            other.unlink()
+        before = self.files()
+        reset = self.environment.work / "reset-one"
+        reset.mkdir()
+        (reset / "procedure.json").write_text("{}")
+        refused("reset-one")
+        (reset / "procedure.json").write_text('{"finished": "2026-01-01T00:00:00Z"}')
+        with patch.object(self.environment, "activation_record", None):
+            refused("only after the activation")
+        # An interruption between both files leaves the earlier descriptor valid.
+        replace = operator.replace_file
+        with patch.object(operator, "replace_file", side_effect=lambda target, content: replace(target, content)
+                          if target != self.descriptor.resolve() else (_ for _ in ()).throw(KeyboardInterrupt())), \
+                self.assertRaises(KeyboardInterrupt):
+            self.setup.record_deployment(path, approval)
+        operator.Environment(self.descriptor)
+        self.setup.record_deployment(path, approval)
+        self.assertEqual(operator.Environment(self.descriptor).revision, "b" * 40)
 
     def test_outputs_require_exact_certificate_store_arn(self):
         for arn in (None, CERT_ARN.removesuffix("ABC123") + "XYZ456"):
@@ -1441,6 +2037,116 @@ class SetupTests(unittest.TestCase):
         expected.extend(("--fhir-validator-identity", VALIDATOR))
         self.assertEqual(calls, [tuple(expected)])
 
+    def test_a_rejected_plan_names_the_reason_of_the_verifier_only(self):
+        commands = operator.Commands.__new__(operator.Commands)
+        commands.environment, commands.env = self.environment, {}
+        failure = operator.CommandFailed("python", 1, b"password = hunter2\nAWS infrastructure plan rejected: Unexpected change.\n")
+        with patch.object(commands, "run", side_effect=failure) as run, self.assertRaises(operator.Stop) as stopped:
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan", close_public_access=True)
+        self.assertIn("--close-public-access", run.call_args.args)
+        self.assertIn("rejected: Unexpected change.", str(stopped.exception))
+        self.assertNotIn("hunter2", str(stopped.exception))
+
+    def test_a_failed_opentofu_run_names_its_error_without_values(self):
+        diagnostic = (b"\x1b[31m\xe2\x95\xb7\x1b[0m\n\xe2\x94\x82 Error: Error acquiring the state lock\n\xe2\x94\x82 \n"
+                      b"\xe2\x94\x82 Error message: operation error S3: PutObject, PreconditionFailed\n\xe2\x94\x82 Lock Info:\n"
+                      b"\xe2\x94\x82   ID:        0c6b1f6a-1111-2222-3333-444444444444\n\xe2\x94\x82   Who:       someone@host.local\n"
+                      b"\xe2\x95\xb5\n\xe2\x94\x82 Error: Invalid value\n\xe2\x94\x82   on site.tf line 5, in locals:\n"
+                      b"\xe2\x94\x82    5:   name = var.name\n\xe2\x94\x82     \xe2\x94\x82 var.name is \"hunter2\"\n"
+                      b"\xe2\x94\x82 The password: hunter2 is refused.\nunrelated hunter2\n")
+        framed = diagnostic.decode()
+        # With -no-color the errors have no frame.
+        plain = re.sub(r"(?m)^│ ?|^[╷╵]$|\x1b\[\d*m", "", framed).replace("unrelated hunter2\n", "")
+        for text in (framed, plain):
+            shown = "\n".join(operator.tofu_reasons(text))
+            for expected in ("Error acquiring the state lock", "ID:        0c6b1f6a-1111-2222-3333-444444444444", "[redacted]",
+                             "PreconditionFailed", "Error: Invalid value", "is refused", "never removed automatically"):
+                self.assertIn(expected, shown)
+            for hidden in ("hunter2", "someone", "line 5"):
+                self.assertNotIn(hidden, shown)
+        self.assertEqual(operator.tofu_reasons("Plan: 1 to change.\n"), [])
+        # The name of a credential and its value can stand in different lines.
+        split = "Error: Invalid environment\n\n  - name: DB_PASSWORD\n    value: hunter2\n"
+        for text in (split, "╷\n" + re.sub("(?m)^", "│ ", split.rstrip()) + "\n╵\n"):
+            shown = "\n".join(operator.tofu_reasons(text))
+            self.assertIn("Error: Invalid environment", shown)
+            self.assertNotIn("hunter2", shown)
+        # A long report keeps the hint about the lock.
+        reasons = operator.tofu_reasons(plain + "detail\n" * 40)
+        self.assertEqual(len(reasons), 20)
+        self.assertIn("never removed automatically", reasons[-1])
+
+    def test_the_verifier_receives_the_site_values_before_the_last_cluster_applies(self):
+        def change(before, after):
+            return {"resource_changes": [{"address": "terraform_data.site_values", "change": {
+                "actions": ["update"], "before": before and {"input": before}, "after": {"input": after}}}]}
+
+        operator.private_directory(self.environment.work)
+        commands = operator.Commands.__new__(operator.Commands)
+        commands.environment, commands.env = self.environment, {}
+        with patch.object(commands, "run") as run:
+            self.environment.begin_cluster_apply(change(None, {"n": 0}))
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan")
+            self.assertNotIn("--earlier-site-values", run.call_args.args)
+            for before, after in ((0, 1), (1, 2), (2, 2), (0, 1), *((index, index) for index in range(3, 9))):
+                self.environment.begin_cluster_apply(change({"n": before}, {"n": after}))
+            path = self.environment.earlier_site_values
+            self.assertEqual([item["n"] for item in json.loads(path.read_bytes())], [2, 0, 3, 4, 5, 6, 7, 8])
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(operator.TOOLS / "verify_aws_runtime_plan.py", operator.RUNTIME_PLAN)
+            commands.verified_tofu("aws", "plan", self.root / "saved.tfplan", "plan")
+            self.assertNotIn("--earlier-site-values", run.call_args.args)
+            commands.verified_tofu("aws-cluster", "plan", self.root / "saved.tfplan", "plan")
+            self.assertEqual(run.call_args.args[run.call_args.args.index("--earlier-site-values") + 1], str(path))
+
+    def test_public_access_outside_dev_is_approved_at_a_terminal(self):
+        self.ready_activation()
+        self.environment.name = "staging"
+        arguments = [str(self.descriptor), "apply", "cluster", "--record", str(self.record), "--approve", "a" * 64]
+        with patch.object(operator, "Environment", return_value=self.environment), patch.object(operator.os, "execve") as execute:
+            with patch("sys.stdin", io.StringIO()), self.assertRaisesRegex(operator.Stop, "public access at a terminal"):
+                operator.main(arguments)
+            execute.assert_not_called()
+            execute.side_effect = SystemExit
+            with patch("sys.stdin") as terminal, self.assertRaises(SystemExit):
+                terminal.isatty.return_value = True
+                operator.main(arguments)
+
+    def test_a_stage_that_did_not_settle_is_completed_by_another_plan(self):
+        self.seed_initialized_credentials()
+        self.c.root = root_document()
+        run, patches = self.c.run, []
+
+        def stage(*args, **kwargs):
+            if str(operator.TOOLS / "set_aws_revision.py") in args:
+                patches.append(args)
+                self.c.root["spec"]["source"].update(targetRevision=REVISION)
+                self.c.root["spec"]["source"]["kustomize"].update(operator.set_aws_revision.patch(
+                    REVISION, self.environment.digests, self.environment.validator)["spec"]["source"]["kustomize"])
+                return b""
+            return run(*args, **kwargs)
+
+        with patch.object(self.c, "run", side_effect=stage):
+            self.setup.plan("candidate-staging", self.record)
+            self.runtime.side_effect = lambda _setup, _stage, _path, *, phase="prepare": {"mocked": "evidence"} if phase == "prepare" else \
+                operator.require(False, "candidate-staging did not settle within 20 minutes.")
+            with self.assertRaisesRegex(operator.Stop, "did not settle"):
+                self.setup.apply("candidate-staging", self.record, self.approval())
+            self.assertTrue((self.record / "apply-started").exists())
+            self.assertFalse((self.record / "apply-completed").exists())
+            # The same approval repeats the check, not the change.
+            with self.assertRaisesRegex(operator.Stop, "did not settle"):
+                self.setup.apply("candidate-staging", self.record, self.approval())
+            self.assertEqual(len(patches), 1)
+            settled = copy.deepcopy(self.c.root)
+            self.runtime.side_effect = None
+            self.record = self.environment.work / "completing"
+            self.record.mkdir(mode=0o700)
+            self.setup.plan("candidate-staging", self.record)
+            self.setup.apply("candidate-staging", self.record, self.approval())
+        self.assertTrue((self.record / "apply-completed").exists())
+        self.assertEqual((len(patches), patches[0], self.c.root), (2, patches[1], settled))
+
     def test_root_uid_bound_to_live_state_not_provider_state(self):
         self.seed_initialized_credentials()
         self.c.root = root_document()
@@ -1472,7 +2178,7 @@ class SetupTests(unittest.TestCase):
             self.setup.certificate_registration(kubeconfig, ready=True)
 
     def bootstrap_result(self, **extra):
-        return {"plan_sha256": "a" * 64, "account": ACCOUNT, "environment": "dev", "region": REGION,
+        return {"plan_sha256": "a" * 64, "actions": [], "account": ACCOUNT, "environment": "dev", "region": REGION,
                 "hostname": HOST, "arn": CERT_ARN, "generation": self.environment.certificate["generation"],
                 "publisher_role_id": ROLE_ID, "publisher_role_arn": ROLE_ARN,
                 "cluster_uid": CLUSTER_UID, "version": self.environment.certificate.get("current_version"),
@@ -1662,7 +2368,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--approve", calls[-1])
         self.assertTrue((self.record / "apply-completed").exists())
         for invalid in ("replace:" + "a" * 64, "registered:" + "a" * 64, "ready:" + "a" * 64):
-            with self.assertRaisesRegex(operator.Stop, "replacement is blocked"):
+            with self.assertRaisesRegex(operator.Stop, "exact pending bootstrap intent for this stage"):
                 operator.validate_resume_intent("certificate-registration", invalid)
         operator.validate_resume_intent("certificate-ready", "ready:" + "a" * 64)
 
@@ -1814,7 +2520,7 @@ class SetupTests(unittest.TestCase):
     def first_use_fixture(self):
         name = self.environment.certificate["first_use_job"]
         manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": "trove"},
-                    "spec": {"backoffLimit": 0, "template": {"spec": {
+                    "spec": {"backoffLimit": 0, "activeDeadlineSeconds": 720, "template": {"spec": {
             "serviceAccountName": "trove-certificate-publisher", "restartPolicy": "Never", "containers": [{
                 "image": f"{operator.set_aws_revision.CANDIDATE['server'][1]}@{self.environment.digests['server']}",
                 "name": "publish-certificate", "imagePullPolicy": "Always",
@@ -2032,6 +2738,647 @@ class SetupTests(unittest.TestCase):
             self.configure()
 
 
+class Killed(BaseException):
+    """The process ends here. Nothing that it still wanted to do happens."""
+
+
+class PausedCluster(FakeCommands):
+    """The Applications, Deployments and pods that the pause of the certificate registration reads and changes."""
+
+    def __init__(self, environment):
+        super().__init__(environment)
+        self.root = root_document(annotations=operator.set_aws_revision.patch(
+            REVISION, environment.digests, VALIDATOR)["spec"]["source"]["kustomize"]["commonAnnotations"])
+        self.root["metadata"].update(name="root-aws", namespace="argocd")
+        self.root["spec"]["source"]["kustomize"]["patches"] = [{"patch": "site values"}]
+        self.applied_root, self.activation, self.lock = copy.deepcopy(self.root), {"generation": None, "candidate": None, "ready": False}, False
+        # A restore that was opened leaves the explicit value true in the root.
+        self.apps = {name: {"metadata": {"name": name}, "spec": {"syncPolicy": {"automated": {"prune": True, "selfHeal": True}}},
+                            "status": {"sync": {"status": "Synced"}, "operationState": {"phase": "Succeeded"}}}
+                     for name in bootstrap_aws_certificate.PAUSED_APPLICATIONS}
+        self.apps["root-aws"]["spec"]["syncPolicy"]["automated"]["enabled"] = True
+        self.webhooks = {f"{namespace}/{names[1]}" for namespace, names in bootstrap_aws_certificate.LEGACY_OPERATORS.items()}
+        self.replicas = {f"{namespace}/{name}": 1 for namespace, names in bootstrap_aws_certificate.LEGACY_OPERATORS.items()
+                         for name in (*names[0], names[1])} | {"cert-manager/cert-manager": 2}
+        self.pods = dict(self.replicas)
+        self.stuck, self.changes, self.count, self.killed_at = set(), [], 0, None
+        self.on_apply = lambda: None
+        self.failure = lambda *_: None
+
+    def state(self):
+        return copy.deepcopy(({name: app["spec"]["syncPolicy"]["automated"] for name, app in self.apps.items()}, self.replicas, self.pods))
+
+    @property
+    def registered(self):
+        return "ActiveGeneration" in self.certificate_tags
+
+    def step(self):
+        """Every command is a point at which the process can end."""
+        self.count += 1
+        if self.killed_at is not None and self.count >= self.killed_at:
+            raise Killed
+
+    def aws(self, *args, **kwargs):
+        self.step()
+        if bootstrap_aws_certificate.LOCK_KEY in args:
+            return {"Versions": [{"Key": bootstrap_aws_certificate.LOCK_KEY, "IsLatest": True}]} if self.lock else {}
+        return super().aws(*args, **kwargs)
+
+    def tofu(self, *args):
+        self.step()
+        if args == ("aws-cluster", "state", "pull"):
+            return operator.encode({"resources": [
+                {"mode": "managed", "type": kind, "name": name, "instances": [{"attributes": attributes} | index]} for kind, name, attributes, index in (
+                    ("terraform_data", "certificate_activation", {"input": self.activation}, {"index_key": 0}),
+                    ("kubernetes_manifest", "root", {"object": self.applied_root}, {}))]})
+        return super().tofu(*args)
+
+    def deployments(self, namespace):
+        return [{"metadata": {"name": key.split("/")[1], "generation": 2}, "spec": {"replicas": replicas},
+                 "status": {"observedGeneration": 2, "replicas": self.pods[key], "availableReplicas": self.pods[key],
+                            "conditions": [{"type": "Available", "status": "True" if self.pods[key] >= replicas else "False",
+                                            "message": "Deployment does not have minimum availability."}]}}
+                for key, replicas in self.replicas.items() if key.startswith(namespace + "/")]
+
+    def list_pods(self, namespace):
+        webhook, account = bootstrap_aws_certificate.LEGACY_OPERATORS[namespace][1:]
+        finished = {"metadata": {"name": "startupapicheck"}, "spec": {"serviceAccountName": "check"}, "status": {"phase": "Succeeded"}}
+        return [finished] + [{"metadata": {"name": f"{key.split('/')[1]}-{index}"}, "status": {"phase": "Running"},
+                              "spec": {"serviceAccountName": account if key.endswith("/" + webhook) else key.split("/")[1]}}
+                             for key, count in self.pods.items() if key.startswith(namespace + "/") for index in range(count)]
+
+    def bootstrap(self, *args):
+        # The helper requires stopped writers only while something is left to register.
+        if "apply" in args and not self.registered:
+            for policy in self.state()[0].values():
+                assert policy["enabled"] is False
+            assert {key for key, count in self.pods.items() if count} == {key for key, count in self.replicas.items() if count} == self.webhooks
+            self.changes.append("register")
+            self.on_apply()
+            bootstrap = "empty" if "--first-use" in args else "ready"
+            generation = self.e.certificate["generation"]
+            self.certificate_tags.update(ServingBootstrap=bootstrap, ActiveGeneration=generation, ClusterUID=CLUSTER_UID, ServingSecretUID=SERVING_UID,
+                                         BootstrapIntent=f"registered:{generation}:{CLUSTER_UID}:{SERVING_UID}:{bootstrap}")
+        return operator.encode({
+            "plan_sha256": "a" * 64, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST, "arn": CERT_ARN,
+            "generation": self.e.certificate["generation"], "publisher_role_id": ROLE_ID, "publisher_role_arn": ROLE_ARN,
+            "cluster_uid": CLUSTER_UID, "version": self.e.certificate.get("current_version"), "fingerprint": self.e.certificate.get("leaf_sha256"),
+            "actions": [] if self.registered else ["Register verified generation and target"],
+            "intent": self.certificate_tags.get("BootstrapIntent"), "intent_pending": self.certificate_tags.get("BootstrapIntent")})
+
+    def run(self, *args, **kwargs):
+        self.step()
+        self.failure(*args)
+        if str(operator.TOOLS / "bootstrap_aws_certificate.py") in args:
+            return self.bootstrap(*args)
+        if args[0] == "kubectl" and "--raw" in args:
+            path = args[-1]
+            if path.endswith("/applications"):
+                items = list(self.apps.values())
+            else:
+                namespace = path.split("/")[-2]
+                items = self.deployments(namespace) if path.startswith("/apis/apps/") else self.list_pods(namespace)
+            return operator.encode({"items": items})
+        if args[0] == "kubectl" and args[3] == "scale":
+            key, replicas = f"{args[args.index('--namespace') + 1]}/{args[5]}", int(args[-1].removeprefix("--replicas="))
+            self.changes.append((key, replicas))
+            self.replicas[key] = replicas
+            if key not in self.stuck:
+                self.pods[key] = replicas
+            return b""
+        if args[0] == "kubectl" and args[3] == "patch":
+            patched = json.loads(args[-1])
+            self.changes.append((args[5], patched["spec"]["syncPolicy"]["automated"]["enabled"]))
+            policy = self.apps[args[5]]["spec"]["syncPolicy"]["automated"]
+            policy.update(patched["spec"]["syncPolicy"]["automated"])
+            self.apps[args[5]]["spec"]["syncPolicy"]["automated"] = {key: value for key, value in policy.items() if value is not None}
+            return b""
+        if "secret" in args and not self.registered:
+            return b""
+        return super().run(*args, **kwargs)
+
+
+class RegistrationPauseTests(unittest.TestCase):
+    setUp = SetupTests.setUp
+    seed_initialized_credentials = SetupTests.seed_initialized_credentials
+    STAGE = "certificate-registration"
+
+    def configure(self):
+        """A new cluster before the registration, with the state of the operator directory kept."""
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.environment = operator.Environment(self.descriptor)
+        self.environment.work.mkdir(mode=0o700, exist_ok=True)
+        self.c = PausedCluster(self.environment)
+        self.c.certificate_version = self.data["certificate"].get("current_version")
+        self.now = 0
+        self.operator()
+        self.seed_initialized_credentials()
+        self.before = self.c.state()
+        self.record = Path(tempfile.mkdtemp(dir=self.root))
+        self.pause = self.environment.work / f"registration-pause-{CLUSTER_UID}.json"
+
+    def operator(self, intent=None):
+        """Another call of the command."""
+        def sleep(seconds):
+            self.now += seconds
+        clock = Mock(monotonic=lambda: self.now, sleep=sleep)
+        self.setup = operator.Setup(self.environment, self.c, intent, clock)
+        self.setup.checked_tool = lambda name: operator.TOOLS / name
+
+    def retained(self):
+        """The rebuild with a certificate whose earlier registration was ended."""
+        certificate = self.data["certificate"]
+        certificate.pop("first_use_job")
+        certificate.update(source="retained", current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT, retained_authorization=evidence_file(
+            self.root, "retained.json", {"authorization": "register-retained-unregistered-certificate", "ended_registration": {}}))
+        self.configure()
+
+    def plan(self):
+        self.record = Path(tempfile.mkdtemp(dir=self.root))
+        self.setup.plan(self.STAGE, self.record)
+
+    def apply(self):
+        self.setup.apply(self.STAGE, self.record, operator.sha((self.record / "approval.json").read_bytes()))
+
+    def assert_resumed(self):
+        self.assertEqual(self.c.state(), self.before)
+        self.assertFalse(self.pause.exists())
+        # The admission webhooks are never scaled.
+        self.assertFalse([change for change in self.c.changes if change[0] in self.c.webhooks])
+
+    def test_registration_pauses_and_resumes_the_controllers(self):
+        apps = bootstrap_aws_certificate.PAUSED_APPLICATIONS
+        controllers = {"cert-manager/cert-manager": 2, "cert-manager/cert-manager-cainjector": 1,
+                       "external-secrets/external-secrets-operator": 1, "external-secrets/external-secrets-operator-cert-controller": 1}
+        for name, prepare in (("first setup", self.configure), ("rebuild", self.retained)):
+            with self.subTest(name):
+                prepare()
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.plan()
+                self.assertFalse(self.c.changes)
+                review = operator.read_object((self.record / "review.txt").read_bytes())["controller_pause"]
+                self.assertEqual((review["automated"], review["replicas"]), (self.before[0], controllers))
+                self.assertIn("also after a failure", review["action"])
+                self.assertIn("holds automated sync of root-aws, infrastructure", output.getvalue())
+
+                def recorded():
+                    self.assertEqual(operator.read_object(self.pause.read_bytes()), {"automated": self.before[0], "replicas": controllers})
+                self.c.on_apply = recorded
+                self.runtime.side_effect = lambda _setup, _stage, _path=None, phase="prepare": (
+                    phase == "prepare" or self.assert_resumed(), {"mocked": "evidence"})[1]
+                self.apply()
+                self.runtime.side_effect = None
+                self.assertEqual(self.c.changes, [
+                    *((name, False) for name in apps), *((name, 0) for name in controllers), "register",
+                    *controllers.items(), *((name, None) for name in reversed(apps[1:])), ("root-aws", True)])
+                self.assert_resumed()
+                self.assertTrue((self.record / "apply-completed").exists())
+
+    def test_confirmed_registration_needs_no_pause(self):
+        self.plan()
+        self.apply()
+        self.c.changes.clear()
+        self.plan()
+        self.apply()
+        self.assertFalse(self.c.changes)
+
+    def test_failed_registration_resumes_and_keeps_its_cause(self):
+        for failure in (operator.CommandFailed("bootstrap failed (exit 1).", 1, b""), KeyboardInterrupt()):
+            with self.subTest(type(failure).__name__):
+                self.configure()
+                self.plan()
+                self.c.on_apply = Mock(side_effect=failure)
+                with self.assertRaises(type(failure)) as raised:
+                    self.apply()
+                self.assertIs(raised.exception, failure)
+                self.assert_resumed()
+                self.assertFalse((self.record / "apply-completed").exists())
+                # The same approval registers nothing. A new plan does.
+                with self.assertRaisesRegex(operator.Stop, r"not confirmed. The controllers are not paused.*plan the stage again\.$"):
+                    self.apply()
+                self.c.on_apply = lambda: None
+                self.plan()
+                self.apply()
+                self.assert_resumed()
+
+    def test_pending_intent_is_named_after_an_interrupted_registration(self):
+        intent = "empty:" + "b" * 64
+        self.plan()
+
+        def interrupted():
+            self.c.certificate_tags["BootstrapIntent"] = intent
+            raise operator.CommandFailed("bootstrap failed (exit 1).", 1, b"")
+        self.c.on_apply = interrupted
+        with self.assertRaises(operator.CommandFailed):
+            self.apply()
+        with self.assertRaisesRegex(operator.Stop, f"--resume-intent {intent}"):
+            self.apply()
+        self.c.on_apply = lambda: None
+        self.operator(intent)
+        self.plan()
+        self.apply()
+        self.assert_resumed()
+
+    def test_every_interruption_ends_the_pause_with_the_next_call(self):
+        self.plan()
+        self.c.count = 0
+        self.apply()
+        total, outcomes = self.c.count, set()
+        self.assertGreater(total, 40)
+        for repeat in ("apply", "plan"):
+            for point in range(1, total + 1):
+                with self.subTest(repeat=repeat, point=point):
+                    self.configure()
+                    self.plan()
+                    self.c.count, self.c.killed_at = 0, point
+                    with self.assertRaises(Killed):
+                        self.apply()
+                    self.c.killed_at = None
+                    paused = self.pause.exists()
+                    self.assertTrue(paused or self.c.state() == self.before)
+                    self.operator()
+                    if repeat == "apply":
+                        try:
+                            self.apply()
+                            outcomes.add("completed")
+                        except operator.Stop as error:
+                            self.assertIn("The interrupted registration was not confirmed", str(error))
+                            outcomes.add("ended")
+                    else:
+                        self.plan()
+                        outcomes.add(f"planned, paused: {paused}")
+                    self.assert_resumed()
+                    if not (self.record / "apply-completed").exists():
+                        self.plan()
+                        self.apply()
+                    self.assert_resumed()
+                    self.assertTrue(self.c.registered)
+                    self.assertEqual(self.c.changes.count("register"), 1)
+        self.assertEqual(outcomes, {"completed", "ended", "planned, paused: True", "planned, paused: False"})
+
+    def test_interrupted_resume_is_continued(self):
+        """Also a second call can end before the pause has ended."""
+        for point in range(1, 30):
+            with self.subTest(point=point):
+                self.configure()
+                self.plan()
+                self.c.on_apply = Mock(side_effect=Killed)
+                with self.killed_cleanup(), self.assertRaises(Killed):
+                    self.apply()
+                self.operator()
+                self.c.count, self.c.killed_at = 0, point
+                with contextlib.suppress(Killed):
+                    self.setup.prerequisites(self.STAGE)
+                self.c.killed_at = None
+                self.setup.prerequisites(self.STAGE)
+                self.assert_resumed()
+
+    def test_other_cluster_stages_refuse_an_open_pause(self):
+        self.pause.write_bytes(b"{}")
+        for stage in operator.CLUSTER_STAGES:
+            if stage != self.STAGE:
+                with self.subTest(stage), self.assertRaisesRegex(operator.Stop, "Plan certificate-registration, which starts them again"):
+                    self.setup.prerequisites(stage)
+        for stage in ("infrastructure", "refresh", "credentials", "external-credentials", "github"):
+            with self.subTest(stage), patch.object(self.setup.e, "external_sources", [("inference",)]), \
+                    self.assertRaisesRegex(operator.Stop, "Plan certificate-registration, which starts them again"):
+                self.setup.prerequisites(stage)
+        # An approval that was already used takes another way.
+        with patch.object(self.setup, "approval", return_value=({"record_id": "a" * 32}, Mock(exists=lambda: True))), \
+                patch.object(self.setup, "resume") as resume, self.assertRaisesRegex(operator.Stop, "Plan certificate-registration"):
+            self.setup.apply("certificate-issuance", self.record, "b" * 64)
+        resume.assert_not_called()
+        self.assertFalse(self.c.changes)
+        # The pause of a cluster that was removed says nothing about its successor.
+        self.pause.rename(self.pause.with_name(f"registration-pause-{SERVING_UID}.json"))
+        self.setup.prerequisites("argocd")
+
+    def test_controller_that_does_not_stop_ends_the_registration_with_its_cause(self):
+        self.plan()
+        self.c.stuck.add("cert-manager/cert-manager")
+        with self.assertRaisesRegex(operator.Stop, "did not stop within 5 minutes.*controller cert-manager still has 2 replicas.*"
+                                                   "pod cert-manager-0 still exists"):
+            self.apply()
+        self.assertGreaterEqual(self.now, operator.PAUSE_LIMIT)
+        self.assertNotIn("register", self.c.changes)
+        self.assert_resumed()
+
+    def test_pause_waits_for_applications_and_webhooks(self):
+        def compare(app):
+            app["status"].update(sync={"status": "Unknown"}, conditions=[{"type": "ComparisonError", "message": "failed calling webhook"}])
+
+        def rollout(pods):
+            pods["external-secrets/external-secrets-operator-webhook"] = 0
+        for name, change, reason in (
+                ("not synced", lambda: compare(self.c.apps["infrastructure"]), "infrastructure is Unknown, not Synced. ComparisonError: failed calling webhook"),
+                ("still syncing", lambda: self.c.apps["cert-manager"].update(operation={"sync": {}}), "running syncs did not end.*cert-manager still synchronizes"),
+                ("webhook", lambda: rollout(self.c.pods), "webhook external-secrets-operator-webhook must run.*minimum availability")):
+            with self.subTest(name):
+                self.configure()
+                self.plan()
+                healthy = copy.deepcopy((self.c.apps, self.c.pods))
+                change()
+                scale = self.setup.resume_controllers
+
+                def recover(*args, scale=scale, healthy=healthy, **options):
+                    if not self.pause.exists():
+                        return
+                    for app, former in zip(self.c.apps.values(), healthy[0].values()):
+                        app.update(status=former["status"])
+                        app.pop("operation", None)
+                    self.c.pods.update(healthy[1])
+                    scale(*args, **options)
+                with patch.object(self.setup, "resume_controllers", side_effect=recover), self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                self.assertNotIn("register", self.c.changes)
+                self.assert_resumed()
+
+    def test_pause_that_cannot_end_stays_recorded(self):
+        self.plan()
+
+        def fail():
+            self.c.stuck.add("external-secrets/external-secrets-operator")
+            raise operator.Stop("The registration failed.")
+        self.c.on_apply = fail
+        with self.assertRaisesRegex(operator.Stop, r"(?s)^The registration failed\..*did not run again within 5 minutes.*external-secrets-operator has 0 "
+                                                   "available replicas.*minimum availability.*still open.*registration-pause-"):
+            self.apply()
+        self.assertTrue(self.pause.exists())
+        self.assertEqual(self.c.state()[0], self.before[0])
+        self.c.stuck.clear()
+        self.c.pods["external-secrets/external-secrets-operator"] = 1
+        self.setup.prerequisites(self.STAGE)
+        self.assert_resumed()
+
+    def test_lost_connection_does_not_leave_the_controllers_stopped(self):
+        self.plan()
+        lost = []
+
+        def connection(*args):
+            if "register" in self.c.changes and args[0] == "kubectl" and len(lost) < 5:
+                lost.append(args)
+                raise operator.Settling("kubectl failed (exit 1).")
+        self.c.failure = connection
+        self.apply()
+        self.assertEqual(len(lost), 5)
+        self.assert_resumed()
+
+    def killed_cleanup(self):
+        """The command ends where it would end the pause. Without a pause it only looks for one."""
+        def resume(*_, **options):
+            if self.pause.exists():
+                raise Killed
+        return patch.object(self.setup, "resume_controllers", side_effect=resume)
+
+    def interrupt(self, registered):
+        """Kill the command during the pause, before or after the registration is confirmed."""
+        self.plan()
+        if not registered:
+            self.c.on_apply = Mock(side_effect=Killed)
+        with self.killed_cleanup(), self.assertRaises(Killed):
+            self.apply()
+        self.assertEqual(self.c.registered, registered)
+        self.c.changes.clear()
+
+    def test_pause_requires_held_sync_and_no_desired_replicas(self):
+        for name, change, reason in (
+                ("sync", lambda: self.c.apps["cert-manager"]["spec"]["syncPolicy"]["automated"].pop("enabled"), "sync of cert-manager is not held"),
+                ("replicas", lambda: self.c.replicas.update({"cert-manager/cert-manager": 2}), "controller cert-manager is set to 2 replicas")):
+            with self.subTest(name):
+                self.configure()
+                self.plan()
+
+                def failure(*args, change=change):
+                    if args[-1].endswith("/applications") and len(self.c.changes) == 8:
+                        self.c.failure = lambda *_: None
+                        change()
+                self.c.failure = failure
+                with self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                self.assertNotIn("register", self.c.changes)
+
+    def test_repeated_approval_starts_nothing_in_a_later_or_changed_site(self):
+        def reached(**values):
+            self.c.activation = {"generation": "generation-example", "candidate": {}, "ready": False} | values
+        for name, change, reason in (
+                ("issuance", reached, "already in the stage certificate-issuance"),
+                ("cluster", lambda: reached(ready=True), "already in the stage cluster"),
+                ("state", lambda: self.c.state_versions.update({"aws-cluster": "cluster-two"}), "changed since the approval"),
+                ("root", lambda: self.c.root["spec"]["source"].update(targetRevision="4" * 40), "changed since the approval"),
+                ("site values", lambda: self.c.root["spec"]["source"]["kustomize"].update(patches=[{"patch": "other"}]), "applied specification differs")):
+            with self.subTest(name):
+                self.configure()
+                self.interrupt(registered=True)
+                self.operator()
+                change()
+                with patch.object(self.setup, "restart_given_up_syncs") as restart, self.assertRaisesRegex(operator.Stop, reason):
+                    self.apply()
+                restart.assert_not_called()
+                self.assertFalse(self.c.changes)
+                self.assertTrue(self.pause.exists())
+                self.pause.unlink()
+
+    def test_write_that_arrives_after_its_interruption_is_undone(self):
+        self.plan()
+        automated = self.c.apps["root-aws"]["spec"]["syncPolicy"]["automated"]
+
+        def late(*args):
+            if "patch" in args:
+                self.c.failure = arrive
+                raise KeyboardInterrupt
+
+        def arrive(*args):
+            # The write lands behind the last look at the Applications before its request ends.
+            if args[-1].endswith("/deployments") and self.now == operator.REQUEST_TIMEOUT:
+                self.c.failure = lambda *_: None
+                automated["enabled"] = False
+        self.c.failure = late
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.c.changes, [("root-aws", True)])
+        self.assertGreater(self.now, operator.REQUEST_TIMEOUT)
+        self.assert_resumed()
+
+    def test_change_right_before_the_pause_is_refused(self):
+        self.plan()
+        check, seen = self.setup.pausable_controllers, []
+
+        def changed(path):
+            seen.append(path)
+            if len(seen) == 2:
+                self.c.replicas["cert-manager/cert-manager"] = self.c.pods["cert-manager/cert-manager"] = 1
+            return check(path)
+        with patch.object(self.setup, "pausable_controllers", side_effect=changed), self.assertRaisesRegex(operator.Stop, "after the last check"):
+            self.apply()
+        self.assertFalse(self.c.changes)
+        self.assertFalse(self.pause.exists())
+
+    def test_replicas_that_something_else_changes_are_not_overwritten_repeatedly(self):
+        key = "cert-manager/cert-manager"
+        for value, attempts in ((1, 1), (0, 2)):
+            with self.subTest(value=value):
+                self.configure()
+                self.interrupt(registered=False)
+
+                def reconcile(*args, value=value):
+                    if args[-1].endswith("/applications") and (key, 2) in self.c.changes:
+                        self.c.replicas[key] = self.c.pods[key] = value
+                self.c.failure = reconcile
+                with self.assertRaisesRegex(operator.Stop, f"Something else changed {key}.*restore stopped"):
+                    self.setup.prerequisites(self.STAGE)
+                self.assertEqual(self.c.changes.count((key, 2)), attempts)
+                self.assertTrue(self.pause.exists())
+                self.pause.unlink()
+
+    def test_confirmed_registration_with_a_remaining_lock_is_not_complete(self):
+        self.interrupt(registered=True)
+        self.c.lock = True
+        self.operator()
+        with self.assertRaisesRegex(operator.Stop, "confirmed and the controllers run again, but the registration lock remains.*Registration Lock"):
+            self.apply()
+        self.assert_resumed()
+        self.assertFalse((self.record / "apply-completed").exists())
+        self.c.lock = False
+        self.apply()
+        self.assertTrue((self.record / "apply-completed").exists())
+
+    def test_launcher_waits_for_the_cleanup_of_an_interrupted_stage(self):
+        process = Mock()
+        process.wait.side_effect = [KeyboardInterrupt, KeyboardInterrupt, 1]
+        with patch.object(operator.subprocess, "Popen", return_value=process), self.assertRaises(KeyboardInterrupt):
+            operator.invoke_stage(self.environment, "apply", self.STAGE)
+        self.assertEqual(process.wait.call_count, 3)
+        process.kill.assert_not_called()
+
+    def test_a_failed_kubectl_command_is_explained_without_its_text(self):
+        private = "arn:aws:sts::111122223333:assumed-role/hunter2/session https://hunter2.eks.amazonaws.com"
+        for text, reason in (
+                (f'Error from server (Forbidden): pods is forbidden: User "{private}" cannot list', "The API server answered Forbidden."),
+                (f"Error from server (NotFound): {private}", "The API server answered NotFound."),
+                (f"Error from server: {private}", "The API server answered with an error."),
+                (f"error: You must be logged in to the server ({private})", "The API server answered Unauthorized."),
+                (f'Unable to connect to the server: Get "{private}": net/http: TLS handshake timeout', "The API server did not answer in time."),
+                (f"Unable to connect to the server: dial tcp: lookup {private}: no such host", "The API server cannot be reached."),
+                (f"The connection to the server {private} was refused", "The API server cannot be reached."),
+                (f"The Keychain holds no {private}", "The Keychain holds no operator key."), (private, "")):
+            failed = Mock(returncode=1, stdout=b"", stderr=f"{private}\n{text}\n{private}\n".encode())
+            with self.subTest(text=text), patch.object(operator.subprocess, "run", return_value=failed), \
+                    self.assertRaises(operator.Settling) as raised:
+                operator.Commands(self.environment).run("kubectl", "patch", "pods")
+            self.assertEqual(str(raised.exception).partition("(exit 1).")[2].strip(), reason)
+
+    def test_repeated_approval_restarts_only_the_applied_spec(self):
+        """The complete spec is compared, also when only the destination of an Application differs."""
+        self.interrupt(registered=True)
+        self.operator()
+        # The fixture keeps the complete root apart from the list.
+        self.c.apps["root-aws"]["metadata"].update(self.c.root["metadata"])
+        self.c.apps["root-aws"]["spec"]["source"] = self.c.root["spec"]["source"]
+        self.c.applied_root["spec"]["syncPolicy"] = copy.deepcopy(self.c.apps["root-aws"]["spec"]["syncPolicy"])
+        self.c.apps["infrastructure"]["status"]["operationState"] = {"phase": "Failed"}
+        self.c.apps["infrastructure"]["spec"]["destination"] = {"namespace": "elsewhere"}
+        with patch.object(self.setup, "rendered_specs", return_value={"infrastructure": {}}) as rendered, \
+                self.assertRaisesRegex(operator.Stop, r"live spec differs.*infrastructure \(.*destination.*No sync was started"):
+            self.apply()
+        rendered.assert_called_once()
+        self.assert_resumed()
+        self.assertFalse((self.record / "apply-completed").exists())
+
+    def test_controllers_that_are_already_paused_are_refused(self):
+        for name, change, reason in (
+                ("hold", lambda: self.c.apps["root-aws"]["spec"]["syncPolicy"]["automated"].update(enabled=False), "Automated sync is off for root-aws"),
+                ("removed", lambda: self.c.apps["infrastructure"]["spec"].update(syncPolicy={"automated": None}), "off for infrastructure"),
+                ("stopped", lambda: self.c.replicas.update({"cert-manager/cert-manager": 0}), "already stopped: cert-manager/cert-manager"),
+                ("unknown", lambda: (self.c.replicas.update({"cert-manager/other": 1}), self.c.pods.update({"cert-manager/other": 1})), "Expected exactly")):
+            for planned in (False, True):
+                with self.subTest(name, planned=planned):
+                    self.configure()
+                    if planned:
+                        self.plan()
+                    change()
+                    with self.assertRaisesRegex(operator.Stop, reason):
+                        self.apply() if planned else self.plan()
+                    self.assertFalse(self.c.changes)
+                    self.assertFalse((self.record / "apply-started").exists())
+
+    def test_changes_of_others_during_an_open_pause_are_not_undone(self):
+        self.interrupt(registered=False)
+        # A restore holds infrastructure without its automated sync.
+        self.c.apps["infrastructure"]["spec"]["syncPolicy"]["automated"] = None
+        with self.assertRaisesRegex(operator.Stop, "(?s)Something else changed infrastructure.*still open"):
+            self.setup.prerequisites(self.STAGE)
+        self.assertFalse(self.c.changes)
+        self.assertTrue(self.pause.exists())
+
+
+class CommandTests(unittest.TestCase):
+    """Real local processes. No test here starts the AWS CLI or kubectl."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ))
+        for key in [key for key in os.environ if key.startswith("AWS_")]:
+            del os.environ[key]
+
+    def test_a_failed_tool_shows_only_its_own_refusal(self):
+        commands = operator.Commands(None)
+        tool = self.root / "tool.py"
+        traceback = "import warnings\nwarnings.warn('hunter2')\nprint('Refused: hunter2', file=sys.stderr)\nraise ValueError('hunter2')"
+        held = (f"sys.path.insert(0, {str(operator.TOOLS)!r})\nimport set_aws_revision as tool\ntry:\n"
+                "    tool.require_not_held({'spec': {'syncPolicy': {'automated': {'enabled': False}}}})\n"
+                "except RuntimeError as error:\n    sys.exit(f'Failed: {error}')")
+        for source, shown in (
+                ("sys.exit('Refused: The certificate differs.')", " The certificate differs."),
+                ("print('hunter2', file=sys.stderr)\nsys.exit('Refused: The certificate differs.')", " The certificate differs."),
+                ("sys.exit('AWS infrastructure plan rejected: Unexpected change.')", " AWS infrastructure plan rejected: Unexpected change."),
+                ("sys.exit('Failed: No sync of a revision started within 300 seconds.')", " Failed: No sync of a revision started within 300 seconds."),
+                ("sys.exit('Failed: kubectl patch failed: hunter2')", " Failed: kubectl patch failed"),
+                (held, " Failed: Automated sync of root-aws is held off by a restore until it opens; no revision is deployed and no sync is started."),
+                ("sys.exit('hunter2')", ""), (traceback, "")):
+            tool.write_text("import sys\n" + source)
+            with self.subTest(source=source), self.assertRaises(operator.CommandFailed) as raised:
+                commands.run(sys.executable, "-B", str(tool), "argument")
+            self.assertEqual(str(raised.exception), f"tool.py failed (exit 1).{shown}")
+        # The marker of another program does not count.
+        with self.assertRaises(operator.CommandFailed) as raised:
+            commands.run("sh", "-c", "echo 'Refused: hunter2' >&2; exit 1")
+        self.assertEqual(str(raised.exception), "sh -c failed (exit 1).")
+
+    def test_the_certificate_verifier_names_its_refusal_to_the_setup(self):
+        commands = operator.Commands(None)
+        with self.assertRaisesRegex(operator.CommandFailed, r"^verify_aws_certificate.py failed \(exit 1\)\. Could not verify the certificate\."):
+            commands.run(sys.executable, "-B", str(operator.TOOLS / "verify_aws_certificate.py"), "--environment", "dev", "--arn", "invalid",
+                         "--version", "invalid", "--hostname", "invalid", "--trust-roots", str(self.root / "missing.pem"))
+
+    def test_a_kubectl_read_without_an_answer_is_repeated(self):
+        commands, answer = operator.Commands(None), Mock(returncode=0, stdout=b"{}", stderr=b"")
+        hang = Mock(returncode=1, stdout=b"", stderr=b"Unable to connect to the server: context deadline exceeded "
+                    b"(Client.Timeout exceeded while awaiting headers)\n")
+        read = ("kubectl", "--kubeconfig", "path", "get", "pods")
+        with patch.object(operator.subprocess, "run", side_effect=[hang, answer]) as run:
+            self.assertEqual(commands.run(*read), b"{}")
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["--request-timeout=30s"] * 2)
+        with patch.object(operator.subprocess, "run", return_value=hang) as run, \
+                self.assertRaisesRegex(operator.Settling, "^kubectl get did not answer in 3 attempts.$"):
+            commands.run(*read)
+        self.assertEqual(run.call_count, 3)
+        refusal, conflict = (Mock(returncode=1, stdout=b"", stderr=f"Error from server ({reason}): no\n".encode()) for reason in ("Forbidden", "Conflict"))
+        patched = ("kubectl", "patch", "application", "name")
+        for command, result, kind in ((patched, hang, operator.Settling), (patched, refusal, operator.Settling),
+                                      (patched, conflict, operator.Conflict), (read, refusal, operator.Settling)):
+            with self.subTest(command=command), patch.object(operator.subprocess, "run", return_value=result) as run, \
+                    self.assertRaises(operator.Settling) as raised:
+                commands.run(*command)
+            self.assertEqual((run.call_count, type(raised.exception)), (1, kind))
+
+    def test_a_traceback_of_a_tool_is_not_reported(self):
+        for text, shown in (("Stopped: Reason.\n", "Stopped: Reason."), ("", ""),
+                            ("Waiting.\nTraceback (most recent call last):\n  File\nValueError: hunter2\nhunter2", "Waiting."),
+                            ("  + Exception Group Traceback (most recent call last):\n  | hunter2", "")):
+            with self.subTest(text=text):
+                self.assertEqual(operator.without_traceback(text), shown)
+
+
 class PlanSafetyTests(unittest.TestCase):
     def setUp(self):
         for target, attribute in ((ctypes, "CDLL"), (operator.subprocess, "run"), (operator.subprocess, "call"),
@@ -2105,6 +3452,88 @@ class PlanSafetyTests(unittest.TestCase):
         for key, value in (("errored", True), ("complete", False), ("deferred_changes", [{}])):
             with self.assertRaisesRegex(operator.Stop, "Incomplete or errored"):
                 operator.safe_plan(dict(plan(), **{key: value}), "infrastructure")
+
+
+
+class RecordTests(unittest.TestCase):
+    def test_an_interrupted_write_leaves_no_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "approval.json"
+            with patch.object(operator.os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                operator.exclusive_file(path, b"{}")
+            self.assertEqual(list(path.parent.iterdir()), [])
+            operator.exclusive_file(path, b"{}")
+            with self.assertRaises(FileExistsError):
+                operator.exclusive_file(path, b"other")
+            self.assertEqual([(item.name, item.read_bytes()) for item in path.parent.iterdir()], [("approval.json", b"{}")])
+
+    def test_an_interrupted_write_keeps_the_earlier_kubeconfig(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "kubeconfig.json").write_bytes(b"earlier")
+            environment = Mock(private_api=False, work=work, cluster="trove-dev", role="deployer", region=REGION)
+            setup = operator.Setup(environment, Mock())
+            setup.cluster_endpoint = lambda values: {"endpoint": "https://api.example.test", "certificateAuthority": {"data": "ca"}}
+            with patch.object(operator.os, "fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                setup.kubeconfig({}, check=False)
+            self.assertEqual([(item.name, item.read_bytes()) for item in work.iterdir()], [("kubeconfig.json", b"earlier")])
+            self.assertIn(b"https://api.example.test", setup.kubeconfig({}, check=False).read_bytes())
+
+    def test_names_the_changed_fields_of_the_configured_root(self):
+        earlier = root_document()
+        earlier["spec"]["syncPolicy"] = {"automated": {"prune": True}, "syncOptions": ["ServerSideApply=true"]}
+
+        def changes(change, live=None):
+            later, observed = copy.deepcopy(earlier), copy.deepcopy(earlier)
+            change(later["spec"])
+            (live or (lambda spec: None))(observed["spec"])
+            item = root_change(["update"], before=observed, after=later, before_manifest=earlier)
+            return operator.root_changes({"resource_changes": [item]})
+
+        self.assertEqual(changes(lambda spec: spec["source"]["kustomize"].update(patches=[{"patch": "site"}])), [])
+        self.assertEqual(changes(lambda spec: spec["syncPolicy"]["syncOptions"].append("Force=true")), ["spec.syncPolicy.syncOptions"])
+        self.assertEqual(changes(lambda spec: spec.update(ignoreDifferences=[{"kind": "Secret"}])), ["spec.ignoreDifferences"])
+        self.assertEqual(changes(lambda spec: spec["syncPolicy"].pop("automated")), ["spec.syncPolicy.automated.prune"])
+
+        # The plan restores what someone changed on the live root. A pause and the candidate are no such change.
+        def paused(spec):
+            spec["syncPolicy"].pop("automated")
+            spec["source"].update(targetRevision="c" * 40)
+            spec["source"]["kustomize"].update(commonAnnotations={"troveplatform.org/revision": "c" * 40}, patches=[{"patch": "earlier"}])
+
+        unchanged = lambda spec: None  # noqa: E731
+        self.assertEqual(changes(unchanged, paused), [])
+        # Only a pause may change the automated sync. The provider returns a removed policy with null members.
+        for automated in (None, {"prune": None, "selfHeal": None}, {"prune": True, "enabled": False}, {"prune": True, "enabled": True}):
+            self.assertEqual(changes(unchanged, lambda spec, value=automated: spec["syncPolicy"].update(automated=value)), [])
+        for automated in ({"prune": False}, {"prune": False, "enabled": False}, {}):
+            self.assertEqual(changes(unchanged, lambda spec, value=automated: spec["syncPolicy"].update(automated=value)),
+                             ["spec.syncPolicy.automated.prune"])
+        self.assertEqual(changes(unchanged, lambda spec: spec["syncPolicy"]["syncOptions"].extend(["Force=true", "Replace=true"])), ["spec.syncPolicy.syncOptions"])
+        self.assertEqual(changes(unchanged, lambda spec: spec["source"].update(path="other")), ["spec.source.path"])
+        self.assertEqual(changes(unchanged, lambda spec: spec.update(destination={"namespace": "other"})), ["spec.destination.namespace"])
+
+    @unittest.skipUnless(shutil.which("kubectl"), "kubectl renders the overlay")
+    def test_the_root_renders_the_specs_of_its_children(self):
+        def run(*args):
+            return subprocess.run(args, cwd=operator.REPO, capture_output=True, check=True).stdout
+
+        root = archive_snapshot("12345678-1234-4234-8234-123456789abc")["kubernetes_manifest.root"]["values"]["manifest"]
+        source = root["spec"]["source"]
+        digests = {name: "sha256:" + digit * 64 for name, digit in zip(operator.set_aws_revision.DIGESTS, "1234")}
+        source["kustomize"].update(operator.set_aws_revision.patch(
+            "b" * 40, digests, "sha256:" + "7" * 64)["spec"]["source"]["kustomize"])
+        source["targetRevision"] = "HEAD"
+        found = operator.Setup(Mock(), Mock(run=run)).rendered_specs(root)
+        self.assertLessEqual({"infrastructure", "apps", "traefik"}, found.keys())
+        self.assertEqual(found["apps"]["destination"], {"namespace": "trove", "server": "https://kubernetes.default.svc"})
+        self.assertEqual(found["apps"]["syncPolicy"]["automated"], {"prune": True, "selfHeal": True})
+        self.assertIn("syncOptions", found["apps"]["syncPolicy"])
+        apps = found["apps"]["source"]
+        self.assertEqual((apps["path"], apps["targetRevision"]), ("TroveInfrastructure/apps/closed", "b" * 40))
+        self.assertEqual(apps["kustomize"]["images"], [f"{operator.set_aws_revision.CANDIDATE[name][1]}@{digest}" for name, digest in digests.items()])
+        self.assertEqual(apps["kustomize"]["commonAnnotations"], {"troveplatform.org/fhir-validator-identity": "sha256:" + "7" * 64})
+        self.assertEqual(found["traefik"]["sources"][1]["targetRevision"], "b" * 40)
 
 
 if __name__ == "__main__":

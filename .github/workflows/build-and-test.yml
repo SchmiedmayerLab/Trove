@@ -99,9 +99,15 @@ jobs:
               - "scripts/**"
             server:
               - ".github/codecov.yml"
+              - "TroveInfrastructure/tools/archive_generation.py"
               - "TroveInfrastructure/tools/recovery_artifacts.py"
               - "TroveInfrastructure/tools/recovery_artifacts.sql"
               - "TroveInfrastructure/tools/recovery_inventory.py"
+              - "TroveInfrastructure/apps/base/server/configmap.yaml"
+              - "TroveInfrastructure/database-operator/grant-runtime.sh"
+              - "TroveInfrastructure/database-operator/grant-runtime.sql"
+              - "TroveInfrastructure/database-operator/job.yaml"
+              - "TroveInfrastructure/tools/tests/test_database_operator_transport.py"
               - "TroveInfrastructure/tools/tests/test_recovery_artifact_sql.py"
               - "TroveInfrastructure/validator/**"
               - "TroveServer/**"
@@ -522,6 +528,7 @@ jobs:
       environment: dev
       evidence-artifact-id: ${{ needs.publish-images.outputs.evidence-artifact-id }}
       revision: ${{ needs.changes.outputs.revision }}
+      skip-earlier: ${{ github.event_name == 'push' }}
 
   native-line-coverage:
     name: Native Line Coverage

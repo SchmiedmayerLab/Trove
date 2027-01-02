@@ -24,6 +24,12 @@ spec:
         # images that its release names.
         tigeraOperator:
           version: v1.44.1@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969
+          # Without this value a new cluster with Kubernetes 1.36 or later stores
+          # Calico resources as projectcalico.org/v3. The policy in
+          # infrastructure/aws/api-egress.yaml names the group.
+          env:
+            - name: CALICO_API_GROUP
+              value: crd.projectcalico.org/v1
         installation:
           kubernetesProvider: EKS
           cni:

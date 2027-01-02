@@ -29,6 +29,7 @@ REVISION = "a" * 40
 WORKFLOW_REVISION = "e" * 40
 IDENTITY = "sha256:" + "b" * 64
 VALIDATOR = "sha256:" + "f" * 64
+SOURCE = {"revision": REVISION, "clean": True, "treeSHA256": "c" * 64}
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -67,7 +68,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.archive(directory / "image.tar")
         artifact = {
             "schemaVersion": 1, "component": component, "architecture": architecture,
-            "source": {"revision": REVISION, "clean": True, "treeSHA256": "c" * 64},
+            "source": SOURCE,
             "run": "123", "attempt": "1", "image": IDENTITY,
             "archiveSHA256": RELEASE.digest(directory / "image.tar"),
             "evidence": {name: RELEASE.digest(scan / name) for name in RELEASE.EVIDENCE},
@@ -94,7 +95,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.candidates()
         result = RELEASE.verify_set(self.root, REVISION, "123", "1")
         self.assertEqual(result, {
-            "sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": "sha-" + REVISION + "-123-1",
+            "sourceRevision": REVISION, "source": SOURCE, "run": "123", "attempt": "1", "tag": "sha-" + REVISION + "-123-1",
             "validatorIdentity": VALIDATOR, "repositories": RELEASE.REPOSITORIES,
             "images": {component: {"amd64": IDENTITY, "arm64": IDENTITY} for component in RELEASE.COMPONENTS},
         })
@@ -216,7 +217,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.candidate("arm64", "timescaledb-oss")
         result = RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
         self.assertEqual(result, {
-            "sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
+            "sourceRevision": REVISION, "source": SOURCE, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
             "repositories": {"timescaledb-oss": "ghcr.io/schmiedmayerlab/trove-timescaledb-oss"},
             "images": {"timescaledb-oss": {"amd64": IDENTITY, "arm64": IDENTITY}},
         })
@@ -289,7 +290,7 @@ class ReleaseArtifactTests(unittest.TestCase):
 
     def test_registry_preserves_runtime_and_attestation_descriptors(self) -> None:
         plan = self.root / "plan.json"
-        verified = {"sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
+        verified = {"sourceRevision": REVISION, "source": SOURCE, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
                     "validatorIdentity": VALIDATOR, "images": {
                         component: {architecture: IDENTITY for architecture in RELEASE.ARCHITECTURES}
                         for component in RELEASE.COMPONENTS}}
@@ -311,13 +312,14 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.write(self.root / f"{component}.json", {"digest": IDENTITY, "manifests": combined})
         evidence = RELEASE.registry_result(plan, self.root)
         self.assertEqual(evidence, {
-            "schemaVersion": 1, "sourceRevision": REVISION, "run": "123", "attempt": "1",
+            "schemaVersion": 1, "sourceRevision": REVISION, "source": SOURCE, "run": "123", "attempt": "1",
             "tag": f"sha-{REVISION}-123-1", "validatorIdentity": VALIDATOR,
             "images": {component: {"repository": RELEASE.REPOSITORIES[component], "digest": IDENTITY,
                                    "platforms": {"amd64": IDENTITY, "arm64": IDENTITY}}
                        for component in RELEASE.COMPONENTS},
         })
-        for change in ({"tag": f"sha-{REVISION}-123-2"}, {"run": 123}, {"attempt": "x"}, {"validatorIdentity": None},
+        for change in ({"tag": f"sha-{REVISION}-123-2"}, {"run": 123}, {"attempt": "x"}, {"validatorIdentity": None}, {"source": None},
+                       {"source": {**SOURCE, "clean": False}}, {"source": {**SOURCE, "revision": WORKFLOW_REVISION}},
                        {"images": {key: value for key, value in verified["images"].items() if key != "authoring"}}):
             self.write(plan, {**verified, **change})
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -332,7 +334,7 @@ class ReleaseArtifactTests(unittest.TestCase):
         for name in ("timescaledb-oss-amd64.json", "timescaledb-oss-arm64.json", "timescaledb-oss.json"):
             (extension / name).write_bytes((self.root / name.replace("timescaledb-oss", "web")).read_bytes())
         self.assertEqual(RELEASE.registry_result(extension / "plan.json", extension, ("timescaledb-oss",)), {
-            "schemaVersion": 1, "sourceRevision": REVISION, "run": "123", "attempt": "1",
+            "schemaVersion": 1, "sourceRevision": REVISION, "source": SOURCE, "run": "123", "attempt": "1",
             "tag": f"sha-{REVISION}-123-1",
             "images": {"timescaledb-oss": {"repository": "ghcr.io/schmiedmayerlab/trove-timescaledb-oss",
                                            "digest": IDENTITY, "platforms": {"amd64": IDENTITY, "arm64": IDENTITY}}},

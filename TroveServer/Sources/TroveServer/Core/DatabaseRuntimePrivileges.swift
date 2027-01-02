@@ -209,6 +209,7 @@ enum DatabaseRuntimePrivileges {
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')
                 AND (\(accountAttributePrivilegeQuery))
+                AND (\(databaseGenerationPrivilegeQuery))
                 AND (\(exportPrivilegeQuery))
                 AND (\(taskObservationPrivilegeQuery))
                 AND (finalization OR (\(taskObservationChildGuardsQuery)))
@@ -403,8 +404,9 @@ extension DatabaseRuntimePrivileges {
             )
             AND (
                 SELECT count(*) FROM inference_columns
-                WHERE relname = 'integration_credential_versions' AND attname IN ('retirement_audit_id', 'key_id', 'credential_mac')
-            ) = 3
+                WHERE relname = 'integration_credential_versions'
+                    AND attname IN ('retirement_audit_id', 'key_id', 'credential_mac', 'carried_from_credential_id')
+            ) = 4
             AND (
                 SELECT count(*) FROM inference_columns WHERE attname = 'upstream_allowance_id'
                     AND relname IN ('inference_route_registrations', 'inference_connection_check_attempts')

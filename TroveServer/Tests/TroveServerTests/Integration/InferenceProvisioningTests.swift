@@ -124,7 +124,8 @@ struct InferenceProvisioningTests {
             routes: configuration.routes.map(InferenceProvisioning.RouteRegistration.init),
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: routes),
             readCredential: source ? read : nil,
-            access: .deploymentProvisioning(configuration: nil, environment: Self.provisioningEnvironment)
+            access: .deploymentProvisioning(configuration: nil, environment: Self.provisioningEnvironment),
+            longestWrite: .zero
         )
     }
 

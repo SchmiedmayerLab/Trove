@@ -27,6 +27,7 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
         throw ServerError.conflict("Invalid task observation finalization configuration")
     }
     let finalizationEnabled = taskObservationFinalization == "true"
+    let generation = try DatabaseGeneration.configured()
     if app.environment.isTaskObservationDrain && !finalizationEnabled {
         throw ServerError.conflict("Task observation finalization is disabled")
     }
@@ -39,10 +40,9 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
         try DatabaseConfiguration.postgres.configure(for: app)
         if !app.environment.usesSchemaOwnerLogin {
             try await DatabaseRuntimePrivileges.validate(
-                on: app.db,
-                mode: app.environment.isArtifactCleanup ? .cleanup : .serving,
-                taskObservationFinalization: finalizationEnabled
+                on: app.db, mode: app.environment.isArtifactCleanup ? .cleanup : .serving, taskObservationFinalization: finalizationEnabled
             )
+            try await generation?.requireStored(on: app.db)
         }
         try await DatabaseConfiguration.postgres.validatePrerequisites(for: app, runtime: !app.environment.usesSchemaOwnerLogin)
     }
@@ -151,12 +151,12 @@ public func configure(_ app: Application) async throws {
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
-    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: ReverseRetractionCommand.name)
     app.asyncCommands.use(ProvisionInferenceCommand(auditConfiguration: auditConfiguration), as: ProvisionInferenceCommand.name)
+    app.asyncCommands.use(RestoreCommand(auditConfiguration: auditConfiguration), as: RestoreCommand.name)
     if Environment.appEnvironment == .development {
         app.asyncCommands.use(SeedTeamMembershipCommand(auditConfiguration: auditConfiguration), as: SeedTeamMembershipCommand.name)
     }
-    let logger = app.logger
     let usesEphemeralServices = usesEphemeralUITestServices(app)
     let sourceKeyring = try configuredSourceIdentityKeyring(app, ephemeral: usesEphemeralServices)
     let keycloakConfig: KeycloakConfiguration? = app.environment.isServing ? .init() : nil
@@ -166,7 +166,7 @@ public func configure(_ app: Application) async throws {
     // A malformed list of initial teams prevents startup before services connect.
     let initialTeams = try InitialTeams.configured(for: app.environment, invitations: .configured())
     let keycloak = try keycloakConfig.map { try KeycloakClient(application: app, config: $0) }
-    logger.info("Starting server configuration (\(Environment.appEnvironment))...")
+    app.logger.info("Starting server configuration (\(Environment.appEnvironment))...")
 
     try await configureDatabases(for: app, ephemeral: usesEphemeralServices)
     // Accessing the database installs Fluent's default command first.
@@ -201,7 +201,7 @@ public func configure(_ app: Application) async throws {
     )
     app.lifecycle.use(AuthoringRetentionLifecycle())
     await configureStudyExportWorker(for: app, keycloak: keycloakConfig, auditConfiguration: auditConfiguration)
-    logger.info("Server configuration complete.")
+    app.logger.info("Server configuration complete.")
 }
 
 /// Retention of account attribute observations and of the people recorded at sign-in.
@@ -394,11 +394,12 @@ private func configureAuthenticatedRoutes(
             authorizeSession: keycloak.checkBrowserSession
         ),
         inferenceConnections: inferenceConnections,
-        sourceRevision: sourceRevision
+        sourceRevision: sourceRevision,
+        databaseGeneration: DatabaseGeneration.configured()
     )
 }
 
-/// Registers OpenAPI routes and the health endpoint.
+/// Registers OpenAPI routes and the health endpoints.
 public func configureRoutes(for app: Application, middlewares: [any ServerMiddleware]) throws {
     try configureRoutes(for: app, middlewares: middlewares, browserDownloads: .init())
 }
@@ -409,6 +410,7 @@ func configureRoutes(
     browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
     inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
     sourceRevision: SourceRevision? = nil,
+    databaseGeneration: DatabaseGeneration? = nil,
     routePrefix: String? = nil
 ) throws {
     let controller = Controller(
@@ -434,10 +436,9 @@ func configureRoutes(
     guard routePrefix == nil else {
         return
     }
-    let components = apiBasePath.split(separator: "/")
-    app.get(components.map { PathComponent(stringLiteral: String($0)) } + ["health"]) { _ async in
-        ["status": "ok"]
-    }
+    let health = apiBasePath.split(separator: "/").map { PathComponent(stringLiteral: String($0)) } + ["health"]
+    app.get(health) { _ async in ["status": "ok"] }
+    DatabaseReadiness.register(on: app, path: health, generation: databaseGeneration)
 }
 
 

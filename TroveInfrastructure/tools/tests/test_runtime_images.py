@@ -66,12 +66,12 @@ class RuntimeImages(unittest.TestCase):
                 self.candidate["images"][key] = {"repository": repo, "digest": index, "platforms": platforms}
                 spec["containers"].append({"name": name, "image": repo + "@" + index})
                 status["containerStatuses"].append({"name": name, "state": {"running": {}}, "ready": True,
-                                                     "imageID": self.ids[component, "amd64"][0]})
+                                                     "imageID": f"{repo}@{index}"})
             if workload == "trove-server":
                 server = self.candidate["images"]["server"]
                 spec["initContainers"] = [{"name": "trust-bundle", "image": f"{server['repository']}@{server['digest']}"}]
                 status["initContainerStatuses"] = [{"name": "trust-bundle", "state": {"terminated": {"exitCode": 0}},
-                                                     "restartCount": 0, "imageID": self.ids["server", "amd64"][0]}]
+                                                     "restartCount": 0, "imageID": f"{server['repository']}@{server['digest']}"}]
 
     def setUp(self):
         self.build()
@@ -96,11 +96,12 @@ class RuntimeImages(unittest.TestCase):
                 component = targets[spec["name"]]
                 repo, index = spec["image"].split("@")
                 manifest, config = self.ids[component, "arm64"]
-                for value in (repo + "@" + manifest, "docker-pullable://" + repo + "@" + manifest,
+                for value in (spec["image"], repo + "@" + manifest, "docker-pullable://" + repo + "@" + manifest,
                               "docker://" + config, config):
                     status["imageID"] = value
                     self.verify()
-                for value in (index, "", digest(b"old"), self.ids[component, "amd64"][0],
+                for value in (index, "containerd://" + index, "docker-pullable://" + repo + "@" + index, "other@" + index,
+                              repo + ":latest@" + index, repo + "@" + digest(b"old"), "", digest(b"old"), self.ids[component, "amd64"][0],
                               "other@" + manifest, "docker://containerd://" + config, repo + "@" + config):
                     with self.subTest(component=component, value=value), self.assertRaises(ValueError):
                         status["imageID"] = value
@@ -228,7 +229,9 @@ class RuntimeImages(unittest.TestCase):
             lambda pod, statuses: statuses[0].update(ready=False),
             lambda pod, statuses: pod["metadata"].update(deletionTimestamp="now"),
             lambda pod, statuses: pod["spec"].update(nodeName="unobserved"),
-            lambda pod, statuses: self.nodes.update(one="arm64"),
+            lambda pod, statuses: (self.nodes.update(one="arm64"), statuses[0].update(imageID=self.ids["web", "amd64"][0])),
+            lambda pod, statuses: statuses[0].update(imageID=self.candidate["images"]["server"]["repository"] + "@" +
+                                                     self.candidate["images"]["server"]["digest"]),
             lambda pod, statuses: self.pods.pop("trove-web"),
             lambda pod, statuses: self.candidate["images"]["web"].update(repository="other"),
             lambda pod, statuses: self.candidate["images"]["web"]["platforms"].pop("arm64"),

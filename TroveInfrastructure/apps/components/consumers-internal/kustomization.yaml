@@ -1,0 +1,28 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  # The server reads Keycloak's keys at its public hostname when it starts, and the database may still need its restore.
+  - target:
+      kind: Deployment
+      name: trove-server
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: trove-server
+      spec:
+        replicas: 0
+  - target:
+      kind: CronJob
+      name: trove-artifact-cleanup
+    patch: |
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: trove-artifact-cleanup
+      spec:
+        suspend: true
