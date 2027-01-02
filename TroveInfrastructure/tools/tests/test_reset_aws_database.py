@@ -858,6 +858,11 @@ class ResetTests(unittest.TestCase):
                 replaced["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = others + [trove[0] | {"status": status}]
                 replaced["cluster"]["metadata"].update(uid="uid-replacement", creationTimestamp=time.strftime(
                     "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 120)))
+                # The replacement is not ready, and the volume of its predecessor's claim remains. Neither hides the report.
+                replaced["cluster"]["status"] = {}
+                replaced["claims"] = [{"metadata": {"name": "trove-db-1", "uid": "uid-trove-db-1-replacement"}}]
+                replaced["volumes"] = [volume("pvc-earlier", "trove-db-1", "vol-0eeeeeeeeeeeeeeee")]
+                replaced["volume_claims"] = {"vol-0eeeeeeeeeeeeeeee": "trove-db-1"}
                 with self.subTest(status=status):
                     result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=replaced)
                     self.assertNotEqual(result.returncode, 0)

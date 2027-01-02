@@ -668,9 +668,8 @@ def base_backups(database: str, generation: str) -> list[dict]:
     return [item for item in items if archive_generation.barman_backup(item, database, generation)]
 
 
-def start_backup(cluster: dict, generation: str) -> str:
-    """Start the generation's base backup of the live Cluster, which the schedule took under the earlier name; keep one of
-    this Cluster that has not failed.
+def own_backups(cluster: dict, generation: str) -> list[dict]:
+    """The generation's labelled base backups of the live Cluster, oldest first.
 
     A labelled backup of an earlier Cluster with the same name means that the database was replaced after the reset or
     restore started its base backup. The replacement cannot archive into the generation, which already holds the WAL of the
@@ -685,7 +684,14 @@ def start_backup(cluster: dict, generation: str) -> str:
     if len(own) < len(labelled):
         raise RuntimeError(f"{database} was replaced after its base backup under the archive generation {generation} started, "
                            f"so the generation cannot be completed. {STOP}")
-    for item in own:
+    return own
+
+
+def start_backup(cluster: dict, generation: str) -> str:
+    """Start the generation's base backup of the live Cluster, which the schedule took under the earlier name; keep one of
+    this Cluster that has not failed."""
+    database = cluster["metadata"]["name"]
+    for item in own_backups(cluster, generation):
         if archive_generation.backup_phase(item) != "failed":
             return item["metadata"]["name"]
     created = json.loads(kubectl_input(
@@ -879,6 +885,13 @@ def main() -> None:
         backup_bucket = None if arguments.no_backups else bucket(arguments.backup_bucket, "backups")
     except argparse.ArgumentTypeError as error:
         parser.error(str(error))
+    if arguments.new_generation and arguments.yes:
+        # A replaced database can leave a volume of the earlier claim or be unready, which the inventory and the wait
+        # would report with other advice.
+        for database in archive_generation.names(arguments.new_generation):
+            cluster = get(f"clusters.postgresql.cnpg.io/{database}", "--namespace", NAMESPACE)
+            if cluster is not None and base_backups(database, arguments.new_generation):
+                own_backups(cluster, arguments.new_generation)
     found = inventory(artifact_bucket, backup_bucket)
     if backup_bucket is None:
         policy_evidence = require_disposable_policy(account, endpoint, artifact_bucket)
