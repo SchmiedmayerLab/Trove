@@ -1252,8 +1252,8 @@ The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the j
 
 The CronJob `trove-backup-alert` checks the backups every day at 06:00 UTC, after the artifact copy.
 It sends one message to the topic `trove-ENVIRONMENT-spend-reports` of the [account stack](#budget-controls), whose subscriber is the alert address, when the newest base backup of `trove-db` or `keycloak-db` failed, when one of them has no base backup that ended in the last 26 hours and none that started within that time still runs, or when the newest Job of `trove-artifact-backup` failed.
-It applies the rules of the runtime observer below without archive generation labels, and it sends a message as well when it cannot list the Backups, Clusters or Jobs in `trove`, which is all that its Kubernetes role allows.
-Its AWS role may only publish to that topic, which it reaches through the NAT gateway. `allow-backup-alert-egress` admits the S3 and STS interface endpoints and public addresses on port 443.
+Like the runtime observer below, it counts only backups that name the Cluster, use the `plugin` method, name the Barman Cloud plugin without further parameters and were created after the live Cluster, and it judges them by their phases. It ignores archive generation labels and the limits on future and out-of-order times below. It sends a message as well when it cannot list the Backups, Clusters or Jobs in `trove`, which is all that its Kubernetes role allows.
+Its AWS role may only publish to that topic, which it reaches through the NAT gateway. `allow-backup-alert-egress` admits the STS interface endpoint and public addresses on port 443.
 The job fails, and is tried again, only when the message cannot be sent. A healthy check sends nothing.
 The permission boundary of the account stack lets roles publish to that topic and do nothing else with it. In an account whose stack has no boundary statement `PublishReports`, the message is refused until an account administrator runs `setup-account.sh` again as under [Account Setup](#account-setup).
 
@@ -1314,7 +1314,7 @@ A `Backup` with the label `troveplatform.org/archive-generation` counts only for
 
 A backup without a phase, or in `pending`, `started`, `running` or `finalizing`, still runs. Every phase but these and `completed` is a failure, also `walArchivingFailing`, which the operator can still leave. The observer, the reset and recovery judge the health of backups by these phases.
 
-Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check. The five minutes allow for the difference between the operator's clock and the cluster's.
+Of the backups that count, the newest must not have failed, and one must have completed in the last 26 hours. Backups created in the same second are all newest, so a failure among them counts. A completed backup from the last 26 hours is enough while a newer one runs. A creation or end time more than five minutes in the future, or an end more than five minutes before the creation, stops the check of the observer, the reset and recovery. The five minutes allow for the difference between the operator's clock and the cluster's.
 
 The tools apply these rules as follows:
 

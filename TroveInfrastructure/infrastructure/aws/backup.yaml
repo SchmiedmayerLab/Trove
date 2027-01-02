@@ -432,11 +432,9 @@ spec:
   policyTypes: [Egress]
   egress:
     - to:
-        # Regional S3 and STS interface endpoint addresses.
-        - ipBlock: {cidr: 203.0.113.10/32}
-        - ipBlock: {cidr: 203.0.113.11/32}
-        - ipBlock: {cidr: 203.0.113.12/32}
-        - ipBlock: {cidr: 203.0.113.13/32}
+        # Regional STS interface endpoint addresses.
+        - ipBlock: {cidr: 203.0.113.30/32}
+        - ipBlock: {cidr: 203.0.113.31/32}
       ports:
         - protocol: TCP
           port: 443

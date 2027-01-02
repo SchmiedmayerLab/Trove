@@ -1243,12 +1243,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertFalse([item for item in infrastructure if item["kind"] in ("ClusterRoleBinding", "RoleBinding") and
                           any(subject.get("name") == "trove-backup-alert" for subject in item.get("subjects", [])) and
                           item["metadata"]["name"] != "trove-backup-alert"])
-        # STS through its interface endpoint, like the artifact copy, and SNS through the NAT gateway on 443 only. The
+        # STS through its interface endpoint, without the S3 endpoint, and SNS through the NAT gateway on 443 only. The
         # Kubernetes API through the Calico policy of the database pods.
         policy = named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]
-        storage = named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]
         self.assertEqual((policy["podSelector"], policy["policyTypes"]), ({"matchLabels": pod["metadata"]["labels"]}, ["Egress"]))
-        self.assertEqual(policy["egress"], [storage["egress"][0], {
+        self.assertEqual(policy["egress"], [{
+            "to": [{"ipBlock": {"cidr": f"203.0.113.{host}/32"}} for host in (30, 31)], "ports": [{"protocol": "TCP", "port": 443}]}, {
             "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
                 "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}],
             "ports": [{"protocol": "TCP", "port": 443}]}])
@@ -1984,7 +1984,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual({entry["name"]: entry["value"] for entry in check["env"] if entry["name"] != "HOME"},
                          {"TOPIC_ARN": SITE_VALUES["backup_alert_topic_arn"]})
         self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-backup-alert-egress")["spec"]["egress"][0]["to"],
-                         json.loads(SITE_VALUES["storage_endpoint_peers"]))
+                         json.loads(SITE_VALUES["sts_peers"]))
         annotations = values["service"]["annotations"]
         self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
                          SITE_VALUES["load_balancer_subnets"])

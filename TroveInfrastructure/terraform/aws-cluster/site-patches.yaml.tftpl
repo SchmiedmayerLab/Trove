@@ -202,7 +202,7 @@
               patch: |
                 - op: replace
                   path: /spec/egress/0/to
-                  value: ${storage_endpoint_peers}
+                  value: ${sts_peers}
             # Secrets Manager interface endpoint addresses.
             - target:
                 kind: NetworkPolicy
