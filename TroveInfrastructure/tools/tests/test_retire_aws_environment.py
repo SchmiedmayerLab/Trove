@@ -846,6 +846,9 @@ class GuideTests(unittest.TestCase):
         fences = [index for index, line in enumerate(lines) if re.search(r"`{3,}|~{3,}", line)]
         self.assertEqual([lines[index] for index in fences], ["   ```bash", "   ```"] * 3)
         blocks = [textwrap.dedent("\n".join(lines[start + 1:end])) for start, end in zip(fences[::2], fences[1::2])]
+        # Outside them, no line is indented as far as code in the list item, so no indented code block holds another command.
+        inside = {index for start, end in zip(fences[::2], fences[1::2]) for index in range(start, end + 1)}
+        self.assertFalse([line for index, line in enumerate(lines) if index not in inside and re.match(r" {4}|\t", line)])
         self.assertEqual([line for block in blocks for line in block.splitlines()], [
             "kubectl get persistentvolume -o custom-columns=CLAIM:.spec.claimRef.name,VOLUME:.spec.csi.volumeHandle,"
             "POLICY:.spec.persistentVolumeReclaimPolicy | tee \"$WORK/volumes.txt\"",
