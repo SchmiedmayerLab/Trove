@@ -6,7 +6,7 @@
 
 `versions` runs on each architecture and lists the available versions of the pinned
 packages in the given base image. `apply` moves the server, web, validator and authoring worker
-runtimes to that base and each pinned validator package to its newest version available on
+runtimes and the test directory to that base and each pinned validator package to its newest version available on
 every architecture.
 """
 
@@ -25,7 +25,8 @@ RUNTIME = Path("TroveInfrastructure/validator/runtime/Dockerfile")
 MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
 AUTHORING = Path("TroveInfrastructure/authoring/Dockerfile")
 WEB = Path("TroveWeb/Dockerfile")
-IMAGES = (SERVER, RUNTIME, AUTHORING, WEB)
+TEST_DIRECTORY = Path("TroveServer/tools/test-directory/start.sh")
+IMAGES = (SERVER, RUNTIME, AUTHORING, WEB, TEST_DIRECTORY)
 # The characters of an apk package version, such as 3.15.2_git20261120-r0.
 VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_~-]*")
 PIN_PATTERN = re.compile(r"^(\s+)([a-z0-9][a-z0-9.+_-]*)=(\S+)( \\)?$", re.MULTILINE)
