@@ -2415,7 +2415,7 @@ gh variable set TROVE_DEPLOYMENT_ENABLED --repo SchmiedmayerLab/Trove --body fal
 DEPLOYMENT_HELD=yes
 ```
 
-Publish the candidate of the new version without deploying it, before step 1. Set `SITE` to the absolute path of the descriptor; the operator shell uses the same value. `COMMIT` is the full commit of the second checkout, and `BRANCH` a branch that contains it and that the `image-publication` environment admits. After the approval of the publication, set `PUBLICATION_RUN` to the run ID that the list shows, download the candidate of that run and save its `candidate.json` next to the descriptor under a name with the commit and the run ID. The commands refuse a candidate of another commit or run and an existing file, so the running candidate stays:
+Publish the candidate of the new version without deploying it, before step 1. Set `SITE` to the absolute path of the descriptor; the operator shell uses the same value. `COMMIT` is the full commit of the second checkout, and `BRANCH` a branch that contains it and that the `image-publication` environment admits. Publication needs the repository variable `TROVE_CANDIDATE_PUBLICATION_ENABLED` set to `true`. After the approval of the publication and once the run's job Publish the Verified Candidate has succeeded, set `PUBLICATION_RUN` to the run ID that the list shows, download the candidate of that run and save its `candidate.json` next to the descriptor under a name with the commit and the run ID. The commands refuse a candidate of another commit or run and an existing file, so the running candidate stays:
 
 ```bash
 SITE=ABSOLUTE_DESCRIPTOR_PATH COMMIT=FULL_COMMIT BRANCH=BRANCH
@@ -2435,9 +2435,16 @@ jq -e --arg commit "$COMMIT" --arg run "$PUBLICATION_RUN" '.sourceRevision == $c
 
 Record the SHA-256, and review the candidate and its manifests as under [Deploy Workflow](#deploy-workflow). Step 7 names `NEW_CANDIDATE` in the descriptor.
 
+Set `CANDIDATE` to the absolute path of the `candidate.json` of the running deployment: the file that the descriptor's `candidate` names, or, when a deployment ran since it was recorded, that deployment's publication evidence saved next to the descriptor under a new name. `NEW_CANDIDATE` stays separate. The setup command reads the running commit from the first checkout, so fetch it there without changing the working tree, which stays at `configuration_revision`. The second command must succeed:
+
+```bash
+git -C FIRST_CHECKOUT fetch origin
+git -C FIRST_CHECKOUT cat-file -e "$(jq -er .sourceRevision "$CANDIDATE")^{commit}"
+```
+
 With the private API setting, open the [setup connection](#planning-and-applying) with the present descriptor now and keep it open to the end of step 3, because the setup command opens none while the runtime is fenced. When it ends during the fence, open the forward with `./aws-operator.sh bash -c "$(output -raw port_forward_command)"` in the operator shell.
 
-Bring the descriptor up to date with the running site before the operator shell reads it. Set `CANDIDATE` to the absolute path of the `candidate.json` of the running deployment: the file that the descriptor's `candidate` names, or, when a deployment ran since it was recorded, that deployment's publication evidence saved next to the descriptor under a new name. `NEW_CANDIDATE` stays separate. From `TroveInfrastructure` of the first checkout, [record a deployment](#recording-a-deployment) with this `CANDIDATE` when a deployment ran since the descriptor's `candidate` was recorded, and [record a renewal](#recording-a-renewal) when the certificate was renewed since. Then copy the descriptor to `site-before-rebuild.json` in `WORK`, once `WORK` exists below. [Abandoning a Rebuild](#abandoning-a-rebuild) relies on this state of the descriptor, which stays unchanged until step 5.
+Bring the descriptor up to date with the running site before the operator shell reads it. From `TroveInfrastructure` of the first checkout, [record a deployment](#recording-a-deployment) with this `CANDIDATE` when a deployment ran since the descriptor's `candidate` was recorded, and [record a renewal](#recording-a-renewal) when the certificate was renewed since. Then copy the descriptor to `site-before-rebuild.json` in `WORK`, once `WORK` exists below. [Abandoning a Rebuild](#abandoning-a-rebuild) relies on this state of the descriptor, which stays unchanged until step 5.
 
 A bounded rebuild restores the databases of the running commit under the new version, so both must have the same database schema sources, the paths that the Deploy workflow checks. From the root of the second checkout, after `git fetch`, the following command must print nothing:
 
@@ -2446,7 +2453,7 @@ git diff --stat "$(jq -er .sourceRevision "$CANDIDATE")" "$COMMIT" -- \
   TroveServer/Sources/TroveServer/Migrations TroveInfrastructure/database-operator
 ```
 
-When it prints a change, do not start the rebuild. Deploy the new version with the [Development Database Reset](#development-database-reset) instead.
+When it prints a change, do not start the rebuild. The [Development Database Reset](#development-database-reset) deploys such a version when its preflight passes, which requires that the infrastructure plan changes nothing but the archive generation. A version that needs both infrastructure changes and a schema reset has to be split into compatible revisions, or needs a separately reviewed procedure, before the outage.
 
 Open the [operator shell](#operator-shell) in the first checkout. `infra`, `output`, `kubectl`, `aws` and `recover` come from there. Add:
 
@@ -2523,9 +2530,12 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       ```
 
       The identity names `ACCOUNT` and the role `trove-ENVIRONMENT-deployer`, and the output names `TROVE_HOSTNAME`. The revision endpoint reports only the commit, which must be the `sourceRevision` of `CANDIDATE`. The root Application's revision and annotations must name that commit, the digests and the validator identity of `CANDIDATE`. Both databases show `True`, each has a `completed` base backup from the last 26 hours, and no Backup is in a running phase as listed under [Backups](#backups). The artifact copy succeeded after its last scheduled time, 04:00 UTC, and no copy runs, so the second line is empty. The newest keyring record has the same current version as the secret. The cost report covers the month up to today and is compared with the budget, as under [Measured Costs](#measured-costs); on the first day of a month, use the previous month. Tell the users of the site when the outage starts; sub-step 3 ends uploads and imports with public access.
-   2. Verify the certificate as under [Certificate Verification](#certificate-verification) and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names, relative to the descriptor's directory unless it is absolute.
+   2. Verify the certificate as under [Certificate Verification](#certificate-verification) and note the printed fingerprint as `CERTIFICATE_FINGERPRINT`. First list the versions of the store with their staging labels, which shows no certificate value. The history must be settled: only `AWSCURRENT` on one version and at most `AWSPREVIOUS` on another, as `settled_history` in the setup command requires, because the end of the registration in step 4 refuses every other label. Investigate another label, for example a failed publisher run, while the publisher can still reconcile it. When `AWSCURRENT` is no longer `CERTIFICATE_VERSION`, set `CERTIFICATE_VERSION` to it and `keep` it before the verification. `TRUST_ROOTS` is the file that `certificate.trust_roots` in the descriptor names, relative to the descriptor's directory unless it is absolute.
 
       ```bash
+      aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
+        --query 'Versions[].[VersionId, VersionStages]' --output json
+      echo "$CERTIFICATE_VERSION"
       TRUST_ROOTS="$(jq -er .certificate.trust_roots.path "$SITE")"
       [[ "$TRUST_ROOTS" = /* ]] || TRUST_ROOTS="$(dirname "$SITE")/$TRUST_ROOTS"
       CERTIFICATE_FINGERPRINT=
@@ -2543,7 +2553,9 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       echo "CERTIFICATE_FINGERPRINT=${CERTIFICATE_FINGERPRINT:-not set, stop the rebuild}"
       ```
 
-      The commands are joined with `&&`, so each must succeed, and no pipeline hides a failure. The verifier compares the stored version with the registration, the publisher identity and the serving Secret with its annotations. `tls-check.sh` prints the fingerprint that Traefik and the server, web and Keycloak backends serve, and all four must equal the verified one. The files in `WORK` keep the outputs and the list of CertificateRequests. When `CERTIFICATE_FINGERPRINT` is not set, a check failed or a fingerprint is missing or different; stop the rebuild before sub-step 3.
+      The commands are joined with `&&`, so each must succeed, and no pipeline hides a failure. The verifier compares the stored version with the registration, the publisher identity and the serving Secret with its annotations. The comparison proves that Traefik and the server, web and Keycloak backends serve the verified fingerprint. Read the rest of the `tls-check.sh` output as well: a route answer that is not `200`, or a failed read, also stops the rebuild. The files in `WORK` keep the outputs and the list of CertificateRequests. When `CERTIFICATE_FINGERPRINT` is not set, a check failed or a fingerprint is missing or different; stop the rebuild before sub-step 3.
+
+      The publisher keeps running until sub-step 7 suspends it, and it stores a new version only after cert-manager renews the certificate. The `renewalTime` that `tls-check.sh` prints must therefore be later than the planned end of sub-step 7. Otherwise postpone the rebuild until the renewal is done and recorded.
 
    3. Stop the public consumers while the archive generation is still the earlier one. The site then has the [internal state](#archive-generations), which keeps Keycloak and the server configuration that `close` needs. This comes first, because `recover close` holds automated sync and a later cluster plan reaches no workload.
 
@@ -2551,7 +2563,7 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       cluster_mode --close-public-access plan -var-file="$CLUSTER_VARS" -out="$WORK/close.tfplan"
       ```
 
-      This is the first plan with the cluster backend and `CLUSTER_VARS`. The plan verifier requires the backend key `aws-cluster/terraform.tfstate` in the environment's state bucket. Review the site values in the plan. With bounded recovery, closing to the internal state changes `public_access` from `true` to `false` and adds `../components/consumers-internal` to `infrastructure_components` and `apps_components`. For disposable fixtures, which close completely, `apps_overlay` becomes `closed`, `certificate_publisher_suspended` becomes `true`, `infrastructure_components` gets `../components/consumers-closed`, and `apps_components` becomes empty. The plan also updates the root Application and the certificate activation marker, which records `CANDIDATE` when a later commit was deployed automatically. Every other site value must stay unchanged; another change means that `CLUSTER_RECORD` or `CANDIDATE` does not match the applied configuration. The checks of the reset in [`run_aws_procedure.py`](tools/run_aws_procedure.py), `require_cluster_change`, state the same differences.
+      This is the first plan with the cluster backend and `CLUSTER_VARS`. The plan verifier requires the backend key `aws-cluster/terraform.tfstate` in the environment's state bucket. Review the site values in the plan. With bounded recovery, closing to the internal state changes `public_access` from `true` to `false` and adds `../components/consumers-internal` to `infrastructure_components` and `apps_components`. For disposable fixtures, which close completely, `apps_overlay` becomes `closed`, `certificate_publisher_suspended` becomes `true`, `infrastructure_components` gets `../components/consumers-closed`, and `apps_components` becomes empty. The plan also updates the root Application and the certificate activation marker, which records `CANDIDATE` when a later commit was deployed automatically. Every other site value must stay unchanged; another change means that `CLUSTER_RECORD` or `CANDIDATE` does not match the applied configuration. `require_cluster_change` in [`run_aws_procedure.py`](tools/run_aws_procedure.py) derives the same site values for the internal and closed states of a reset.
 
       After approval, run
 
@@ -2622,18 +2634,16 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
       kubectl patch cronjob trove-certificate-publisher -n trove --type merge --patch '{"spec": {"suspend": true}}'
       kubectl get jobs -n trove
       aws secretsmanager list-secret-version-ids --secret-id "$CERTIFICATE_ARN" \
-        --query "Versions[?contains(VersionStages, 'AWSCURRENT')].VersionId" --output text
+        --query 'Versions[].[VersionId, VersionStages]' --output json
       echo "$CERTIFICATE_VERSION"
       store_policy --closed
       ```
 
-      After approval of the printed policy, run
+      The version list must be the one of sub-step 2, with `AWSCURRENT` on `CERTIFICATE_VERSION`. If it differs, install no policy and stop: the public endpoints are gone, so the new version cannot be verified in this runtime. Report it. With the renewal time checked in sub-step 2 this does not happen. Otherwise, after approval of the printed policy, run
 
       ```bash
       install_store_policy
       ```
-
-      The two version lines must be equal. When the publisher stored another version since sub-step 2, stop and install no policy: the serving Secret may not hold the new version yet. Reconcile the renewal with the full [Certificate Verification](#certificate-verification) of the new version before continuing. The stored-only verifier does not replace it.
    8. Keep the list of Backups and Jobs, which the removal deletes, in `WORK`. The archives, the backup bucket, `CLOSE_RECORDS` and the database volumes are the recovery copies and stay where they are.
 
       ```bash
@@ -2836,7 +2846,7 @@ Run the [Restore Check](#restore-check) in this shell before step 1, unless one 
 
 #### Abandoning a Rebuild
 
-Before sub-step 3 of step 1 the site is unchanged, and the rebuild can be given up at any time. After sub-step 3 and before sub-step 4, the `cluster` stage of the setup command, run from `TroveInfrastructure` of the first checkout with `SITE`, opens the site again; review its plan as usual. Until step 5 `SITE` is the descriptor that the preparation brought up to date, as its copy `site-before-rebuild.json` in `WORK` shows, and the stage compares its candidate and certificate with the live site. From sub-step 4 on, complete the rebuild: correct the cause of a stop and repeat the step, as each step describes. When `DEPLOYMENT_HELD` is `yes`, whoever gives up the rebuild tells a repository administrator, who sets `TROVE_DEPLOYMENT_ENABLED` back to `true` once the site is public again. The published candidate of the new version and the files in `WORK` stay.
+Before sub-step 3 of step 1 the site is unchanged, and the rebuild can be given up at any time. After sub-step 3 and before sub-step 4, the `cluster` stage of the setup command, run from `TroveInfrastructure` of the first checkout with `SITE`, opens the site again; review its plan as usual. Until step 5 `SITE` is the descriptor that the preparation brought up to date, as its copy `site-before-rebuild.json` in `WORK` shows, and the stage compares its candidate and certificate with the live site. From sub-step 4 on, complete the rebuild: correct the cause of a stop and repeat the step, as each step describes. A disposable site whose database was replaced, for example by a reset, after its activation record was written cannot be opened again this way, because the record names the former database; close such a site only when the rebuild will be completed. When `DEPLOYMENT_HELD` is `yes`, whoever gives up the rebuild tells a repository administrator, who sets `TROVE_DEPLOYMENT_ENABLED` back to `true` once the site is public again. The published candidate of the new version and the files in `WORK` stay.
 
 #### Descriptor of the New Runtime
 
