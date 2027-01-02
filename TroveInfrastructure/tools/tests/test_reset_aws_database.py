@@ -1050,12 +1050,19 @@ class ResetTests(unittest.TestCase):
                                      [fake[key] for key in ("cluster", "claims", "volumes", "secrets")])
             # A running artifact copy stops the bounded reset as well, in the inventory and after sync is held.
             copying = {"metadata": {"name": "trove-artifact-backup-new"}, "status": {"active": 1}}
-            fake = generation_state(applied=False, secrets=copy.deepcopy(secrets))
-            fake["backup_lists"]["jobs.batch"]["items"].append(copy.deepcopy(copying))
-            result, calls, after = self.run_reset(*NEW_GENERATION, fake=fake)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("outstanding backup job", result.stderr)
-            self.assertEqual(after, fake)
+            # The preflight runs the inventory without a record, and the procedure's recorded inventory supplies the approval.
+            fresh = Path(directory) / "copying.json"
+            for recorded in ((), ("--record", str(fresh))):
+                fake = generation_state(applied=False, secrets=copy.deepcopy(secrets))
+                fake["backup_lists"]["jobs.batch"]["items"].append(copy.deepcopy(copying))
+                with self.subTest(copying="inventory", recorded=bool(recorded)):
+                    result, calls, after = self.run_reset(*NEW_GENERATION, *recorded, fake=fake)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("outstanding backup job", result.stderr)
+                    self.assertFalse(fresh.exists())
+                    self.assertEqual(after, fake)
+                    self.assertFalse([call for call in calls if call[1] == "patch" or "rm" in call or any(
+                        str(item).startswith("delete") for item in call)], calls)
             fake = generation_state(secrets=copy.deepcopy(secrets))
             fake["backup_after_pause"] = copy.deepcopy(copying)
             result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
