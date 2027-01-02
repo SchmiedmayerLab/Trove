@@ -1051,14 +1051,19 @@ class ResetTests(unittest.TestCase):
             # A running artifact copy stops the bounded reset as well, in the inventory and after sync is held.
             copying = {"metadata": {"name": "trove-artifact-backup-new"}, "status": {"active": 1}}
             # The preflight runs the inventory without a record, and the procedure's recorded inventory supplies the approval.
+            # Neither runs while an artifact copy or a database backup of either database can write.
             fresh = Path(directory) / "copying.json"
-            for recorded in ((), ("--record", str(fresh))):
+            work = [("jobs.batch", copying, "outstanding backup job")] + [
+                ("backups.postgresql.cnpg.io", running(database), f"outstanding database backup: daily of {database}")
+                for database in ("trove-db", "keycloak-db")]
+            for (kind, running_item, message), recorded in [(entry, recorded) for entry in work
+                                                            for recorded in ((), ("--record", str(fresh)))]:
                 fake = generation_state(applied=False, secrets=copy.deepcopy(secrets))
-                fake["backup_lists"]["jobs.batch"]["items"].append(copy.deepcopy(copying))
-                with self.subTest(copying="inventory", recorded=bool(recorded)):
+                fake["backup_lists"][kind]["items"].append(copy.deepcopy(running_item))
+                with self.subTest(running=message, recorded=bool(recorded)):
                     result, calls, after = self.run_reset(*NEW_GENERATION, *recorded, fake=fake)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("outstanding backup job", result.stderr)
+                    self.assertIn(message, result.stderr)
                     self.assertFalse(fresh.exists())
                     self.assertEqual(after, fake)
                     self.assertFalse([call for call in calls if call[1] == "patch" or "rm" in call or any(
