@@ -9,6 +9,7 @@
 """Require the complete set of App Store screenshots in the sizes that Apple accepts, and a stack that only shows synthetic data."""
 
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -117,7 +118,7 @@ class StoreScreenshotStackTests(unittest.TestCase):
         marker = f"trove-stack-test-{root.name}"
         settings = 'env | grep -E "^(KC_|JAVA_)" | grep -v -E "^(KC_BOOTSTRAP_|JAVA_HOME=)" | cut -d= -f1 | sort | paste -s -d, -'
         executable(release / f"keycloak-{version}/bin/kc.sh",
-                   f'home="$(cd "$(dirname "$0")/.." && pwd -P)"; echo "$$|$home|$({settings})|$*|$(ls -A "$home/data" 2> /dev/null | paste -s -d, -)" >> {root}/keycloak.log; '
+                   f'home="$(cd "$(dirname "$0")/.." && pwd -P)"; cp -R "$home/data/import" {root}/import-$$ 2> /dev/null || true; echo "$$|$home|$({settings})|$*|$(ls -A "$home/data" 2> /dev/null | paste -s -d, -)" >> {root}/keycloak.log; '
                    f'exec -a {marker} sleep 60')
         executable(root / "server", f'echo "$$|$(pwd -P)|$(ls -A | paste -s -d, -)" >> {root}/server.log; exec -a {marker} sleep 60')
         executable(developer / "bin/kc.sh", f"echo developer > {root}/keycloak.log; exec -a {marker} sleep 60")
@@ -183,6 +184,11 @@ class StoreScreenshotStackTests(unittest.TestCase):
                     server_pid, server_directory, entries = (root / "server.log").read_text().splitlines()[walk - 1].split("|")
                     self.assertEqual(installation, str((work / next(work.glob("keycloak-*/")).name).resolve()))
                     self.assertIn("--db=dev-file", arguments.split())
+                    # Keycloak imports the generated realm at startup.
+                    self.assertIn("--import-realm", arguments.split())
+                    imported = root / f"import-{keycloak_pid}"
+                    self.assertEqual(sorted(path.name for path in imported.iterdir()) if imported.is_dir() else [], ["trove-realm.json"])
+                    self.assertEqual(json.loads((imported / "trove-realm.json").read_text())["realm"], "trove")
                     self.assertEqual(settings, "")
                     # Each walk starts Keycloak with only the realm import in its data, so the second walk finds no database from the first.
                     self.assertEqual(data, "import")

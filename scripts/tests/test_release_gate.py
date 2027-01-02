@@ -133,9 +133,11 @@ class ReleaseGateTests(unittest.TestCase):
         changed = [page(4, run("A", 10), run("B", 20), run("C", 30, None)), page(4, run("C", 30))]
         for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))], [page(2, success), page(2, success)],
                       [page(2, success, success)], changed, [page(3, run("A")), page(2, run("B"))],
-                      [page(2, run("A"), run("B")), page(2, run("C"))]):
+                      [page(2, run("A"), run("B")), page(2, run("C"))],
+                      # The totals match the distinct runs, but the second page repeats run 10 with another conclusion.
+                      [page(2, run("A", 10)), page(2, run("A", 10, "failure"), run("B", 20))]):
             with self.subTest(pages=pages), self.assertRaisesRegex(GATE.PendingChecks, "^The list of check runs is incomplete$"):
-                GATE.verify_checks({"A", "B"} if pages is changed else {"A"}, pages, COMMIT)
+                GATE.verify_checks({"A", "B"}, pages, COMMIT)
 
     def test_environment_needs_reviewers_without_a_bypass(self) -> None:
         GATE.verify_environment(self.environment, self.policies, "testflight")
@@ -402,10 +404,14 @@ class DistributionWorkflowTests(unittest.TestCase):
         self.assertEqual((status, output), (0, "ready=true\n"), log)
         self.assertIn("Required checks passed: A, B", log)
         # A binding to one app on a later page is refused like one on the first page.
-        bound = [[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B", "integration_id": 15368})]]
-        status, output, log, _ = self.run_gate({"rules": bound, "checks": [page(2, run("A"), run("B"))]})
-        self.assertEqual((status, output), (1, ""), log)
-        self.assertIn("Release gate failed: A required check is bound to an integration", log)
+        # A binding to one app is refused on any page, also when the answer has only one page.
+        for bound in ([[{"type": "deletion"}, status_rule({"context": "A"})], [status_rule({"context": "B", "integration_id": 15368})]],
+                      [[{"type": "deletion"}, status_rule({"context": "A", "integration_id": 15368})], [status_rule({"context": "B"})]],
+                      [[{"type": "deletion"}, status_rule({"context": "A", "integration_id": 15368}), status_rule({"context": "B"})]]):
+            with self.subTest(bound=bound):
+                status, output, log, _ = self.run_gate({"rules": bound, "checks": [page(2, run("A"), run("B"))]})
+                self.assertEqual((status, output), (1, ""), log)
+                self.assertIn("Release gate failed: A required check is bound to an integration", log)
 
     def test_the_gate_asks_again_when_a_page_repeats_a_run(self) -> None:
         # B becomes required and both required checks appear successful, but the second page repeats run 30 with another
