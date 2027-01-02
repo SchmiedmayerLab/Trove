@@ -128,7 +128,8 @@ class ReleaseGateTests(unittest.TestCase):
     def test_a_run_of_another_app_never_decides_a_check(self) -> None:
         # Another app reports a newer run under the same name. Only the GitHub Actions run counts, in either order and over two pages.
         for eligible, foreign, expected in (("failure", "success", "^Required checks without success on this commit: A$"),
-                                            (None, "success", "^Required checks that have not finished: A$"), ("success", "failure", None)):
+                                            (None, "success", "^Required checks that have not finished: A$"), ("success", "failure", None),
+                                            ("success", None, None), ("failure", None, "^Required checks without success on this commit: A$")):
             runs = [run("A", 10, eligible), run("A", 20, foreign, app="other")]
             for pages in ([page(2, *runs)], [page(2, *reversed(runs))], [page(2, runs[0]), page(2, runs[1])], [page(2, runs[1]), page(2, runs[0])]):
                 with self.subTest(eligible=eligible, foreign=foreign, pages=pages):
