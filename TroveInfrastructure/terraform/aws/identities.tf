@@ -60,6 +60,11 @@ locals {
       service_account = "trove:trove-artifact-cleanup"
       managed         = []
     }
+    # The CronJob that reports failed backups (infrastructure/aws/backup.yaml).
+    backup-alert = {
+      service_account = "trove:trove-backup-alert"
+      managed         = []
+    }
     # The provisioning step of the database operator Job.
     database-operator = {
       service_account = "trove:trove-database-operator"
@@ -81,6 +86,11 @@ locals {
   # StudyExportArchiveStorage.Scope.prefix and DerivedArtifactCache.root.
   artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]
   artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]
+
+  # The report topic of the account stack (aws/account/account-setup.yaml),
+  # whose subscriber is the alert address. The boundary lets roles only
+  # publish to it.
+  backup_alert_topic_arn = "arn:aws:sns:${var.region}:${local.account_id}:${local.name}-spend-reports"
 
   # The backup bucket policy uses these names without depending on created roles.
   workload_role_names = { for name in keys(local.workloads) : name => "${local.name}-${name}" }
@@ -210,6 +220,16 @@ locals {
           Resource = aws_secretsmanager_secret.deployment["source-identity-keyring"].arn
         },
       ]
+    })
+
+    # Sends the message of a failed backup check to the report topic.
+    backup-alert = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "sns:Publish"
+        Resource = local.backup_alert_topic_arn
+      }]
     })
 
     # Lists and deletes the objects that cleanup-artifacts removes: stored

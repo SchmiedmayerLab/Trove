@@ -196,6 +196,13 @@
                 - op: replace
                   path: /spec/egress/0/to
                   value: ${storage_endpoint_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-backup-alert-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
             # Secrets Manager interface endpoint addresses.
             - target:
                 kind: NetworkPolicy
@@ -296,6 +303,31 @@
                                   value: "${backup_bucket}"
                                 - name: KEYRING_SECRET
                                   value: "${keyring_secret}"
+            # The role and the report topic of the backup alert.
+            - patch: |
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: trove-backup-alert
+                  namespace: trove
+                  annotations:
+                    eks.amazonaws.com/role-arn: "${backup_alert_role_arn}"
+            - patch: |
+                apiVersion: batch/v1
+                kind: CronJob
+                metadata:
+                  name: trove-backup-alert
+                  namespace: trove
+                spec:
+                  jobTemplate:
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: check
+                              env:
+                                - name: TOPIC_ARN
+                                  value: "${backup_alert_topic_arn}"
 %{ endif }
 - target:
     kind: Application

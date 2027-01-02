@@ -212,3 +212,244 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+---
+# Checks the backups every day after the artifact copy. When the newest base
+# backup of trove-db or keycloak-db failed, none ended in the last 26 hours or
+# the newest artifact copy failed, it sends one message to the report topic of
+# the account stack, trove-ENVIRONMENT-spend-reports, whose subscriber is the
+# alert address. The rules are those of tools/archive_generation.py without
+# archive generations. A failed read is reported the same way. The job fails
+# only when the message cannot be sent.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-backup-alert
+  namespace: trove
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-backup-alert
+    eks.amazonaws.com/sts-regional-endpoints: "true"
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trove-backup-alert
+  namespace: trove
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [backups, clusters]
+    verbs: [list]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trove-backup-alert
+  namespace: trove
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: trove-backup-alert
+subjects:
+  - kind: ServiceAccount
+    name: trove-backup-alert
+    namespace: trove
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trove-backup-alert
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # After the artifact copy and its deadline.
+  schedule: "0 6 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: trove-backup-alert
+        spec:
+          serviceAccountName: trove-backup-alert
+          # Reads the Backups, Clusters and Jobs with this token.
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+          containers:
+            # The image of the artifact copy, which also has Python.
+            - name: check
+              image: public.ecr.aws/aws-cli/aws-cli:2.44.3@sha256:d65adaae3d922167c7e726bc66049180e199db21b69fe73677d4a1c134064ee6
+              command:
+                - /usr/bin/python3
+                - -I
+                - -c
+                - |
+                  import datetime, json, os, ssl, subprocess, urllib.request
+
+                  # tools/archive_generation.py: BACKUP_AGE_LIMIT, UNFINISHED_BACKUP_PHASES and PLUGIN.
+                  LIMIT = datetime.timedelta(hours=26)
+                  UNFINISHED = (None, "pending", "started", "running", "finalizing")
+                  PLUGIN = {"name": "barman-cloud.cloudnative-pg.io"}
+                  ACCOUNT = "/var/run/secrets/kubernetes.io/serviceaccount/"
+
+
+                  def items(path):
+                      with open(ACCOUNT + "token") as token:
+                          headers = {"Authorization": "Bearer " + token.read().strip()}
+                      context = ssl.create_default_context(cafile=ACCOUNT + "ca.crt")
+                      request = urllib.request.Request("https://kubernetes.default.svc" + path, headers=headers)
+                      with urllib.request.urlopen(request, context=context, timeout=60) as response:
+                          return json.load(response)["items"]
+
+
+                  def time(value):
+                      return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+                  def phase(backup):
+                      value = (backup.get("status") or {}).get("phase")
+                      return "completed" if value == "completed" else "running" if value in UNFINISHED else "failed"
+
+
+                  def database_problem(name, clusters, backups, now):
+                      cluster = [item for item in clusters if item["metadata"]["name"] == name]
+                      if not cluster:
+                          return f"The database {name} does not exist."
+                      created = time(cluster[0]["metadata"]["creationTimestamp"])
+                      own = sorted(((time(backup["metadata"]["creationTimestamp"]), backup) for backup in backups
+                                    if (backup.get("spec") or {}).get("cluster") == {"name": name} and
+                                    backup["spec"].get("method") == "plugin" and backup["spec"].get("pluginConfiguration") == PLUGIN),
+                                   key=lambda entry: entry[0])
+                      own = [(started, backup) for started, backup in own if started >= created]
+                      newest = [backup for started, backup in own if started == own[-1][0]] if own else []
+                      failed = [backup["metadata"]["name"] for backup in newest if phase(backup) == "failed"]
+                      if failed:
+                          return f"The newest base backup of the database {name}, {', '.join(failed)}, failed."
+                      ended = [time(backup["status"]["stoppedAt"]) for _, backup in own
+                               if phase(backup) == "completed" and backup["status"].get("stoppedAt")]
+                      if ended and now - max(ended) <= LIMIT:
+                          return None
+                      if any(phase(backup) == "running" for backup in newest) and now - own[-1][0] <= LIMIT:
+                          return None
+                      return f"The database {name} has no base backup that ended in the last 26 hours."
+
+
+                  def copy_problem(jobs):
+                      own = [job for job in jobs if any(reference.get("kind") == "CronJob" and reference.get("name") == "trove-artifact-backup"
+                                                        for reference in job["metadata"].get("ownerReferences", []))]
+                      if not own:
+                          return None
+                      newest = max(own, key=lambda job: time(job["metadata"]["creationTimestamp"]))
+                      if any(condition.get("type") == "Failed" and condition.get("status") == "True"
+                             for condition in (newest.get("status") or {}).get("conditions", [])):
+                          return f"The newest artifact copy, {newest['metadata']['name']}, failed."
+                      return None
+
+
+                  def problems(now):
+                      try:
+                          clusters = items("/apis/postgresql.cnpg.io/v1/namespaces/trove/clusters")
+                          backups = items("/apis/postgresql.cnpg.io/v1/namespaces/trove/backups")
+                          jobs = items("/apis/batch/v1/namespaces/trove/jobs")
+                          found = [database_problem(name, clusters, backups, now) for name in ("trove-db", "keycloak-db")]
+                          found.append(copy_problem(jobs))
+                      except Exception as error:
+                          return [f"The backup check could not read the backup state: {error}"]
+                      return [problem for problem in found if problem]
+
+
+                  def main():
+                      found = problems(datetime.datetime.now(datetime.timezone.utc))
+                      if not found:
+                          print("The backups are current.")
+                          return
+                      print("\n".join(found))
+                      topic = os.environ["TOPIC_ARN"]
+                      environment = topic.rsplit(":", 1)[1].removesuffix("-spend-reports")
+                      message = "\n".join(found + ["", "AWS.md, Backups, describes how to inspect the backups and repeat one."])
+                      subprocess.run(["aws", "sns", "publish", "--region", topic.split(":")[3], "--topic-arn", topic,
+                                      "--subject", f"Backup check failed in {environment}", "--message", message,
+                                      "--query", "MessageId", "--output", "text"], check=True)
+
+
+                  if __name__ == "__main__":
+                      main()
+              env:
+                - name: TOPIC_ARN
+                  value: arn:aws:sns:us-west-2:000000000000:trove-replace-me-spend-reports
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+---
+# The alert reaches the STS interface endpoint for its credentials and SNS, which
+# has no interface endpoint, through the NAT gateway. The Kubernetes API is
+# admitted in api-egress.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backup-alert-egress
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-backup-alert
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # Regional S3 and STS interface endpoint addresses.
+        - ipBlock: {cidr: 203.0.113.10/32}
+        - ipBlock: {cidr: 203.0.113.11/32}
+        - ipBlock: {cidr: 203.0.113.12/32}
+        - ipBlock: {cidr: 203.0.113.13/32}
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

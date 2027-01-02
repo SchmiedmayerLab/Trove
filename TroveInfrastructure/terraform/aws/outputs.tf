@@ -176,6 +176,16 @@ output "artifact_cleanup_role_arn" {
   value       = var.runtime_enabled ? aws_iam_role.workload["artifact-cleanup"].arn : null
 }
 
+output "backup_alert_role_arn" {
+  description = "Role of the trove-backup-alert service account that reports failed backups."
+  value       = var.runtime_enabled ? aws_iam_role.workload["backup-alert"].arn : null
+}
+
+output "backup_alert_topic_arn" {
+  description = "Report topic of the account stack, to which the backup alert publishes."
+  value       = local.backup_alert_topic_arn
+}
+
 output "account_id" {
   description = "AWS account of the deployment."
   value       = local.account_id

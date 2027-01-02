@@ -79,11 +79,11 @@ RUNTIME_KEYED = {
     "aws_vpc_endpoint.interface": {"s3", "sts", "secretsmanager"},
     "aws_iam_role.workload": {"vpc-cni", "ebs-csi", "load-balancer-controller", "server", "secret-reader",
                               "cert-manager", "trove-db-backup", "keycloak-db-backup", "artifact-backup",
-                              "artifact-cleanup", "database-operator", "trove-db-side-restore"},
+                              "artifact-cleanup", "backup-alert", "database-operator", "trove-db-side-restore"},
     "aws_iam_role_policy_attachment.workload": {"vpc-cni/AmazonEKS_CNI_Policy", "ebs-csi/service-role/AmazonEBSCSIDriverPolicy"},
     "aws_iam_role_policy.workload": {"load-balancer-controller", "server", "secret-reader", "cert-manager",
-                                     "trove-db-backup", "keycloak-db-backup", "artifact-backup", "artifact-cleanup", "database-operator",
-                                     "trove-db-side-restore"},
+                                     "trove-db-backup", "keycloak-db-backup", "artifact-backup", "artifact-cleanup", "backup-alert",
+                                     "database-operator", "trove-db-side-restore"},
 }
 RUNTIME_RESOURCES = RUNTIME_SINGLETONS | set(RUNTIME_COUNTED) | set(RUNTIME_KEYED)
 RUNTIME_INSTANCES = RUNTIME_SINGLETONS | {

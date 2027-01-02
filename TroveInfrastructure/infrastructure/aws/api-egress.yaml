@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# The database pods and Traefik reach the Kubernetes API. The component
+# The database pods, Traefik and the backup alert reach the Kubernetes API. The component
 # ../components/certificate-publication admits its publisher the same way.
 # EKS replaces the private addresses of its API at any time. A Calico rule with
 # a Service follows the addresses and the port of its EndpointSlice, which a
@@ -24,7 +24,7 @@ metadata:
 spec:
   tier: default
   selector: >-
-    has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik'
+    has(cnpg.io/cluster) || app.kubernetes.io/name == 'traefik' || app == 'trove-backup-alert'
   types: [Egress]
   egress:
     - action: Allow

@@ -38,25 +38,43 @@ patches:
       $patch: delete
   - target:
       kind: ServiceAccount
-      name: trove-artifact-backup
+      name: (trove-artifact-backup|trove-backup-alert)
     patch: |
       apiVersion: v1
       kind: ServiceAccount
       metadata:
-        name: trove-artifact-backup
+        name: unused
       $patch: delete
   - target:
       kind: CronJob
-      name: trove-artifact-backup
+      name: (trove-artifact-backup|trove-backup-alert)
     patch: |
       apiVersion: batch/v1
       kind: CronJob
       metadata:
-        name: trove-artifact-backup
+        name: unused
+      $patch: delete
+  - target:
+      kind: Role
+      name: trove-backup-alert
+    patch: |
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: unused
+      $patch: delete
+  - target:
+      kind: RoleBinding
+      name: trove-backup-alert
+    patch: |
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: unused
       $patch: delete
   - target:
       kind: NetworkPolicy
-      name: (allow-backup-to-aws-storage|allow-artifact-backup-to-secrets-manager)
+      name: (allow-backup-to-aws-storage|allow-artifact-backup-to-secrets-manager|allow-backup-alert-egress)
     patch: |
       apiVersion: networking.k8s.io/v1
       kind: NetworkPolicy

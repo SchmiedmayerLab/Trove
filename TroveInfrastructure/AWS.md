@@ -815,7 +815,7 @@ Every other component in the cluster is an Argo CD Application or a resource in 
 - Use Amazon VPC CNI for pod networking and Calico in policy-only mode for Kubernetes NetworkPolicy enforcement.
   The Traefik and dashboard Services translate Service ports to different container ports, outside the native VPC CNI policy engine's supported configuration.
   Follow the Calico installation guidance for pod IP annotation and keep native VPC CNI policy enforcement disabled.
-  EKS can replace the private addresses of its API at any time. Two Calico policies therefore admit the Service `kubernetes` in `default` instead of addresses: [`allow-kubernetes-api-egress`](infrastructure/aws/api-egress.yaml) for the database pods and Traefik, and `allow-certificate-publisher-api-egress` in the [publisher component](infrastructure/components/certificate-publication/publisher.yaml). Calico admits the addresses and the port of the Service's endpoints and follows them when EKS moves the API, without a new plan. No other pod in `trove` may connect to them. [Calico service rules](https://docs.tigera.io/calico/latest/network-policy/policy-rules/service-policy) and [EKS network interfaces](https://docs.aws.amazon.com/eks/latest/userguide/network-reqs.html).
+  EKS can replace the private addresses of its API at any time. Two Calico policies therefore admit the Service `kubernetes` in `default` instead of addresses: [`allow-kubernetes-api-egress`](infrastructure/aws/api-egress.yaml) for the database pods, Traefik and the backup alert, and `allow-certificate-publisher-api-egress` in the [publisher component](infrastructure/components/certificate-publication/publisher.yaml). Calico admits the addresses and the port of the Service's endpoints and follows them when EKS moves the API, without a new plan. No other pod in `trove` may connect to them. [Calico service rules](https://docs.tigera.io/calico/latest/network-policy/policy-rules/service-policy) and [EKS network interfaces](https://docs.aws.amazon.com/eks/latest/userguide/network-reqs.html).
   Use node security groups for these workloads. [EKS native policy considerations](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html#cni-network-policy-considerations), [EKS alternate network policy support](https://docs.aws.amazon.com/eks/latest/userguide/alternate-cni-plugins.html), and [Calico policy-only setup for EKS](https://docs.tigera.io/calico/latest/getting-started/kubernetes/managed-public-cloud/eks/).
 - Install the EBS CSI driver and provide a `trove-ebs` StorageClass backed by `ebs.csi.aws.com` with encrypted gp3 volumes, `WaitForFirstConsumer` and reclaim policy `Retain`.
   Both database claims use this class.
@@ -852,6 +852,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
 | `system:serviceaccount:trove:trove-artifact-cleanup` | `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`, `s3:ListBucket` on it limited to the prefixes `study-export-archives/` and `derived/`, and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/artifacts/*`, `arn:aws:s3:::BUCKET/study-export-archives/*` and `arn:aws:s3:::BUCKET/derived/*`. It cannot read or write objects. |
 | `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on the artifact and backup buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
+| `system:serviceaccount:trove:trove-backup-alert` | `sns:Publish` on the report topic `trove-ENVIRONMENT-spend-reports` of the account stack. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
 SSE-S3 works with the permissions above.
@@ -1169,7 +1170,7 @@ With bounded recovery, the [infrastructure overlay](infrastructure/aws/backup.ya
 Set `recovery_policy` in `terraform/aws` to choose the application recovery configuration.
 The default is `{ mode = "bounded", window_days = 14 }`.
 `window_days` records the intended recovery window. It neither expires objects nor guarantees a usable restore point.
-Dev alone supports `{ mode = "disposable" }`, which omits the database backup schedules, WAL archiving and the artifact backup CronJob.
+Dev alone supports `{ mode = "disposable" }`, which omits the database backup schedules, WAL archiving, the artifact backup CronJob and the backup alert.
 Use this setting for isolated development fixtures.
 Changing the mode keeps the backup bucket, its versioning and key resources in place.
 Changing the window or switching to disposable mode preserves all earlier histories.
@@ -1248,6 +1249,13 @@ The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only rea
 It copies artifacts to the versioned backup bucket without deleting earlier copies.
 S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
 The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints, and `allow-artifact-backup-to-secrets-manager` lets the job reach the Secrets Manager endpoint.
+
+The CronJob `trove-backup-alert` checks the backups every day at 06:00 UTC, after the artifact copy.
+It sends one message to the topic `trove-ENVIRONMENT-spend-reports` of the [account stack](#budget-controls), whose subscriber is the alert address, when the newest base backup of `trove-db` or `keycloak-db` failed, when one of them has no base backup that ended in the last 26 hours and none that started within that time still runs, or when the newest Job of `trove-artifact-backup` failed.
+It applies the rules of the runtime observer below without archive generation labels, and it sends a message as well when it cannot list the Backups, Clusters or Jobs in `trove`, which is all that its Kubernetes role allows.
+Its AWS role may only publish to that topic, which it reaches through the NAT gateway. `allow-backup-alert-egress` admits the S3 and STS interface endpoints and public addresses on port 443.
+The job fails, and is tried again, only when the message cannot be sent. A healthy check sends nothing.
+The permission boundary of the account stack lets roles publish to that topic and do nothing else with it. In an account whose stack has no boundary statement `PublishReports`, the message is refused until an account administrator runs `setup-account.sh` again as under [Account Setup](#account-setup).
 
 List the base backups and run a backup or a copy outside the schedule:
 
