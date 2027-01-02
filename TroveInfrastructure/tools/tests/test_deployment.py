@@ -1088,6 +1088,8 @@ class DeploymentContractTests(unittest.TestCase):
         # name something that no node or installed controller provides, and the Pod would never start.
         pod = job["jobTemplate"]["spec"]["template"]["spec"]
         self.assertLessEqual(set(pod), COPY_POD_FIELDS)
+        # The Job retries a failed copy in a new Pod, so its Pod never restarts, and a run has the reviewed hour.
+        self.assertEqual((pod.get("restartPolicy"), job["jobTemplate"]["spec"].get("activeDeadlineSeconds")), ("Never", 3600))
         # The container inherits the Pod's settings. A root UID under runAsNonRoot, for example, keeps it from starting.
         self.assertEqual(pod.get("securityContext"), COPY_POD_SECURITY)
         # Only the reviewed CPU and memory. A resource that no node provides, such as a device, would keep the Pod pending.
@@ -1129,6 +1131,7 @@ class DeploymentContractTests(unittest.TestCase):
                                  ({"container": {"securityContext": {"runAsUser": 0}}}, False),
                                  ({"pod_security": {"runAsUser": 0}}, False),
                                  ({"cronjob": {"startingDeadlineSeconds": 0}}, False),
+                                 ({"template": {"restartPolicy": "Always"}}, False), ({"activeDeadlineSeconds": 60}, False),
                                  ({"template": {"volumes": [{"name": "tmp", "persistentVolumeClaim": {
                                      "claimName": "nonexistent-backup-storage"}}]}}, False)):
             with self.subTest(change=change):
